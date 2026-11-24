@@ -576,12 +576,13 @@ owns it, since `install` is not a start and you may still be preparing it.
 - **What it makes.** Every missing component, owned by root, `0755`. It makes a directory only where every
   directory on the way (resolved, so `..` and links count) is root's: a path through a directory an
   account owns is refused, which includes a directory an earlier install handed to its account (a second
-  daemon's `cwd` below it). A symlink on the way is judged by the directory that holds it, not by its
-  owner, since only whoever can write that directory can replace the link. The exception is a holder that
-  is sticky and that a group or everyone can write (like `/tmp`), where the owner of an entry can delete
-  it and make another: a symlink there that root does not own is refused. The path is judged as written,
-  every directory it names included (one it leaves through `..` too), because the service manager
-  resolves it by name when it starts.
+  daemon's `cwd` below it; on launchd that also covers a log directory inside the daemon's own `cwd` that
+  was deleted after install made it, which the account or an administrator makes again). A symlink on the
+  way is judged by the directory that holds it, not by its owner, since only whoever can write that
+  directory can replace the link. The exception is a holder that is sticky and that a group or everyone can
+  write (like `/tmp`), where the owner of an entry can delete it and make another: a symlink there that
+  root does not own is refused. The path is judged as written, every directory it names included (one it
+  leaves through `..` too), because the service manager resolves it by name when it starts.
 - **Who gets what.** Only the deepest directory of a path is handed over, and only where the daemon's
   account has to write it: `cwd` goes to a non-root `user` (and its primary group) on both backends; the
   log directory goes to it on launchd, which opens the log as that user. On systemd the log directory
@@ -601,8 +602,10 @@ owns it, since `install` is not a start and you may still be preparing it.
   macOS's `RENAME_EXCL`) fails it with an error that says so.
 - **What is judged, and when.** The checks above judge the paths as they are when `install` runs. An
   install that finds the definition up to date still makes a missing directory again and judges the paths
-  again, so it can refuse where it used to answer "up to date". A change made during or after it, by hand or
-  by another goetia command running at the same time, is not judged; see
+  again, so it can refuse where it used to answer "up to date". `goetia daemon diff` judges neither the
+  directories nor the manager's load state, so it can answer "up to date" for a daemon whose `install` acts
+  or refuses. A change made during or after it, by hand or by another goetia command running at the same
+  time, is not judged; see
   [the concurrent-verb boundary](#the-boundary-that-is-guaranteed-and-the-two-that-are-not).
 - **The log directory of a job whose log root opens.** On systemd that is every daemon (it opens `append:`
   as root, before it drops privileges); on launchd it is a job whose `user` is root (uid 0, by any
@@ -2490,8 +2493,8 @@ sources are not interchangeable, and the remedies do not transfer:
   are not reading the same directory — goetia's own mount namespace, say —
   which no goetia verb changes. A unit the manager does hold a record of (it
   is running or failed, or an armed timer holds it) whose file was written
-  again reads `not-found` or `error` too, depending on the systemd version, until
-  a reload, and the reload fixes it. Run `install` again: it reads each
+  again can read `not-found` (systemd 243) or `error` (249 and 255) until a
+  reload, and the reload fixes it. Run `install` again: it reads each
   installed unit's `LoadState` and `NeedDaemonReload` and runs
   `systemctl daemon-reload` when one reads `NeedDaemonReload=yes`,
   `not-found` or `error`, also when it finds the definition up to date and

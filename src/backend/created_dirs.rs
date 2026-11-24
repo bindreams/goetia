@@ -42,7 +42,8 @@
 //! Every refusal that reading can show comes first. [`plan`](CreatedDirs::plan) reads and judges a
 //! path and changes nothing; a caller that has more to judge (the log directory, which only the
 //! caller knows is one) does it on the plans, and only then does [`make`](CreatedDirs::make) change
-//! anything. A failure after that point is an I/O error, and undoes what was made.
+//! anything. A failure after that point is an I/O error, and [`make`](CreatedDirs::make) undoes what
+//! it made before it returns, so a guard holds only what a `make` that finished made.
 //!
 //! An install that fails, or leaves a definition other than the one it wrote, removes what it made,
 //! deepest first, by descriptor (see [`undo`](CreatedDirs::undo)): an entry is removed only if it is
@@ -297,8 +298,19 @@ impl CreatedDirs {
     /// each plan's deepest directory to the owner it names, if it names one, and last put what was made
     /// in place under its final names. Nothing is handed over until everything is made, so that root
     /// never makes a directory inside one an account owns. A plan whose path exists needs nothing. On an
-    /// error, what was made is the guard's to remove.
+    /// error, this call's directories, those already put in place included, are removed as an undo removes
+    /// them before it returns: the guard holds only what a `make` that finished made.
     pub(crate) fn make(&mut self, plans: Planned) -> Result<()> {
+        let before = self.made.len();
+        let made = self.make_all(plans);
+        if made.is_err() {
+            self.undo_where(|index| index >= before, Removal::AfterFailure);
+            self.made.truncate(before);
+        }
+        made
+    }
+
+    fn make_all(&mut self, plans: Planned) -> Result<()> {
         for (plan, hand_to) in plans {
             self.make_missing(plan.found, hand_to)?;
         }

@@ -297,7 +297,7 @@ fn a_log_the_check_refuses_comes_before_the_account_is_looked_up(#[fixture(root_
 }
 
 /// The log in a `cwd` that is to be the account's, or under it, is refused naming the directory and the
-/// account, and what the install had made by then is taken back when the guard drops: that the two are
+/// account, and what the install had made by then is taken back before `make` returns: that the two are
 /// one directory is found when the `cwd` is reached.
 #[skuld::test(labels = [ELEVATED])]
 fn a_log_in_or_under_the_cwd_to_be_handed_is_refused_and_what_was_made_is_taken_back(#[fixture(root_dirs)] _root: &()) {
@@ -308,7 +308,6 @@ fn a_log_in_or_under_the_cwd_to_be_handed_is_refused_and_what_was_made_is_taken_
 
         let err = ensure_parent_dirs(&spec(nobody(), Some(&cwd), Some(&logs)), &mut created)
             .expect_err("a log in the directory that is to be the account's");
-        drop(created);
 
         let Error::DirectoryRefused { path, why } = err else {
             panic!("{err:?}")

@@ -233,9 +233,10 @@ impl Backend for Systemd {
 
     /// What a write makes or does besides the units, for an install that finds them up to date: the
     /// directories (`dirs::ensure_parent_dirs`, judged again as a first install judges them), and a
-    /// `daemon-reload` when the manager cannot run one of the installed units as its file says: a write
-    /// whose reload failed leaves that, and nothing else would reload for it. The units are read once
-    /// and not again after the reload.
+    /// `daemon-reload` when the manager cannot run an installed unit as its file says (a write whose
+    /// reload failed leaves that). It runs in `write`'s order, so a directory refusal stops it before
+    /// the manager is read or reloaded, and the install that follows makes the reload still owed. The
+    /// units are read once, not again after the reload.
     fn ensure_beside(
         &self,
         spec: &DaemonSpec,

@@ -616,7 +616,7 @@ fn reload_ok() -> Entry {
 }
 
 /// The manager holds a unit goetia found on disk as it was loaded (`NeedDaemonReload=yes`), or has no
-/// unit for a file that is there (`not-found` on systemd 243, `error` on 249 and 255): an install that
+/// unit for a file that is there: an install that
 /// finds the definition up to date reloads, once, and reads nothing after it. A unit it loads as it is
 /// on disk, or that the user masked, is left.
 #[skuld::test]

@@ -256,8 +256,7 @@ fn an_install_sees_to_what_stands_beside_the_definition_only_when_it_is_up_to_da
     assert_eq!(fake.ensures(), 1);
 }
 
-/// What the up-to-date install makes beside the definition is kept: the definition stands, so the scope
-/// settles it as standing before anything can take it back.
+/// What the up-to-date install makes beside the definition is kept.
 #[skuld::test]
 fn what_an_up_to_date_install_makes_beside_the_definition_is_kept() {
     let fake = Fake::new();

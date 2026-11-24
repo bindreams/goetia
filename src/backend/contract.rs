@@ -141,8 +141,9 @@ pub(crate) trait Backend {
     /// What an install that found the definition up to date still sees to: what a [`Self::write`] makes or
     /// does besides the definition, and nothing else would make or do again if it were gone or undone.
     /// `snapshot` is what `read` found; `scope` and `reservation` are the install's, as `write` gets
-    /// them. Called before the scope settles, and the scope settles as standing whatever this returns,
-    /// so what it made is kept: the definition stands. A failure fails the install. Nothing by default.
+    /// them. Runs before the scope settles, which is as standing whatever this returns: what a step that
+    /// finished made is kept, and a step that fails undoes what it made itself (as `write`'s directories
+    /// do). An error fails the install. Does nothing by default.
     fn ensure_beside(
         &self,
         _spec: &DaemonSpec,

@@ -1593,8 +1593,7 @@ impl backend::Backend for Launchd {
         Ok(WriteOutcome::Done)
     }
 
-    /// What a write makes besides the plists, for an install that finds them up to date: the directories
-    /// `write` makes, made again if they were deleted and judged again as a first install judges them.
+    /// Makes `write`'s directories again if deleted, judged as a first install judges them.
     fn ensure_beside(
         &self,
         spec: &DaemonSpec,

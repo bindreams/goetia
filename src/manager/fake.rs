@@ -562,17 +562,16 @@ impl Fake {
         state.write_races.insert(id.to_string(), times);
     }
 
-    /// Test-only seeding: every write at `id`, and every `ensure_beside` of an up-to-date install of
-    /// it, makes something besides the entry, as a systemd write makes a directory, so its scope is
-    /// asked whether the definition stands when it is settled after a write that did not land (a write
-    /// that landed is not read back).
+    /// Test-only seeding: every write at `id`, and every up-to-date `ensure_beside`, makes something
+    /// besides the entry, so the scope is asked whether the definition stands when settled after a write
+    /// that did not land.
     pub fn seed_write_makes_something(&self, id: &str) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         state.write_makes.insert(id.to_string());
     }
 
     /// Test-only seeding: `ensure_beside` at `id` fails with what `error` makes, after it has made what
-    /// [`Fake::seed_write_makes_something`] says, as a backend's does for a directory it refuses.
+    /// [`Fake::seed_write_makes_something`] says.
     pub fn seed_ensure_fails(&self, id: &str, error: impl Fn() -> Error + Send + Sync + 'static) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         state.ensure_fails.insert(id.to_string(), Failure(Arc::new(error)));

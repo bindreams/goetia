@@ -216,9 +216,7 @@ pub(crate) fn install<B: Backend>(
                     WriteOutcome::Raced => {}
                 }
             }
-            // The desired definition stands here, so what an earlier write made for it is kept, and so is
-            // what the hook makes now, whether or not it then fails: it runs before the settle so that
-            // what it made is in the scope, and its error is returned after.
+            // Runs before the settle so what it made is in the scope; its error is returned after.
             Outcome::UpToDate => {
                 // `decide` finds an install up to date only over a marked snapshot.
                 let beside = match found.snapshot.as_ref() {
