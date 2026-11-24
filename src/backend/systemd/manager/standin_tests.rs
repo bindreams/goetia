@@ -1609,7 +1609,7 @@ fn an_absent_ids_foreign_runtime_unit_is_left_alone(#[fixture(systemd_group)] _g
     }
 }
 
-// The clearing after the reload ======================================================================================
+// The clearing after the reload =======================================================================================
 //
 // Which units are read and cleared, and what a failure of it is: the clearing is the call's last step, after the
 // removals and the reload.
