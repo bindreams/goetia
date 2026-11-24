@@ -156,20 +156,12 @@ impl Row {
 }
 
 fn plan_with(stop: bool, standin: Standin, reload: bool) -> Plan {
-    Plan {
-        stop,
-        standin,
-        reload,
-        clears_after_stop: false,
-    }
+    Plan { stop, standin, reload }
 }
 
-/// A stop with a stand-in of ours to remove, and whether the stop is followed by the read and the clearing.
-fn stop_removing(clears_after_stop: bool) -> Plan {
-    Plan {
-        clears_after_stop,
-        ..plan_with(true, Standin::Remove { reset_failed: false }, true)
-    }
+/// A stop with a stand-in of ours to remove, and the reload.
+fn stop_removing() -> Plan {
+    plan_with(true, Standin::Remove, true)
 }
 
 fn written() -> Standin {
@@ -211,31 +203,31 @@ const ROWS: &[Row] = &[
         plan: || plan_with(false, Standin::Nothing, true),
     },
     Row {
-        rule: "2, 3: Stop of a held job with a stand-in of ours: the installed file outranks it, so the stand-in is stale and goes with the job; nothing is read, nothing is cleared",
+        rule: "2, 3: Stop of a held job with a stand-in of ours: the installed file outranks it, so the stand-in is stale and goes with the job",
         in_flight: STOP,
         call: &[Job],
         file: &[Ours],
         run: &[Unread],
         held_gone: NOT_HELD,
-        plan: || stop_removing(false),
+        plan: stop_removing,
     },
     Row {
-        rule: "2, 4: Stop of a timer alone with a stand-in of ours (the unit's definition) stops, reads nothing before the stop, reads what it left after it and clears that, then removes the stand-in and reloads",
+        rule: "2, 4: Stop of a timer alone with a stand-in of ours (the unit's definition) stops, removes the stand-in and reloads",
         in_flight: STOP,
         call: &[TimerAlone],
         file: &[Ours],
         run: &[Unread],
         held_gone: NOT_HELD,
-        plan: || stop_removing(true),
+        plan: stop_removing,
     },
     Row {
-        rule: "2, 4, 6: the sweep of an absent id reads for its own sake, and then stops the run of a stand-in of ours, clears what it left, removes it and reloads",
+        rule: "2, 4, 6: the sweep of an absent id reads for its own sake, and then stops the run of a stand-in of ours, removes it and reloads",
         in_flight: STOP,
         call: &[Sweep],
         file: &[Ours],
         run: READ,
         held_gone: EITHER,
-        plan: || stop_removing(true),
+        plan: stop_removing,
     },
     Row {
         rule: "6, 2: Stop of an id nothing is installed at, with no stand-in of ours, stops and changes nothing",
@@ -284,31 +276,22 @@ const ROWS: &[Row] = &[
         plan: || plan_with(false, Standin::Nothing, true),
     },
     Row {
-        rule: "3: Leave of a held job with a stand-in of ours, past its start job: the installed file outranks the stand-in, so it is stale and removed whatever the run is doing, with no clearing of its own",
+        rule: "3: Leave of a held job with a stand-in of ours, past its start job: the installed file outranks the stand-in, so it is stale and removed whatever the run is doing",
         in_flight: LEAVE,
         call: &[Job],
         file: &[Ours],
         run: &[Idle, Failed, Pending, Running],
         held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
-        rule: "4: Leave of a timer alone removes a stand-in of ours (the unit's definition) whose run has no process, a restart that is waiting included",
+        rule: "4: Leave of a timer alone removes a stand-in of ours (the unit's definition) whose run has no process, a failed run and a restart that is waiting included",
         in_flight: LEAVE,
         call: &[TimerAlone],
         file: &[Ours],
-        run: &[Idle, Pending],
+        run: &[Idle, Failed, Pending],
         held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
-    },
-    Row {
-        rule: "4: and one whose run failed, after reset-failed",
-        in_flight: LEAVE,
-        call: &[TimerAlone],
-        file: &[Ours],
-        run: &[Failed],
-        held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: true }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
         rule: "3, 4: a timer alone gets no stand-in, and one of ours at its id stays while the run has a process",
@@ -338,22 +321,13 @@ const ROWS: &[Row] = &[
         plan: || plan_with(false, Standin::Nothing, true),
     },
     Row {
-        rule: "4, 6: Leave removes a stand-in of ours with no process, and reloads",
+        rule: "4, 6: Leave removes a stand-in of ours with no process, a failed run included, and reloads",
         in_flight: LEAVE,
         call: &[Sweep],
         file: &[Ours],
-        run: &[Idle, Pending],
+        run: &[Idle, Failed, Pending],
         held_gone: EITHER,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
-    },
-    Row {
-        rule: "4, 6: and one whose run failed, after reset-failed",
-        in_flight: LEAVE,
-        call: &[Sweep],
-        file: &[Ours],
-        run: &[Failed],
-        held_gone: EITHER,
-        plan: || plan_with(false, Standin::Remove { reset_failed: true }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
         rule: "4, 6: the stand-in and its run stay; the reload only for a held definition",
@@ -384,31 +358,22 @@ const ROWS: &[Row] = &[
         plan: || plan_with(false, Standin::Nothing, false),
     },
     Row {
-        rule: "7, 3: an install over a job file finds a stand-in of ours stale: removed with nothing read and nothing cleared",
+        rule: "7, 3: an install over a job file finds a stand-in of ours stale: removed with nothing read",
         in_flight: LEAVE,
         call: &[Update],
         file: &[Ours],
         run: &[Unread],
         held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
-        rule: "7, 4: an install removes a stand-in of ours with no process, and reloads",
+        rule: "7, 4: an install removes a stand-in of ours with no process, a failed run included, and reloads",
         in_flight: LEAVE,
         call: &[Install],
         file: &[Ours],
-        run: &[Idle, Pending],
+        run: &[Idle, Failed, Pending],
         held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
-    },
-    Row {
-        rule: "7, 4: and one whose run failed, after reset-failed",
-        in_flight: LEAVE,
-        call: &[Install],
-        file: &[Ours],
-        run: &[Failed],
-        held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: true }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
         rule: "7, 4: an install leaves a stand-in whose run has a process, and never stops it",

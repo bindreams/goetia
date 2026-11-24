@@ -17,7 +17,7 @@ use crate::manager::RunInFlight;
 use super::discover::{RawState, ReadFailure, classify_and_read};
 use super::systemctl::Held;
 use super::task::Fragment;
-use super::write::{CreateOutcome, ReplaceOutcome, create_unit_in, remove_verified_with, replace_unit_verified_in};
+use super::write::{CreateOutcome, ReplaceOutcome, create_unit_in, remove_verified_in, replace_unit_verified_in};
 use super::{Systemd, UnitKind, unit_name, unit_path};
 
 pub(super) use plan::{Call, Known, Seen, Standin, plan};
@@ -53,6 +53,13 @@ pub(super) fn standin_file(id: &str) -> Result<StandinFile> {
         RawState::Regular(_) | RawState::NotOurs => Ok(StandinFile::NotOurs),
         RawState::Absent => Ok(StandinFile::Absent),
     }
+}
+
+/// The stand-in of `id` removed if it is still the file read as ours (`text`), the manager being reloaded by the
+/// caller: whether it was removed. One that has vanished, or is another file now, is not goetia's to remove and
+/// not an error: it is left as it is.
+pub(super) fn remove_standin(id: &str, text: &str) -> Result<bool> {
+    remove_verified_in(Path::new(RUNTIME_UNIT_DIR), id, UnitKind::Service, text)
 }
 
 /// What a call of [`Systemd::settle`] is about.
@@ -128,21 +135,6 @@ impl Systemd {
             });
         }
         Ok(())
-    }
-
-    /// The stand-in of `id` removed if it is still the file read as ours (`text`), the manager being reloaded by
-    /// the caller. One that has vanished, or is another file now, is not goetia's to remove and not an error: it
-    /// is left as it is. `failed`: the run is cleared with `reset-failed`, sent only once the stand-in has been
-    /// found ours and moved aside; if that fails the stand-in is put back.
-    pub(super) fn remove_standin(&self, id: &str, text: &str, failed: bool, held: &mut Held) -> Result<()> {
-        let dir = Path::new(RUNTIME_UNIT_DIR);
-        remove_verified_with(dir, id, UnitKind::Service, text, || {
-            if failed {
-                self.systemctl.reset_failed(id, UnitKind::Service, held)?;
-            }
-            Ok(())
-        })
-        .map(|_| ())
     }
 
     /// `install`'s part, `over_job` saying whether the id's job file is installed: a stand-in of ours is then
