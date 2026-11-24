@@ -2174,7 +2174,10 @@ fn an_up_to_date_install_reloads_a_manager_that_holds_a_record_of_the_unit_witho
 
     assert!(matches!(outcome, Outcome::UpToDate), "{outcome:?}");
     let [exec] = show_properties(&unit_of(guard.id()), ["ExecStart"]);
-    assert_eq!(exec, "ZZ", "DIAG {load_state} {reload} before={exec_before} after={exec}");
+    assert_eq!(
+        exec, "ZZ",
+        "DIAG {load_state} {reload} before={exec_before} after={exec}"
+    );
 }
 
 #[skuld::test]
