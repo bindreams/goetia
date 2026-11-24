@@ -2169,16 +2169,12 @@ fn an_up_to_date_install_reloads_a_manager_that_holds_a_record_of_the_unit_witho
         matches!(load_state.as_str(), "not-found" | "error"),
         "the manager holds a record of a unit it cannot load: {load_state}"
     );
-    panic!("DIAG {load_state} {reload} {exec_before}");
 
     let outcome = mgr.install(&newer, false).expect("install the new definition again");
 
     assert!(matches!(outcome, Outcome::UpToDate), "{outcome:?}");
     let [exec] = show_properties(&unit_of(guard.id()), ["ExecStart"]);
-    assert!(
-        exec.contains("1000000"),
-        "the manager runs the unit as its file says: {exec}"
-    );
+    assert_eq!(exec, "ZZ", "DIAG {load_state} {reload} before={exec_before} after={exec}");
 }
 
 #[skuld::test]
