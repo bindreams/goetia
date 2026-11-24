@@ -714,9 +714,7 @@ fn the_warning_for_a_left_request_that_cannot_be_ended_prints_the_cause() {
     let warning = end_left(&child.child, Duration::from_millis(50)).expect("the child could not be ended");
 
     assert!(
-        warning.ends_with(
-            "could not kill a request left running: an I/O operation failed: send the kill: the signal was refused"
-        ),
+        warning.ends_with("its tree was sent the kill: an I/O operation failed: send the kill: the signal was refused"),
         "{warning}"
     );
 }

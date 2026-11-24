@@ -115,8 +115,9 @@ impl Left {
     }
 
     /// End the child and its contained tree ([`end`]). One that already exited is not an error, nor
-    /// is one seen exited after refusing the kill. One whose root cannot be killed is handed to its
-    /// [`Reaper`] as it is, and stderr says it could not be killed.
+    /// is one seen exited after refusing the kill. One whose root's kill is refused is sent the tree
+    /// kill all the same, which may end it; stderr says the root's kill was refused and what became of
+    /// the tree's, and the child is handed to its [`Reaper`] either way.
     ///
     /// How long this can block: see [`EXIT_AFTER_REFUSED_KILL`].
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -351,7 +352,8 @@ pub(crate) struct Lost {
 /// its [`Reaper`] unless the caller kills it. Nothing here makes a thread or a file: [`spawn`] made
 /// them all.
 ///
-/// When it can return later than the deadline: see [`EXIT_AFTER_REFUSED_KILL`].
+/// A refused root kill is returned as a [`Lost`], after the tree was sent the kill all the same: the
+/// root may be dead by then. When it can return later than the deadline: see [`EXIT_AFTER_REFUSED_KILL`].
 pub(crate) fn wait_bounded(spawned: Spawned, deadline: Deadline) -> Result<Finished, Lost> {
     let Spawned {
         child,
@@ -414,7 +416,9 @@ fn waited_out(
         }
         (None, Role::Query | Role::UncountedQuery | Role::AnnouncedRequest(_)) => {
             // `Ok`: the root was sent SIGKILL, or has exited; either way the wait below sees it exit.
-            let ended = end(&child, refused_for)?;
+            // The tree kill's own failure is dropped on every path here: the caller is told of the root's
+            // refusal, and the tree kill is best-effort teardown that this return has no second channel for.
+            let ended = end(&child, refused_for).root?;
             let exited = child.wait()?;
             match (ended, expiry_disposition(exited)) {
                 (KillRootOutcome::ExitedAfterRefusal, _) | (_, Disposition::WeKilledIt) => {
@@ -449,28 +453,50 @@ fn waited_out(
 ///   tracer that is not goetia holding its zombie); the drop also waits for a cgroup leaf to drain.
 pub(crate) const EXIT_AFTER_REFUSED_KILL: Duration = Duration::from_secs(5);
 
+/// What became of each of the two kills [`end`] sent.
+struct Ended {
+    root: Result<KillRootOutcome, cosca::error::Error>,
+    tree: Result<(), cosca::error::Error>,
+}
+
 /// End `child`: its root ([`kill_root`]), then, best-effort, its tree, whatever became of the root's
-/// kill. The one order, for every caller. Nothing here reaps the root: [`cosca::Child::wait`] only observes an exit, so the killed
+/// kill. Nothing here reaps the root: [`cosca::Child::wait`] only observes an exit, so the killed
 /// root stays a zombie pinning its pid and pgid until its handle drops (or is detached by a
 /// [`Reaper`]), and a kill that names the tree by the root's number cannot hit another process on
 /// any platform.
 ///
+/// The tree is sent the kill after a refused root kill too, and the tree kill includes the root: the
+/// root may be dead by the time the refusal is returned.
+///
 /// An uncontained child (the descendant test spawns one) reports `Unsupported` for the tree, and a
-/// contained tree whose member refused SIGKILL reports `Containment`; the `Result` is discarded
-/// either way, so nothing surfaces it, and a descendant still holding a pipe is exactly what
-/// `collect` reports as `complete == false`.
-fn end(child: &cosca::Child, bound: Duration) -> Result<KillRootOutcome, cosca::error::Error> {
-    let outcome = kill_root(child, bound);
-    let _tree_teardown = child.send_kill_tree();
-    outcome
+/// contained tree whose member refused SIGKILL reports `Containment`. A caller that has a channel
+/// says so ([`end_left`]); one that has none drops it, and a descendant still holding a pipe is
+/// exactly what `collect` reports as `complete == false`.
+fn end(child: &cosca::Child, bound: Duration) -> Ended {
+    let root = kill_root(child, bound);
+    let tree = child.send_kill_tree();
+    Ended { root, tree }
 }
 
-/// [`end`] for the child of a [`Left`]: what to say on stderr if it could not be ended. It says what
-/// failed, not what became of the child: the child is released to its reaper either way.
+/// [`end`] for the child of a [`Left`]: what to say on stderr if its root's kill was refused. It says
+/// what was refused and what became of the tree's kill, not what became of the child: the tree kill
+/// may have ended the root, and the child is released to its reaper either way.
 fn end_left(child: &cosca::Child, bound: Duration) -> Option<String> {
-    end(child, bound)
-        .err()
-        .map(|e| format!("warning: could not kill a request left running: {}", Chain(&e)))
+    let Ended { root, tree } = end(child, bound);
+    let refused = root.err()?;
+    let said = match tree {
+        Ok(()) => format!(
+            "warning: the kill of a request left running was refused, and its tree was sent the kill: {}",
+            Chain(&refused)
+        ),
+        Err(tree) => format!(
+            "warning: the kill of a request left running was refused, and the kill of its tree failed too: {}; \
+             the tree: {}",
+            Chain(&refused),
+            Chain(&tree)
+        ),
+    };
+    Some(said)
 }
 
 /// How [`kill_root`] ended the root.
@@ -500,8 +526,8 @@ fn kill_root(child: &cosca::Child, bound: Duration) -> Result<KillRootOutcome, c
 /// One seen exited is [`Finished::Expired`], whether it exited in the refusal window or refused the kill
 /// for another reason and then finished: goetia cannot tell them apart. One not seen exited is a lost
 /// wait: [`wait_bounded`] returns an error naming the bound and drops the child (its drop tears the
-/// contained tree down); [`Left::kill`] warns on stderr that it could not be killed and hands the child
-/// to its [`Reaper`].
+/// contained tree down); [`Left::kill`] warns on stderr that the root's kill was refused and hands
+/// the child to its [`Reaper`].
 pub(crate) fn settle_kill(
     sent: Result<(), cosca::error::Error>,
     alive: impl Fn() -> Liveness,
