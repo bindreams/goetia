@@ -10,7 +10,8 @@ use super::super::journal::fake::Fake as JournalFake;
 use super::super::systemctl::Systemctl;
 use super::super::systemctl::systemctl_tests::{booted, gate_passes, gate_refuses, gate_then, unbooted};
 use super::super::task::task_tests::{
-    Leftovers, call, enqueued, held, marked, over, reload, seed, service_spec, task_spec, text_of, units_of,
+    Leftovers, call, enqueued, held, marked, not_loaded, over, reload, removed_unit, seed, service_spec, show_call,
+    shown, task_spec, text_of, unit_state, units_of,
 };
 use super::super::task::{Body, Fragment, Timer};
 use super::super::{Systemd, unit_path};
@@ -29,11 +30,8 @@ use crate::testing::groups::{Group, systemd_group};
 
 const SCHEDULE: Option<&str> = Some("30 3 * * *");
 
-/// The one read of a unit's run: these properties, in this order.
-const READ: &str = "ActiveState,SubState,Job,KillSignal,TimeoutStopUSec,LoadState,FragmentPath";
-
 fn read_call(id: &str) -> Vec<String> {
-    call(&["show", "--property", READ, "--", &format!("{id}.service")])
+    show_call(&format!("{id}.service"))
 }
 
 fn etc_path(id: &str) -> String {
@@ -51,24 +49,6 @@ fn state_with_job(id: &str, active: &str, sub: &str) -> Entry {
     shown(active, sub, "412", "loaded", &etc_path(id), "15", "1min 30s")
 }
 
-fn unit_state(active: &str, sub: &str, load: &str, fragment: &str, kill: &str, timeout: &str) -> Entry {
-    shown(active, sub, "", load, fragment, kill, timeout)
-}
-
-fn shown(active: &str, sub: &str, job: &str, load: &str, fragment: &str, kill: &str, timeout: &str) -> Entry {
-    reply(
-        &["show"],
-        exited(
-            0,
-            &format!(
-                "ActiveState={active}\nSubState={sub}\nJob={job}\nKillSignal={kill}\nTimeoutStopUSec={timeout}\n\
-                 LoadState={load}\nFragmentPath={fragment}\n"
-            ),
-            "",
-        ),
-    )
-}
-
 /// The read of a unit with no process, `failed` or `inactive`: `reset-failed` follows it only for `failed`, since
 /// systemd refuses it for a unit that is not in memory.
 fn read_of(id: &str, failed: bool) -> Entry {
@@ -79,17 +59,24 @@ fn read_of(id: &str, failed: bool) -> Entry {
     }
 }
 
-/// `systemctl show` of a job systemd has no unit file for.
-fn not_loaded() -> Entry {
-    unit_state("inactive", "dead", "not-found", "", "15", "1min 30s")
-}
-
 fn reset_failed() -> Entry {
     reply(&["reset-failed"], exited(0, "", ""))
 }
 
 fn failed_reset(failed: bool) -> Vec<Entry> {
     if failed { vec![reset_failed()] } else { vec![] }
+}
+
+/// A unit this call removed that still has a process once the manager has reloaded: a run left alone.
+fn left_run() -> Entry {
+    unit_state("active", "running", "not-found", "", "15", "1min 30s")
+}
+
+/// The unit's one read after the reload, and the `reset-failed` that follows it only when it read `failed`.
+fn read_after_reload(failed: bool) -> Vec<Entry> {
+    std::iter::once(removed_unit(failed))
+        .chain(failed_reset(failed))
+        .collect()
 }
 
 /// A fake whose first calls are `reads` (a read asks no gate), then the version gate that the first request
@@ -114,14 +101,33 @@ fn reset_call(id: &str) -> Vec<String> {
     call(&["reset-failed", "--", &format!("{id}.service")])
 }
 
-/// `calls` hold the `reset-failed` of `id` only if the run `failed`, and it comes before the reload.
-fn clears_only_a_failed_run(id: &str, calls: &[Vec<String>], failed: bool) {
-    let (reset, reload) = (reset_call(id), reload_call());
-    assert_eq!(calls.contains(&reset), failed, "{calls:?}");
+/// The one read of `id`'s timer after the reload: the same properties as the job's.
+fn timer_read_call(id: &str) -> Vec<String> {
+    show_call(&format!("{id}.timer"))
+}
+
+fn timer_reset_call(id: &str) -> Vec<String> {
+    call(&["reset-failed", "--", &format!("{id}.timer")])
+}
+
+/// What a call makes of the job's unit after its reload: the read, and `reset-failed` only if it read `failed`.
+fn cleared_job(id: &str, failed: bool) -> Vec<Vec<String>> {
+    let mut calls = vec![read_call(id)];
     if failed {
-        let at = |wanted: &Vec<String>| calls.iter().position(|seen| seen == wanted);
-        assert!(at(&reset) < at(&reload), "before the reload: {calls:?}");
+        calls.push(reset_call(id));
     }
+    calls
+}
+
+/// `calls` end with the reload and then `id`'s clearing: its job read (and cleared if `failed`), and its timer
+/// read when `timer`, which comes last. Nothing follows the clearing.
+fn clears_only_a_failed_run(id: &str, calls: &[Vec<String>], failed: bool, timer: bool) {
+    let mut after = cleared_job(id, failed);
+    if timer {
+        after.push(timer_read_call(id));
+    }
+    let reload = calls.iter().rposition(|seen| *seen == reload_call()).expect("a reload");
+    assert_eq!(calls[reload + 1..], after, "after the reload: {calls:?}");
 }
 
 fn disabled() -> Entry {
@@ -244,14 +250,18 @@ fn leaving_a_running_service_does_every_step_but_the_stop(#[fixture(systemd_grou
     let id = fresh_id("systemd");
     let _left = Leftovers::new(&id);
     seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
-    let fake = gate_then([state(&id, "active", "running"), disabled(), reload()]);
+    let fake = gate_then([state(&id, "active", "running"), disabled(), reload(), left_run()]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
 
     mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
         .expect("uninstall");
 
-    assert_eq!(calls_of(&fake), [read_call(&id), disable_call(&id), reload_call()]);
+    assert_eq!(
+        calls_of(&fake),
+        [read_call(&id), disable_call(&id), reload_call(), read_call(&id)],
+        "the run is read once more after the reload, and has a process, so nothing is cleared"
+    );
     assert!(!unit_path(&id, UnitKind::Service).exists());
     assert_eq!(standin_text(&id), None);
 }
@@ -268,6 +278,7 @@ fn leaving_a_service_in_its_start_job_writes_a_standin_with_the_values_the_read_
         unit_state("activating", "start", "loaded", &etc_path(&id), "2", "5s"),
         disabled(),
         reload(),
+        left_run(),
     ]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
@@ -277,7 +288,7 @@ fn leaving_a_service_in_its_start_job_writes_a_standin_with_the_values_the_read_
 
     assert_eq!(
         calls_of(&fake),
-        [read_call(&id), disable_call(&id), reload_call()],
+        [read_call(&id), disable_call(&id), reload_call(), read_call(&id)],
         "no stop"
     );
     assert_eq!(standin_text(&id), Some(standin_of(&id, "2", "5s")));
@@ -302,7 +313,8 @@ fn leaving_a_task_whose_start_job_is_queued_writes_the_standin_and_one_with_no_j
             } else {
                 state(&id, active, sub)
             };
-            let fake = gate_then([disabled(), read, reload()]);
+            let after = if queued { left_run() } else { removed_unit(false) };
+            let fake = gate_then([disabled(), read, reload(), after, removed_unit(false)]);
             let mgr = over(&fake);
             let snapshot = marked(&mgr, &id);
 
@@ -317,30 +329,44 @@ fn leaving_a_task_whose_start_job_is_queued_writes_the_standin_and_one_with_no_j
 }
 
 /// A service whose restart is waiting is no run goetia can end without a race, and gets no stand-in either: it
-/// sends nothing, clears nothing, and reads nothing once the reload is done. The reload fails the restart on
-/// the missing unit; what that leaves is the README's.
+/// is sent no stop and nothing before the reload. The reload fails the restart on the missing unit, which the read
+/// after it finds `failed` and clears, so the unit is not listed `not-found failed` afterwards. A restart that has
+/// not failed by that read is not failed, and is left alone.
 #[skuld::test]
-fn leaving_a_service_whose_restart_is_waiting_sends_nothing_and_clears_nothing(
+fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_and_clears_its_failure_after_it(
     #[fixture(systemd_group)] _group: &Group,
 ) {
     for sub in ["auto-restart", "auto-restart-queued"] {
-        let id = fresh_id("systemd");
-        let _left = Leftovers::new(&id);
-        seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
-        let fake = gate_then([state(&id, "activating", sub), disabled(), reload()]);
-        let mgr = over(&fake);
-        let snapshot = marked(&mgr, &id);
+        for failed in [true, false] {
+            let id = fresh_id("systemd");
+            let _left = Leftovers::new(&id);
+            seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
+            let mut steps = vec![state(&id, "activating", sub), disabled(), reload()];
+            steps.extend(if failed {
+                read_after_reload(true)
+            } else {
+                vec![unit_state(
+                    "activating",
+                    "auto-restart",
+                    "not-found",
+                    "",
+                    "15",
+                    "1min 30s",
+                )]
+            });
+            let fake = gate_then(steps);
+            let mgr = over(&fake);
+            let snapshot = marked(&mgr, &id);
 
-        mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
-            .expect("uninstall");
+            mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
+                .expect("uninstall");
 
-        assert_eq!(
-            calls_of(&fake),
-            [read_call(&id), disable_call(&id), reload_call()],
-            "{sub}: no stop, no reset-failed, no read after the reload"
-        );
-        assert_eq!(standin_text(&id), None, "{sub}: no stand-in");
-        assert!(!unit_path(&id, UnitKind::Service).exists(), "{sub}");
+            let mut expected = vec![read_call(&id), disable_call(&id), reload_call()];
+            expected.extend(cleared_job(&id, failed));
+            assert_eq!(calls_of(&fake), expected, "{sub}, failed: {failed}: no stop");
+            assert_eq!(standin_text(&id), None, "{sub}: no stand-in");
+            assert!(!unit_path(&id, UnitKind::Service).exists(), "{sub}");
+        }
     }
 }
 
@@ -361,7 +387,13 @@ fn a_task_in_a_state_goetia_does_not_know_is_a_run_that_gets_no_stop_and_no_stan
         let id = fresh_id("systemd");
         let _left = Leftovers::new(&id);
         installed(&id, SCHEDULE);
-        let fake = gate_then([disabled(), state(&id, active, sub), reload()]);
+        let fake = gate_then([
+            disabled(),
+            state(&id, active, sub),
+            reload(),
+            left_run(),
+            removed_unit(false),
+        ]);
         let mgr = over(&fake);
         let snapshot = marked(&mgr, &id);
 
@@ -370,8 +402,14 @@ fn a_task_in_a_state_goetia_does_not_know_is_a_run_that_gets_no_stop_and_no_stan
 
         assert_eq!(
             calls_of(&fake),
-            [disable_timer_call(&id), read_call(&id), reload_call()],
-            "{active}"
+            [
+                disable_timer_call(&id),
+                read_call(&id),
+                reload_call(),
+                read_call(&id),
+                timer_read_call(&id)
+            ],
+            "{active}: a unit with a process is read and not touched"
         );
         assert_eq!(standin_text(&id), None, "{active}");
     }
@@ -389,18 +427,24 @@ fn leaving_a_task_with_no_process_sends_no_stop(#[fixture(systemd_group)] _group
             "failed" => state(&id, "failed", "failed"),
             _ => not_loaded(),
         };
-        let fake = gate_then([disabled(), read, reload()]);
+        let failed = state_of == "failed";
+        let mut steps = vec![disabled(), read, reload()];
+        steps.extend(read_after_reload(failed));
+        steps.push(removed_unit(false));
+        let fake = gate_then(steps);
         let mgr = over(&fake);
         let snapshot = marked(&mgr, &id);
 
         mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
             .expect("uninstall");
 
+        let calls = calls_of(&fake);
         assert_eq!(
-            calls_of(&fake),
+            calls[..3],
             [disable_timer_call(&id), read_call(&id), reload_call()],
             "{state_of}"
         );
+        clears_only_a_failed_run(&id, &calls, failed, true);
         assert_eq!(standin_text(&id), None, "{state_of}");
         assert!(paths(&id).iter().all(|p| !p.exists()), "{state_of}");
     }
@@ -439,6 +483,8 @@ fn leaving_a_task_in_its_start_job_writes_the_standin_before_the_removal_and_the
                 "the stand-in is there at the reload"
             );
         }),
+        left_run(),
+        removed_unit(false),
     ]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
@@ -448,8 +494,14 @@ fn leaving_a_task_in_its_start_job_writes_the_standin_before_the_removal_and_the
 
     assert_eq!(
         calls_of(&fake),
-        [disable_timer_call(&id), read_call(&id), reload_call()],
-        "no stop, and the run is read once, after the timer is disarmed"
+        [
+            disable_timer_call(&id),
+            read_call(&id),
+            reload_call(),
+            read_call(&id),
+            timer_read_call(&id)
+        ],
+        "no stop, and the run is read once, after the timer is disarmed, and once more after the reload"
     );
     assert_eq!(
         generate::standin_id(&standin_text(&id).expect("a stand-in")).as_deref(),
@@ -462,14 +514,14 @@ fn leaving_a_task_with_no_schedule_in_its_start_job_writes_the_standin_too(#[fix
     let id = fresh_id("systemd");
     let _left = Leftovers::new(&id);
     installed(&id, None);
-    let fake = gate_then([state(&id, "activating", "start"), reload()]);
+    let fake = gate_then([state(&id, "activating", "start"), reload(), left_run()]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
 
     mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
         .expect("uninstall");
 
-    assert_eq!(calls_of(&fake), [read_call(&id), reload_call()]);
+    assert_eq!(calls_of(&fake), [read_call(&id), reload_call(), read_call(&id)]);
     assert_eq!(standin_text(&id), Some(default_standin(&id)));
     assert!(paths(&id).iter().all(|p| !p.exists()));
 }
@@ -484,7 +536,7 @@ fn leaving_a_job_whose_blob_does_not_decode_and_has_no_timer_writes_the_standin(
     let _left = Leftovers::new(&id);
     let snapshot = undecodable_job(&id);
     // Its kind is not known, so it is disabled like a service.
-    let fake = gate_then([state(&id, "activating", "start"), disabled(), reload()]);
+    let fake = gate_then([state(&id, "activating", "start"), disabled(), reload(), left_run()]);
     let mgr = over(&fake);
 
     mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
@@ -507,6 +559,8 @@ fn leaving_a_job_in_its_start_job_replaces_a_stale_standin(#[fixture(systemd_gro
         disabled(),
         unit_state("activating", "start", "loaded", &etc_path(&id), "3", "7s"),
         reload(),
+        left_run(),
+        removed_unit(false),
     ]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
@@ -525,7 +579,12 @@ fn leaving_a_timer_alone_whose_unit_is_in_its_start_job_writes_no_standin(#[fixt
     let _left = Leftovers::new(&id);
     let spec = task_spec(&id, "/bin/a", SCHEDULE);
     let snapshot = timer_alone(&id, &spec);
-    let fake = gate_then([disabled(), state(&id, "activating", "start"), reload()]);
+    let fake = gate_then([
+        disabled(),
+        state(&id, "activating", "start"),
+        reload(),
+        removed_unit(false),
+    ]);
     let mgr = over(&fake);
 
     mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
@@ -533,7 +592,13 @@ fn leaving_a_timer_alone_whose_unit_is_in_its_start_job_writes_no_standin(#[fixt
 
     assert_eq!(
         calls_of(&fake),
-        [disable_timer_call(&id), read_call(&id), reload_call()]
+        [
+            disable_timer_call(&id),
+            read_call(&id),
+            reload_call(),
+            timer_read_call(&id)
+        ],
+        "only the timer's file was removed, so only the timer is read after the reload"
     );
     assert_eq!(standin_text(&id), None);
     assert!(paths(&id).iter().all(|p| !p.exists()));
@@ -616,38 +681,87 @@ fn a_standin_is_not_removed_before_the_gate_is_passed(#[fixture(systemd_group)] 
 
 // Stop ================================================================================================================
 
-/// `Stop` of a held job with no stand-in of ours is today's sequence: the stop, and no read and no `reset-failed`
-/// after it, and no file written.
+/// `Stop` of a held job with no stand-in of ours: the stop, nothing read or cleared before the reload, and no file
+/// written. A run the stop left `failed` (a program that died of SIGTERM on it) is read after the reload, when
+/// the unit has no file, and cleared by the last call the uninstall makes.
 #[skuld::test]
-fn stopping_a_task_with_no_standin_writes_nothing_and_reads_nothing(#[fixture(systemd_group)] _group: &Group) {
-    let id = fresh_id("systemd");
-    let _left = Leftovers::new(&id);
-    installed(&id, SCHEDULE);
-    let fake = gate_then([disabled(), enqueued("stop", 3), reload()]);
-    let mgr = over(&fake);
-    let snapshot = marked(&mgr, &id);
+fn stopping_a_task_reads_after_the_reload_and_clears_the_run_the_stop_left_failed(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    for failed in [false, true] {
+        let id = fresh_id("systemd");
+        let _left = Leftovers::new(&id);
+        installed(&id, SCHEDULE);
+        let mut steps = vec![disabled(), enqueued("stop", 3), reload()];
+        steps.extend(read_after_reload(failed));
+        steps.push(removed_unit(false));
+        let fake = gate_then(steps);
+        let mgr = over(&fake);
+        let snapshot = marked(&mgr, &id);
 
-    mgr.uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
-        .expect("uninstall");
+        mgr.uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
+            .expect("uninstall");
 
-    assert_eq!(
-        calls_of(&fake),
-        [disable_timer_call(&id), stop_call(&id), reload_call()]
-    );
-    assert_eq!(standin_text(&id), None);
+        let calls = calls_of(&fake);
+        assert_eq!(
+            calls[..3],
+            [disable_timer_call(&id), stop_call(&id), reload_call()],
+            "failed: {failed}"
+        );
+        clears_only_a_failed_run(&id, &calls, failed, true);
+        assert_eq!(standin_text(&id), None);
+    }
+}
+
+/// A timer is a unit this call removed, and is cleared the same way: read once after the reload, and sent
+/// `reset-failed` if it read `failed` (a timer fails when it fires and cannot queue its job).
+#[skuld::test]
+fn a_failed_timer_is_cleared_after_the_reload_as_the_job_is(#[fixture(systemd_group)] _group: &Group) {
+    for in_flight in [RunInFlight::Stop, RunInFlight::Leave] {
+        let id = fresh_id("systemd");
+        let _left = Leftovers::new(&id);
+        installed(&id, SCHEDULE);
+        let mut steps = vec![disabled()];
+        steps.push(match in_flight {
+            RunInFlight::Stop => enqueued("stop", 3),
+            RunInFlight::Leave => state(&id, "inactive", "dead"),
+        });
+        steps.extend([reload(), removed_unit(false), removed_unit(true), reset_failed()]);
+        let fake = gate_then(steps);
+        let mgr = over(&fake);
+        let snapshot = marked(&mgr, &id);
+
+        mgr.uninstall_units(snapshot, in_flight, &mut held(&mgr))
+            .expect("uninstall");
+
+        let calls = calls_of(&fake);
+        let reload = calls.iter().position(|seen| *seen == reload_call()).expect("a reload");
+        assert_eq!(
+            calls[reload + 1..],
+            [read_call(&id), timer_read_call(&id), timer_reset_call(&id)],
+            "{in_flight:?}: the timer is cleared and the job, read not failed, is not"
+        );
+    }
 }
 
 /// `Stop` of a held job with a stand-in of ours: the installed job outranks the stand-in, so the run is the job's.
-/// The stop, the removal of the stand-in and the reload, with nothing read after the stop and nothing cleared.
+/// The stop, the removal of the stand-in and the reload, with nothing read after the stop; the job's unit is read
+/// once after the reload, though two of its files were removed.
 #[skuld::test]
-fn stopping_a_held_job_removes_a_standin_of_ours_and_reads_nothing_after_the_stop(
+fn stopping_a_held_job_removes_a_standin_of_ours_and_reads_the_job_once_after_the_reload(
     #[fixture(systemd_group)] _group: &Group,
 ) {
     let id = fresh_id("systemd");
     let _left = Leftovers::new(&id);
     installed(&id, SCHEDULE);
     seed_standin(&id, "15", "1min 30s");
-    let fake = gate_then([disabled(), enqueued("stop", 3), reload()]);
+    let fake = gate_then([
+        disabled(),
+        enqueued("stop", 3),
+        reload(),
+        removed_unit(false),
+        removed_unit(false),
+    ]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
 
@@ -656,7 +770,13 @@ fn stopping_a_held_job_removes_a_standin_of_ours_and_reads_nothing_after_the_sto
 
     assert_eq!(
         calls_of(&fake),
-        [disable_timer_call(&id), stop_call(&id), reload_call()]
+        [
+            disable_timer_call(&id),
+            stop_call(&id),
+            reload_call(),
+            read_call(&id),
+            timer_read_call(&id)
+        ]
     );
     assert_eq!(standin_text(&id), None);
     assert!(paths(&id).iter().all(|p| !p.exists()));
@@ -719,7 +839,12 @@ fn a_foreign_file_at_the_standins_path_does_not_refuse_leave_of_a_timer_alone(
     let spec = task_spec(&id, "/bin/a", SCHEDULE);
     let snapshot = timer_alone(&id, &spec);
     seed_foreign_at(&id);
-    let fake = gate_then([disabled(), state(&id, "activating", "start"), reload()]);
+    let fake = gate_then([
+        disabled(),
+        state(&id, "activating", "start"),
+        reload(),
+        removed_unit(false),
+    ]);
     let mgr = over(&fake);
 
     mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
@@ -727,7 +852,12 @@ fn a_foreign_file_at_the_standins_path_does_not_refuse_leave_of_a_timer_alone(
 
     assert_eq!(
         calls_of(&fake),
-        [disable_timer_call(&id), read_call(&id), reload_call()]
+        [
+            disable_timer_call(&id),
+            read_call(&id),
+            reload_call(),
+            timer_read_call(&id)
+        ]
     );
     assert_eq!(
         standin_text(&id).as_deref(),
@@ -764,7 +894,13 @@ fn a_foreign_file_at_the_standins_path_does_not_stop_a_stop(#[fixture(systemd_gr
     let _left = Leftovers::new(&id);
     installed(&id, SCHEDULE);
     seed_foreign_at(&id);
-    let fake = gate_then([disabled(), enqueued("stop", 3), reload()]);
+    let fake = gate_then([
+        disabled(),
+        enqueued("stop", 3),
+        reload(),
+        removed_unit(false),
+        removed_unit(false),
+    ]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
 
@@ -805,8 +941,8 @@ fn a_foreign_file_that_appears_after_the_check_is_a_concurrent_change(#[fixture(
 // combination gets is `plan_tests`'s; here each caller reads once and sends what the plan says.
 
 /// `uninstall` of a held job with `Leave`: the installed file outranks a stand-in of ours, so the stand-in is stale
-/// whatever its run is doing, and goes with the job. Nothing is stopped and nothing is cleared, a failed run
-/// included: that run is the job's.
+/// whatever its run is doing, and goes with the job. Nothing is stopped, and the job's unit is read once after
+/// the reload: one that read `failed` is cleared.
 #[skuld::test]
 fn leaving_a_held_job_removes_a_standin_of_ours_whatever_its_run_is_doing(#[fixture(systemd_group)] _group: &Group) {
     for (active, sub) in [
@@ -820,25 +956,32 @@ fn leaving_a_held_job_removes_a_standin_of_ours_whatever_its_run_is_doing(#[fixt
         let _left = Leftovers::new(&id);
         installed(&id, SCHEDULE);
         seed_standin(&id, "15", "1min 30s");
-        let fake = gate_then([disabled(), state(&id, active, sub), reload()]);
+        let failed = active == "failed";
+        let mut steps = vec![disabled(), state(&id, active, sub), reload()];
+        steps.extend(read_after_reload(failed));
+        steps.push(removed_unit(false));
+        let fake = gate_then(steps);
         let mgr = over(&fake);
         let snapshot = marked(&mgr, &id);
 
         mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
             .expect("uninstall");
 
+        let calls = calls_of(&fake);
         assert_eq!(
-            calls_of(&fake),
+            calls[..3],
             [disable_timer_call(&id), read_call(&id), reload_call()],
             "{active} {sub}"
         );
+        clears_only_a_failed_run(&id, &calls, failed, true);
         assert_eq!(standin_text(&id), None, "{active} {sub}");
         assert!(paths(&id).iter().all(|p| !p.exists()));
     }
 }
 
 /// A timer alone has no installed job file to outrank the stand-in: the stand-in is the unit's definition, and
-/// `Leave` removes it when the run has no process, after `reset-failed` where the one read says it failed.
+/// `Leave` removes it when the run has no process. The unit is then a unit this call removed: read after the
+/// reload, and cleared where it read `failed`.
 #[skuld::test]
 fn leaving_a_timer_alone_removes_a_standin_when_the_run_has_no_process(#[fixture(systemd_group)] _group: &Group) {
     for failed in [false, true] {
@@ -847,9 +990,9 @@ fn leaving_a_timer_alone_removes_a_standin_when_the_run_has_no_process(#[fixture
         let spec = task_spec(&id, "/bin/a", SCHEDULE);
         let snapshot = timer_alone(&id, &spec);
         seed_standin(&id, "15", "1min 30s");
-        let mut steps = vec![disabled(), read_of(&id, failed)];
-        steps.extend(failed_reset(failed));
-        steps.push(reload());
+        let mut steps = vec![disabled(), read_of(&id, failed), reload()];
+        steps.extend(read_after_reload(failed));
+        steps.push(removed_unit(false));
         let fake = gate_then(steps);
         let mgr = over(&fake);
 
@@ -857,8 +1000,7 @@ fn leaving_a_timer_alone_removes_a_standin_when_the_run_has_no_process(#[fixture
             .expect("uninstall");
 
         let calls = calls_of(&fake);
-        clears_only_a_failed_run(&id, &calls, failed);
-        assert_eq!(calls.last(), Some(&reload_call()), "{calls:?}");
+        clears_only_a_failed_run(&id, &calls, failed, true);
         never_stopped(&calls);
         assert_eq!(standin_text(&id), None, "failed: {failed}");
         assert!(paths(&id).iter().all(|p| !p.exists()));
@@ -866,8 +1008,8 @@ fn leaving_a_timer_alone_removes_a_standin_when_the_run_has_no_process(#[fixture
 }
 
 /// With `Stop` the run is stopped whenever there is a stand-in, whatever the snapshot holds: a timer and no job
-/// still has a run to stop. The stand-in is the unit's definition there, so what the stop left is read once and a
-/// failed run is cleared.
+/// still has a run to stop. The stand-in is the unit's definition there, so the unit is read once after the
+/// reload, and a failed run is cleared.
 #[skuld::test]
 fn stopping_a_snapshot_with_a_timer_and_no_job_still_stops_the_run_of_its_standin(
     #[fixture(systemd_group)] _group: &Group,
@@ -878,20 +1020,18 @@ fn stopping_a_snapshot_with_a_timer_and_no_job_still_stops_the_run_of_its_standi
         let spec = task_spec(&id, "/bin/a", SCHEDULE);
         let snapshot = timer_alone(&id, &spec);
         seed_standin(&id, "15", "1min 30s");
-        let mut steps = vec![disabled(), enqueued("stop", 3), read_of(&id, failed)];
-        steps.extend(failed_reset(failed));
-        steps.push(reload());
+        let mut steps = vec![disabled(), enqueued("stop", 3), reload()];
+        steps.extend(read_after_reload(failed));
+        steps.push(removed_unit(false));
         let fake = gate_then(steps);
         let mgr = over(&fake);
 
         mgr.uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
             .expect("uninstall");
 
-        let mut expected = vec![disable_timer_call(&id), stop_call(&id), read_call(&id)];
-        if failed {
-            expected.push(reset_call(&id));
-        }
-        expected.push(reload_call());
+        let mut expected = vec![disable_timer_call(&id), stop_call(&id), reload_call()];
+        expected.extend(cleared_job(&id, failed));
+        expected.push(timer_read_call(&id));
         assert_eq!(calls_of(&fake), expected, "failed: {failed}");
         assert_eq!(standin_text(&id), None, "failed: {failed}");
         assert!(paths(&id).iter().all(|p| !p.exists()));
@@ -908,7 +1048,7 @@ fn leaving_a_timer_alone_leaves_a_standin_with_a_run_going(#[fixture(systemd_gro
         let spec = task_spec(&id, "/bin/a", SCHEDULE);
         let snapshot = timer_alone(&id, &spec);
         seed_standin(&id, "15", "1min 30s");
-        let fake = gate_then([disabled(), state(&id, active, sub), reload()]);
+        let fake = gate_then([disabled(), state(&id, active, sub), reload(), removed_unit(false)]);
         let mgr = over(&fake);
 
         mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
@@ -920,9 +1060,10 @@ fn leaving_a_timer_alone_leaves_a_standin_with_a_run_going(#[fixture(systemd_gro
 }
 
 /// A stand-in that has vanished since the read, or is no longer the file read as ours (another program's file
-/// written at its path), is not goetia's to remove and not an error: it is left as it is, nothing is sent for it
-/// (`reset-failed` included, though the run read `failed`) and the call goes on to the reload. Through the uninstall
-/// of a held job (where the stand-in is stale) and the sweep of an absent id.
+/// written at its path), is not goetia's to remove and not an error: it is left as it is, and the call goes on to
+/// the reload. Its unit is not one this call removed, so it is neither read nor cleared (`reset-failed` included,
+/// though the first read said `failed`). Through the uninstall of a held job (whose own file is removed, and read
+/// after the reload) and the sweep of an absent id (where nothing is).
 #[skuld::test]
 fn a_standin_that_is_gone_or_no_longer_ours_is_left_alone_and_the_call_goes_on(
     #[fixture(systemd_group)] _group: &Group,
@@ -942,7 +1083,7 @@ fn a_standin_that_is_gone_or_no_longer_ours_is_left_alone_and_the_call_goes_on(
             };
             let (result, calls) = if held_job {
                 installed(&id, None);
-                let fake = gate_then([state(&id, "active", "running").then(change), reload()]);
+                let fake = gate_then([state(&id, "active", "running").then(change), reload(), left_run()]);
                 let mgr = over(&fake);
                 let snapshot = marked(&mgr, &id);
                 let result = mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr));
@@ -959,17 +1100,20 @@ fn a_standin_that_is_gone_or_no_longer_ours_is_left_alone_and_the_call_goes_on(
             } else {
                 assert!(matches!(result, Err(Error::NotInstalled { .. })), "{case}: {result:?}");
             }
-            assert_eq!(calls, [read_call(&id), reload_call()], "{case}");
+            let mut expected = vec![read_call(&id), reload_call()];
+            if held_job {
+                expected.push(read_call(&id));
+            }
+            assert_eq!(calls, expected, "{case}");
             let left = (!vanishes).then(|| seed_foreign().to_string());
             assert_eq!(standin_text(&id), left, "{case}");
         }
     }
 }
 
-/// The identity check comes before the `reset-failed`: it is sent after the stand-in has been moved aside as the
-/// file read as ours, never before.
+/// A run that failed is cleared after the stand-in is gone and the manager has reloaded, as the last call.
 #[skuld::test]
-fn a_failed_run_is_cleared_only_after_its_standin_is_found_ours_and_moved_aside(
+fn a_failed_run_is_cleared_after_its_standin_is_removed_and_the_manager_reloaded(
     #[fixture(systemd_group)] _group: &Group,
 ) {
     let id = fresh_id("systemd");
@@ -979,15 +1123,19 @@ fn a_failed_run_is_cleared_only_after_its_standin_is_found_ours_and_moved_aside(
     let fake = read_then_gate(
         [read_of(&id, true)],
         [
-            reset_failed().then(move || assert!(!path.exists(), "the stand-in is moved aside before the clearing")),
             reload(),
+            removed_unit(true),
+            reset_failed().then(move || assert!(!path.exists(), "the stand-in is gone before the clearing")),
         ],
     );
 
     let result = uninstall_absent(&over(&fake), &id, RunInFlight::Leave);
 
     assert!(matches!(result, Err(Error::NotInstalled { .. })), "{result:?}");
-    assert_eq!(calls_of(&fake), [read_call(&id), reset_call(&id), reload_call()]);
+    assert_eq!(
+        calls_of(&fake),
+        [read_call(&id), reload_call(), read_call(&id), reset_call(&id)]
+    );
     assert_eq!(standin_text(&id), None);
 }
 
@@ -1026,9 +1174,9 @@ fn a_failed_removal_of_the_job_leaves_the_standin_this_call_wrote(#[fixture(syst
     );
 }
 
-/// `uninstall` of an absent id: `Stop` stops the stand-in's run and reads after the stop whether it failed,
-/// `Leave` sends nothing and goes by the one read; the first read is made before any request, so it needs no
-/// version gate.
+/// `uninstall` of an absent id: `Stop` stops the stand-in's run, `Leave` sends nothing and goes by the one read;
+/// either reads the unit again after the reload and clears one that failed. The first read is made before any
+/// request, so it needs no version gate.
 #[skuld::test]
 fn uninstalling_an_absent_id_removes_a_standin_when_the_run_has_no_process(#[fixture(systemd_group)] _group: &Group) {
     for failed in [false, true] {
@@ -1038,10 +1186,10 @@ fn uninstalling_an_absent_id_removes_a_standin_when_the_run_has_no_process(#[fix
             seed_standin(&id, "15", "1min 30s");
             let mut steps = vec![];
             if in_flight == RunInFlight::Stop {
-                steps.extend([enqueued("stop", 3), read_of(&id, failed)]);
+                steps.push(enqueued("stop", 3));
             }
-            steps.extend(failed_reset(failed));
             steps.push(reload());
+            steps.extend(read_after_reload(failed));
             // Under `Stop` the first read is of a run still going, whatever the stop leaves.
             let first = if in_flight == RunInFlight::Stop {
                 state(&id, "active", "running")
@@ -1054,18 +1202,13 @@ fn uninstalling_an_absent_id_removes_a_standin_when_the_run_has_no_process(#[fix
             let e = uninstall_absent(&mgr, &id, in_flight).expect_err("absent");
 
             assert!(matches!(e, Error::NotInstalled { .. }), "{e:?}");
-            let calls = calls_of(&fake);
-            clears_only_a_failed_run(&id, &calls, failed);
-            assert_eq!(calls.first(), Some(&read_call(&id)), "the read comes first");
-            assert_eq!(calls.last(), Some(&reload_call()));
-            assert_eq!(calls.contains(&stop_call(&id)), in_flight == RunInFlight::Stop);
+            let mut expected = vec![read_call(&id)];
             if in_flight == RunInFlight::Stop {
-                let at = |wanted: &Vec<String>| calls.iter().rposition(|seen| seen == wanted);
-                assert!(
-                    at(&stop_call(&id)) < at(&read_call(&id)),
-                    "read after the stop: {calls:?}"
-                );
+                expected.push(stop_call(&id));
             }
+            expected.push(reload_call());
+            expected.extend(cleared_job(&id, failed));
+            assert_eq!(calls_of(&fake), expected, "{in_flight:?}, failed: {failed}");
             assert_eq!(standin_text(&id), None, "{in_flight:?}, failed: {failed}");
         }
     }
@@ -1102,18 +1245,23 @@ fn an_install_removes_a_standin_when_the_run_has_no_process(#[fixture(systemd_gr
         let _left = Leftovers::new(&id);
         let spec = task_spec(&id, "/bin/a", SCHEDULE);
         seed_standin(&id, "15", "1min 30s");
-        let mut steps = vec![read_of(&id, failed)];
-        steps.extend(failed_reset(failed));
-        steps.extend([reload(), reload()]);
+        let mut steps = vec![read_of(&id, failed), reload()];
+        steps.extend(read_after_reload(failed));
+        steps.push(reload());
         let fake = gate_then(steps);
         let mgr = over(&fake);
 
         let outcome = install(&mgr, &spec);
 
         assert_eq!(outcome, Outcome::Create);
-        let calls = calls_of(&fake);
-        assert_eq!(calls.len(), 3 + usize::from(failed), "{calls:?}");
-        assert_eq!(calls.contains(&reset_call(&id)), failed);
+        let mut expected = vec![read_call(&id), reload_call()];
+        expected.extend(cleared_job(&id, failed));
+        expected.push(reload_call());
+        assert_eq!(
+            calls_of(&fake),
+            expected,
+            "the install's own reload comes after the clearing"
+        );
         assert_eq!(standin_text(&id), None, "failed: {failed}");
         assert_eq!(
             text_of(&id, UnitKind::Service),
@@ -1396,7 +1544,7 @@ fn stopping_an_absent_ids_standin_whose_definition_is_also_held_makes_one_reload
     seed_standin(&id, "15", "1min 30s");
     let fake = read_then_gate(
         [state(&id, "active", "running")],
-        [enqueued("stop", 3), state(&id, "inactive", "dead"), reload()],
+        [enqueued("stop", 3), reload(), removed_unit(false)],
     );
     let mgr = over(&fake);
 
@@ -1405,7 +1553,7 @@ fn stopping_an_absent_ids_standin_whose_definition_is_also_held_makes_one_reload
     assert!(matches!(e, Error::NotInstalled { .. }), "{e:?}");
     assert_eq!(
         calls_of(&fake),
-        [read_call(&id), stop_call(&id), read_call(&id), reload_call()]
+        [read_call(&id), stop_call(&id), reload_call(), read_call(&id)]
     );
     assert_eq!(standin_text(&id), None);
 }
@@ -1416,13 +1564,13 @@ fn a_removed_standin_and_a_held_definition_make_one_reload(#[fixture(systemd_gro
     let id = fresh_id("systemd");
     let _left = Leftovers::new(&id);
     seed_standin(&id, "15", "1min 30s");
-    let fake = read_then_gate([state(&id, "inactive", "dead")], [reload()]);
+    let fake = read_then_gate([state(&id, "inactive", "dead")], [reload(), removed_unit(false)]);
     let mgr = over(&fake);
 
     let e = uninstall_absent(&mgr, &id, RunInFlight::Leave).expect_err("absent");
 
     assert!(matches!(e, Error::NotInstalled { .. }), "{e:?}");
-    assert_eq!(calls_of(&fake), [read_call(&id), reload_call()]);
+    assert_eq!(calls_of(&fake), [read_call(&id), reload_call(), read_call(&id)]);
     assert_eq!(standin_text(&id), None);
 }
 
@@ -1459,6 +1607,177 @@ fn an_absent_ids_foreign_runtime_unit_is_left_alone(#[fixture(systemd_group)] _g
         assert_eq!(calls_of(&fake), [read_call(&id)], "{in_flight:?}: no stop, no removal");
         assert_eq!(standin_text(&id).as_deref(), Some(seed_foreign()));
     }
+}
+
+// The clearing after the reload ======================================================================================
+//
+// Which units are read and cleared, and what a failure of it is: the clearing is the call's last step, after the
+// removals and the reload.
+
+/// A timer alone's job unit is somebody's or nobody's, never a file this call removed: a `failed` run of it is
+/// neither read after the reload nor cleared, while the timer, which was removed, is.
+#[skuld::test]
+fn a_timer_alone_clears_its_failed_timer_and_never_touches_the_job_unit(#[fixture(systemd_group)] _group: &Group) {
+    let id = fresh_id("systemd");
+    let _left = Leftovers::new(&id);
+    let spec = task_spec(&id, "/bin/a", SCHEDULE);
+    let snapshot = timer_alone(&id, &spec);
+    let fake = gate_then([
+        disabled(),
+        state(&id, "failed", "failed"),
+        reload(),
+        removed_unit(true),
+        reset_failed(),
+    ]);
+    let mgr = over(&fake);
+
+    mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
+        .expect("uninstall");
+
+    assert_eq!(
+        calls_of(&fake),
+        [
+            disable_timer_call(&id),
+            read_call(&id),
+            reload_call(),
+            timer_read_call(&id),
+            timer_reset_call(&id)
+        ]
+    );
+}
+
+/// The words of the error a failed clearing is: the daemon is uninstalled, the unit is named with the command
+/// that clears it by hand, and a re-run of the uninstall, which removes nothing and so clears nothing, is not
+/// offered.
+fn assert_failed_state_left(e: &Error, id: &str, unit: &str) {
+    let Error::Step { what, .. } = e else {
+        panic!("a step that could not finish: {e:?}");
+    };
+    assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
+    assert!(what.contains(&format!("`systemctl reset-failed {unit}`")), "{what}");
+    assert!(!what.to_lowercase().contains("re-run"), "{what}");
+}
+
+/// A `reset-failed` that fails is the call's error, with the daemon uninstalled: its files are gone and the
+/// reload was made. The error is led by what is true and names the command that clears the unit.
+#[skuld::test]
+fn a_failed_reset_failed_is_the_calls_error_and_the_daemon_is_uninstalled(#[fixture(systemd_group)] _group: &Group) {
+    for in_flight in [RunInFlight::Stop, RunInFlight::Leave] {
+        let id = fresh_id("systemd");
+        let _left = Leftovers::new(&id);
+        installed(&id, None);
+        let first = match in_flight {
+            RunInFlight::Stop => enqueued("stop", 3),
+            RunInFlight::Leave => state(&id, "failed", "failed"),
+        };
+        let refused = reply(
+            &["reset-failed"],
+            exited(1, "", "Failed to reset failed state of unit x.service: Access denied"),
+        );
+        let fake = gate_then([first, reload(), removed_unit(true), refused]);
+        let mgr = over(&fake);
+        let snapshot = marked(&mgr, &id);
+
+        let e = mgr
+            .uninstall_units(snapshot, in_flight, &mut held(&mgr))
+            .expect_err("the clearing failed");
+
+        assert_failed_state_left(&e, &id, &format!("{id}.service"));
+        assert!(
+            matches!(&e, Error::Step { source, .. } if matches!(**source, Error::Command { .. })),
+            "{e:?}"
+        );
+        assert_eq!(calls_of(&fake).last(), Some(&reset_call(&id)), "{in_flight:?}");
+        assert!(paths(&id).iter().all(|p| !p.exists()), "{in_flight:?}: uninstalled");
+    }
+}
+
+/// A read that fails after the reload is the same error: goetia cannot tell whether the unit is failed. The unit
+/// after it is still read and cleared, and both failures are reported.
+#[skuld::test]
+fn a_failed_read_after_the_reload_is_the_calls_error_and_the_other_unit_is_still_cleared(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    let id = fresh_id("systemd");
+    let _left = Leftovers::new(&id);
+    installed(&id, SCHEDULE);
+    let unreadable = reply(&["show"], exited(1, "", "Failed to connect to bus"));
+    let refused = reply(&["reset-failed"], exited(1, "", "Access denied"));
+    let fake = gate_then([
+        disabled(),
+        enqueued("stop", 3),
+        reload(),
+        unreadable,
+        removed_unit(true),
+        refused,
+    ]);
+    let mgr = over(&fake);
+    let snapshot = marked(&mgr, &id);
+
+    let e = mgr
+        .uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
+        .expect_err("the clearing failed");
+
+    let calls = calls_of(&fake);
+    assert_eq!(
+        calls[calls.len() - 3..],
+        [read_call(&id), timer_read_call(&id), timer_reset_call(&id)],
+        "the timer is read and cleared though the job's read failed"
+    );
+    let Error::Both { first, then } = &e else {
+        panic!("both failures are the error: {e:?}");
+    };
+    assert_failed_state_left(first, &id, &format!("{id}.service"));
+    assert_failed_state_left(then, &id, &format!("{id}.timer"));
+    assert!(paths(&id).iter().all(|p| !p.exists()), "uninstalled");
+}
+
+/// A reload that fails is the call's error as it was: no unit is read or cleared after it, since the manager may
+/// still hold what the removal was meant to drop.
+#[skuld::test]
+fn a_failed_reload_is_the_calls_error_and_nothing_is_cleared_after_it(#[fixture(systemd_group)] _group: &Group) {
+    let id = fresh_id("systemd");
+    let _left = Leftovers::new(&id);
+    installed(&id, None);
+    let fake = gate_then([
+        enqueued("stop", 3),
+        reply(&["daemon-reload"], exited(1, "", "Failed to reload")),
+    ]);
+    let mgr = over(&fake);
+    let snapshot = marked(&mgr, &id);
+
+    let e = mgr
+        .uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
+        .expect_err("the reload failed");
+
+    assert!(matches!(e, Error::Command { .. }), "{e:?}");
+    assert_eq!(calls_of(&fake).last(), Some(&reload_call()));
+}
+
+/// A stand-in removed by an `install` or the sweep of an absent id is no uninstalled daemon: the words say what
+/// was removed.
+#[skuld::test]
+fn a_failed_clearing_of_a_removed_standin_does_not_say_the_daemon_is_uninstalled(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    let id = fresh_id("systemd");
+    let _left = Leftovers::new(&id);
+    seed_standin(&id, "15", "1min 30s");
+    let refused = reply(&["reset-failed"], exited(1, "", "Access denied"));
+    let fake = read_then_gate([read_of(&id, true)], [reload(), removed_unit(true), refused]);
+
+    let e = uninstall_absent(&over(&fake), &id, RunInFlight::Leave).expect_err("the clearing failed");
+
+    let Error::Step { what, .. } = &e else {
+        panic!("a step that could not finish: {e:?}");
+    };
+    assert!(
+        what.contains(&format!("`systemctl reset-failed {id}.service`")),
+        "{what}"
+    );
+    assert!(!what.contains("is uninstalled"), "{what}");
+    assert!(!what.to_lowercase().contains("re-run"), "{what}");
+    assert_eq!(standin_text(&id), None);
 }
 
 // An absent id with a stand-in is not installed =======================================================================

@@ -504,6 +504,63 @@ pub(in crate::backend::systemd::manager) fn call(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| arg.to_string()).collect()
 }
 
+/// The one read of a unit's run: these properties, in this order.
+const READ: &str = "ActiveState,SubState,Job,KillSignal,TimeoutStopUSec,LoadState,FragmentPath";
+
+/// The call that reads `unit`'s run.
+pub(in crate::backend::systemd::manager) fn show_call(unit: &str) -> Vec<String> {
+    call(&["show", "--property", READ, "--", unit])
+}
+
+/// The read of a unit's run, with no job pending: these properties, whatever the unit.
+pub(in crate::backend::systemd::manager) fn unit_state(
+    active: &str,
+    sub: &str,
+    load: &str,
+    fragment: &str,
+    kill: &str,
+    timeout: &str,
+) -> Entry {
+    shown(active, sub, "", load, fragment, kill, timeout)
+}
+
+pub(in crate::backend::systemd::manager) fn shown(
+    active: &str,
+    sub: &str,
+    job: &str,
+    load: &str,
+    fragment: &str,
+    kill: &str,
+    timeout: &str,
+) -> Entry {
+    reply(
+        &["show"],
+        exited(
+            0,
+            &format!(
+                "ActiveState={active}\nSubState={sub}\nJob={job}\nKillSignal={kill}\nTimeoutStopUSec={timeout}\n\
+                 LoadState={load}\nFragmentPath={fragment}\n"
+            ),
+            "",
+        ),
+    )
+}
+
+/// `systemctl show` of a unit systemd has no file for and holds no record of.
+pub(in crate::backend::systemd::manager) fn not_loaded() -> Entry {
+    unit_state("inactive", "dead", "not-found", "", "15", "1min 30s")
+}
+
+/// What systemd says of a unit an uninstall removed, once the manager has reloaded: no file, and `failed` if its
+/// last run failed (`not-found failed`, which `reset-failed` clears), else not in memory at all.
+pub(in crate::backend::systemd::manager) fn removed_unit(failed: bool) -> Entry {
+    if failed {
+        unit_state("failed", "failed", "not-found", "", "15", "1min 30s")
+    } else {
+        not_loaded()
+    }
+}
+
 // start, stop, kill, restart ==========================================================================================
 
 /// A task's start asks for the run and returns, under every budget: the request is `--no-block`, run
@@ -1010,7 +1067,7 @@ fn a_timer_without_its_job_is_ours_unusable_and_uninstall_removes_it(#[fixture(s
     let _left = Leftovers::new(&id);
     let spec = task_spec(&id, "/bin/a", Some("30 3 * * *"));
     seed(&id, UnitKind::Timer, units_of(&spec).timer.as_deref().expect("a timer"));
-    let fake = gate_then([reply(&["disable"], exited(0, "", "")), reload()]);
+    let fake = gate_then([reply(&["disable"], exited(0, "", "")), reload(), removed_unit(false)]);
     let mgr = over(&fake);
 
     let snapshot = marked(&mgr, &id);
@@ -1026,8 +1083,10 @@ fn a_timer_without_its_job_is_ours_unusable_and_uninstall_removes_it(#[fixture(s
         without_gate(&fake),
         [
             call(&["disable", "--now", "--", &format!("{id}.timer")]),
-            call(&["daemon-reload"])
-        ]
+            call(&["daemon-reload"]),
+            show_call(&format!("{id}.timer")),
+        ],
+        "a timer alone has no job file removed, so only the timer is read after the reload"
     );
 }
 
@@ -1986,6 +2045,8 @@ fn uninstalling_a_task_disarms_the_timer_stops_the_job_and_removes_both(#[fixtur
         }),
         enqueued("stop", 3),
         reload(),
+        removed_unit(false),
+        removed_unit(false),
     ]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
@@ -1999,6 +2060,8 @@ fn uninstalling_a_task_disarms_the_timer_stops_the_job_and_removes_both(#[fixtur
             call(&["disable", "--now", "--", &format!("{id}.timer")]),
             call(&["stop", "--show-transaction", "--", &format!("{id}.service")]),
             call(&["daemon-reload"]),
+            show_call(&format!("{id}.service")),
+            show_call(&format!("{id}.timer")),
         ]
     );
     for kind in UnitKind::ALL {
@@ -2014,7 +2077,12 @@ fn uninstalling_a_service_keeps_its_order(#[fixture(systemd_group)] _group: &Gro
     let _left = Leftovers::new(&id);
     let spec = service_spec(&id);
     seed(&id, UnitKind::Service, &units_of(&spec).service);
-    let fake = gate_then([enqueued("stop", 3), reply(&["disable"], exited(0, "", "")), reload()]);
+    let fake = gate_then([
+        enqueued("stop", 3),
+        reply(&["disable"], exited(0, "", "")),
+        reload(),
+        removed_unit(false),
+    ]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
 
@@ -2027,6 +2095,7 @@ fn uninstalling_a_service_keeps_its_order(#[fixture(systemd_group)] _group: &Gro
             call(&["stop", "--show-transaction", "--", &format!("{id}.service")]),
             call(&["disable", "--", &format!("{id}.service")]),
             call(&["daemon-reload"]),
+            show_call(&format!("{id}.service")),
         ]
     );
     assert!(!unit_path(&id, UnitKind::Service).exists());
@@ -2039,7 +2108,7 @@ fn uninstalling_a_job_without_a_timer_asks_nothing_of_the_timer(#[fixture(system
     let _left = Leftovers::new(&id);
     let spec = task_spec(&id, "/bin/a", Some("30 3 * * *"));
     seed(&id, UnitKind::Service, &units_of(&spec).service);
-    let fake = gate_then([enqueued("stop", 3), reload()]);
+    let fake = gate_then([enqueued("stop", 3), reload(), removed_unit(false)]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
 
@@ -2051,6 +2120,7 @@ fn uninstalling_a_job_without_a_timer_asks_nothing_of_the_timer(#[fixture(system
         [
             call(&["stop", "--show-transaction", "--", &format!("{id}.service")]),
             call(&["daemon-reload"]),
+            show_call(&format!("{id}.service")),
         ]
     );
 }

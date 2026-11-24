@@ -1438,3 +1438,63 @@ stderr:
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+// An uninstall leaves no failed unit listed ===========================================================================
+
+/// Whether systemd lists a unit of `id` in memory (`not-found failed` is how a failed one whose file is gone
+/// reads), and whether it counts the unit failed, which is what makes the system `degraded`.
+fn assert_nothing_listed_of(id: &str, context: &str) {
+    let listed = crate::leave::list_units(id);
+    assert!(!listed.stdout.contains(id), "{context}: still listed: {listed}");
+    let failed = cmd::run("systemctl", &["list-units", "--failed", "--plain", "--no-legend"]);
+    assert!(!failed.stdout.contains(id), "{context}: still counted failed: {failed}");
+}
+
+/// A task whose program dies of SIGTERM on the stop the uninstall sends ends `failed`, and its file is then gone
+/// with the unit still in systemd's memory: the uninstall clears it, so nothing is listed and the system is not
+/// `degraded` by it.
+#[skuld::test]
+fn a_task_whose_program_dies_of_the_uninstalls_stop_is_not_left_listed_failed(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let task_id = id_of(&id);
+    let mut held = Held::new();
+    let mgr = Systemd::new();
+    mgr.install(&task(&id, held.command.clone(), None), false)
+        .expect("install");
+    mgr.start(&task_id, Budget::DEFAULT).expect("start");
+    held.wait_started();
+
+    mgr.uninstall(&task_id, RunInFlight::Stop).expect("uninstall");
+
+    assert_nothing_listed_of(&id, "the run was ended by the stop");
+}
+
+/// A task whose last run had failed before the uninstall is cleared too, with a stop and with `--no-stop`, a timer
+/// beside it included.
+#[skuld::test]
+fn a_task_that_had_failed_before_the_uninstall_is_not_left_listed_failed(#[fixture(systemd_group)] _group: &Group) {
+    for in_flight in [RunInFlight::Stop, RunInFlight::Leave] {
+        let id = support::random_test_id();
+        let _guard = ServiceGuard::new(&id);
+        let spec = exiting(&id, 3);
+        let task_id = spec.common().id.clone();
+        let mgr = Systemd::new();
+        mgr.install(&spec, false).expect("install");
+        mgr.enable(&task_id).expect("enable");
+        // `systemctl start` of a oneshot returns when its program has exited, so this waits on the run.
+        let run = cmd::run("systemctl", &["start", &format!("{id}.service")]);
+        assert!(!run.ok(), "the run exits 3, which fails the start: {run}");
+        let [state] = show_properties(&unit_of(&id), ["ActiveState"]);
+        assert_eq!(
+            state, "failed",
+            "the precondition: the unit failed before the uninstall"
+        );
+
+        mgr.uninstall(&task_id, in_flight).expect("uninstall");
+
+        assert_nothing_listed_of(&id, &format!("{in_flight:?}"));
+    }
+}

@@ -98,7 +98,7 @@ fn wait_for_exit(id: &str, pid: &str) {
 }
 
 /// What `systemctl list-units --all` lists of `id`'s service and timer.
-fn list_units(id: &str) -> cmd::Run {
+pub(crate) fn list_units(id: &str) -> cmd::Run {
     cmd::run(
         "systemctl",
         &[
@@ -277,10 +277,10 @@ fn a_service_that_uninstalls_itself_with_no_stop_keeps_running_and_is_not_restar
 }
 
 /// A service whose process has exited and whose restart is waiting (a long delay holds it there) is uninstalled
-/// with `--no-stop`: nothing is sent and nothing is started. The reload fails the restart on the missing unit,
-/// so systemd lists the unit `not-found failed` until `systemctl reset-failed` clears it.
+/// with `--no-stop`: nothing is sent and nothing is started. The reload fails the restart on the missing unit, and
+/// the uninstall clears that failure as its last step, so the unit is not listed once the uninstall returns.
 #[skuld::test]
-fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_it_failed_until_reset(
+fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_nothing_listed(
     #[fixture(systemd_group)] _group: &Group,
 ) {
     let id = support::random_test_id();
@@ -303,14 +303,12 @@ fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_it_fa
 
     mgr.uninstall(&id_of(&id), RunInFlight::Leave).expect("uninstall");
 
-    // The reload ends the waiting restart on its own: the unit is `activating` until systemd has.
-    wait::until_paced(Duration::from_millis(20), || {
-        let [state] = show_properties(&unit_of(&id), ["ActiveState"]);
-        state != "activating"
-    });
+    // Read at once, with nothing waited for: the reload ended the restart, and the uninstall cleared it.
+    let listed = list_units(&id);
+    assert!(!listed.stdout.contains(&id), "nothing is listed: {listed}");
     assert_not_installed(&mgr, &id);
     let [state, load, main_pid] = show_properties(&unit_of(&id), ["ActiveState", "LoadState", "MainPID"]);
-    assert_eq!((state.as_str(), load.as_str()), ("failed", "not-found"));
+    assert_eq!((state.as_str(), load.as_str()), ("inactive", "not-found"));
     assert_eq!(main_pid, "0", "no process exists");
     assert_eq!(
         fs::read_to_string(&starts).expect("the run began").lines().count(),
@@ -322,13 +320,6 @@ fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_it_fa
         "no signal was sent"
     );
     assert!(!standin(&id).exists(), "a restart that is waiting gets no stand-in");
-    let listed = list_units(&id);
-    assert!(listed.stdout.contains("not-found failed"), "listed as failed: {listed}");
-
-    cmd::run("systemctl", &["reset-failed", &unit_of(&id)]).expect_ok();
-
-    let listed = list_units(&id);
-    assert!(!listed.stdout.contains(&id), "reset-failed clears it: {listed}");
 }
 
 // A definition whose file is gone =====================================================================================
