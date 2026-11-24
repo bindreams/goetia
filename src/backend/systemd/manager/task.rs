@@ -497,7 +497,7 @@ impl Systemd {
         let mut cleared = Ok(());
         for kind in UnitKind::ALL.into_iter().filter(|kind| gone.contains(kind)) {
             let unit = unit_name(id, kind);
-            let failed = match self.systemctl.run_of(&unit) {
+            let failed = match self.systemctl.run_of(id, kind) {
                 Ok(run) => run.failed,
                 Err(e) => {
                     cleared = both(cleared, Err(failed_state_unread(id, call, &unit, e)));

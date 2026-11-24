@@ -95,7 +95,7 @@ impl Systemd {
         if !known.reads() {
             return Ok(None);
         }
-        let run = self.systemctl.run_of(&unit_name(id, UnitKind::Service))?;
+        let run = self.systemctl.run_of(id, UnitKind::Service)?;
         let path = unit_path(id, UnitKind::Service);
         let held_gone = known.call == Call::Sweep
             && run.loaded_from(&path)

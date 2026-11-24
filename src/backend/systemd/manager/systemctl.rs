@@ -1036,11 +1036,15 @@ impl Systemctl {
         })
     }
 
-    /// `unit`'s run as `uninstall` has to treat it, in one `systemctl show`: see [`UnitRun`]. Any unit
-    /// name is answered, one systemd has no file for included, so nothing here is an error for an absent
-    /// unit.
-    pub(super) fn run_of(&self, unit: &str) -> Result<UnitRun> {
-        let props = self.show_with_optional(unit, &UnitRun::PROPERTIES, &["Job"])?;
+    /// `id`'s `kind` unit's run as `uninstall` has to treat it, in one `systemctl show`: see [`UnitRun`]. Any
+    /// unit is answered, one systemd has no file for included, so nothing here is an error for an absent unit.
+    /// A timer has no kill or stop settings, and `show` leaves them out: they are empty in its [`UnitRun`].
+    pub(super) fn run_of(&self, id: &str, kind: UnitKind) -> Result<UnitRun> {
+        let optional: &[&str] = match kind {
+            UnitKind::Service => &["Job"],
+            UnitKind::Timer => &["Job", "KillSignal", "TimeoutStopUSec"],
+        };
+        let props = self.show_with_optional(&unit_name(id, kind), &UnitRun::PROPERTIES, optional)?;
         let active = props["ActiveState"].as_str();
         // No `Job` line is no job pending, as an empty `Job=` is.
         let job_pending = props.get("Job").is_some_and(|job| !job.is_empty());
@@ -1057,8 +1061,8 @@ impl Systemctl {
                 _ => RunPhase::Running,
             },
             failed: active == "failed",
-            kill_signal: props["KillSignal"].clone(),
-            stop_timeout: props["TimeoutStopUSec"].clone(),
+            kill_signal: props.get("KillSignal").cloned().unwrap_or_default(),
+            stop_timeout: props.get("TimeoutStopUSec").cloned().unwrap_or_default(),
             load_state: props["LoadState"].clone(),
             fragment_path: props["FragmentPath"].clone(),
         })

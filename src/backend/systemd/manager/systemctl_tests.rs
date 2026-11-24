@@ -1476,7 +1476,7 @@ fn run_of_table() {
              TimeoutStopUSec=1min 30s\nLoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\n"
         );
         assert_eq!(
-            showing(&answer).run_of("x.service").expect(active),
+            showing(&answer).run_of("x", UnitKind::Service).expect(active),
             UnitRun {
                 phase,
                 failed: active == "failed",
@@ -1506,14 +1506,16 @@ fn run_of_reads_a_missing_job_line_as_no_job_pending() {
              LoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\n"
         );
         assert_eq!(
-            showing(&answer).run_of("x.service").expect(active).phase,
+            showing(&answer).run_of("x", UnitKind::Service).expect(active).phase,
             phase,
             "{active} {spelling:?}"
         );
     }
     let no_kill_signal =
         "ActiveState=inactive\nSubState=dead\nTimeoutStopUSec=1min 30s\nLoadState=loaded\nFragmentPath=\n";
-    let e = showing(no_kill_signal).run_of("x.service").expect_err("incomplete");
+    let e = showing(no_kill_signal)
+        .run_of("x", UnitKind::Service)
+        .expect_err("incomplete");
     assert!(matches!(e, Error::IncompleteAnswer { .. }), "{e:?}");
 }
 
@@ -1523,10 +1525,26 @@ fn run_of_a_unit_systemd_has_not_loaded_is_a_read_not_an_error() {
     let answer = "ActiveState=inactive\nSubState=dead\nJob=\nKillSignal=15\n\
                   TimeoutStopUSec=1min 30s\nLoadState=not-found\nFragmentPath=\n";
 
-    let run = showing(answer).run_of("x.service").expect("a read");
+    let run = showing(answer).run_of("x", UnitKind::Service).expect("a read");
 
     assert_eq!(run.phase, RunPhase::None);
     assert!(!run.loaded_from(std::path::Path::new("/etc/systemd/system/x.service")));
+}
+
+/// A timer has no kill or stop settings, and systemd leaves them out of its answer: that is a read, whose settings
+/// are empty. A service's answer without them is still no answer.
+#[skuld::test]
+fn run_of_a_timer_reads_without_the_stop_settings_that_only_a_service_has() {
+    let answer = "ActiveState=failed\nSubState=failed\nJob=\nLoadState=not-found\nFragmentPath=\n";
+
+    let run = showing(answer).run_of("x", UnitKind::Timer).expect("a read");
+
+    assert!(run.failed);
+    assert_eq!((run.kill_signal.as_str(), run.stop_timeout.as_str()), ("", ""));
+    let e = showing(answer)
+        .run_of("x", UnitKind::Service)
+        .expect_err("a service answers them");
+    assert!(matches!(e, Error::IncompleteAnswer { .. }), "{e:?}");
 }
 
 /// Only a definition loaded from the path asked about is "held".
@@ -1537,7 +1555,7 @@ fn a_run_is_loaded_from_a_path_only_when_systemd_says_loaded_from_it() {
             "ActiveState=active\nSubState=running\nJob=\nKillSignal=15\n\
              TimeoutStopUSec=infinity\nLoadState={load}\nFragmentPath={fragment}\n"
         );
-        showing(&answer).run_of("x.service").expect("a read")
+        showing(&answer).run_of("x", UnitKind::Service).expect("a read")
     };
     let path = std::path::Path::new("/etc/systemd/system/x.service");
 
