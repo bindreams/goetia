@@ -2124,33 +2124,35 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   conflicting action, and goetia does not guard against it.
 
 **launchd.** launchd keeps a loaded job's definition in memory and never rereads its plist, so a run can be left
-alone only by leaving its label loaded. Whether that is possible depends on the job's own plist: goetia reads the
-`KeepAlive` key of the installed file, not its own metadata, so an id whose metadata cannot be decoded is decided
-all the same. A plist edited by hand since launchd loaded the job is the user's own change, and goetia does not
-guard against it.
+alone only by leaving its label loaded. goetia reads from launchd whether a run is in flight: the job has a
+process, launchd shows a start it has accepted, or its state is not shown to be idle. A label launchd does not
+hold is not.
 
-- A job launchd does not keep alive (a task's job, or a service with `restart: never`) can be left.
-  With `--no-stop`, `uninstall` boots out a task's timer, then reads the job. A job with no process and no start
-  launchd has accepted is booted out as `uninstall` does, which signals nothing. A job with a process, with an accepted start, or in a
-  state goetia does not read as idle keeps its label loaded, and nothing is sent to it. Then the plists are
-  removed. The id is not installed, and the process is the caller's.
+- With no run in flight `--no-stop` is a plain `uninstall`, whatever the job's plist says. That includes a job
+  launchd keeps alive and holds with no process, such as `restart: on-failure` after its program exited 0.
+- With a run in flight of a job launchd does not keep alive (a task's job, or a service with `restart: never`),
+  `uninstall` boots out a task's timer, sends nothing to the job and removes the plists. The job's label stays
+  loaded. The id is not installed, and the process is the caller's.
 - After a left process exits, launchd keeps the label, idle, until a reboot or the next `install` of the id.
   `launchctl bootout system/<id>` removes it by hand. `uninstall` of an id nothing is installed at does nothing on
   launchd, with or without `--no-stop`, and leaves that label alone.
-- A job launchd keeps alive (`restart: always` or `restart: on-failure`, in the plist `KeepAlive` as `true` or a
-  dict) is refused while launchd holds its label, with nothing changed: launchd restarts it from memory when its
-  process ends, whatever is removed. A kept-alive job launchd does not hold (booted out, or never started) has no
-  run and nothing to restart, and its `--no-stop` is a plain `uninstall`. To uninstall a held one, run `uninstall`
-  without `--no-stop` from a process that is not part of the job: that boots the job out, which ends its main
-  process. A descendant of the job that has left its process group and session survives the boot-out.
-- A plist whose `KeepAlive` is neither a boolean nor a dict, or that is not an XML plist, is refused with that
-  reason and nothing changed, as is a timer whose job plist is missing.
+- A run in flight of a job launchd keeps alive (`restart: always` or `restart: on-failure`, in the plist
+  `KeepAlive` as `true` or a dict) is refused with nothing changed: launchd restarts the job from memory when its
+  process ends, whatever is removed. To uninstall it, run `uninstall` without `--no-stop` from a process that is
+  not part of the job: that boots the job out, which ends its main process. A descendant of the job that has left
+  its process group and session survives the boot-out.
+- The plist's `KeepAlive` is read only for a run in flight, from the installed file and not from goetia's own
+  metadata, so an id whose metadata cannot be decoded is decided all the same. A plist edited by hand since
+  launchd loaded the job is the user's own change, and goetia does not guard against it. A `KeepAlive` that is
+  neither a boolean nor a dict, a plist that is not XML, or a timer whose job plist is missing is refused then
+  with that reason and nothing changed.
 - An `install` of the same id while a left run lives boots the label out, which ends the left run: launchd would
   otherwise refuse to load the new plist under the same label. That includes an installer that is itself a process
   of the run: a run that uninstalls with `--no-stop` and then installs the same id can be ended by its own install
   before the plist is written. Install from a process outside the job, or after the run has ended.
-- A run somebody else starts between goetia's read of the idle job and its boot-out is ended by that boot-out: that
-  caller's own conflicting action, and goetia does not guard against it.
+- A run somebody else starts between goetia's read of the job and the plain uninstall's boot-out is ended by that
+  boot-out, as a plain `uninstall` ends it: that caller's own conflicting action, and goetia does not guard against
+  it.
 
 ## Exit codes
 

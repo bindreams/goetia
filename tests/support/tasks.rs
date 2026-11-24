@@ -126,8 +126,8 @@ impl Held {
     }
 }
 
-/// A run that writes its pid and then uninstalls its own `id` with `--no-stop`, through the `goetia` binary
-/// at `goetia`, before it announces itself and waits to be released.
+/// A run that writes its pid and then uninstalls its own `id` with `--no-stop` through the binary at `goetia`,
+/// before it announces itself and waits to be released.
 pub struct SelfUninstalling {
     pub held: Held,
     pid: PathBuf,

@@ -39,13 +39,22 @@ fn the_forms_the_generator_writes_are_decided() {
     }
 }
 
-/// Every form a plist can give the key that is readable, beside the generator's.
+/// The readable values of `KeepAlive`.
 #[skuld::test]
 fn a_readable_key_is_decided_by_its_value() {
     let cases = [
         ("no key", "", false),
         ("false", "\t<key>KeepAlive</key>\n\t<false/>\n", false),
         ("true", "\t<key>KeepAlive</key>\n\t<true/>\n", true),
+        // Every dict is kept alive, the cautious answer; what launchd does with a dict that has no condition
+        // is not measured.
+        (
+            "an empty dict",
+            "	<key>KeepAlive</key>
+	<dict/>
+",
+            true,
+        ),
         (
             "a dict of one condition",
             "\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n",

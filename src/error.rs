@@ -603,15 +603,11 @@ pub enum Error {
     #[error("{}", standin_blocked(id, path))]
     StandinBlocked { id: String, path: PathBuf },
 
-    /// `uninstall --no-stop` on launchd found a job launchd keeps alive (its plist's `KeepAlive`), and refused:
-    /// launchd restarts such a job from its own memory whatever is removed, so the run cannot be left alone.
-    /// Raised whether or not a run is in flight, while launchd holds the job's label (a job it does not hold has
-    /// nothing to restart). Determinate: nothing was changed. No source, so the message
-    /// says what happened and [`remedy`](Error::remedy) what to do instead, which [`report`](Error::report)
-    /// prints after it.
+    /// `uninstall --no-stop` on launchd found a run in flight of a job launchd keeps alive (its plist's
+    /// `KeepAlive`): launchd would restart it from memory whatever is removed. Determinate: nothing was changed.
     #[error(
-        "`{id}` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and would restart it from \
-         memory whatever is removed, so nothing was changed"
+        "`{id}` cannot be uninstalled with `--no-stop`: its job has a run in flight and launchd keeps it alive, \
+         which restarts it from memory whatever is removed; nothing was changed"
     )]
     KeptAlive { id: String },
 

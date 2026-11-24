@@ -382,7 +382,7 @@ fn a_failed_read_of_the_installed_host_is_indeterminate_when_the_read_is() {
     assert!(matches!(over(not_installed()).cause(), Error::NotInstalled { .. }));
 }
 
-/// A job launchd keeps alive is refused `--no-stop` with nothing changed: the message says what happened, and
+/// A job launchd keeps alive, with a run in flight, is refused `--no-stop` with nothing changed: the message says what happened, and
 /// what to do instead is the remedy, which the report prints after it.
 #[skuld::test]
 fn a_kept_alive_job_says_what_to_do_instead_as_its_remedy() {
@@ -398,8 +398,8 @@ fn a_kept_alive_job_says_what_to_do_instead_as_its_remedy() {
     );
     assert_eq!(
         refusal.report().to_string(),
-        "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and would restart it from \
-         memory whatever is removed, so nothing was changed. Uninstall it without `--no-stop`, from a process \
+        "`nightly` cannot be uninstalled with `--no-stop`: its job has a run in flight and launchd keeps it alive, which restarts it from \
+         memory whatever is removed; nothing was changed. Uninstall it without `--no-stop`, from a process \
          that is not part of the job: that stops the job, and its main process is ended with it."
     );
     assert!(!refusal.is_indeterminate());
@@ -1727,8 +1727,8 @@ fn error_messages_and_exit_class() {
         ),
         (
             Error::KeptAlive { id: id() },
-            "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and would restart it from \
-             memory whatever is removed, so nothing was changed",
+            "`nightly` cannot be uninstalled with `--no-stop`: its job has a run in flight and launchd keeps it alive, which restarts it from \
+             memory whatever is removed; nothing was changed",
             false,
         ),
         (

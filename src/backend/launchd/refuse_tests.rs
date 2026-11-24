@@ -438,41 +438,24 @@ pub(in crate::backend::launchd) fn with_restart(spec: &DaemonSpec, restart: Rest
     ServiceSpec::new(fields).map(DaemonSpec::from).unwrap()
 }
 
-fn kept_alive_of(restart: Restart) -> Result<bool> {
+/// What `refuse_kept_alive` makes of the plist `install` would write for `restart`.
+fn refused_for(restart: Restart) -> Result<()> {
     let text = rendered(&with_restart(&spec_fixture(), restart), "root");
-    kept_alive(
+    refuse_kept_alive(
         &Id::try_from("frpc").unwrap(),
         Ok((std::path::Path::new("/p/frpc.plist"), &text)),
     )
 }
 
-/// What each restart policy makes of the plist's `KeepAlive`: only `never` is not kept alive.
+/// What each restart policy makes of the plist's `KeepAlive`: only `never` is not kept alive, and a job that
+/// is kept alive is refused.
 #[skuld::test]
-fn a_job_launchd_keeps_alive_is_decided_from_its_plist() {
-    for (restart, decided) in [
-        (Restart::Never, false),
-        (Restart::Always, true),
-        (Restart::OnFailure, true),
-    ] {
-        assert_eq!(kept_alive_of(restart).unwrap(), decided, "{restart:?}");
-    }
-}
-
-/// `--no-stop` is refused for a job launchd keeps alive only while launchd holds its label: with the label
-/// not loaded there is nothing to restart and no run, and the uninstall is a plain one.
-#[skuld::test]
-fn a_kept_alive_job_is_refused_only_while_launchd_holds_it() {
-    let id = Id::try_from("frpc").unwrap();
-    for (kept, held, refused) in [
-        (true, true, true),
-        (true, false, false),
-        (false, true, false),
-        (false, false, false),
-    ] {
-        match kept_alive_refusal(&id, kept, held) {
-            Ok(()) => assert!(!refused, "kept alive {kept}, held {held}: not refused"),
-            Err(Error::KeptAlive { id }) => assert!(refused && id == "frpc", "kept alive {kept}, held {held}"),
-            Err(other) => panic!("{other:?}"),
+fn a_job_launchd_keeps_alive_is_refused_from_its_plist() {
+    refused_for(Restart::Never).expect("a job with no `KeepAlive`");
+    for restart in [Restart::Always, Restart::OnFailure] {
+        match refused_for(restart) {
+            Err(Error::KeptAlive { id }) => assert_eq!(id, "frpc", "{restart:?}"),
+            other => panic!("{restart:?}: expected the refusal, got {other:?}"),
         }
     }
 }
@@ -484,7 +467,7 @@ fn a_key_that_cannot_be_read_is_a_step_over_the_reads_own_error() {
     let id = Id::try_from("frpc").unwrap();
     let path = std::path::Path::new("/p/frpc.plist");
 
-    let e = kept_alive(&id, Ok((path, "this is not a plist"))).expect_err("not a plist");
+    let e = refuse_kept_alive(&id, Ok((path, "this is not a plist"))).expect_err("not a plist");
     let Error::Step { what, source } = &e else {
         panic!("expected a step, got {e:?}")
     };
@@ -495,7 +478,7 @@ fn a_key_that_cannot_be_read_is_a_step_over_the_reads_own_error() {
         "{source:?}"
     );
 
-    let e = kept_alive(&id, Err(Error::blob("the job's plist is missing"))).expect_err("no plist");
+    let e = refuse_kept_alive(&id, Err(Error::blob("the job's plist is missing"))).expect_err("no plist");
     assert!(
         matches!(&e, Error::Step { what, source } if what.contains("KeepAlive") && matches!(**source, Error::Blob { .. })),
         "{e:?}"

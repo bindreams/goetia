@@ -1304,10 +1304,10 @@ const SERVICE_STOP_CALLS: usize = SERVICE_STOP_REQUESTS + 1;
 /// start's pid is no longer: the read, and the wait.
 const TASK_STOP_CALLS: usize = 2;
 const STOP_CALLS: usize = max(SERVICE_STOP_CALLS, TASK_STOP_CALLS);
-/// An `uninstall` that stops a task: the two reads of which labels launchd holds, then both `bootout`s
-/// and their waits. One that leaves the run reads the job between them, which makes its longest path
-/// one call longer, and is the one counted.
-const TASK_UNINSTALL_CALLS: usize = 2 + (1 + 1) + 1 + (1 + 1);
+/// A task's `uninstall` that stops: the two reads of which labels launchd holds, then both `bootout`s and
+/// their waits. `--no-stop` first reads the job (one call) to decide whether a run is in flight, so its
+/// longest path, with no run to leave, is one call longer, and is the one counted.
+const TASK_UNINSTALL_CALLS: usize = 1 + 2 + (1 + 1) + (1 + 1);
 const UNINSTALL_CALLS: usize = max(SERVICE_STOP_CALLS, TASK_UNINSTALL_CALLS);
 /// A service's `kill`: the confirmation's `procinfo` and the wait for launchd to stop showing the killed
 /// pid, one call's files however many reads they make. Its other reads are of no reservation, as
@@ -1628,36 +1628,31 @@ impl backend::Backend for Launchd {
         scan_in(DIRS)
     }
 
-    /// A task is uninstalled as two plists (see `write`); a service as one, unless its run is left alone,
-    /// which boots the job out only when it has no process, and so reads it first (see `uninstall_plan`).
+    /// A task is uninstalled as two plists (see `write`); a service as one.
     ///
-    /// [`RunInFlight::Leave`] is refused for a job launchd keeps alive while launchd holds its label, before
-    /// anything is changed (see `uninstall_task`); the plist is read first, and a plist that cannot say is an
-    /// error whether or not the label is held.
+    /// [`RunInFlight::Leave`] is the plain uninstall unless a run is in flight (see `run_to_leave`): then the
+    /// job is not booted out and its label stays loaded, or, for a job launchd keeps alive, the uninstall is
+    /// refused before anything is changed.
     fn uninstall(&self, snapshot: Plist, in_flight: RunInFlight, reservation: &mut Reservation) -> Result<()> {
-        let kept_alive = in_flight == RunInFlight::Leave
-            && refuse::kept_alive(
-                &snapshot.id,
-                snapshot
-                    .job()
-                    .map(|job| (job.location.path.as_path(), job.text.as_str())),
-            )?;
-        if in_flight == RunInFlight::Leave || snapshot.has_two_plists() {
-            return self.uninstall_task(snapshot, in_flight, kept_alive, reservation);
+        let in_flight = self.run_to_leave(&snapshot, in_flight, reservation)?;
+        if snapshot.has_two_plists() {
+            return self.uninstall_task(snapshot, in_flight, reservation);
         }
         let location = &snapshot.job()?.location;
 
         // Unbounded, like `install`'s: `uninstall` has no `--timeout`, and bounding this would turn a
         // slow-stopping job into a failed uninstall.
-        never_expires(
-            self.launchctl
-                .bootout(snapshot.id.as_str(), Budget::Unbounded.start(), reservation)?,
-        );
+        if in_flight == RunInFlight::Stop {
+            never_expires(
+                self.launchctl
+                    .bootout(snapshot.id.as_str(), Budget::Unbounded.start(), reservation)?,
+            );
+        }
         fs::remove_file(&location.path).map_err(|e| Error::os_at("remove", &location.path, e))
     }
 
-    /// Nothing of launchd's outlives its id but the label a left run keeps loaded, which a reboot or the
-    /// next `install` of the id removes: there is nothing to do, whichever choice, and no run to stop.
+    /// Nothing of launchd's outlives its id but a label a left run keeps loaded, which is not touched:
+    /// nothing to do with either choice.
     fn uninstall_absent(&self, _id: &Id, _in_flight: RunInFlight) -> Result<()> {
         Ok(())
     }

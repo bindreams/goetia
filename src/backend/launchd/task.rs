@@ -102,9 +102,6 @@ pub(crate) enum Action {
     /// says what launchd showed.
     CheckJobIdle,
     BootoutJob,
-    /// [`Action::BootoutJob`], unless the job has a process or a start launchd has accepted: then the label
-    /// stays loaded and nothing is sent to it. What an uninstall that leaves the run alone does.
-    BootoutJobIfIdle,
     /// Move the job's plist from the enabled directory to staging, so that a retyped daemon does not
     /// start at boot as the other kind.
     MoveJobToStaging,
@@ -236,9 +233,10 @@ pub(crate) fn update_plan(old: &Old, new: &Plists, spec: &DaemonSpec) -> Vec<Act
 /// job's boot-out ends a run in flight), then remove the timer's file, then the job's. A crash
 /// anywhere leaves a state the read table names, and running the verb again finishes it.
 ///
-/// With [`RunInFlight::Leave`] the job's boot-out is [`Action::BootoutJobIfIdle`], so a run in flight is
-/// sent nothing. The caller has refused a job launchd keeps alive before this: it would be restarted
-/// from memory whatever the plan did.
+/// With [`RunInFlight::Leave`] there is no boot-out of the job: its run in flight is sent nothing, and its
+/// label stays loaded. The caller passes `Leave` only for a run in flight of a job launchd does not keep
+/// alive: with no run in flight the plan is `Stop`'s, and a job launchd keeps alive would be restarted from
+/// memory whatever the plan did.
 pub(crate) fn uninstall_plan(old: &Old, in_flight: RunInFlight) -> Vec<Action> {
     let mut plan = Vec::new();
     let mut push = |condition: bool, action: Action| {
@@ -247,13 +245,7 @@ pub(crate) fn uninstall_plan(old: &Old, in_flight: RunInFlight) -> Vec<Action> {
         }
     };
     push(old.timer_loaded, Action::BootoutTimer);
-    push(
-        old.job_loaded,
-        match in_flight {
-            RunInFlight::Stop => Action::BootoutJob,
-            RunInFlight::Leave => Action::BootoutJobIfIdle,
-        },
-    );
+    push(old.job_loaded && in_flight == RunInFlight::Stop, Action::BootoutJob);
     push(old.timer.is_some(), Action::RemoveTimer);
     push(old.job.is_some(), Action::RemoveJob);
     plan

@@ -20,8 +20,7 @@ pub(crate) enum Unreadable {
 }
 
 /// Whether launchd keeps the job whose plist is `plist` alive: restarts it from its own memory after the
-/// process ends, whatever is later done to the file (measured on macOS 26.7.2: a removed plist changes
-/// nothing for a loaded job).
+/// process ends, whatever is later done to the file.
 ///
 /// A job's top-level `KeepAlive` decides: absent or `false` is not kept alive, `true` is, and a dict is,
 /// since launchd restarts the job whenever one of its conditions holds and goetia writes one

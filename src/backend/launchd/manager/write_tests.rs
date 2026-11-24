@@ -1397,72 +1397,198 @@ fn armed_reads(job_body: &str) -> Vec<Entry> {
     ]
 }
 
-/// A run in flight is sent nothing: the timer goes out, the job is read, and its label stays loaded. The
-/// fake fails any call it has not scripted, so a `bootout` of the job, a signal, or a wait for the process
-/// would fail here; the files go only after the read.
-#[skuld::test]
-fn leaving_a_task_with_a_run_boots_out_the_timer_and_not_the_job() {
-    let tree = Tree::new();
-    installed(&tree, &task_spec(Some(SCHEDULE)), true);
-    let (job, timer) = (at(&tree, true, ID), at(&tree, true, &timer_name()));
-    let both_still_there = move || assert!(job.exists() && timer.exists(), "a file was removed before the read");
-    let fake = Fake::new(
-        armed_reads(BUSY)
-            .into_iter()
-            .chain([print(job_label(), LOADED, BUSY).then(both_still_there)]),
-    );
+/// A start launchd has accepted and not yet forked.
+const ACCEPTED: &str = "\tstate = spawn scheduled\n";
 
-    leave(&tree, &fake).expect("an uninstall that leaves the run");
-
-    fake.assert_spent("the timer went out, the job was read, and nothing else was called");
-    assert!(!exists(&tree, true, ID) && !exists(&tree, true, &timer_name()));
+/// What launchd shows of the job when `uninstall --no-stop` reads it, to decide whether a run is in flight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shows {
+    /// launchd does not hold the label.
+    Unheld,
+    /// Held, with no process and no start accepted.
+    Idle,
+    Process,
+    Accepted,
 }
 
-/// With no process there is no run to leave: the job goes out as an uninstall boots it out, which signals
-/// nothing, and the files go once launchd no longer has it.
-#[skuld::test]
-fn leaving_a_task_with_no_process_boots_out_the_job_as_today() {
-    let tree = Tree::new();
-    installed(&tree, &task_spec(Some(SCHEDULE)), true);
-    let fake = Fake::new(armed_reads(IDLE).into_iter().chain([
-        print(job_label(), LOADED, IDLE),
-        bootout(job_label()),
-        print(job_label(), UNLOADED, ""),
-    ]));
+impl Shows {
+    const ALL: [Shows; 4] = [Shows::Unheld, Shows::Idle, Shows::Process, Shows::Accepted];
 
-    leave(&tree, &fake).expect("an uninstall that leaves no run");
+    fn in_flight(self) -> bool {
+        matches!(self, Shows::Process | Shows::Accepted)
+    }
 
-    fake.assert_spent("the timer, the read of the job, then the job");
-    assert!(!exists(&tree, true, ID) && !exists(&tree, true, &timer_name()));
+    fn held(self) -> bool {
+        self != Shows::Unheld
+    }
+
+    /// The read of the job that decides.
+    fn read(self) -> Entry {
+        match self {
+            Shows::Unheld => print(job_label(), UNLOADED, ""),
+            Shows::Idle => print(job_label(), LOADED, IDLE),
+            Shows::Process => print(job_label(), LOADED, BUSY),
+            Shows::Accepted => print(job_label(), LOADED, ACCEPTED),
+        }
+    }
 }
 
-/// A job launchd does not hold is not read and not booted out: nothing of it is there to leave.
-#[skuld::test]
-fn leaving_a_task_launchd_does_not_hold_calls_nothing_beyond_the_two_reads() {
-    let tree = Tree::new();
-    installed(&tree, &task_spec(Some(SCHEDULE)), false);
-    let fake = Fake::new([print(job_label(), UNLOADED, ""), print(timer_target(), UNLOADED, "")]);
-
-    leave(&tree, &fake).expect("an uninstall of a task that is not loaded");
-
-    fake.assert_spent("only the two reads");
-    assert!(!exists(&tree, false, ID) && !exists(&tree, false, &timer_name()));
+/// A kind of job `--no-stop` meets: a task with a timer, or a service of a restart policy.
+struct Job {
+    what: &'static str,
+    spec: DaemonSpec,
+    /// Whether launchd keeps the job alive (its plist has a `KeepAlive`).
+    kept_alive: bool,
 }
 
-/// A start launchd has accepted and not yet forked is a run that is coming: it is left, as a process is.
-/// A state goetia does not know, with no process, is not shown to be idle, and a boot-out would be sent to
-/// a run it cannot rule out: it is left too.
+impl Job {
+    fn is_task(&self) -> bool {
+        self.spec.kind() == DaemonKind::Task
+    }
+}
+
+fn jobs() -> [Job; 4] {
+    [
+        Job {
+            what: "a task",
+            spec: task_spec(Some(SCHEDULE)),
+            kept_alive: false,
+        },
+        Job {
+            what: "a service that never restarts",
+            spec: service_restarting(Restart::Never),
+            kept_alive: false,
+        },
+        Job {
+            what: "a service that restarts on failure",
+            spec: service_restarting(Restart::OnFailure),
+            kept_alive: true,
+        },
+        Job {
+            what: "a service that always restarts",
+            spec: service_restarting(Restart::Always),
+            kept_alive: true,
+        },
+    ]
+}
+
+/// What an `uninstall` that stops reads and sends for `job` when launchd shows `shows`: a task reads which
+/// labels launchd holds and boots out those it does (an armed task's timer is held with its job); a service
+/// boots its job out and waits, with no read.
+fn stopping_script(job: &Job, shows: Shows) -> Vec<Entry> {
+    if !job.is_task() {
+        return vec![bootout(job_label()), print(job_label(), UNLOADED, "")];
+    }
+    let timer = if shows.held() { LOADED } else { UNLOADED };
+    let mut script = vec![shows.read(), print(timer_target(), timer, "")];
+    if shows.held() {
+        script.extend([
+            bootout(timer_target()),
+            print(timer_target(), UNLOADED, ""),
+            bootout(job_label()),
+            print(job_label(), UNLOADED, ""),
+        ]);
+    }
+    script
+}
+
+/// What an uninstall that leaves a run in flight reads and sends for `job`, after the read that decided: a
+/// task reads which labels launchd holds and boots its timer out; a service sends nothing.
+fn leaving_script(job: &Job) -> Vec<Entry> {
+    if job.is_task() { armed_reads(BUSY) } else { Vec::new() }
+}
+
+/// With no run in flight, `--no-stop` is the plain uninstall, whatever the plist says: the one extra call is
+/// the read that decided. Each choice is run over the same script of the stopping uninstall.
 #[skuld::test]
-fn leaving_a_job_that_is_not_shown_idle_keeps_its_label_loaded() {
+fn with_no_run_in_flight_leave_runs_the_stopping_path() {
+    for job in jobs() {
+        for shows in [Shows::Unheld, Shows::Idle] {
+            let what = format!("{}, {shows:?}", job.what);
+
+            let stopped = Tree::new();
+            installed(&stopped, &job.spec, true);
+            let fake = Fake::new(stopping_script(&job, shows));
+            uninstall(&stopped, &fake).unwrap_or_else(|e| panic!("{what}: {e}"));
+            fake.assert_spent(&what);
+
+            let left = Tree::new();
+            installed(&left, &job.spec, true);
+            let fake = Fake::new([shows.read()].into_iter().chain(stopping_script(&job, shows)));
+            leave(&left, &fake).unwrap_or_else(|e| panic!("{what}: {e}"));
+            fake.assert_spent(&what);
+
+            for tree in [&stopped, &left] {
+                assert!(
+                    !exists(tree, true, ID) && !exists(tree, true, &timer_name()),
+                    "{what}: files remain"
+                );
+            }
+        }
+    }
+}
+
+/// A run in flight of a job launchd does not keep alive is left: nothing is sent to the job, its label stays
+/// loaded, and the timer goes out. Nothing is changed before the read that decides.
+#[skuld::test]
+fn a_run_in_flight_of_a_job_launchd_does_not_keep_alive_is_left() {
+    for job in jobs().into_iter().filter(|job| !job.kept_alive) {
+        for shows in Shows::ALL.into_iter().filter(|shows| shows.in_flight()) {
+            let what = format!("{}, {shows:?}", job.what);
+            let tree = Tree::new();
+            installed(&tree, &job.spec, true);
+            let (job_file, timer_file, task) = (at(&tree, true, ID), at(&tree, true, &timer_name()), job.is_task());
+            let untouched = move || {
+                assert!(
+                    job_file.exists() && (!task || timer_file.exists()),
+                    "a file was removed before the read"
+                )
+            };
+            let fake = Fake::new([shows.read().then(untouched)].into_iter().chain(leaving_script(&job)));
+
+            leave(&tree, &fake).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+            fake.assert_spent(&what);
+            assert!(
+                !exists(&tree, true, ID) && !exists(&tree, true, &timer_name()),
+                "{what}: files remain"
+            );
+        }
+    }
+}
+
+/// A job launchd keeps alive, with a run in flight, is refused with nothing changed: the read that decided is
+/// the only call, and the plist is as it was.
+#[skuld::test]
+fn a_run_in_flight_of_a_job_launchd_keeps_alive_is_refused_with_nothing_written() {
+    for job in jobs().into_iter().filter(|job| job.kept_alive) {
+        for shows in Shows::ALL.into_iter().filter(|shows| shows.in_flight()) {
+            let what = format!("{}, {shows:?}", job.what);
+            let tree = Tree::new();
+            let plists = installed(&tree, &job.spec, true);
+            let fake = Fake::new([shows.read()]);
+
+            let e = leave(&tree, &fake).expect_err(&what);
+
+            assert!(matches!(&e, Error::KeptAlive { id } if id == ID), "{what}: {e:?}");
+            fake.assert_spent(&what);
+            assert_eq!(text_at(&tree, true, ID), plists.job, "{what}: the plist is as it was");
+        }
+    }
+}
+
+/// A state goetia does not show to be idle is a run in flight: `running` with no pid, a state goetia does not
+/// know, a process launchd is tearing down. It is left, as a process is.
+#[skuld::test]
+fn a_state_that_is_not_shown_idle_is_a_run_in_flight() {
     for (what, body) in [
-        ("a queued start", "\tstate = spawn scheduled\n"),
         ("running with no pid", "\tstate = running\n"),
         ("a state goetia does not know", "\tstate = someday-new-apple-state\n"),
         ("a boot-out that is tearing the process down", TEARING_DOWN),
     ] {
         let tree = Tree::new();
         installed(&tree, &task_spec(Some(SCHEDULE)), true);
-        let fake = Fake::new(armed_reads(IDLE).into_iter().chain([print(job_label(), LOADED, body)]));
+        let fake = Fake::new([print(job_label(), LOADED, body)].into_iter().chain(armed_reads(body)));
 
         leave(&tree, &fake).unwrap_or_else(|e| panic!("{what}: {e}"));
 
@@ -1474,114 +1600,78 @@ fn leaving_a_job_that_is_not_shown_idle_keeps_its_label_loaded() {
     }
 }
 
-/// A service launchd does not keep alive (`restart: never`) is left the same way, with no timer to boot out.
+/// A `print` that answers with a failure shows no state, so a run cannot be ruled out: the label is left,
+/// nothing is sent to what may be a run, and the uninstall goes on.
 #[skuld::test]
-fn leaving_a_service_that_is_not_kept_alive_leaves_its_label_when_it_has_a_process() {
+fn a_print_that_failed_is_a_run_in_flight() {
     let tree = Tree::new();
-    installed(&tree, &service_restarting(Restart::Never), true);
-    let fake = Fake::new([
-        print(job_label(), LOADED, BUSY),
-        print(timer_target(), UNLOADED, ""),
-        print(job_label(), LOADED, BUSY),
-    ]);
+    installed(&tree, &task_spec(Some(SCHEDULE)), true);
+    let fake = Fake::new(
+        [reply(&["print", &job_label()], exited(1, "", "boom"))]
+            .into_iter()
+            .chain(armed_reads(BUSY)),
+    );
 
-    leave(&tree, &fake).expect("an uninstall that leaves the run");
+    leave(&tree, &fake).expect("an uninstall that leaves what it cannot rule out");
 
-    fake.assert_spent("no boot-out of anything");
-    assert!(!exists(&tree, true, ID));
+    fake.assert_spent("the read, the timer's boot-out, and nothing sent to the job");
+    assert!(!exists(&tree, true, ID) && !exists(&tree, true, &timer_name()));
 }
 
+/// A read that cannot be made is the read's own error, with nothing changed: the timer is still loaded and
+/// both files are there.
 #[skuld::test]
-fn leaving_a_service_that_is_not_kept_alive_and_has_no_process_boots_it_out_as_today() {
+fn a_read_that_cannot_be_made_changes_nothing() {
     let tree = Tree::new();
-    installed(&tree, &service_restarting(Restart::Never), true);
-    let fake = Fake::new([
-        print(job_label(), LOADED, IDLE),
-        print(timer_target(), UNLOADED, ""),
-        print(job_label(), LOADED, IDLE),
-        bootout(job_label()),
-        print(job_label(), UNLOADED, ""),
-    ]);
+    installed(&tree, &task_spec(Some(SCHEDULE)), true);
+    let not_run = ClientError::NotRun(std::io::Error::other("no launchctl").into());
+    let fake = Fake::new([fail(&["print", &job_label()], not_run)]);
 
-    leave(&tree, &fake).expect("an uninstall that leaves no run");
+    let e = leave(&tree, &fake).expect_err("the read could not be made");
 
-    fake.assert_spent("the job's boot-out and its wait");
-    assert!(!exists(&tree, true, ID));
+    assert!(matches!(&e, Error::Spawn { .. }), "{e:?}");
+    fake.assert_spent("only the read");
+    assert!(
+        exists(&tree, true, ID) && exists(&tree, true, &timer_name()),
+        "nothing was removed"
+    );
 }
 
-/// launchd restarts a job it keeps alive from memory whatever is removed, so `Leave` is refused while launchd
-/// holds the label, whether or not a run is in flight: after the two reads, which change nothing, and
-/// before anything is changed.
-#[skuld::test]
-fn leaving_a_job_launchd_keeps_alive_is_refused_while_it_holds_the_label() {
-    for (restart, body) in [(Restart::Always, BUSY), (Restart::OnFailure, IDLE)] {
-        let tree = Tree::new();
-        let plists = installed(&tree, &service_restarting(restart), true);
-        let fake = Fake::new([print(job_label(), LOADED, body), print(timer_target(), UNLOADED, "")]);
-
-        let e = leave(&tree, &fake).expect_err("a job launchd keeps alive");
-
-        assert!(matches!(&e, Error::KeptAlive { id } if id == ID), "{restart:?}: {e:?}");
-        fake.assert_spent("only the two reads");
-        assert_eq!(
-            text_at(&tree, true, ID),
-            plists.job,
-            "{restart:?}: the plist is as it was"
-        );
-    }
-}
-
-/// With no run in flight `--no-stop` is a plain uninstall: a job launchd keeps alive but does not hold (booted
-/// out, or never started) has nothing to restart, and is uninstalled as `Stop` uninstalls it.
-#[skuld::test]
-fn leaving_a_job_launchd_keeps_alive_and_does_not_hold_is_a_plain_uninstall() {
-    for restart in [Restart::Always, Restart::OnFailure] {
-        let tree = Tree::new();
-        installed(&tree, &service_restarting(restart), true);
-        let fake = Fake::new([print(job_label(), UNLOADED, ""), print(timer_target(), UNLOADED, "")]);
-
-        leave(&tree, &fake).unwrap_or_else(|e| panic!("{restart:?}: {e}"));
-
-        fake.assert_spent("only the two reads");
-        assert!(!exists(&tree, true, ID), "{restart:?}");
-    }
-}
-
-/// The job's own plist decides, not goetia's metadata: an id whose blob will not decode is decided from
-/// the key all the same.
+/// The job's own plist decides, not goetia's metadata: an id whose blob will not decode is decided from the
+/// key all the same, in both directions, for a run that is in flight.
 #[skuld::test]
 fn the_decision_is_read_from_the_plist_when_the_metadata_will_not_decode() {
     let tree = Tree::new();
     let always = plists_of(&service_restarting(Restart::Always)).job;
     tree.put(true, ID, damaged(&always));
-    let fake = Fake::new([print(job_label(), LOADED, IDLE), print(timer_target(), UNLOADED, "")]);
+    let fake = Fake::new([Shows::Process.read()]);
     let e = leave(&tree, &fake).expect_err("a job launchd keeps alive, with metadata that is damaged");
     assert!(matches!(&e, Error::KeptAlive { .. }), "{e:?}");
-    fake.assert_spent("only the two reads");
+    fake.assert_spent("only the read");
 
     let tree = Tree::new();
     let never = plists_of(&service_restarting(Restart::Never)).job;
     tree.put(true, ID, damaged(&never));
-    let fake = Fake::new([print(job_label(), UNLOADED, ""), print(timer_target(), UNLOADED, "")]);
+    let fake = Fake::new([Shows::Process.read()]);
     leave(&tree, &fake).expect("a job launchd does not keep alive, with metadata that is damaged");
-    fake.assert_spent("the two reads");
+    fake.assert_spent("only the read");
     assert!(!exists(&tree, true, ID));
 }
 
-/// A `KeepAlive` that is neither a boolean nor a dict is the read's own error, in a step that says what was
-/// being decided; nothing was called or changed, and it is not the refusal for a job that is kept alive.
+/// A `KeepAlive` that is neither a boolean nor a dict is read only for a run in flight: then it is the read's
+/// own error, in a step that says what was being decided, with nothing changed, and not the refusal for a job
+/// that is kept alive. With no run in flight the plist is never read, and the uninstall is a plain one.
 #[skuld::test]
-fn an_unreadable_keep_alive_is_the_reads_error_inside_a_step() {
-    let tree = Tree::new();
+fn an_unreadable_keep_alive_matters_only_for_a_run_in_flight() {
     let text = with_keep_alive(
         &plists_of(&service_restarting(Restart::Never)).job,
         "<string>yes</string>",
     );
+
+    let tree = Tree::new();
     tree.put(true, ID, &text);
-    let fake = Fake::new([]);
-
+    let fake = Fake::new([Shows::Process.read()]);
     let e = leave(&tree, &fake).expect_err("a key that cannot be read");
-
     let Error::Step { what, source } = &e else {
         panic!("expected a step, got {e:?}")
     };
@@ -1594,29 +1684,53 @@ fn an_unreadable_keep_alive_is_the_reads_error_inside_a_step() {
         "{source:?}"
     );
     assert!(e.report().to_string().contains("string"), "{}", e.report());
-    fake.assert_spent("nothing was called");
+    fake.assert_spent("only the read");
     assert_eq!(text_at(&tree, true, ID), text);
+
+    let never = &jobs()[1];
+    for shows in [Shows::Unheld, Shows::Idle] {
+        let tree = Tree::new();
+        tree.put(true, ID, &text);
+        let fake = Fake::new([shows.read()].into_iter().chain(stopping_script(never, shows)));
+        leave(&tree, &fake).unwrap_or_else(|e| panic!("{shows:?}: {e}"));
+        fake.assert_spent(&format!("{shows:?}"));
+        assert!(!exists(&tree, true, ID), "{shows:?}");
+    }
 }
 
-/// A timer alone at the id has no job plist to read the key from: that is the read's error too, and the
-/// timer stays.
+/// A timer alone at the id has no job plist: with no run in flight that is a plain uninstall, which removes
+/// the timer; with the job's label held and a process, there is no plist to read the key from, and that is the
+/// read's error, with the timer left.
 #[skuld::test]
-fn leaving_a_timer_with_no_job_plist_is_refused_for_want_of_a_plist_to_read() {
-    let tree = Tree::new();
-    tree.put(
-        false,
-        &timer_name(),
-        plists_of(&task_spec(Some(SCHEDULE))).timer.unwrap(),
-    );
-    let fake = Fake::new([]);
+fn a_timer_with_no_job_plist_matters_only_for_a_run_in_flight() {
+    let timer_only = || {
+        let tree = Tree::new();
+        tree.put(
+            false,
+            &timer_name(),
+            plists_of(&task_spec(Some(SCHEDULE))).timer.unwrap(),
+        );
+        tree
+    };
 
-    let e = leave(&tree, &fake).expect_err("no job plist");
+    let tree = timer_only();
+    let fake = Fake::new([
+        Shows::Unheld.read(),
+        print(job_label(), UNLOADED, ""),
+        print(timer_target(), UNLOADED, ""),
+    ]);
+    leave(&tree, &fake).expect("a plain uninstall of a timer alone");
+    fake.assert_spent("the read, and the two reads of the plain uninstall");
+    assert!(!exists(&tree, false, &timer_name()));
 
+    let tree = timer_only();
+    let fake = Fake::new([Shows::Process.read()]);
+    let e = leave(&tree, &fake).expect_err("no job plist to read");
     assert!(
         matches!(&e, Error::Step { what, .. } if what.contains("KeepAlive")),
         "{e:?}"
     );
-    fake.assert_spent("nothing was called");
+    fake.assert_spent("only the read");
     assert!(exists(&tree, false, &timer_name()));
 }
 
@@ -1638,49 +1752,6 @@ fn stopping_does_not_read_the_keep_alive_key() {
         fake.assert_spent("the job's boot-out and its wait");
         assert!(!exists(&tree, true, ID), "{value}");
     }
-}
-
-/// A `print` that answers with a failure is a state not established, as `stop` reads it: the label is
-/// left, nothing is sent to what may be a run, and the uninstall goes on.
-#[skuld::test]
-fn leaving_a_job_whose_print_failed_keeps_its_label_loaded() {
-    let tree = Tree::new();
-    installed(&tree, &task_spec(Some(SCHEDULE)), true);
-    let fake = Fake::new(
-        armed_reads(BUSY)
-            .into_iter()
-            .chain([reply(&["print", &job_label()], exited(1, "", "boom"))]),
-    );
-
-    leave(&tree, &fake).expect("an uninstall that leaves what it cannot rule out");
-
-    fake.assert_spent("the read, and nothing sent to the job");
-    assert!(!exists(&tree, true, ID) && !exists(&tree, true, &timer_name()));
-}
-
-/// A read of the job that could not be made, after the timer went out, is an uninstall that failed with the
-/// timer unloaded, as a failed boot-out is: both files stay.
-#[skuld::test]
-fn a_read_of_the_job_that_cannot_be_made_after_the_timer_went_out_says_to_rerun_uninstall() {
-    let tree = Tree::new();
-    installed(&tree, &task_spec(Some(SCHEDULE)), true);
-    let not_run = ClientError::NotRun(std::io::Error::other("no launchctl").into());
-    let fake = Fake::new(
-        armed_reads(BUSY)
-            .into_iter()
-            .chain([fail(&["print", &job_label()], not_run)]),
-    );
-
-    let e = leave(&tree, &fake).expect_err("the read of the job could not be made");
-
-    assert!(
-        matches!(&e, Error::Step { what, .. } if what.contains("re-run uninstall")),
-        "{e:?}"
-    );
-    assert!(
-        exists(&tree, true, ID) && exists(&tree, true, &timer_name()),
-        "nothing was removed"
-    );
 }
 
 // enable and disable ==================================================================================================
@@ -2066,38 +2137,29 @@ fn the_verbs_draw_no_more_than_they_reserved() {
         "a create over stale labels"
     );
 
-    // An uninstall's longest path: the one that leaves the run reads the job before it boots it out, which
-    // the one that stops does not, so it is one call shorter.
-    let tree = Tree::new();
-    installed(&tree, &task_spec(Some(SCHEDULE)), true);
-    let fake = Fake::new(armed_uninstall());
-    let mgr = manager(&fake);
-    let snapshot = marked(tree.read());
-    let mut held = reserved(&mgr, Step::Uninstall);
-    mgr.uninstall(snapshot, RunInFlight::Stop, &mut held)
-        .expect("an uninstall");
-    assert_eq!(
-        left(&held),
-        (0, files),
-        "an uninstall that stops draws a call short of its reservation"
-    );
-    let tree = Tree::new();
-    installed(&tree, &task_spec(Some(SCHEDULE)), true);
-    let fake = Fake::new(armed_reads(IDLE).into_iter().chain([
-        print(job_label(), LOADED, IDLE),
-        bootout(job_label()),
-        print(job_label(), UNLOADED, ""),
-    ]));
-    let mgr = manager(&fake);
-    let snapshot = marked(tree.read());
-    let mut held = reserved(&mgr, Step::Uninstall);
-    mgr.uninstall(snapshot, RunInFlight::Leave, &mut held)
-        .expect("an uninstall that leaves");
-    assert_eq!(
-        left(&held),
-        (0, 0),
-        "an uninstall's longest path spends its reservation"
-    );
+    // An uninstall's paths, the longest being `--no-stop` with no run in flight (see TASK_UNINSTALL_CALLS).
+    for (choice, shows) in [
+        (RunInFlight::Stop, Shows::Process),
+        (RunInFlight::Leave, Shows::Process),
+        (RunInFlight::Leave, Shows::Idle),
+    ] {
+        let tree = Tree::new();
+        installed(&tree, &task_spec(Some(SCHEDULE)), true);
+        let job = &jobs()[0];
+        let script = match (choice, shows) {
+            (RunInFlight::Stop, _) => stopping_script(job, shows),
+            (RunInFlight::Leave, shows) if shows.in_flight() => {
+                [shows.read()].into_iter().chain(leaving_script(job)).collect()
+            }
+            (RunInFlight::Leave, shows) => [shows.read()].into_iter().chain(stopping_script(job, shows)).collect(),
+        };
+        let fake = Fake::new(script);
+        let mgr = manager(&fake);
+        let snapshot = marked(tree.read());
+        mgr.uninstall(snapshot, choice, &mut reserved(&mgr, Step::Uninstall))
+            .unwrap_or_else(|e| panic!("{choice:?}, {shows:?}: {e}"));
+        fake.assert_spent(&format!("{choice:?}, {shows:?}"));
+    }
 
     // An enable's longest path: a job staged and not loaded, with no timer file and a timer label
     // launchd holds, so the stray label is booted out and waited for, the job is loaded, the timer
@@ -2184,16 +2246,4 @@ fn the_verbs_draw_no_more_than_they_reserved() {
             "{message}"
         );
     }
-}
-
-/// An uninstall's longest path: both labels loaded, the timer out, then the job.
-fn armed_uninstall() -> Vec<Entry> {
-    vec![
-        print(job_label(), LOADED, BUSY),
-        print(timer_target(), LOADED, ""),
-        bootout(timer_target()),
-        print(timer_target(), UNLOADED, ""),
-        bootout(job_label()),
-        print(job_label(), UNLOADED, ""),
-    ]
 }

@@ -542,45 +542,26 @@ fn uninstall_plan_boots_out_then_removes_timer_before_job() {
     );
 }
 
-/// An uninstall that leaves the run alone is the same plan with the job's boot-out turned into one that
-/// reads the job first (`BootoutJobIfIdle`): the timer still goes out first, so that nothing starts another
-/// run, and no plan sends a boot-out to a job unread.
+/// An uninstall that leaves a run in flight is the plan that stops it without the job's boot-out: the timer
+/// still goes out first, so that nothing starts another run, and the files go.
 #[skuld::test]
-fn uninstall_plan_that_leaves_the_run_reads_the_job_before_booting_it_out() {
+fn uninstall_plan_that_leaves_the_run_is_the_stopping_plan_without_the_jobs_boot_out() {
     let task = scheduled("a", "30 3 * * *");
     let cases = [
-        (
-            "a task, both labels held",
-            installed(&task, true, BOTH),
-            vec![BootoutTimer, BootoutJobIfIdle, RemoveTimer, RemoveJob],
-        ),
-        (
-            "a task, the job held and the timer not",
-            installed(&task, true, JOB),
-            vec![BootoutJobIfIdle, RemoveTimer, RemoveJob],
-        ),
-        (
-            "a task, nothing held: no read is needed of a job launchd does not have",
-            installed(&task, false, NOTHING),
-            vec![RemoveTimer, RemoveJob],
-        ),
+        ("a task, both labels held", installed(&task, true, BOTH)),
+        ("a task, the job held and the timer not", installed(&task, true, JOB)),
+        ("a task, nothing held", installed(&task, false, NOTHING)),
         (
             "a service (no timer), the job held",
             installed(&unscheduled("a"), false, JOB),
-            vec![BootoutJobIfIdle, RemoveJob],
         ),
-        (
-            "a service, not held",
-            installed(&service("a"), false, NOTHING),
-            vec![RemoveJob],
-        ),
+        ("a service, not held", installed(&service("a"), false, NOTHING)),
         (
             "a timer alone at the id",
             Old {
                 job: None,
                 ..installed(&task, false, NOTHING)
             },
-            vec![RemoveTimer],
         ),
         (
             "a timer alone, held",
@@ -588,24 +569,17 @@ fn uninstall_plan_that_leaves_the_run_reads_the_job_before_booting_it_out() {
                 job: None,
                 ..installed(&task, false, BOTH)
             },
-            vec![BootoutTimer, BootoutJobIfIdle, RemoveTimer],
         ),
     ];
-    for (what, old, expected) in cases {
-        let leave = uninstall_plan(&old, RunInFlight::Leave);
-        assert_eq!(leave, expected, "{what}");
-        assert!(!leave.contains(&BootoutJob), "{what}: the job is booted out unread");
-        // Where nothing is held, or no run is to be left, the two choices are one plan.
+    for (what, old) in cases {
         let stop = uninstall_plan(&old, RunInFlight::Stop);
-        let unread: Vec<_> = stop
-            .iter()
-            .map(|&action| if action == BootoutJob { BootoutJobIfIdle } else { action })
-            .collect();
-        assert_eq!(
-            unread, leave,
-            "{what}: the plans differ in more than the job's boot-out"
-        );
+        let without_the_job_out: Vec<_> = stop.iter().copied().filter(|&action| action != BootoutJob).collect();
+        assert_eq!(uninstall_plan(&old, RunInFlight::Leave), without_the_job_out, "{what}");
     }
+    assert_eq!(
+        uninstall_plan(&installed(&task, true, BOTH), RunInFlight::Leave),
+        vec![BootoutTimer, RemoveTimer, RemoveJob]
+    );
 }
 
 /// A task is enabled where its timer is, and where its job is when it has no timer.
