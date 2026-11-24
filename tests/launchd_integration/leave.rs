@@ -6,21 +6,27 @@ use std::time::Duration;
 
 use goetia::Error;
 use goetia::backend::launchd::manager::Launchd;
+#[cfg(feature = "cli")]
 use goetia::decide::Outcome;
 use goetia::manager::{Budget, RunInFlight, ServiceManager};
 use goetia::spec::{DaemonSpec, Protocol, Restart, ServiceFields, ServiceSpec};
+#[cfg(feature = "cli")]
 use goetia::testing::task;
 
 use crate::launchd::{
     Guard, enabled_path, is_loaded, print_field, print_job, staging_path, timer_enabled_path, timer_staging_path,
 };
-use crate::support::tasks::{Held, SelfUninstalling, id_of};
+#[cfg(feature = "cli")]
+use crate::support::tasks::SelfUninstalling;
+use crate::support::tasks::{Held, id_of};
 use crate::support::{self, Group, launchd_group, wait};
 use crate::tasks::pid_of;
 
 /// A daily schedule that does not come due while a test runs.
+#[cfg(feature = "cli")]
 const DAILY: &str = "0 3 * * *";
 
+#[cfg(feature = "cli")]
 const GOETIA: &str = env!("CARGO_BIN_EXE_goetia");
 
 fn assert_not_installed(mgr: &Launchd, id: &str) {
@@ -40,6 +46,7 @@ fn assert_not_installed(mgr: &Launchd, id: &str) {
 /// The run removes its own task and goes on: launchd still has the job with the run's own pid, the timer is
 /// gone, and no plist is left. When the run exits by itself the label stays, idle, until the next `install`
 /// of the id boots it out.
+#[cfg(feature = "cli")]
 #[skuld::test]
 fn a_run_that_uninstalls_its_own_task_with_no_stop_goes_on_until_it_exits(#[fixture(launchd_group)] _group: &Group) {
     let id = support::random_test_id();
