@@ -1325,15 +1325,69 @@ fn a_make_whose_hand_over_fails_is_an_error_and_the_guard_removes_every_director
         );
     }
     assert_eq!(
-        leftovers(&layout.system()).len(),
-        2,
-        "what was made is beside, under temporary names"
-    );
-    drop(dirs);
-    assert_eq!(
         leftovers(&layout.system()),
         Vec::<String>::new(),
-        "the guard took them back"
+        "the make took back what it made before it returned"
+    );
+    drop(dirs);
+    assert_eq!(leftovers(&layout.system()), Vec::<String>::new());
+}
+
+/// A `make` that fails after it put a tree in place takes that tree back too, so that what a scope holds
+/// is only what a complete `make` made, however the scope is then settled: here the second tree's name
+/// is taken after the plan, and the first was already at its name.
+#[skuld::test(labels = [ELEVATED])]
+fn a_make_that_fails_after_placing_a_tree_takes_the_placed_tree_back_whatever_the_scope_settles(
+    #[fixture(root_dirs)] _root: &(),
+) {
+    let layout = Layout::new();
+    let mut dirs = layout.dirs();
+    let first = dirs.plan(&layout.system().join("a/x")).unwrap();
+    let second = dirs.plan(&layout.system().join("b/y")).unwrap();
+    let taken = layout.system().join("b");
+    fs::create_dir(&taken).unwrap();
+
+    let err = dirs
+        .make(vec![(first, None), (second, None)])
+        .expect_err("the second name is taken");
+
+    assert!(refusal(&err).contains("appeared while the install ran"), "{err:?}");
+    assert!(
+        !layout.system().join("a").exists(),
+        "the first tree was placed, and is taken back by the make"
+    );
+    assert_eq!(leftovers(&layout.system()), Vec::<String>::new());
+    dirs.settle(|| Standing::Yes);
+    drop(dirs);
+    assert!(
+        !layout.system().join("a").exists(),
+        "a settled scope holds nothing of it"
+    );
+    assert!(
+        taken.is_dir() && fs::read_dir(&taken).unwrap().count() == 0,
+        "what was there is as found"
+    );
+}
+
+/// A `make` takes back only what it made: a directory an earlier `make` of the same guard put in place stays.
+#[skuld::test(labels = [ELEVATED])]
+fn a_make_that_fails_takes_back_only_what_it_made(#[fixture(root_dirs)] _root: &()) {
+    let layout = Layout::new();
+    let mut dirs = layout.dirs();
+    dirs.create(&layout.system().join("earlier"), None).unwrap();
+    let plan = dirs.plan(&layout.system().join("b/y")).unwrap();
+    fs::create_dir(layout.system().join("b")).unwrap();
+
+    dirs.make(vec![(plan, None)]).expect_err("the name is taken");
+
+    assert!(
+        layout.system().join("earlier").is_dir(),
+        "an earlier make's directory stays in the guard"
+    );
+    drop(dirs);
+    assert!(
+        !layout.system().join("earlier").exists(),
+        "and is the guard's to take back"
     );
 }
 

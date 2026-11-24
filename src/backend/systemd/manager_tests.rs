@@ -664,6 +664,30 @@ fn an_up_to_date_install_of_a_task_reads_its_timer_too() {
     assert_eq!(units, ["x.service", "x.timer"]);
 }
 
+/// A job the manager cannot run as written is reason enough: the timer is not read after the reload, and
+/// the reload is not made twice.
+#[skuld::test]
+fn an_up_to_date_install_of_a_task_with_a_stale_job_reloads_once_and_does_not_read_its_timer() {
+    let spec = task_spec("x", "/bin/a", Some("30 3 * * *"));
+    let fake = gate_then([shown("loaded", "yes"), reload_ok()]);
+
+    up_to_date(&fake, &spec).expect("the job is stale");
+
+    fake.assert_spent("the job, one reload");
+    let calls = fake.calls();
+    let shown_units: Vec<&str> = calls
+        .iter()
+        .filter(|call| call[0] == "show" && call.contains(&"--".to_string()))
+        .map(|call| call.last().unwrap().as_str())
+        .collect();
+    assert_eq!(shown_units, ["x.service"], "{calls:?}");
+    assert_eq!(
+        calls.last().map(|call| call[0].as_str()),
+        Some("daemon-reload"),
+        "{calls:?}"
+    );
+}
+
 /// A reload that fails fails the install with what a write's failed reload says: the unit file is on
 /// disk and systemd has not picked it up.
 #[skuld::test]

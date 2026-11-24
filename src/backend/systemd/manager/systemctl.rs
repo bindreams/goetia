@@ -981,7 +981,7 @@ impl Systemctl {
     /// holds nothing of is loaded on demand. `masked` is the user's own act and is not reloaded for.
     pub(super) fn needs_reload(&self, unit: &str) -> Result<bool> {
         let shown = self.show_properties(unit, &["LoadState", "NeedDaemonReload"])?;
-        Ok(shown["NeedDaemonReload"] == "yes" || matches!(shown["LoadState"].as_str(), "not-found" | "error"))
+        Ok(shown["NeedDaemonReload"] == "yes" || matches!(shown["LoadState"].as_str(), "not-found"))
     }
 
     /// `props` of `unit`, which goetia finds installed, and `LoadState` with them.

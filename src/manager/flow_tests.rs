@@ -285,13 +285,18 @@ fn a_failed_hook_keeps_what_it_made_and_its_error_is_the_installs() {
         path: "/var/log/frpc".into(),
         why: "seeded".to_string(),
     });
+    let settled_before = fake.settles();
 
     let err = fake.install(&mk("frpc"), false).expect_err("the hook fails");
 
     assert!(matches!(err, Error::DirectoryRefused { .. }), "{err:?}");
     assert_eq!(fake.ensures(), 1);
     assert_eq!(fake.taken_back(), 0, "the directory it made is kept");
-    assert_eq!(fake.settles(), 2, "the install's own settle ran on the failing path");
+    assert_eq!(
+        fake.settles() - settled_before,
+        1,
+        "the second install settled once, on the failing path"
+    );
 }
 
 /// What the interloper wrote is read afresh and decided on, whichever of `decide`'s rows it hits.

@@ -877,8 +877,9 @@ impl crate::backend::Settle for FakeScope {
 
 impl Drop for FakeScope {
     fn drop(&mut self) {
-        if self.made {
-            self.state.lock().expect("Fake mutex poisoned").taken_back += 1;
+        // A poisoned lock means a panic is already unwinding: the count is not worth a second one.
+        if let (true, Ok(mut state)) = (self.made, self.state.lock()) {
+            state.taken_back += 1;
         }
     }
 }
