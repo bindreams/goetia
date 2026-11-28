@@ -300,8 +300,9 @@ records the end as it does.
     that never has a console is asked again, about once a second, until `goetia daemon kill`.
   - `stop` and `restart` wait the `timeout` plus 10 s, as above. `uninstall` waits up to the `timeout`
     too, holding the machine-wide install lock as it does for any stop, so an `install` or `uninstall` of
-    another daemon waits behind it. For `timeout: null` and a tree that never exits it waits until
-    `goetia daemon kill` ends the daemon; a `stop --timeout` ends only goetia's own wait.
+    another daemon waits behind it, saying on stderr that it waits for the lock. The uninstall, for
+    `timeout: null` and a tree that never exits, waits until `goetia daemon kill` ends the daemon; a
+    `stop --timeout` ends only goetia's own wait.
   - The service reports `STOP_PENDING` with a wait hint that covers the `timeout` and the teardown (the
     largest value the field holds for `null`); SCM does nothing when a hint runs out.
   - A program that hosts the shim itself calls `goetia::shim::init_host()` first in its `main` (see
@@ -1265,6 +1266,10 @@ could not parse.
 **The invariant:** whenever `--json` is given together with a subcommand
 that clap accepted, stdout is exactly one JSON document, and nothing else.
 Warnings and human-readable errors go to stderr.
+So do notices from a command that goes on to succeed: on Windows, a command
+that has to wait for the machine-wide install lock writes
+``waiting for the install lock `Global\goetia-shim` to be released`` each time
+it waits, and then waits for as long as the holder keeps it.
 
 The carve-out is what clap short-circuits before goetia's dispatcher runs:
 `--json --help` and `--json --version` print their own text and exit `0`,
@@ -2038,6 +2043,12 @@ mount or in a stuck driver, keeps it waiting, as it keeps `stop` waiting; Ctrl-C
 ends the wait and the signal stands. On every platform, when the process has still
 not exited a second after it was signalled, goetia prints
 `<id>: waiting for process <pid> to exit` to stderr.
+
+A wait that fails once the kill's outcome is open exits `4`, and the error says how far the kill had got: the process
+was signalled and its exit is not established; it was signalled and has exited, and the manager's record of the exit is
+not confirmed; or it had already exited, nothing was signalled, and the record is not confirmed. A failed wait for the
+manager to stop reporting a process it moved off, whose state goetia does not know, is a failed kill (exit `1`). For a
+Windows task with several runs in flight the result is indeterminate only when no run's kill failed outright.
 
 A daemon with no process, whether stopped or between runs, is an error: exit
 `1` and "is not running", because nothing was killed. A launchd task whose
