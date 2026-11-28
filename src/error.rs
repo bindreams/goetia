@@ -1312,13 +1312,18 @@ pub enum FolderRole {
 /// What of a daemon's own `logs:` path [`Error::FolderUnsafe`] refused, which decides what fixes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogRefusal {
-    /// The owner of `object`, a folder on the way, the log's folder or the log, is not trusted.
+    /// The owner of `object`, the log's folder or the log, is not trusted.
     Owner { object: PathBuf },
-    /// An entry of the folder `object` (one on the way, or the log's own, for itself or for the log it would pass the
-    /// entry on to) grants `account_sid` the right.
+    /// An entry of the log's folder `object`, for itself or for the log it would pass the entry on to, grants
+    /// `account_sid` the right.
     FolderEntry { object: PathBuf, account_sid: String },
-    /// An entry of the log, which is there, grants `account_sid` the right: its own, or one it inherited.
-    LogEntry { log: PathBuf, account_sid: String },
+    /// An entry of the log, which is there, grants the right: its own, or one it inherited. `passed_on` is the SID of
+    /// an account an entry the log's folder passes on to files lets tamper with the log, which the folder is fixed
+    /// for first; `None` when the folder passes on nothing refused.
+    LogEntry { log: PathBuf, passed_on: Option<String> },
+    /// A folder on the way to the log's folder (its owner or an entry), which may be anyone's and is not goetia's to
+    /// change.
+    OnTheWay,
     /// The volume keeps no permissions, which no command changes.
     Volume,
 }
@@ -1349,12 +1354,21 @@ impl fmt::Display for FolderRole {
                         "{elevated} `{}`",
                         log_folder_command(object, Some(account_sid), daemon_sid)
                     )?,
-                    LogRefusal::LogEntry { log, account_sid } => write!(
+                    LogRefusal::LogEntry { log, passed_on: None } => {
+                        write!(f, "{elevated} `icacls \"{}\" /L /reset`", log.display())?
+                    }
+                    LogRefusal::LogEntry {
+                        log,
+                        passed_on: Some(account_sid),
+                    } => write!(
                         f,
                         "{elevated} `{}`, then `icacls \"{}\" /L /reset`",
                         log_folder_command(folder, Some(account_sid), daemon_sid),
                         log.display()
                     )?,
+                    LogRefusal::OnTheWay => {
+                        f.write_str("choose a `logs:` path in folders that account cannot change")?
+                    }
                     LogRefusal::Volume => f.write_str("put `logs:` on a volume that keeps permissions (NTFS)")?,
                 }
                 f.write_str(", or remove `logs:` to use goetia's own log")

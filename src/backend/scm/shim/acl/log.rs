@@ -16,7 +16,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
-use crate::backend::scm::sid::sid_from_parts;
+use crate::backend::scm::manager::identity;
+use crate::backend::scm::sid::creator_owner;
 use crate::error::{LogRefusal, log_folder_command};
 use crate::spec::Id;
 
@@ -26,8 +27,10 @@ const OBJECT_INHERIT_ACE: u8 = 0x01;
 /// Judges `log`, the `logs:` path of the daemon `id`, which runs as `daemon`, whatever a manager's
 /// [`CheckPermissions`] is: no caller vouches for a path the user names. A refusal for the permissions of a folder
 /// on the way, of the log's own folder or of the log is [`Error::FolderUnsafe`] for a daemon's log, naming what was
-/// refused ([`LogRefusal`]); one for what the path is or where is [`Error::Invalid`]. Nothing is made.
-pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid) -> Result<()> {
+/// refused ([`LogRefusal`]); one for what the path is or where is [`Error::Invalid`]. Nothing is made. The refusal
+/// names the daemon's account by its SID's name, or by `given_name` (the install's) when the SID has none yet (a
+/// virtual account before its service exists).
+pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> Result<()> {
     let refuse = |message: String| Error::Invalid {
         daemon: id.to_string(),
         message,
@@ -44,19 +47,30 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid) -> Result<()> {
             log.display()
         )));
     }
-    let daemon_name = account_name(daemon);
+    let daemon_name = identity::account_name_of_sid(daemon).unwrap_or_else(|_| given_name.to_string());
     let daemon_sid = sid_display(daemon);
 
     let final_folder = match fs::canonicalize(folder) {
         Ok(final_folder) => final_folder,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let missing = missing_folders(folder)?;
+            let commands: String = missing
+                .iter()
+                .map(|made| {
+                    format!(
+                        ", then `{}`",
+                        log_folder_command(&display_path(made), None, &daemon_sid)
+                    )
+                })
+                .collect();
             return Err(refuse(format!(
-                "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, so that \
-                 only administrators and {daemon_name} can change it: in an elevated prompt run `{}`; or remove \
-                 `logs:` to use goetia's own log",
+                "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, and each \
+                 missing folder above it, so that only administrators and {daemon_name} can change them (a folder made \
+                 takes what its parent passes on, and each is judged): in an elevated prompt run `mkdir \"{}\"`\
+                 {commands}; or remove `logs:` to use goetia's own log",
                 log.display(),
-                first_missing(folder)?.display(),
-                log_folder_command(folder, None, &daemon_sid)
+                display_path(missing[0]).display(),
+                display_path(folder).display(),
             )));
         }
         Err(e) => return Err(Error::os_at("resolve", folder, e)),
@@ -91,6 +105,8 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid) -> Result<()> {
     }
     let made = inherited_file(&own, daemon, shown_folder.join(name));
     let made_at = made.path.clone();
+    // What a log that is there holds once `/reset` gives it what its folder passes on.
+    let reset = made.clone();
     own.kind = ObjectKind::LogFolder;
     let mut chain = system::read_chain(folder).map_err(on_volume)?;
     chain.insert(0, own);
@@ -129,39 +145,45 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid) -> Result<()> {
     };
 
     verdict(&chain, Some(daemon)).map_err(|refusal| {
+        let path = refusal.path.clone();
         let account_sid = sid_display(&refusal.account);
-        let refused = if refusal.right == OWN {
-            LogRefusal::Owner {
-                object: refusal.path.clone(),
+        let refused = if existing.as_ref() == Some(&path) {
+            if refusal.right == OWN {
+                LogRefusal::Owner { object: path }
+            } else {
+                LogRefusal::LogEntry {
+                    log: path,
+                    passed_on: verdict(&[reset], Some(daemon))
+                        .err()
+                        .map(|passed| sid_display(&passed.account)),
+                }
             }
-        } else if existing.as_ref() == Some(&refusal.path) {
-            LogRefusal::LogEntry {
-                log: refusal.path.clone(),
+        } else if path == shown_folder && refusal.right == OWN {
+            LogRefusal::Owner { object: path }
+        } else if path == shown_folder || path == made_at {
+            // The log the shim would make holds what its folder passes on: the folder is what to fix.
+            LogRefusal::FolderEntry {
+                object: shown_folder.clone(),
                 account_sid,
             }
         } else {
-            // The log the shim would make holds what its folder passes on: the folder is what to fix.
-            let object = if refusal.path == made_at {
-                shown_folder.clone()
-            } else {
-                refusal.path.clone()
-            };
-            LogRefusal::FolderEntry { object, account_sid }
+            LogRefusal::OnTheWay
         };
         refusal.into_error_as(as_log(refused))
     })
 }
 
-/// The first folder of `folder`'s path that does not exist: the one to make first. `folder` is not there.
-fn first_missing(folder: &Path) -> Result<&Path> {
-    let mut missing = folder;
-    for ancestor in folder.ancestors() {
+/// `folder`, which is not there, and the folders above it that are not there either, the first to make first.
+fn missing_folders(folder: &Path) -> Result<Vec<&Path>> {
+    let mut missing = vec![folder];
+    for ancestor in folder.ancestors().skip(1) {
         match fs::canonicalize(ancestor) {
             Ok(_) => break,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => missing = ancestor,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(ancestor),
             Err(e) => return Err(Error::os_at("resolve", ancestor, e)),
         }
     }
+    missing.reverse();
     Ok(missing)
 }
 
@@ -181,18 +203,18 @@ fn open_as_itself(path: &Path) -> Result<Option<fs::File>> {
 
 /// The file the shim makes at `path` in `folder`, as its permissions will be: the daemon's account owns it, and it
 /// holds each entry of the folder that is passed on to files, whether or not the entry applies to the folder itself
-/// (an entry that is inherit-only on the folder is the one to look for). `CREATOR OWNER` and `OWNER RIGHTS` are
-/// the file's owner, the daemon's account. `CREATOR GROUP` is the primary group of that account, which is not read
-/// and is not trusted: an entry for it that lets it tamper with the file is refused.
+/// (an entry that is inherit-only on the folder is the one to look for). `CREATOR OWNER` becomes the daemon's
+/// account, as Windows makes it; `OWNER RIGHTS` is kept, as Windows keeps it. `CREATOR GROUP` is the primary group of
+/// that account, which is not read and is not trusted: an entry for it that lets it tamper with the file is refused.
 fn inherited_file(folder: &ObjectSecurity, daemon: &Sid, path: PathBuf) -> ObjectSecurity {
-    let owners = [sid_from_parts(3, &[0]), sid_from_parts(3, &[4])];
+    let creator_owner = creator_owner();
     let dacl = folder
         .dacl
         .iter()
         .flatten()
         .filter(|ace| ace.flags & OBJECT_INHERIT_ACE != 0)
         .map(|ace| Ace {
-            trustee: if owners.contains(&ace.trustee) {
+            trustee: if ace.trustee == creator_owner {
                 daemon.clone()
             } else {
                 ace.trustee.clone()

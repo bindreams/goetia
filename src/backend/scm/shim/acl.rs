@@ -18,6 +18,7 @@
 //!   extended attributes and attributes (`FILE_WRITE_EA`, `FILE_WRITE_ATTRIBUTES`) change neither
 //!   what it runs nor who may change it, so they are accepted. Accounts that may only add files to
 //!   a directory are accepted, and inherit-only ACEs grant nothing here;
+//! - an `OWNER RIGHTS` ACE grants the object's owner, so it is trusted where the owner is;
 //! - deny ACEs are not credited, wherever they stand.
 //!
 //! The same judgement serves a daemon's own `logs:` path, which the shim, running as the daemon's account,
@@ -37,7 +38,7 @@ use std::path::PathBuf;
 
 #[cfg(windows)]
 use crate::backend::scm::sid::sid_display;
-use crate::backend::scm::sid::{Sid, administrators, everyone, system, trusted_installer};
+use crate::backend::scm::sid::{Sid, administrators, everyone, owner_rights, system, trusted_installer};
 
 #[cfg(windows)]
 pub(crate) use protected::{DEFAULT_LOG_ACCESS, Descriptor, is_as_wanted, missing_components};
@@ -81,7 +82,8 @@ pub(crate) enum ObjectKind {
     /// over, deleting or renaming it, or deleting or renaming entries in it.
     Folder,
     /// The directory a daemon's own log is looked up in: a [`Folder`](ObjectKind::Folder) in which no untrusted
-    /// account may also add an entry, since it could plant a link, hard link or junction at the log's name.
+    /// account may also add an entry, since it could plant a link, hard link or junction at the log's name, or
+    /// change its attributes, since while it is empty that makes it a junction.
     LogFolder,
 }
 
@@ -127,6 +129,7 @@ const FILE_WRITE_DATA: u32 = 0x2;
 const FILE_APPEND_DATA: u32 = 0x4;
 const FILE_ADD_FILE: u32 = 0x2;
 const FILE_ADD_SUBDIRECTORY: u32 = 0x4;
+const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
 
 // `FILE_GENERIC_MAPPING`'s generic rights, and what each maps to on a file or directory.
 const GENERIC_READ: u32 = 0x8000_0000;
@@ -148,6 +151,7 @@ const DELETE_OR_RENAME: &str = "delete or rename";
 const DELETE_OR_RENAME_ENTRIES_IN: &str = "delete or rename entries in";
 pub const WRITE_TO: &str = "write to";
 pub const ADD_ENTRIES_TO: &str = "add entries to";
+const MAKE_A_JUNCTION_OF: &str = "make a junction of";
 
 /// The rights that let an account replace what is in a folder, in the order they are reported.
 const DIRECTORY_TAMPERING: [(u32, &str); 4] = [
@@ -157,14 +161,16 @@ const DIRECTORY_TAMPERING: [(u32, &str); 4] = [
     (FILE_DELETE_CHILD, DELETE_OR_RENAME_ENTRIES_IN),
 ];
 
-/// [`DIRECTORY_TAMPERING`], and the right to add an entry (a file, or a directory, which a link may be too) last: what
-/// is refused of the folder a daemon's own log is looked up in.
-const LOG_FOLDER_TAMPERING: [(u32, &str); 5] = [
+/// [`DIRECTORY_TAMPERING`], then the right to add an entry (a file, or a directory, which a link may be too), and the
+/// right to change its attributes, which on an empty folder is enough to make it a junction: what is refused of the
+/// folder a daemon's own log is looked up in.
+const LOG_FOLDER_TAMPERING: [(u32, &str); 6] = [
     DIRECTORY_TAMPERING[0],
     DIRECTORY_TAMPERING[1],
     DIRECTORY_TAMPERING[2],
     DIRECTORY_TAMPERING[3],
     (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY, ADD_ENTRIES_TO),
+    (FILE_WRITE_ATTRIBUTES, MAKE_A_JUNCTION_OF),
 ];
 
 /// The rights that let an account change a file's contents, or take it away or hand it over, in the
@@ -182,9 +188,11 @@ const FILE_TAMPERING: [(u32, &str); 4] = [
 /// documentation. Each object is judged by its own kind: a file by [`FILE_TAMPERING`], a folder by
 /// [`DIRECTORY_TAMPERING`], the log's own folder by [`LOG_FOLDER_TAMPERING`]. The folders are judged before any
 /// file, since a file inherits what its folder grants and the folder is what to fix; each kind in the order of
-/// `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for the shim's own folders.
+/// `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for the shim's own folders. An
+/// `OWNER RIGHTS` entry grants the object's owner, so it is trusted where the owner is.
 pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::result::Result<(), Unsafe> {
     let trusted = |sid: &Sid| is_trusted(sid) || daemon == Some(sid);
+    let owner_rights = owner_rights();
     let folders = chain.iter().filter(|object| object.kind.is_folder());
     let files = chain.iter().filter(|object| !object.kind.is_folder());
     for object in folders.chain(files) {
@@ -206,7 +214,14 @@ pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::re
         };
         let applying = dacl
             .iter()
-            .filter(|ace| ace.allow && ace.flags & INHERIT_ONLY_ACE == 0 && !trusted(&ace.trustee));
+            .filter(|ace| ace.allow && ace.flags & INHERIT_ONLY_ACE == 0)
+            .filter(|ace| {
+                !trusted(if ace.trustee == owner_rights {
+                    &object.owner
+                } else {
+                    &ace.trustee
+                })
+            });
         for ace in applying {
             let mask = map_generic(ace.mask);
             if let Some((_, right)) = tampering.iter().find(|(bit, _)| mask & bit != 0) {

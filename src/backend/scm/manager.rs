@@ -130,6 +130,7 @@ use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::scm::default_log;
 use crate::backend::scm::folder::{make_goetia_folders, program_data};
 use crate::backend::scm::generate::{self, FailureActions as GenFailureActions, ScmRegistration, WindowsDefinition};
+use crate::backend::scm::instance::TaskAccount;
 use crate::backend::scm::kill::system::Held;
 use crate::backend::scm::kill::{HeldProcess, HoldOutcome, hold_if_possible};
 use crate::backend::scm::parameters::Parameters;
@@ -356,6 +357,7 @@ impl Scm {
                 args: desired.arguments.clone(),
             },
             spec,
+            desired.account.as_deref().unwrap_or("LocalSystem"),
             || service_account(desired, written),
         )
         .map(Some)
@@ -365,12 +367,13 @@ impl Scm {
     /// alike: see [`Self::service_begin_install`]. `rendered` is the host the definition names. A `logs:` of
     /// `spec` in goetia's logs folder is refused here, for every install, up to date or not: see
     /// [`default_log::refuse_logs_in_folder`]. So is one that others can change the path of, or whose folder is
-    /// missing: see [`check_log`], which `daemon` serves with the account the daemon runs as. `daemon` is called
-    /// only for a `logs:`, and is a lookup that changes nothing.
+    /// missing: see [`check_log`], which `daemon` serves with the account the daemon runs as, and `account` names
+    /// as the install registers it. `daemon` is called only for a `logs:`, and is a lookup that changes nothing.
     fn begin_hosted_install(
         &self,
         rendered: HostCommand,
         spec: &DaemonSpec,
+        account: &str,
         daemon: impl FnOnce() -> Result<identity::DaemonAccount>,
     ) -> Result<InstallLock> {
         let shim = self.provider()?;
@@ -382,7 +385,7 @@ impl Scm {
         make_goetia_folders(&program_data, |path| judge.check(path))?;
         default_log::refuse_logs_in_folder(&program_data, &spec.common().id, spec.common().logs.as_deref())?;
         if let Some(logs) = spec.common().logs.as_deref() {
-            check_log(&spec.common().id, logs, daemon()?.sid())?;
+            check_log(&spec.common().id, logs, daemon()?.sid(), account)?;
         }
         self.sweep_before_install(shim);
         let provided = shim.provide(&self.folders)?;
@@ -678,11 +681,14 @@ impl Backend for Scm {
     ) -> Result<Option<InstallLock>> {
         match desired {
             WindowsDefinition::Service(desired) => self.service_begin_install(spec, desired),
-            WindowsDefinition::Task(desired) => self
-                .begin_hosted_install(desired.host(), spec, || {
-                    task::task_account(&desired.account(), written_user(&spec.common().user))
+            WindowsDefinition::Task(desired) => {
+                let account = desired.account();
+                let (TaskAccount::Service(name) | TaskAccount::User(name)) = &account;
+                self.begin_hosted_install(desired.host(), spec, name, || {
+                    task::task_account(&account, written_user(&spec.common().user))
                 })
-                .map(Some),
+                .map(Some)
+            }
         }
     }
 

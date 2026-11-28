@@ -79,38 +79,53 @@ pub fn sid_for_account_name(account_name: &str) -> Result<Vec<u8>> {
     crate::backend::scm::manager::sid_for_account_name(account_name, None).map(|(sid, _kind)| sid)
 }
 
-/// Runs each `icacls` command `text` prints between backticks, as a user who copies it into a prompt would. A
-/// command that fails fails the calling test, and so does a text that prints none.
+/// Runs each `mkdir` and `icacls` command `text` prints between backticks, in order, as a user who copies it into an
+/// elevated prompt would: a `mkdir` through `cmd`, as typed. A command that fails fails the calling test, and so
+/// does a text that prints none.
 #[cfg(windows)]
-pub fn run_printed_icacls(text: &str) {
+pub fn run_printed_commands(text: &str) {
+    use std::os::windows::process::CommandExt as _;
+
     let commands: Vec<&str> = text
         .split('`')
         .skip(1)
         .step_by(2)
-        .filter(|quoted| quoted.starts_with("icacls "))
+        .filter(|quoted| quoted.starts_with("icacls ") || quoted.starts_with("mkdir "))
         .collect();
     assert!(!commands.is_empty(), "no command in: {text}");
     for command in commands {
-        let mut args = Vec::new();
-        let mut rest = command.trim_start_matches("icacls ").trim();
-        while !rest.is_empty() {
-            let (arg, after) = match rest.strip_prefix('"') {
-                Some(quoted) => quoted.split_once('"').expect("a closing quote"),
-                None => rest.split_once(' ').unwrap_or((rest, "")),
-            };
-            args.push(arg.to_string());
-            rest = after.trim_start();
+        let ran = if command.starts_with("mkdir ") {
+            std::process::Command::new("cmd").arg("/C").raw_arg(command).output()
+        } else {
+            std::process::Command::new("icacls")
+                .args(icacls_arguments(command))
+                .output()
         }
-        let ran = std::process::Command::new("icacls")
-            .args(&args)
-            .output()
-            .unwrap_or_else(|e| panic!("cannot run `{command}`: {e}"));
+        .unwrap_or_else(|e| panic!("cannot run `{command}`: {e}"));
         assert!(
             ran.status.success(),
-            "{command}: {}",
-            String::from_utf8_lossy(&ran.stdout)
+            "{command}: {}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
         );
     }
+}
+
+/// The arguments of the `icacls` command line `command`, split as a prompt splits it: on spaces, a quoted
+/// argument whole.
+#[cfg(windows)]
+fn icacls_arguments(command: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut rest = command.trim_start_matches("icacls ").trim();
+    while !rest.is_empty() {
+        let (arg, after) = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').expect("a closing quote"),
+            None => rest.split_once(' ').unwrap_or((rest, "")),
+        };
+        args.push(arg.to_string());
+        rest = after.trim_start();
+    }
+    args
 }
 
 /// The SID of the account a service registered as `account` runs as, as `install` finds it for the check of the

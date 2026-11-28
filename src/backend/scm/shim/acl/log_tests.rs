@@ -12,7 +12,7 @@ use crate::backend::scm::shim::acl::acl_tests::windows::junction;
 use crate::backend::scm::shim::acl::acl_tests::{FULL, OBJECT_INHERIT, allow, users};
 use crate::backend::scm::sid::{administrators, sid_display, sid_from_parts, system};
 use crate::elevation::test_support::process_user_sid;
-use crate::testing::run_printed_icacls;
+use crate::testing::run_printed_commands;
 
 const CONTAINER_INHERIT_ONLY: u8 = 0x02 | 0x08;
 const OBJECT_INHERIT_ONLY: u8 = OBJECT_INHERIT | 0x08;
@@ -52,8 +52,11 @@ fn make_file_with(path: &Path, extra: &str) {
     Descriptor::from_sddl(&sddl).unwrap().create_file(path).unwrap();
 }
 
+/// How the tests' install names the daemon's account, shown only where the account's SID has no name.
+const GIVEN_NAME: &str = "the daemon as the spec names it";
+
 fn check(log: &Path) -> Result<()> {
-    check_log(&id(), log, &daemon())
+    check_log(&id(), log, &daemon(), GIVEN_NAME)
 }
 
 /// What `check` refused of `log` for its permissions: the object, the right, and the account that has it.
@@ -71,6 +74,17 @@ fn unsafe_refusal(log: &Path) -> (PathBuf, &'static str, String) {
             assert_eq!(named, account_name(&daemon()), "the refusal names the daemon's account");
             (path, right, account)
         }
+        other => panic!("{} must be refused for its permissions: {other:?}", log.display()),
+    }
+}
+
+/// What `check` refused of `log` for its permissions, as the error says what to fix.
+fn refused_as(log: &Path) -> LogRefusal {
+    match check(log) {
+        Err(Error::FolderUnsafe { role, .. }) => match *role {
+            FolderRole::DaemonLog { refused, .. } => refused,
+            other => panic!("a daemon's log is refused as one: {other:?}"),
+        },
         other => panic!("{} must be refused for its permissions: {other:?}", log.display()),
     }
 }
@@ -165,22 +179,65 @@ fn a_log_that_is_there_and_another_account_can_write_is_refused(#[fixture(temp_d
     assert_eq!(account, account_name(&users()));
 }
 
+/// While the log is not there its folder may be empty, and an account that can change an empty folder's attributes
+/// can make it a junction that leads the shim's open anywhere.
+#[skuld::test]
+fn an_account_that_can_change_the_logs_folders_attributes_is_refused(#[fixture(temp_dir)] dir: &Path) {
+    let folder = make_folder(&dir.canonicalize().unwrap(), "app", "(A;;0x100;;;BU)");
+
+    let (path, right, account) = unsafe_refusal(&folder.join("app.log"));
+
+    assert_eq!((path, right), (display_path(&folder), MAKE_A_JUNCTION_OF));
+    assert_eq!(account, account_name(&users()));
+}
+
+fn owner_rights() -> Sid {
+    sid_from_parts(3, &[4])
+}
+
+/// Folders whose `OWNER RIGHTS` entry gives the owner modify, passed on to files, as an administrator may set it:
+/// for files alone, and for the folder too.
+fn owner_rights_folders(dir: &Path) -> [PathBuf; 2] {
+    let root = dir.canonicalize().unwrap();
+    [
+        make_folder(&root, "files", "(A;OIIO;0x1301bf;;;OW)"),
+        make_folder(&root, "both", "(A;OI;0x1301bf;;;OW)"),
+    ]
+}
+
+#[skuld::test]
+fn a_log_to_be_made_in_a_folder_with_an_owner_rights_entry_passes(#[fixture(temp_dir)] dir: &Path) {
+    for folder in owner_rights_folders(dir) {
+        let log = folder.join("app.log");
+
+        assert!(check(&log).is_ok(), "{}: {:?}", log.display(), check(&log));
+    }
+}
+
+/// Windows keeps an `OWNER RIGHTS` entry as it is in the file that inherits it, where it stands for the file's
+/// owner: the daemon's account, which made it. Such a log passes the install after the one that saw it made.
+#[skuld::test]
+fn a_log_that_inherited_an_owner_rights_entry_passes(#[fixture(temp_dir)] dir: &Path) {
+    for folder in owner_rights_folders(dir) {
+        let log = folder.join("app.log");
+        fs::write(&log, "x").unwrap();
+        let held = read_path(&log).unwrap();
+        assert!(
+            held.dacl.iter().flatten().any(|ace| ace.trustee == owner_rights()),
+            "the file holds the entry as it was: {held:?}"
+        );
+
+        assert!(check(&log).is_ok(), "{}: {:?}", log.display(), check(&log));
+    }
+}
+
 /// Each refusal names what it refused, and the commands it prints, run as printed, make the path pass.
 #[skuld::test]
 fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &Path) {
     let root = dir.canonicalize().unwrap();
-    let me = sid_display(&daemon());
-    let protected = |extra: &str| format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{me}){extra}");
 
     // The log's folder: users may add entries to it.
     let explicit = make_folder(&root, "explicit", "(A;OICI;0x2;;;BU)");
-    // A folder on the way: users may delete it.
-    let outer = root.join("outer");
-    Descriptor::from_sddl(&protected("(A;;0x10000;;;BU)"))
-        .unwrap()
-        .create_dir(&outer)
-        .unwrap();
-    let below = make_folder(&outer, "app", "");
     // The log the shim would make: the folder passes users the right to write it.
     let passes_on = make_folder(&root, "passes-on", "(A;OIIO;0x2;;;BU)");
     // A log that is there: an entry of its own lets users write it, or one it inherited.
@@ -191,7 +248,6 @@ fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &P
 
     for (folder, refused) in [
         (&explicit, display_path(&explicit)),
-        (&below, display_path(&outer)),
         (&passes_on, display_path(&passes_on.join("app.log"))),
         (&own_entry, display_path(&own_entry.join("app.log"))),
         (&inherited, display_path(&inherited.join("app.log"))),
@@ -200,17 +256,73 @@ fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &P
         let (path, ..) = unsafe_refusal(&log);
         assert_eq!(path, refused, "the refusal names what it refused");
 
-        run_printed_icacls(&check(&log).unwrap_err().report().to_string());
+        run_printed_commands(&check(&log).unwrap_err().report().to_string());
 
         assert!(check(&log).is_ok(), "{}: {:?}", log.display(), check(&log));
     }
 
-    // A folder that is missing: it is made, then the command is run.
-    let missing = root.join("missing").join("app");
+    // Folders that are missing, the first in a folder that passes on what lets users change what is made in it.
+    let open = make_folder(&root, "open", "(A;OICIIO;FA;;;BU)");
+    let missing = open.join("missing").join("app");
     let said = invalid_refusal(&missing.join("app.log"));
-    fs::create_dir_all(&missing).unwrap();
-    run_printed_icacls(&said);
+    run_printed_commands(&said);
     assert!(check(&missing.join("app.log")).is_ok(), "{said}");
+}
+
+/// A folder on the way may be anyone's (a user's profile): the refusal names it and changes nothing in it.
+#[skuld::test]
+fn a_folder_on_the_way_is_refused_with_no_command_that_changes_it(#[fixture(temp_dir)] dir: &Path) {
+    let outer = dir.canonicalize().unwrap().join("outer");
+    let sddl = format!(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{})(A;;0x10000;;;BU)",
+        sid_display(&daemon())
+    );
+    Descriptor::from_sddl(&sddl).unwrap().create_dir(&outer).unwrap();
+    let log = make_folder(&outer, "app", "").join("app.log");
+
+    let (path, ..) = unsafe_refusal(&log);
+
+    assert_eq!(path, display_path(&outer));
+    assert_eq!(refused_as(&log), LogRefusal::OnTheWay);
+}
+
+/// The log's own entry is fixed on the log alone where its folder passes on nothing that is refused, and by the
+/// folder first where it does.
+#[skuld::test]
+fn a_log_that_is_there_is_fixed_by_its_folder_only_where_the_folder_passes_on_what_is_refused(
+    #[fixture(temp_dir)] dir: &Path,
+) {
+    let root = dir.canonicalize().unwrap();
+    let own_entry = make_folder(&root, "own-entry", "");
+    make_file_with(&own_entry.join("app.log"), "(A;;FA;;;BU)");
+    let inherited = make_folder(&root, "inherited", "(A;OIIO;FA;;;BU)");
+    fs::write(inherited.join("app.log"), "x").unwrap();
+
+    let passed_on = |folder: &Path| match refused_as(&folder.join("app.log")) {
+        LogRefusal::LogEntry { passed_on, .. } => passed_on,
+        other => panic!("the log's entry is refused: {other:?}"),
+    };
+
+    assert_eq!(passed_on(&own_entry), None);
+    assert_eq!(passed_on(&inherited), Some(sid_display(&users())));
+}
+
+/// Before its service exists, a virtual account's SID has no name: the refusal names it as the install does.
+#[skuld::test]
+fn a_daemon_whose_account_has_no_name_yet_is_named_as_the_install_names_it(#[fixture(temp_dir)] dir: &Path) {
+    let given = r"NT SERVICE\goetia-test-no-such-service";
+    let virtual_sid = crate::testing::service_account_sid(given).unwrap();
+    let log = make_folder(&dir.canonicalize().unwrap(), "app", "(A;OICI;0x2;;;BU)").join("app.log");
+
+    let refused = check_log(&id(), &log, &virtual_sid, given).unwrap_err();
+
+    let Error::FolderUnsafe { role, .. } = refused else {
+        panic!("refused for its permissions: {refused:?}");
+    };
+    let FolderRole::DaemonLog { daemon, .. } = *role else {
+        panic!("a daemon's log is refused as one: {role:?}");
+    };
+    assert_eq!(daemon, given);
 }
 
 #[skuld::test]
@@ -233,7 +345,7 @@ fn a_missing_folder_is_refused_naming_the_first_that_is_missing(#[fixture(temp_d
     let said = invalid_refusal(&log);
 
     assert!(
-        said.contains(&format!("does not exist ({})", root.join("a").display())),
+        said.contains(&format!("does not exist ({})", display_path(&root.join("a")).display())),
         "{said}"
     );
     assert!(said.contains("icacls"), "{said}");

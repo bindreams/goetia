@@ -1855,13 +1855,15 @@ A `logs:` of the daemon's own, anywhere else, is judged at every `install` of a 
 task, up to date or not, before anything is registered. The shim runs as the daemon's account, often SYSTEM, and
 opens the file without making a folder; an account that could add or replace an entry on the path would make
 that account create or append to any file it names. SYSTEM, Administrators, TrustedInstaller and the account the
-daemon runs as are trusted. `install` refuses the path when:
+daemon runs as are trusted, and so is an `OWNER RIGHTS` entry on an object whose owner is. `install` refuses the
+path when:
 
 - a directory on the way to the log (links resolved, a junction followed to where it leads) is owned by another
   account, or another account can change its permissions, take it over, delete or rename it, or delete or
   rename entries in it;
 - another account can add an entry to the directory the log is in, since it could plant a link, a hard link or
-  a junction at the log's name;
+  a junction at the log's name, or change the directory's attributes, which while it is empty is enough to make it
+  a junction;
 - the log is there and is a link, a directory or a file with more than one name, or another account can write
   it, change its permissions, take it over or delete it; or it is not there and would inherit such a right from
   its directory;
@@ -1869,14 +1871,16 @@ daemon runs as are trusted. `install` refuses the path when:
 - the directory the log is in does not exist.
 
 The error names the object it refused (a directory on the way, the log's directory, or the log), the account and
-the right, and gives the commands to run in an elevated prompt that fix that refusal:
+the right, and, for what goetia may change, the commands to run in an elevated prompt that fix that refusal:
 
-| Refused                                                                  | Command                                                                                                                                                                                                                                                               |
-| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| An owner                                                                 | `icacls "<object>" /L /setowner *S-1-5-32-544`, which makes Administrators the owner                                                                                                                                                                                  |
-| An entry of a directory, or one the log would inherit from its directory | `icacls "<directory>" /L /inheritance:r /remove:g *<account's SID> /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *<daemon's SID>:(OI)(CI)M`, which leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it, and passes those on |
-| An entry of the log that is there                                        | the command above on the log's directory, then `icacls "<log>" /L /reset`, which drops the log's own entries for those it inherits                                                                                                                                    |
-| A missing directory                                                      | make it, then the command above on it                                                                                                                                                                                                                                 |
+| Refused                                                                         | Command                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The owner of the log's directory or of the log                                  | `icacls "<object>" /L /setowner *S-1-5-32-544`, which makes Administrators the owner                                                                                                                                                                                  |
+| An entry of the log's directory, or one the log would inherit from it           | `icacls "<directory>" /L /inheritance:r /remove:g *<account's SID> /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *<daemon's SID>:(OI)(CI)M`, which leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it, and passes those on |
+| An entry of the log that is there, when its directory passes on nothing refused | `icacls "<log>" /L /reset`, which drops the log's own entries for those it inherits                                                                                                                                                                                   |
+| An entry of the log that is there, which its directory passes on                | the command for an entry of the log's directory, then `icacls "<log>" /L /reset`                                                                                                                                                                                      |
+| A directory on the way to the log's directory                                   | none: it may be another user's, such as a profile, and the commands above would change everything in it. Choose a `logs:` path in directories that account cannot change                                                                                              |
+| A missing directory                                                             | `mkdir "<directory>"`, then the command for an entry of the log's directory, without `/remove:g`, on each directory it made, outermost first: each takes what its parent passes on, and each is judged                                                                |
 
 A directory on a volume that keeps no permissions (FAT) never passes. A directory made with a plain `mkdir`
 under `C:\` or `%ProgramData%` does not pass either: it inherits rights for other users. Changes made after

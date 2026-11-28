@@ -197,7 +197,7 @@ fn a_log_another_account_owns_is_refused_until_the_printed_command_is_run(#[fixt
             other => panic!("{kind:?}: a log Users own must be refused for its owner: {other:?}"),
         }
         assert_not_installed(&mgr, &guard.id, &format!("{kind:?}"));
-        goetia::testing::run_printed_icacls(&said);
+        goetia::testing::run_printed_commands(&said);
         mgr.install(&spec, false)
             .unwrap_or_else(|e| panic!("{kind:?}: once the printed command ran: {}", e.report()));
     }

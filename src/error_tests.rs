@@ -1146,21 +1146,34 @@ fn report_of_an_unsafe_daemon_log_gives_the_commands_that_fix_what_was_refused()
     };
 
     assert_eq!(
-        unsafe_log(r"C:\logs", "delete or rename", "S-1-5-19", folder_entry(r"C:\logs")),
+        unsafe_log(
+            r"C:\logs\app",
+            "delete or rename",
+            "S-1-5-19",
+            folder_entry(r"C:\logs\app")
+        ),
         format!(
-            r"refusing to use C:\logs: Users can delete or rename it, {lead} `{}`{tail}",
-            folder_line(r"C:\logs")
+            r"refusing to use C:\logs\app: Users can delete or rename it, {lead} `{}`{tail}",
+            folder_line(r"C:\logs\app")
         )
+    );
+    let log_entry = |passed_on: Option<&str>| LogRefusal::LogEntry {
+        log: PathBuf::from(r"C:\logs\app\app.log"),
+        passed_on: passed_on.map(str::to_string),
+    };
+    assert_eq!(
+        unsafe_log(r"C:\logs\app\app.log", "write to", "S-1-5-19", log_entry(None)),
+        format!(
+            r#"refusing to use C:\logs\app\app.log: Users can write to it, {lead} `icacls "C:\logs\app\app.log" /L /reset`{tail}"#
+        ),
+        "the folder passed, and so does what it passes on: only the log is changed"
     );
     assert_eq!(
         unsafe_log(
             r"C:\logs\app\app.log",
             "write to",
             "S-1-5-19",
-            LogRefusal::LogEntry {
-                log: PathBuf::from(r"C:\logs\app\app.log"),
-                account_sid: "S-1-5-32-545".to_string(),
-            }
+            log_entry(Some("S-1-5-32-545"))
         ),
         format!(
             r#"refusing to use C:\logs\app\app.log: Users can write to it, {lead} `{}`, then `icacls "C:\logs\app\app.log" /L /reset`{tail}"#,
@@ -1188,6 +1201,17 @@ fn report_of_an_unsafe_daemon_log_gives_the_commands_that_fix_what_was_refused()
              (NTFS){tail}"
         )
     );
+    // A folder on the way is not goetia's to change: no command, and the account named is the one to avoid.
+    let on_the_way = unsafe_log(r"C:\Users\alice", "delete or rename", "S-1-5-19", LogRefusal::OnTheWay);
+    assert_eq!(
+        on_the_way,
+        format!(
+            "refusing to use C:\\Users\\alice: Users can delete or rename it, so it could point the log of the daemon, \
+              which runs as Daemon, at any file Daemon can write; choose a `logs:` path in folders that account cannot \
+              change{tail}"
+        )
+    );
+    assert!(!on_the_way.contains("icacls"), "{on_the_way}");
     // SYSTEM and Administrators already hold full control in the line.
     for sid in ["S-1-5-18", "S-1-5-32-544"] {
         let text = unsafe_log(r"C:\logs\app", "add entries to", sid, folder_entry(r"C:\logs\app"));

@@ -11,7 +11,6 @@ const MODIFY: u32 = 0x13_01BF;
 pub(super) const READ_EXECUTE: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 const GENERIC_READ_EXECUTE: u32 = GENERIC_READ | GENERIC_EXECUTE;
 const FILE_WRITE_EA: u32 = 0x10;
-const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
 
 // ACE flags.
 pub(super) const OBJECT_INHERIT: u8 = 0x01;
@@ -448,6 +447,7 @@ fn the_masks_and_phrases_are_these_literals() {
     assert_eq!(FILE_WRITE_DATA, 0x2);
     assert_eq!(FILE_APPEND_DATA, 0x4);
     assert_eq!(FILE_DELETE_CHILD, 0x40);
+    assert_eq!(FILE_WRITE_ATTRIBUTES, 0x100);
     assert_eq!(INHERIT_ONLY_ACE, 0x08);
 
     assert_eq!(OWN, "own");
@@ -459,6 +459,7 @@ fn the_masks_and_phrases_are_these_literals() {
     assert_eq!(DELETE_OR_RENAME_ENTRIES_IN, "delete or rename entries in");
     assert_eq!(WRITE_TO, "write to");
     assert_eq!(ADD_ENTRIES_TO, "add entries to");
+    assert_eq!(MAKE_A_JUNCTION_OF, "make a junction of");
     assert_eq!(FILE_ADD_FILE, 0x2);
     assert_eq!(FILE_ADD_SUBDIRECTORY, 0x4);
 }
@@ -603,6 +604,59 @@ fn a_log_folder_is_judged_with_the_folders_before_the_file() {
     ];
     chain[1].dacl.as_mut().unwrap().push(allow(users(), FILE_ADD_FILE, 0));
     assert_eq!(refused_by(&chain, Some(&daemon())).path, PathBuf::from(r"C:\Logs\app"));
+}
+
+/// The right to change a folder's attributes is enough to make the log's folder a junction while it is empty
+/// (measured: `FSCTL_SET_REPARSE_POINT` through a handle with only that right); its extended attributes are not.
+/// A folder above holds what is below it, and a folder that holds an entry cannot be made one.
+#[skuld::test]
+fn a_log_folder_refuses_the_right_to_change_its_attributes_and_no_other_folder_does() {
+    let mut chain = log_chain();
+    chain[0]
+        .dacl
+        .as_mut()
+        .unwrap()
+        .push(allow(users(), FILE_WRITE_EA, OI_CI));
+    chain[1]
+        .dacl
+        .as_mut()
+        .unwrap()
+        .push(allow(users(), FILE_WRITE_ATTRIBUTES, OI_CI));
+    assert!(verdict(&chain, Some(&daemon())).is_ok());
+
+    chain[0]
+        .dacl
+        .as_mut()
+        .unwrap()
+        .push(allow(users(), FILE_WRITE_ATTRIBUTES, 0));
+    let refusal = refused_by(&chain, Some(&daemon()));
+    assert_eq!(
+        (refusal.right, refusal.account, refusal.path),
+        (MAKE_A_JUNCTION_OF, users(), PathBuf::from(r"C:\Logs\app"))
+    );
+}
+
+fn owner_rights() -> Sid {
+    sid_from_parts(3, &[4])
+}
+
+/// `OWNER RIGHTS` stands for the owner of the object its entry is on, whoever that is: trusted where the owner is.
+#[skuld::test]
+fn an_owner_rights_entry_is_trusted_where_the_objects_owner_is() {
+    let mut chain = stock_chain();
+    chain[0].dacl.as_mut().unwrap().push(allow(owner_rights(), FULL, OI_CI));
+    assert!(verdict(&chain, None).is_ok(), "a shim folder that administrators own");
+
+    let mut chain = log_chain();
+    chain.insert(
+        0,
+        file(r"C:\Logs\app\app.log", daemon(), vec![allow(owner_rights(), MODIFY, 0)]),
+    );
+    assert!(verdict(&chain, Some(&daemon())).is_ok(), "a log the daemon owns");
+
+    chain[0].owner = users();
+    let refusal = refused_by(&chain, Some(&daemon()));
+    assert_eq!((refusal.right, refusal.account), (OWN, users()));
 }
 
 fn refused_by(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> Unsafe {
