@@ -14,7 +14,7 @@ use super::super::task::task_tests::{
     shown, task_spec, text_of, unit_state, units_of,
 };
 use super::super::task::{Body, Fragment, Timer};
-use super::super::{Systemd, unit_path};
+use super::super::{Systemd, dropin_dir, unit_path};
 use super::*;
 use crate::backend::client::fake::{Entry, Fake, exited, reply};
 use crate::backend::systemd::generate;
@@ -24,6 +24,7 @@ use crate::error::Error;
 use crate::manager::conformance::fresh_id;
 use crate::manager::{RunInFlight, ServiceManager, flow};
 use crate::spec::{DaemonSpec, Id};
+use crate::testing::cleanup::FileGuard;
 use crate::testing::groups::{Group, systemd_group};
 
 // Fixtures ============================================================================================================
@@ -1778,6 +1779,66 @@ fn a_failed_clearing_of_a_removed_standin_does_not_say_the_daemon_is_uninstalled
     assert!(!what.contains("is uninstalled"), "{what}");
     assert!(!what.to_lowercase().contains("re-run"), "{what}");
     assert_eq!(standin_text(&id), None);
+}
+
+/// An uninstall that left a drop-in directory behind is not a whole one: a clearing that fails beside it does not
+/// say the daemon is uninstalled.
+#[skuld::test]
+fn a_failed_clearing_beside_a_failed_removal_does_not_say_the_daemon_is_uninstalled(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    let id = fresh_id("systemd");
+    let _left = Leftovers::new(&id);
+    installed(&id, None);
+    // `remove_dir_all` of a regular file fails.
+    let blocked = dropin_dir(&id, UnitKind::Service);
+    let _blocked = FileGuard::new(blocked.clone());
+    std::fs::write(&blocked, "not a directory").expect("seed");
+    let refused = reply(&["reset-failed"], exited(1, "", "Access denied"));
+    let fake = gate_then([enqueued("stop", 3), reload(), removed_unit(true), refused]);
+    let mgr = over(&fake);
+    let snapshot = marked(&mgr, &id);
+
+    let e = mgr
+        .uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
+        .expect_err("the removal and the clearing failed");
+
+    let report = e.report().to_string();
+    assert!(report.contains(&blocked.display().to_string()), "{report}");
+    assert!(
+        report.contains(&format!("`systemctl reset-failed {id}.service`")),
+        "{report}"
+    );
+    assert!(!report.contains("is uninstalled"), "{report}");
+}
+
+/// An `install` over a stand-in goes on when the clearing after its reload fails, whether the read or the
+/// `reset-failed` is what failed: the stand-in is removed and the units are written, as the install was asked.
+#[skuld::test]
+fn an_install_whose_clearing_fails_still_writes_its_units(#[fixture(systemd_group)] _group: &Group) {
+    let unreadable = || reply(&["show"], exited(1, "", "Failed to connect to bus"));
+    let refused = || reply(&["reset-failed"], exited(1, "", "Access denied"));
+    for clearing in [vec![unreadable()], vec![removed_unit(true), refused()]] {
+        let id = fresh_id("systemd");
+        let _left = Leftovers::new(&id);
+        let spec = task_spec(&id, "/bin/a", SCHEDULE);
+        seed_standin(&id, "15", "1min 30s");
+        let mut steps = vec![read_of(&id, true), reload()];
+        steps.extend(clearing);
+        steps.push(reload());
+        let fake = gate_then(steps);
+        let mgr = over(&fake);
+
+        let outcome = install(&mgr, &spec);
+
+        assert_eq!(outcome, Outcome::Create);
+        assert_eq!(standin_text(&id), None);
+        assert_eq!(
+            text_of(&id, UnitKind::Service),
+            Some(units_of(&spec).service),
+            "the unit is written"
+        );
+    }
 }
 
 // An absent id with a stand-in is not installed =======================================================================
