@@ -45,7 +45,8 @@ jobs:
     name: Test${{ matrix.toolchain == 'stable' && ' stable' || '' }} (${{ matrix.os }})
     needs: rust-version
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The Windows floor leg takes over 20 minutes: its tests end at about 19, before rustdoc and clippy.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
