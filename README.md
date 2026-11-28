@@ -1714,6 +1714,19 @@ share one pair of flags:
 | `--timeout 0`          | Issue the request and return without waiting.                                                                                         |
 | `--no-timeout`         | Wait indefinitely.                                                                                                                    |
 
+On Linux and macOS, a bound ends goetia's wait for its own `systemctl` or
+`launchctl` by killing it, and sends the kill to what it started too. goetia waits
+for the killed `systemctl` or `launchctl` to die, however long that takes, and for
+what it started only where its tree is a cgroup (Linux with cgroup v2
+containment). On Linux without it, and on macOS, what it started is sent the kill
+and not waited for.
+
+On macOS the bound does not kill a `launchctl` request (`bootstrap`, `kickstart`
+or `bootout`): it is left running, and goetia does not wait for it. A `kickstart`
+is killed only when a `launchctl print` of the job shows that launchd has the
+request, and is then sent the kill and not waited for, beyond up to 5 s when the
+kill is refused while it exits.
+
 On macOS, launchd keeps a job's label until the job's process has exited, and
 goetia does not load a job over one that is still going away. So on macOS, for a
 service (a task's `stop` never boots its job out: see [Stopping and killing a
