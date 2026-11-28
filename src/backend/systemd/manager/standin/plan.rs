@@ -30,10 +30,11 @@
 //! 8. After the reload, the call clears the failed state of every unit whose file it removed, as its last step.
 //!    Those are the job and the timer of an installed id that the call removed, and a stand-in of ours that it
 //!    removed where the stand-in is the unit's definition (rule 4); a stand-in removed under an installed job file
-//!    (rule 3) leaves the unit defined, and is no such unit. Each is read once, and a unit that read `failed` is
-//!    sent `reset-failed` (systemd refuses it for a unit that is not in memory, so only a failed one is asked). The
-//!    failure a stop leaves (a program that died of the stop's signal), one the unit had before, and a restart that
-//!    the reload failed are all cleared this way, under either choice. A unit whose file the call did not remove
+//!    (rule 3) leaves the unit defined, and is no such unit. Each is read once, or until it is not a restart that
+//!    is waiting, which fails on the missing unit when its timer fires, after the reload. A unit that read `failed`
+//!    is sent `reset-failed` (systemd refuses it for a unit that is not in memory, so only a failed one is asked).
+//!    The failure a stop leaves (a program that died of the stop's signal), one the unit had before, and a waiting
+//!    restart's are all cleared this way, under either choice. A unit whose file the call did not remove
 //!    (a stand-in that vanished or changed, a timer alone's job unit, a definition loaded from elsewhere) is not
 //!    read, and a unit that still has a process is not `failed`. Nothing is read or sent before the reload, and
 //!    nothing after a reload that failed: the manager may still hold what the removal was meant to drop.

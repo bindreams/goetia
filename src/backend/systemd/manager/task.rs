@@ -45,6 +45,8 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{Decoded, InstalledService, WriteOutcome};
@@ -57,7 +59,7 @@ use crate::spec::{DaemonKind, DaemonSpec, Id};
 
 use super::discover::{self, foreign_timer_recovery, timer_is_foreign};
 use super::standin::{self, Call, Known, Standin, StandinFile, Target, remove_standin, standin_file, standin_path};
-use super::systemctl::{Held, TimerArming};
+use super::systemctl::{Held, RunPhase, TimerArming};
 use super::write::{
     CreateOutcome, ReplaceOutcome, create_unit, quarantine_if_still_ours, remove_verified, replace_unit_verified,
 };
@@ -506,15 +508,28 @@ impl Systemd {
         Ok(Settled { done, cleared })
     }
 
-    /// Rule 8 of the plan: each unit in `gone` is read once, and one that read `failed` is sent `reset-failed`.
+    /// Rule 8 of the plan: each unit in `gone` is read, and one that read `failed` is sent `reset-failed`. A unit
+    /// whose restart is waiting ([`RunPhase::PendingRestart`]) is read again until it is not; any other is read once.
     /// Every unit is tried, and every failure is reported, each as what `call` says is done (`whole`: every removal
     /// succeeded) and the command that clears the unit by hand.
+    ///
+    /// systemd replies to the reload before it dispatches the restart timer the reload re-armed (`manager.c`
+    /// `manager_dispatch_dbus_queue`, then `service_coldplug`'s timer in `service.c`), so a read after the reload
+    /// can precede the restart's failure on the missing unit. That timer is already due, so the wait ends.
     fn clear_failed(&self, id: &str, call: Call, whole: bool, gone: &[UnitKind], held: &mut Held) -> Result<()> {
+        // Between reads of a waiting restart: a pace, not a bound.
+        const PACE: Duration = Duration::from_millis(20);
         let done = done_of(id, call, whole);
         let mut cleared = Ok(());
         for kind in UnitKind::ALL.into_iter().filter(|kind| gone.contains(kind)) {
             let unit = unit_name(id, kind);
-            let failed = match self.systemctl.run_of(id, kind) {
+            let read = loop {
+                match self.systemctl.run_of(id, kind) {
+                    Ok(run) if run.phase == RunPhase::PendingRestart => thread::sleep(PACE),
+                    read => break read,
+                }
+            };
+            let failed = match read {
                 Ok(run) => run.failed,
                 Err(e) => {
                     cleared = both(cleared, Err(failed_state_unread(&done, &unit, e)));
