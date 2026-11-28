@@ -116,6 +116,7 @@ const CONTROL_CHARACTERS: [(char, &str); 3] = [('\n', r"\n"), ('\r', r"\r"), ('\
 const SUBSTITUTED_LEAVES: [(&str, &str); 8] = [
     ("name", "name: ${EVIL}\n"),
     ("command", "command: [/bin/frpc, \"${EVIL}\"]\n"),
+    // `command[0]` alone goes on to path resolution.
     ("command", "command: [\"${EVIL}\"]\n"),
     ("cwd", "cwd: ${EVIL}\n"),
     ("logs", "logs: ${EVIL}\n"),
@@ -136,8 +137,8 @@ fn base_command_for(field: &str) -> &'static str {
 
 #[skuld::test]
 fn a_control_character_in_a_free_text_field_is_refused_on_every_backend() {
-    // A newline ends one systemd directive and starts another; a NUL cuts a string short wherever
-    // a backend hands it to the OS as a C string, so `user: "svc\0x"` would name the account `svc`.
+    // A newline or a CR ends one systemd directive and starts another; a NUL cuts a string short
+    // wherever a backend hands it to the OS as a C string, so `user: "svc\0x"` would name the account `svc`.
     let rows: [(&str, &str); 10] = [
         ("name", r#"name: "a{e}b""#),
         ("command", r#"command: ["/bin/frpc", "a{e}b"]"#),
@@ -210,7 +211,7 @@ fn a_control_character_that_arrives_through_env_substitution_is_refused_before_a
     #[fixture(temp_dir)] dir: &Path,
 ) {
     // `.env` is read after the manifest, so the step-5 gate is the only one that sees this value. `.env` carries
-    // NUL and a mid-line `\r` (it strips only a trailing one) in an unquoted, a single-quoted and a double-quoted
+    // NUL and a mid-line `\r` (it drops a CR at the end of the line) in an unquoted, a single-quoted and a double-quoted
     // value.
     for (c, _) in CONTROL_CHARACTERS {
         // `.env` refuses a newline itself, so no value carries one to the gate:
