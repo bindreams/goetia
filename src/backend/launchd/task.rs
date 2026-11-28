@@ -137,8 +137,9 @@ pub(crate) struct Old {
     pub(crate) job: Option<OnDisk>,
     pub(crate) timer: Option<OnDisk>,
     /// Whether launchd has the job's label, and the timer's. A run in flight is not a fact here:
-    /// whether the job has one is read by [`Action::CheckJobIdle`], after the timer is out, since a
-    /// fire between this read and the bootout could start one.
+    /// whether the job has one is read after the timer is out (by [`Action::CheckJobIdle`], and by
+    /// `uninstall --no-stop` before its plan), since a fire between this read and the bootout could
+    /// start one.
     pub(crate) job_loaded: bool,
     pub(crate) timer_loaded: bool,
     /// Whether the job's metadata names a schedule, so the task has a timer or should: what `enable`
@@ -234,9 +235,9 @@ pub(crate) fn update_plan(old: &Old, new: &Plists, spec: &DaemonSpec) -> Vec<Act
 /// anywhere leaves a state the read table names, and running the verb again finishes it.
 ///
 /// With [`RunInFlight::Leave`] there is no boot-out of the job: its run in flight is sent nothing, and its
-/// label stays loaded. The caller passes `Leave` only for a run in flight of a job launchd does not keep
-/// alive: with no run in flight the plan is `Stop`'s, and a job launchd keeps alive would be restarted from
-/// memory whatever the plan did.
+/// label stays loaded. The caller passes `Leave` only for a run, in flight or not ruled out, of a job launchd
+/// does not keep alive, read after the timer's boot-out: with no run in flight the plan is `Stop`'s, and a job
+/// launchd keeps alive would be restarted from memory whatever the plan did.
 pub(crate) fn uninstall_plan(old: &Old, in_flight: RunInFlight) -> Vec<Action> {
     let mut plan = Vec::new();
     let mut push = |condition: bool, action: Action| {

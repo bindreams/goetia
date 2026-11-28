@@ -617,13 +617,11 @@ pub enum Error {
     #[error("{}", standin_blocked(id, path))]
     StandinBlocked { id: String, path: PathBuf },
 
-    /// `uninstall --no-stop` on launchd found a run in flight of a job launchd keeps alive (its plist's
-    /// `KeepAlive`): launchd would restart it from memory whatever is removed. Determinate: nothing was changed.
-    #[error(
-        "`{id}` cannot be uninstalled with `--no-stop`: its job has a run in flight and launchd keeps it alive, \
-         which restarts it from memory whatever is removed; nothing was changed"
-    )]
-    KeptAlive { id: String },
+    /// `uninstall --no-stop` on launchd met a job launchd keeps alive (its plist's `KeepAlive`) with a run in
+    /// flight, or one it could not rule out (`run`): launchd would restart it from memory whatever is removed.
+    /// Determinate: nothing was changed.
+    #[error("{}", kept_alive(id, run))]
+    KeptAlive { id: String, run: RunReading },
 
     /// `run` could not tell whether the task is running, and so did not start it. Exit `4`
     /// (indeterminate): the run itself was never requested, but the manager's state is unestablished.
@@ -1480,6 +1478,27 @@ fn in_doubt(request: &str, reached: bool, note: &Option<String>) -> String {
             "`{request}` may have started before it failed, so it may or may not have reached the service manager{note}"
         )
     }
+}
+
+/// What launchd showed of a job's run when `uninstall --no-stop` was refused ([`Error::KeptAlive`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunReading {
+    /// A process, state `running`, or a start launchd has accepted.
+    InFlight,
+    /// A state not shown to be idle, or a read that showed none: what launchd showed.
+    NotRuledOut(String),
+}
+
+/// [`Error::KeptAlive`]'s message.
+fn kept_alive(id: &str, run: &RunReading) -> String {
+    let run = match run {
+        RunReading::InFlight => "the job has a run in flight".to_string(),
+        RunReading::NotRuledOut(shown) => format!("a run cannot be ruled out: {shown}"),
+    };
+    format!(
+        "`{id}` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and restarts it from memory \
+         whatever is removed, and {run}; nothing was changed"
+    )
 }
 
 /// How far a `kill` whose outcome is open had got when a wait failed: see [`Error::KillUnconfirmed`].

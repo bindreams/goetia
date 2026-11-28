@@ -48,13 +48,7 @@ fn a_readable_key_is_decided_by_its_value() {
         ("true", "\t<key>KeepAlive</key>\n\t<true/>\n", true),
         // Every dict is kept alive, the cautious answer; what launchd does with a dict that has no condition
         // is not measured.
-        (
-            "an empty dict",
-            "	<key>KeepAlive</key>
-	<dict/>
-",
-            true,
-        ),
+        ("an empty dict", "\t<key>KeepAlive</key>\n\t<dict/>\n", true),
         (
             "a dict of one condition",
             "\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n",
@@ -62,7 +56,8 @@ fn a_readable_key_is_decided_by_its_value() {
         ),
         (
             "a dict of conditions launchd may not meet",
-            "\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>PathState</key>\n\t\t<dict>\n\t\t\t<key>/x</key>\n\t\t\t<true/>\n\t\t</dict>\n\t</dict>\n",
+            "\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>PathState</key>\n\t\t<dict>\n\t\t\t<key>/x</key>\n\
+             \t\t\t<true/>\n\t\t</dict>\n\t</dict>\n",
             true,
         ),
         (

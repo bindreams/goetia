@@ -2161,9 +2161,9 @@ hold is not.
   otherwise refuse to load the new plist under the same label. That includes an installer that is itself a process
   of the run: a run that uninstalls with `--no-stop` and then installs the same id can be ended by its own install
   before the plist is written. Install from a process outside the job, or after the run has ended.
-- A run somebody else starts between goetia's read of the job and the plain uninstall's boot-out is ended by that
-  boot-out, as a plain `uninstall` ends it: that caller's own conflicting action, and goetia does not guard against
-  it.
+- goetia boots out a task's timer before it reads the job, so the timer starts no run after that read. A run
+  somebody else starts between the read and the plain uninstall's boot-out is ended by that boot-out, as a plain
+  `uninstall` ends it: that caller's own conflicting action, and goetia does not guard against it.
 
 ## Exit codes
 

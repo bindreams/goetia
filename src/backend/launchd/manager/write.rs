@@ -28,7 +28,7 @@ use crate::backend::launchd::refuse;
 use crate::backend::launchd::task::{Action, Old, OnDisk, disable_plan, enable_plan, uninstall_plan, update_plan};
 use crate::backend::{Backend as _, WriteOutcome};
 use crate::decide::Outcome;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, RunReading};
 use crate::manager::{Budget, RunInFlight};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
@@ -189,17 +189,19 @@ impl Launchd {
         }
     }
 
-    /// `uninstall` of a task, or of an id that has a timer: see `uninstall_plan`. `in_flight` is what
-    /// [`Launchd::run_to_leave`] decided. Unbounded, like a service's: it has no `--timeout`, and bounding
+    /// `uninstall` of a task, or of an id that has a timer: see `uninstall_plan`. The timer goes out first, and
+    /// only then does [`Launchd::run_to_leave`] read what `asked` does with a run: no fire of the timer can start
+    /// a run after that read, which the job's boot-out would end. An error or refusal of that decision loads the
+    /// timer again first, so nothing is changed. Unbounded, like a service's: it has no `--timeout`, and bounding
     /// the job's `bootout` would turn a slow-stopping run into a failed uninstall.
     pub(super) fn uninstall_task(
         &self,
         snapshot: Plist,
-        in_flight: RunInFlight,
+        asked: RunInFlight,
         reservation: &mut Reservation,
     ) -> Result<()> {
         let old = self.old_of(&snapshot, reservation)?;
-        let executed = Executor {
+        let mut executor = Executor {
             launchd: self,
             id: &snapshot.id,
             old: &old,
@@ -212,51 +214,63 @@ impl Launchd {
             verb: Verb::Uninstall,
             timer_out: false,
             prepare: None,
-        }
-        .run(&uninstall_plan(&old, in_flight), reservation)?;
+        };
+        let timer_first: &[Action] = if old.timer_loaded { &[Action::BootoutTimer] } else { &[] };
+        executor.run(timer_first, reservation)?;
+        let in_flight = match self.run_to_leave(&snapshot, asked, reservation) {
+            Ok(in_flight) => in_flight,
+            Err(e) => return Err(executor.refuse(e, reservation)),
+        };
+        let plan = uninstall_plan(&old, in_flight);
+        debug_assert!(
+            plan.starts_with(timer_first),
+            "the timer's boot-out is the plan's first action"
+        );
+        let executed = executor.run(&plan[timer_first.len()..], reservation)?;
         debug_assert!(matches!(executed, WriteOutcome::Done), "an uninstall refuses nothing");
         Ok(())
     }
 
-    /// What `uninstall` does with a run: [`RunInFlight::Leave`] only when `asked` for it and a run is in
-    /// flight (see [`Self::run_in_flight`]); otherwise `Stop`, the plain uninstall, which `Leave` is by
-    /// construction when there is no run to leave. A run in flight of a job launchd keeps alive is refused,
-    /// and its plist is read only now, for that. The reads change nothing, so every refusal and every error
-    /// comes before the first change.
+    /// What `uninstall` does with a run: [`RunInFlight::Leave`] only when `asked` for it and a run is not ruled
+    /// out (see [`Self::job_verdict`]); otherwise `Stop`, the plain uninstall, which `Leave` is by construction
+    /// when there is no run to leave. Such a run of a job launchd keeps alive is refused, and its plist is read
+    /// only now, for that. The reads change nothing.
     ///
-    /// A run that starts after the read is ended by the plain uninstall's boot-out, like any run it meets.
+    /// A task's timer is out before this (see [`Self::uninstall_task`]). A run that starts after the read
+    /// otherwise is ended by the plain uninstall's boot-out, like any run it meets.
     pub(super) fn run_to_leave(
         &self,
         snapshot: &Plist,
         asked: RunInFlight,
         reservation: &mut Reservation,
     ) -> Result<RunInFlight> {
-        if asked == RunInFlight::Stop || !self.run_in_flight(&snapshot.id, reservation)? {
+        if asked == RunInFlight::Stop {
             return Ok(RunInFlight::Stop);
         }
+        let run = match self.job_verdict(&snapshot.id, reservation)? {
+            Verdict::Idle => return Ok(RunInFlight::Stop),
+            Verdict::InFlight => RunReading::InFlight,
+            Verdict::Unknown(shown) => RunReading::NotRuledOut(shown),
+        };
         refuse::refuse_kept_alive(
             &snapshot.id,
             snapshot
                 .job()
                 .map(|job| (job.location.path.as_path(), job.text.as_str())),
+            run,
         )?;
         Ok(RunInFlight::Leave)
     }
 
-    /// Whether a run of `id`'s job is in flight, for a task and a service alike: the job has a process,
-    /// launchd shows a start it has accepted, or its state is not shown to be idle. A label launchd does not
-    /// hold is not. A read that cannot be made is an error.
-    ///
-    /// `CheckJobIdle` asks the same of a task ([`Self::job_verdict`]), but not of a service: it refuses a
-    /// service launchd holds at all, since a loaded job's plist cannot be replaced, run or not.
-    fn run_in_flight(&self, id: &Id, reservation: &mut Reservation) -> Result<bool> {
-        Ok(!matches!(self.job_verdict(id, reservation)?, Verdict::Idle))
-    }
-
     /// What one `print` of `id`'s job says of its run, read as a task's: a process, `running`, or a start
     /// launchd has accepted is a run; anything else with no process is idle only where `stop` would read it
-    /// so (see [`verbs::quiet`]), and is otherwise `Unknown`, saying what launchd showed. A service's `print`
-    /// reads the same way for this question: its states differ from a task's in name only.
+    /// so (see [`verbs::quiet`]), and is otherwise `Unknown`, saying what launchd showed. A label launchd does
+    /// not hold is idle; a read that cannot be made is an error. A service's `print` reads the same way for
+    /// this question: its states differ from a task's in name only.
+    ///
+    /// `--no-stop` asks this of a task and a service alike ([`Self::run_to_leave`]); `CheckJobIdle` asks it of
+    /// a task only, and refuses a service launchd holds at all, since a loaded job's plist cannot be replaced,
+    /// run or not.
     fn job_verdict(&self, id: &Id, reservation: &mut Reservation) -> Result<Verdict> {
         let print = self
             .launchctl
@@ -455,7 +469,7 @@ impl Executor<'_> {
                 }
             }
             Action::CheckJobIdle => {
-                // Unlike [`Launchd::run_in_flight`], a service is refused while launchd has it at all (one
+                // Unlike [`Launchd::run_to_leave`], a service is refused while launchd has it at all (one
                 // that has exited is still loaded): its plist cannot be replaced under a loaded job, a run
                 // or not. A task is refused while it has a run in flight. A state this cannot read as idle
                 // or as a run is refused too, saying what launchd showed.
@@ -596,8 +610,9 @@ impl Executor<'_> {
             })
     }
 
-    /// `refusal`, the job not being idle, with the timer loaded again first if this plan booted it out.
-    /// A timer that cannot be loaded again is told beside the refusal: the task is not armed.
+    /// `refusal`, an error before any file changed (the job not being idle, or what `uninstall --no-stop`
+    /// decides), with the timer loaded again first if this plan booted it out. A timer that cannot be loaded
+    /// again is told beside the refusal: the task is not armed.
     fn refuse(&mut self, refusal: Error, reservation: &mut Reservation) -> Error {
         let ours = std::mem::take(&mut self.timer_out);
         // Before any file changes, the timer's path is where it was read.

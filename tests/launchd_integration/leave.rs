@@ -139,8 +139,7 @@ fn no_stop_leaves_the_run_of_a_service_launchd_does_not_keep_alive(#[fixture(lau
     assert_eq!(
         print_field(&printed, "last exit code = "),
         Some("0"),
-        "the run exited by itself:
-{printed}"
+        "the run exited by itself:\n{printed}"
     );
     assert_eq!(held.begun(), 1, "one run, and no second");
 }

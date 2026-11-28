@@ -93,8 +93,9 @@ pub trait ServiceManager {
     ///
     /// **launchd**: a run can be left only by leaving its label loaded. A run in flight of a job launchd keeps
     /// alive (its plist's `KeepAlive`) would be restarted from memory whatever is removed, so `Leave` is refused
-    /// with [`Error::KeptAlive`], before anything is changed; a plist whose `KeepAlive` cannot be read is that
-    /// read's own error. With no run in flight, `Leave` never reads the plist.
+    /// with [`Error::KeptAlive`], with nothing changed; a plist whose `KeepAlive` cannot be read is that read's
+    /// own error. With no run in flight, `Leave` never reads the plist. A task's timer is booted out before the
+    /// job is read, and loaded again if `Leave` is refused.
     ///
     /// On Windows a `protocol: plain` service leaves shim files behind (see
     /// `EmbeddedStockShim`), and this removes the ones no other
