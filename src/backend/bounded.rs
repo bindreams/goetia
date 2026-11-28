@@ -117,7 +117,7 @@ impl Left {
     /// End the child and its contained tree ([`end`]). One that already exited is not an error, nor
     /// is one seen exited after refusing the kill. One whose root's kill is refused is sent the tree
     /// kill all the same, which may end it. stderr says which kill failed, the root's or the tree's, and
-    /// what became of the other, and the child is handed to its [`Reaper`] either way.
+    /// after a failed root kill what became of the tree's, and the child is handed to its [`Reaper`] either way.
     ///
     /// How long this can block: see [`EXIT_AFTER_REFUSED_KILL`].
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -487,7 +487,7 @@ fn end_left(child: &cosca::Child, bound: Duration) -> Option<String> {
         Ok(_) => {
             let tree = tree.err()?;
             return Some(format!(
-                "warning: a request left running was sent the kill, but the kill of its tree failed: {}",
+                "warning: the root of a request left running was killed or had exited, but the kill of its tree failed: {}",
                 Chain(&tree)
             ));
         }

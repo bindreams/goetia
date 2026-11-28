@@ -602,9 +602,20 @@ fn a_left_request_whose_tree_kill_fails_says_so() {
     let warning = end_left(&child.child, Duration::from_millis(50)).expect("the tree's kill failed");
 
     assert!(
-        warning.starts_with("warning: a request left running was sent the kill, but the kill of its tree failed: "),
+        warning.starts_with(
+            "warning: the root of a request left running was killed or had exited, but the kill of its tree failed: "
+        ),
         "{warning}"
     );
+    assert!(!warning.ends_with("failed: "), "the tree's failure is named: {warning}");
+}
+
+/// A request left running whose root and tree kills both go through says nothing.
+#[skuld::test]
+fn a_left_request_whose_kills_both_go_through_says_nothing() {
+    let child = spawned(command("sleep", &["2147483647"]).unwrap(), Role::Query);
+
+    assert_eq!(end_left(&child.child, Duration::from_millis(50)), None);
 }
 
 /// A refusal other than `EPERM` is returned as it came, whatever it is: a wait on this child would

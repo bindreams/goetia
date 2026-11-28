@@ -1703,7 +1703,8 @@ and not waited for.
 On macOS the bound does not kill a `launchctl` request (`bootstrap`, `kickstart`
 or `bootout`): it is left running, and goetia does not wait for it. A `kickstart`
 is killed only when a `launchctl print` of the job shows that launchd has the
-request, and is then sent the kill and not waited for either.
+request, and is then sent the kill and not waited for, beyond up to 5 s when the
+kill is refused while it exits.
 
 On macOS, launchd keeps a job's label until the job's process has exited, and
 goetia does not load a job over one that is still going away. So on macOS, for a
