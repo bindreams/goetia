@@ -236,8 +236,11 @@ impl Launchd {
     /// when there is no run to leave. Such a run of a job launchd keeps alive is refused, and its plist is read
     /// only now, for that. The reads change nothing.
     ///
-    /// A task's timer is out before this (see [`Self::uninstall_task`]). A run that starts after the read
-    /// otherwise is ended by the plain uninstall's boot-out, like any run it meets.
+    /// A task's timer is out before this (see [`Self::uninstall_task`]). launchd's own `KeepAlive` starts no
+    /// run after the read: a job it is about to restart reads `spawn scheduled`, a run in flight, and is
+    /// refused; a kept-alive job that reads idle is one it does not restart (measured: knowledge-base note
+    /// "macOS launchd - A loaded job whose plist is removed keeps its definition", run 44817779556). A run
+    /// somebody else starts after the read is ended by the plain uninstall's boot-out, like any run it meets.
     pub(super) fn run_to_leave(
         &self,
         snapshot: &Plist,

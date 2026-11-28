@@ -2156,7 +2156,9 @@ process, launchd shows a start it has accepted, or its state is not shown to be 
 hold is not.
 
 - With no run in flight `--no-stop` is a plain `uninstall`, whatever the job's plist says. That includes a job
-  launchd keeps alive and holds with no process, such as `restart: on-failure` after its program exited 0.
+  launchd keeps alive and holds with no process, such as `restart: on-failure` after its program exited 0, which
+  launchd does not start again by itself. A kept-alive job that launchd is about to restart shows as
+  `spawn scheduled`: that counts as a run in flight.
 - With a run in flight of a job launchd does not keep alive (a task's job, or a service with `restart: never`),
   `uninstall` boots out a task's timer, sends nothing to the job and removes the plists. The job's label stays
   loaded. The id is not installed, and the process is the caller's.
