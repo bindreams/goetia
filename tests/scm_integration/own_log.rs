@@ -1,8 +1,7 @@
 //! The check of a daemon's own `logs:` path at install, for a `protocol: plain` service and for a task: both run
 //! goetia's shim as the daemon's account, which creates and appends to the log. An install refuses a path that
 //! other accounts can change, or whose folder is missing, or whose log is a link or has more than one name, and
-//! registers nothing. The folders here are made under `%ProgramData%`, which is where the check's own ancestors
-//! pass (the user's profile is a folder that user can change, so a log there is refused).
+//! registers nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -174,6 +173,40 @@ fn a_log_that_is_a_link_or_has_two_names_is_refused_at_install(#[fixture(scm_gro
     }
 }
 
+/// A log that is there and that another account owns is refused, and the command the refusal prints, run as printed,
+/// lets the install through.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_log_another_account_owns_is_refused_until_the_printed_command_is_run(#[fixture(scm_group)] _group: &Group) {
+    let mgr = support::stock_shim_manager();
+    for kind in KINDS {
+        let guard = TaskGuard::new();
+        let folder = support::protected_dir(&[]);
+        let logs = folder.path().join("app.log");
+        std::fs::write(&logs, "").expect("a log");
+        support::cmd::run(
+            "icacls",
+            &[logs.to_str().expect("UTF-8"), "/setowner", "*S-1-5-32-545"],
+        )
+        .expect_ok();
+        let spec = kind.spec(&guard.id, Protocol::Plain, &logs);
+
+        let refused = mgr.install(&spec, false).expect_err("a log Users own");
+
+        let said = refused.report().to_string();
+        match refused.cause() {
+            Error::FolderUnsafe { path, right, .. } => {
+                assert_eq!(*right, "own", "{kind:?}: {said}");
+                assert_eq!(path.file_name(), logs.file_name(), "{kind:?}: {said}");
+            }
+            other => panic!("{kind:?}: a log Users own must be refused for its owner: {other:?}"),
+        }
+        assert_not_installed(&mgr, &guard.id, &format!("{kind:?}"));
+        goetia::testing::run_printed_icacls(&said);
+        mgr.install(&spec, false)
+            .unwrap_or_else(|e| panic!("{kind:?}: once the printed command ran: {}", e.report()));
+    }
+}
+
 /// A `protocol: native` service has no shim, and its `logs:` is not the shim's to open: it is not judged.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_native_services_logs_is_not_judged(#[fixture(scm_group)] _group: &Group) {
@@ -188,9 +221,8 @@ fn a_native_services_logs_is_not_judged(#[fixture(scm_group)] _group: &Group) {
     assert!(matches!(created, Outcome::Create), "{created:?}");
 }
 
-/// The folder a plain `mkdir` makes directly under the system drive is not a folder a log can be in: it
-/// inherits what the drive's root grants, which on the CI image includes every authenticated user. The test
-/// prints the folder's permissions, which are the measurement of the image's default, and the refusal.
+/// A folder a plain `mkdir` makes under the system drive inherits the drive root's grants to other users, so it is
+/// refused.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_folder_made_with_the_images_defaults_under_the_system_drive_is_refused(#[fixture(scm_group)] _group: &Group) {
     let mgr = support::stock_shim_manager();

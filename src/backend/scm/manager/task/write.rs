@@ -28,7 +28,7 @@ use crate::backend::scm::default_log::{self, Naming, Step};
 use crate::backend::scm::folder::program_data;
 use crate::backend::scm::generate::{self, ScmRegistration, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
-use crate::backend::scm::manager::identity::{self, Right, Written};
+use crate::backend::scm::manager::identity::{self, DaemonAccount, Right, Written};
 use crate::backend::scm::manager::{
     Password, Scm, ScmSnapshot, accounts_kept_before_change, apply_gated, make_default_log, registered_account,
     registered_account_sid, registry, service_gate, written_user,
@@ -67,13 +67,15 @@ pub(super) fn well_known_sid(sid: &str) -> Result<Sid> {
     }
 }
 
-/// The SID of the account a task runs as, for the check of its own log: a well-known account's ([`well_known_sid`]),
-/// or the SID that [`identity::require_user_account`] finds for a real user. A lookup only: no right is granted, no
-/// password read, no event source registered, as [`prepare`] does.
-pub(in crate::backend::scm) fn task_account_sid(account: &TaskAccount, written: Option<Written<'_>>) -> Result<Sid> {
+/// The account a task runs as, found by lookup alone: what [`prepare`] grants rights to and the check of its own
+/// `logs:` trusts.
+pub(in crate::backend::scm) fn task_account(
+    account: &TaskAccount,
+    written: Option<Written<'_>>,
+) -> Result<DaemonAccount> {
     match account {
-        TaskAccount::Service(sid) => well_known_sid(sid),
-        TaskAccount::User(name) => identity::require_user_account(name, written).map(|user| user.sid().clone()),
+        TaskAccount::Service(sid) => well_known_sid(sid).map(DaemonAccount::Service),
+        TaskAccount::User(name) => identity::require_user_account(name, written).map(DaemonAccount::User),
     }
 }
 
@@ -123,20 +125,23 @@ fn runs_for_write(id: &Id) -> Result<Runs> {
 /// it a first start starts nothing and raises nothing). For every account, the `Goetia` event source, which
 /// the shim logs to and which only an elevated process can register.
 pub(super) fn prepare(account: &TaskAccount, written: Option<Written<'_>>, reads: Password) -> Result<Prepared> {
-    let (principal, password) = match account {
-        TaskAccount::Service(sid) => (well_known_sid(sid)?, None),
-        TaskAccount::User(name) => {
-            let user = identity::require_user_account(name, written)?;
+    let found = task_account(account, written)?;
+    let password = match &found {
+        DaemonAccount::Service(_) => None,
+        DaemonAccount::User(user) => {
             let password = match reads {
                 Password::Read => password_of(account, identity::service_password)?,
                 Password::Unneeded => None,
             };
-            identity::grant_logon_right(&user, Right::Batch)?;
-            (user.sid().clone(), password)
+            identity::grant_logon_right(user, Right::Batch)?;
+            password
         }
     };
     registry::register_event_source()?;
-    Ok(Prepared { principal, password })
+    Ok(Prepared {
+        principal: found.sid().clone(),
+        password,
+    })
 }
 
 /// The account a stored task is registered as, and which of its two sources said so.
@@ -645,7 +650,7 @@ impl Scm {
             || service_gate(definition, written, Password::Read),
             |gated| {
                 apply_gated(definition, gated.password, true)?;
-                make_default_log(spec, definition, gated.checked.as_ref(), &[], Step::Narrow)?;
+                make_default_log(spec, &gated.account, &[], Step::Narrow)?;
                 Ok(WriteOutcome::Done)
             },
         )?;

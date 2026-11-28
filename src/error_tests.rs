@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use std::error::Error as _;
 
-use super::{BoxError, Error, FolderRole, Occupant, PutBackFound, SharedError, VersionReading};
+use super::{BoxError, Error, FolderRole, LogRefusal, Occupant, PutBackFound, SharedError, VersionReading};
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
 
@@ -1075,26 +1075,83 @@ fn report_of_an_unsafe_folder_names_the_path_the_account_and_the_right() {
     assert!(std::error::Error::source(&e).is_none());
 }
 
+/// What a refusal of a daemon's own log prints, for what was refused: the `icacls` commands that fix it, or, for a
+/// volume, what to do instead.
 #[skuld::test]
-fn report_of_an_unsafe_daemon_log_names_the_daemon_and_the_icacls_line_that_fixes_it() {
-    let unsafe_log = |daemon_sid: &str| Error::FolderUnsafe {
-        path: PathBuf::from(r"C:\logs\app"),
-        account: "Users".to_string(),
-        right: "add entries to",
-        role: Box::new(FolderRole::DaemonLog {
-            folder: PathBuf::from(r"C:\logs\app"),
-            daemon: "Daemon".to_string(),
-            daemon_sid: daemon_sid.to_string(),
-        }),
+fn report_of_an_unsafe_daemon_log_gives_the_commands_that_fix_what_was_refused() {
+    let unsafe_log = |path: &str, right: &'static str, daemon_sid: &str, refused: LogRefusal| {
+        Error::FolderUnsafe {
+            path: PathBuf::from(path),
+            account: "Users".to_string(),
+            right,
+            role: Box::new(FolderRole::DaemonLog {
+                folder: PathBuf::from(r"C:\logs\app"),
+                daemon: "Daemon".to_string(),
+                daemon_sid: daemon_sid.to_string(),
+                refused,
+            }),
+        }
+        .report()
+        .to_string()
     };
+    let lead = "so it could point the log of the daemon, which runs as Daemon, at any file Daemon can write; in an \
+                elevated prompt run";
+    let tail = ", or remove `logs:` to use goetia's own log";
+    let folder_line = |folder: &str| {
+        format!(
+            r#"icacls "{folder}" /L /inheritance:r /remove:g *S-1-5-32-545 /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-19:(OI)(CI)M"#
+        )
+    };
+    let folder_entry = |object: &str| LogRefusal::FolderEntry {
+        object: PathBuf::from(object),
+        account_sid: "S-1-5-32-545".to_string(),
+    };
+
     assert_eq!(
-        unsafe_log("S-1-5-19").report().to_string(),
-        r#"refusing to use C:\logs\app: Users can add entries to it, so it could point the log of the daemon, which runs as Daemon, at any file Daemon can write; put `logs:` in a folder that only administrators and Daemon can change (for a folder that exists, run in an elevated prompt `icacls "C:\logs\app" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-19:(OI)(CI)M`), or remove `logs:` to use goetia's own log"#
+        unsafe_log(r"C:\logs", "delete or rename", "S-1-5-19", folder_entry(r"C:\logs")),
+        format!(
+            r"refusing to use C:\logs: Users can delete or rename it, {lead} `{}`{tail}",
+            folder_line(r"C:\logs")
+        )
+    );
+    assert_eq!(
+        unsafe_log(
+            r"C:\logs\app\app.log",
+            "write to",
+            "S-1-5-19",
+            LogRefusal::LogEntry {
+                log: PathBuf::from(r"C:\logs\app\app.log"),
+                account_sid: "S-1-5-32-545".to_string(),
+            }
+        ),
+        format!(
+            r#"refusing to use C:\logs\app\app.log: Users can write to it, {lead} `{}`, then `icacls "C:\logs\app\app.log" /L /reset`{tail}"#,
+            folder_line(r"C:\logs\app")
+        )
+    );
+    assert_eq!(
+        unsafe_log(
+            r"C:\logs\app",
+            "own",
+            "S-1-5-19",
+            LogRefusal::Owner {
+                object: PathBuf::from(r"C:\logs\app")
+            }
+        ),
+        format!(r#"refusing to use C:\logs\app: Users can own it, {lead} `icacls "C:\logs\app" /L /setowner *S-1-5-32-544`{tail}"#)
+    );
+    assert_eq!(
+        unsafe_log(r"E:\", "bypass access control on", "S-1-5-19", LogRefusal::Volume),
+        format!(
+            "refusing to use E:\\: Users can bypass access control on it, so it could point the log of the daemon, \
+             which runs as Daemon, at any file Daemon can write; put `logs:` on a volume that keeps permissions \
+             (NTFS){tail}"
+        )
     );
     // SYSTEM and Administrators already hold full control in the line.
     for sid in ["S-1-5-18", "S-1-5-32-544"] {
-        let text = unsafe_log(sid).report().to_string();
-        assert!(text.contains("*S-1-5-32-544:(OI)(CI)F`)"), "{text}");
+        let text = unsafe_log(r"C:\logs\app", "add entries to", sid, folder_entry(r"C:\logs\app"));
+        assert!(text.contains("*S-1-5-32-544:(OI)(CI)F`"), "{text}");
     }
 }
 

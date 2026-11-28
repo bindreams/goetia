@@ -1281,13 +1281,29 @@ pub enum FolderRole {
     Shim,
     /// The path of the `logs:` of a daemon that runs as `daemon`, whose shim appends to it.
     DaemonLog {
-        /// The folder the log's name is looked up in, which the remedy makes safe.
+        /// The folder the log's name is looked up in.
         folder: PathBuf,
         /// The name of the account the daemon runs as.
         daemon: String,
         /// That account's SID as `S-1-5-...`, which `icacls` takes after `*`.
         daemon_sid: String,
+        /// What was refused, which decides the commands that fix it.
+        refused: LogRefusal,
     },
+}
+
+/// What of a daemon's own `logs:` path [`Error::FolderUnsafe`] refused, which decides what fixes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogRefusal {
+    /// The owner of `object`, a folder on the way, the log's folder or the log, is not trusted.
+    Owner { object: PathBuf },
+    /// An entry of the folder `object` (one on the way, or the log's own, for itself or for the log it would pass the
+    /// entry on to) grants `account_sid` the right.
+    FolderEntry { object: PathBuf, account_sid: String },
+    /// An entry of the log, which is there, grants `account_sid` the right: its own, or one it inherited.
+    LogEntry { log: PathBuf, account_sid: String },
+    /// The volume keeps no permissions, which no command changes.
+    Volume,
 }
 
 impl fmt::Display for FolderRole {
@@ -1298,31 +1314,53 @@ impl fmt::Display for FolderRole {
                 folder,
                 daemon,
                 daemon_sid,
-            } => write!(
-                f,
-                "so it could point the log of the daemon, which runs as {daemon}, at any file {daemon} can write; {}",
-                log_folder_remedy(folder, daemon, daemon_sid)
-            ),
+                refused,
+            } => {
+                write!(
+                    f,
+                    "so it could point the log of the daemon, which runs as {daemon}, at any file {daemon} can write; "
+                )?;
+                let elevated = "in an elevated prompt run";
+                match refused {
+                    LogRefusal::Owner { object } => write!(
+                        f,
+                        "{elevated} `icacls \"{}\" /L /setowner *{ADMINISTRATORS}`",
+                        object.display()
+                    )?,
+                    LogRefusal::FolderEntry { object, account_sid } => write!(
+                        f,
+                        "{elevated} `{}`",
+                        log_folder_command(object, Some(account_sid), daemon_sid)
+                    )?,
+                    LogRefusal::LogEntry { log, account_sid } => write!(
+                        f,
+                        "{elevated} `{}`, then `icacls \"{}\" /L /reset`",
+                        log_folder_command(folder, Some(account_sid), daemon_sid),
+                        log.display()
+                    )?,
+                    LogRefusal::Volume => f.write_str("put `logs:` on a volume that keeps permissions (NTFS)")?,
+                }
+                f.write_str(", or remove `logs:` to use goetia's own log")
+            }
         }
     }
 }
 
-/// What to do about a `logs:` whose folder others can change, or that does not exist: make a folder that
-/// passes, or drop `logs:`. `folder` is the folder the log's name is looked up in; the `icacls` line leaves only
-/// SYSTEM, Administrators and the daemon's account (`daemon`, `daemon_sid`) with rights in it, and what is made in
-/// it inherits them. It is written with SIDs, which no language of Windows changes.
-pub(crate) fn log_folder_remedy(folder: &Path, daemon: &str, daemon_sid: &str) -> String {
-    const SYSTEM: &str = "S-1-5-18";
-    const ADMINISTRATORS: &str = "S-1-5-32-544";
+const SYSTEM: &str = "S-1-5-18";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+
+/// The `icacls` command that leaves only SYSTEM, Administrators and the daemon's account (`daemon_sid`) with rights
+/// in `folder`, passed on to what is made in it: inherited entries are cut, `remove`'s own entries removed. It
+/// acts on a link itself (`/L`). Written with SIDs, which no language of Windows changes.
+pub(crate) fn log_folder_command(folder: &Path, remove: Option<&str>, daemon_sid: &str) -> String {
+    let removal = remove.map_or(String::new(), |sid| format!(" /remove:g *{sid}"));
     let daemon_grant = if [SYSTEM, ADMINISTRATORS].contains(&daemon_sid) {
         String::new()
     } else {
         format!(" *{daemon_sid}:(OI)(CI)M")
     };
     format!(
-        "put `logs:` in a folder that only administrators and {daemon} can change (for a folder that exists, run in \
-         an elevated prompt `icacls \"{}\" /inheritance:r /grant:r *{SYSTEM}:(OI)(CI)F *{ADMINISTRATORS}:(OI)(CI)F\
-         {daemon_grant}`), or remove `logs:` to use goetia's own log",
+        "icacls \"{}\" /L /inheritance:r{removal} /grant:r *{SYSTEM}:(OI)(CI)F *{ADMINISTRATORS}:(OI)(CI)F{daemon_grant}",
         folder.display()
     )
 }

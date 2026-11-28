@@ -12,6 +12,7 @@ use crate::backend::scm::shim::acl::acl_tests::windows::junction;
 use crate::backend::scm::shim::acl::acl_tests::{FULL, OBJECT_INHERIT, allow, users};
 use crate::backend::scm::sid::{administrators, sid_display, sid_from_parts, system};
 use crate::elevation::test_support::process_user_sid;
+use crate::testing::run_printed_icacls;
 
 const CONTAINER_INHERIT_ONLY: u8 = 0x02 | 0x08;
 const OBJECT_INHERIT_ONLY: u8 = OBJECT_INHERIT | 0x08;
@@ -39,12 +40,21 @@ fn make_folder(parent: &Path, name: &str, extra: &str) -> PathBuf {
 
 /// Makes the file `path` with permissions of its own, whatever its folder would have it inherit.
 fn make_file(path: &Path) {
-    let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;{})", sid_display(&daemon()));
+    make_file_with(path, "");
+}
+
+/// [`make_file`], with the entries `extra` (SDDL) besides.
+fn make_file_with(path: &Path, extra: &str) {
+    let sddl = format!(
+        "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;{}){extra}",
+        sid_display(&daemon())
+    );
     Descriptor::from_sddl(&sddl).unwrap().create_file(path).unwrap();
 }
 
+
 fn check(log: &Path) -> Result<()> {
-    FolderCheck::new(CheckPermissions::Enable).check_log(&id(), log, &daemon())
+    check_log(&id(), log, &daemon())
 }
 
 /// What `check` refused of `log` for its permissions: the object, the right, and the account that has it.
@@ -77,8 +87,6 @@ fn invalid_refusal(log: &Path) -> String {
     }
 }
 
-// accepted ------------------------------------------------------------------------------------------------------------
-
 #[skuld::test]
 fn a_log_in_a_folder_only_the_daemon_and_administrators_can_change_is_accepted(#[fixture(temp_dir)] dir: &Path) {
     let folder = make_folder(&dir.canonicalize().unwrap(), "app", "");
@@ -93,7 +101,6 @@ fn a_log_in_a_folder_only_the_daemon_and_administrators_can_change_is_accepted(#
     );
 }
 
-/// A file that is there is judged by its own permissions, whatever its folder would have it inherit.
 #[skuld::test]
 fn a_log_that_is_there_is_judged_as_it_is_and_not_by_what_its_folder_would_pass_on(#[fixture(temp_dir)] dir: &Path) {
     let folder = make_folder(&dir.canonicalize().unwrap(), "app", "(A;OIIO;FA;;;BU)");
@@ -122,18 +129,6 @@ fn an_account_that_adds_entries_above_the_logs_folder_is_accepted(#[fixture(temp
 }
 
 #[skuld::test]
-fn a_disabled_check_reads_nothing() {
-    let log = Path::new(r"Z:\no\such\volume\app.log");
-    assert!(
-        FolderCheck::new(CheckPermissions::Disable)
-            .check_log(&id(), log, &daemon())
-            .is_ok()
-    );
-}
-
-// refused for its permissions -----------------------------------------------------------------------------------------
-
-#[skuld::test]
 fn a_folder_everyone_can_write_is_refused(#[fixture(temp_dir)] dir: &Path) {
     let folder = make_folder(&dir.canonicalize().unwrap(), "app", "(A;OICI;FA;;;WD)");
 
@@ -143,7 +138,6 @@ fn a_folder_everyone_can_write_is_refused(#[fixture(temp_dir)] dir: &Path) {
     assert_eq!(right, CHANGE_PERMISSIONS_OF);
 }
 
-/// An account that may only add entries cannot change the folder, but plants a link at the log's name.
 #[skuld::test]
 fn an_account_that_can_add_entries_to_the_logs_folder_is_refused(#[fixture(temp_dir)] dir: &Path) {
     for mask in ["0x2", "0x4"] {
@@ -160,8 +154,66 @@ fn an_account_that_can_add_entries_to_the_logs_folder_is_refused(#[fixture(temp_
     }
 }
 
-/// The file the shim will make inherits what its folder passes on to files: an entry that only reaches files
-/// (inherit-only) is nothing to the folder and everything to the log.
+#[skuld::test]
+fn a_log_that_is_there_and_another_account_can_write_is_refused(#[fixture(temp_dir)] dir: &Path) {
+    let folder = make_folder(&dir.canonicalize().unwrap(), "app", "");
+    let log = folder.join("app.log");
+    make_file_with(&log, "(A;;FA;;;BU)");
+
+    let (path, right, account) = unsafe_refusal(&log);
+
+    assert_eq!((path, right), (display_path(&log), WRITE_TO));
+    assert_eq!(account, account_name(&users()));
+}
+
+/// Each refusal names what it refused, and the commands it prints, run as printed, make the path pass.
+#[skuld::test]
+fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &Path) {
+    let root = dir.canonicalize().unwrap();
+    let me = sid_display(&daemon());
+    let protected = |extra: &str| format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{me}){extra}");
+
+    // The log's folder: users may add entries to it.
+    let explicit = make_folder(&root, "explicit", "(A;OICI;0x2;;;BU)");
+    // A folder on the way: users may delete it.
+    let outer = root.join("outer");
+    Descriptor::from_sddl(&protected("(A;;0x10000;;;BU)"))
+        .unwrap()
+        .create_dir(&outer)
+        .unwrap();
+    let below = make_folder(&outer, "app", "");
+    // The log the shim would make: the folder passes users the right to write it.
+    let passes_on = make_folder(&root, "passes-on", "(A;OIIO;0x2;;;BU)");
+    // A log that is there: an entry of its own lets users write it, or one it inherited.
+    let own_entry = make_folder(&root, "own-entry", "");
+    make_file_with(&own_entry.join("app.log"), "(A;;FA;;;BU)");
+    let inherited = make_folder(&root, "inherited", "(A;OIIO;FA;;;BU)");
+    fs::write(inherited.join("app.log"), "x").unwrap();
+
+    for (folder, refused) in [
+        (&explicit, display_path(&explicit)),
+        (&below, display_path(&outer)),
+        (&passes_on, display_path(&passes_on.join("app.log"))),
+        (&own_entry, display_path(&own_entry.join("app.log"))),
+        (&inherited, display_path(&inherited.join("app.log"))),
+    ] {
+        let log = folder.join("app.log");
+        let (path, ..) = unsafe_refusal(&log);
+        assert_eq!(path, refused, "the refusal names what it refused");
+
+        run_printed_icacls(&check(&log).unwrap_err().report().to_string());
+
+        assert!(check(&log).is_ok(), "{}: {:?}", log.display(), check(&log));
+    }
+
+    // A folder that is missing: it is made, then the command is run.
+    let missing = root.join("missing").join("app");
+    let said = invalid_refusal(&missing.join("app.log"));
+    fs::create_dir_all(&missing).unwrap();
+    run_printed_icacls(&said);
+    assert!(check(&missing.join("app.log")).is_ok(), "{said}");
+}
+
 #[skuld::test]
 fn a_log_the_shim_would_make_is_judged_by_what_it_would_inherit(#[fixture(temp_dir)] dir: &Path) {
     let folder = make_folder(&dir.canonicalize().unwrap(), "app", "(A;OIIO;0x2;;;BU)");
@@ -173,8 +225,6 @@ fn a_log_the_shim_would_make_is_judged_by_what_it_would_inherit(#[fixture(temp_d
     assert_eq!(path.file_name(), log.file_name());
     assert_eq!(path.parent(), Some(display_path(&folder).as_path()));
 }
-
-// refused for what it is ----------------------------------------------------------------------------------------------
 
 #[skuld::test]
 fn a_missing_folder_is_refused_naming_the_first_that_is_missing(#[fixture(temp_dir)] dir: &Path) {
@@ -201,7 +251,6 @@ fn a_folder_that_is_a_file_is_refused(#[fixture(temp_dir)] dir: &Path) {
     assert!(said.contains("not a folder"), "{said}");
 }
 
-/// A link at the log's name is refused as itself, not followed and judged by where it leads.
 #[skuld::test]
 fn a_link_at_the_logs_name_is_refused(#[fixture(temp_dir)] dir: &Path) {
     let folder = make_folder(&dir.canonicalize().unwrap(), "app", "");
@@ -215,7 +264,6 @@ fn a_link_at_the_logs_name_is_refused(#[fixture(temp_dir)] dir: &Path) {
     assert!(said.contains(&log.display().to_string()), "{said}");
 }
 
-/// A hard link planted while the folder could be added to would survive the remedy.
 #[skuld::test]
 fn a_log_with_two_names_is_refused(#[fixture(temp_dir)] dir: &Path) {
     let folder = make_folder(&dir.canonicalize().unwrap(), "app", "");
@@ -228,6 +276,28 @@ fn a_log_with_two_names_is_refused(#[fixture(temp_dir)] dir: &Path) {
     assert!(said.contains("more than one name"), "{said}");
 }
 
+/// A stream is opened through the entry it belongs to, which the check would not see: a junction, or a file that
+/// is there, is passed by as a log to be made.
+#[skuld::test]
+fn a_log_that_names_a_stream_is_refused(#[fixture(temp_dir)] dir: &Path) {
+    let root = dir.canonicalize().unwrap();
+    let folder = make_folder(&root, "app", "");
+    let elsewhere = make_folder(&root, "elsewhere", "");
+    junction(&folder.join("x.log"), &elsewhere);
+    make_file(&folder.join("plain.log"));
+
+    for log in [
+        folder.join("x.log:out"),
+        folder.join("plain.log::$DATA"),
+        folder.join("new.log:out"),
+    ] {
+        let said = invalid_refusal(&log);
+
+        assert!(said.contains(&log.display().to_string()), "{said}");
+        assert!(said.contains("stream"), "{said}");
+    }
+}
+
 #[skuld::test]
 fn a_folder_at_the_logs_name_is_refused(#[fixture(temp_dir)] dir: &Path) {
     let folder = make_folder(&dir.canonicalize().unwrap(), "app", "");
@@ -237,8 +307,6 @@ fn a_folder_at_the_logs_name_is_refused(#[fixture(temp_dir)] dir: &Path) {
 
     assert!(said.contains("is a folder"), "{said}");
 }
-
-// the final folder ----------------------------------------------------------------------------------------------------
 
 /// A junction on the way is judged through to the folder the log's name is looked up in, which is the final one:
 /// the strict rule applies to it, whatever the junction's own permissions are.
@@ -256,8 +324,6 @@ fn a_junction_on_the_way_is_judged_through_to_the_final_folder(#[fixture(temp_di
     let (path, right, _account) = unsafe_refusal(&to_open.join("app.log"));
     assert_eq!((path, right), (display_path(&open), ADD_ENTRIES_TO));
 }
-
-// the file the shim would make ----------------------------------------------------------------------------------------
 
 /// A folder as the entries `acl` read from it, whose entries are passed on to what is made in it.
 fn folder_with(dacl: Vec<Ace>) -> ObjectSecurity {
@@ -302,7 +368,6 @@ fn the_made_file_is_the_daemons_and_holds_what_its_folder_passes_to_files() {
         .into_iter()
         .map(|ace| (ace.trustee, ace.flags))
         .collect();
-    // CREATOR OWNER is the daemon, and an entry that is inherit-only on the folder applies to the file.
     assert_eq!(held, vec![(system(), 0), (account(), 0)]);
 }
 
@@ -310,6 +375,12 @@ fn the_made_file_is_the_daemons_and_holds_what_its_folder_passes_to_files() {
 fn a_creator_owner_entry_is_the_daemon_and_passes() {
     let creator_owner = sid_from_parts(3, &[0]);
     assert!(judged(vec![allow(creator_owner, FULL, OBJECT_INHERIT_ONLY)]).is_ok());
+}
+
+#[skuld::test]
+fn an_owner_rights_entry_is_the_daemon_and_passes() {
+    let owner_rights = sid_from_parts(3, &[4]);
+    assert!(judged(vec![allow(owner_rights, FULL, OBJECT_INHERIT_ONLY)]).is_ok());
 }
 
 #[skuld::test]

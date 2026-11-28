@@ -427,6 +427,26 @@ impl UserSid {
     }
 }
 
+/// The account a daemon runs as, looked up: what a gate grants rights to and what the check of its own `logs:`
+/// trusts.
+#[derive(Debug)]
+pub(crate) enum DaemonAccount {
+    /// A user account, which [`require_user_account`] checked.
+    User(UserSid),
+    /// An account that is no user (LocalSystem, a built-in, a virtual account), which needs no password and is
+    /// granted no right.
+    Service(Sid),
+}
+
+impl DaemonAccount {
+    pub(crate) fn sid(&self) -> &Sid {
+        match self {
+            DaemonAccount::User(user) => user.sid(),
+            DaemonAccount::Service(sid) => sid,
+        }
+    }
+}
+
 /// The account of a spec, as the user wrote it.
 #[derive(Clone, Copy, Debug)]
 pub enum Written<'a> {

@@ -43,9 +43,8 @@ fn reparse_tag(file: &File) -> io::Result<Option<u32>> {
     Ok((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(info.ReparseTag))
 }
 
-/// `FILE_STANDARD_INFO` of the file `file` is open on: how many names it has (`NumberOfLinks`, which is 1 for a
-/// file nobody has made a hard link to and 0 once the last name is deleted), whether a delete is pending, and
-/// whether it is a directory. `file` must have been opened for `FILE_READ_ATTRIBUTES`.
+/// `FILE_STANDARD_INFO` of the file `file` is open on (`NumberOfLinks` is 1 for a file nobody has made a hard link
+/// to and 0 once the last name is deleted). `file` must have been opened for `FILE_READ_ATTRIBUTES`.
 pub(crate) fn standard_info(file: &File) -> io::Result<FILE_STANDARD_INFO> {
     let mut info = FILE_STANDARD_INFO::default();
     // SAFETY: `info` is `size_of::<FILE_STANDARD_INFO>()` writable bytes; the handle is live.

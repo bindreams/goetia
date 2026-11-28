@@ -1,16 +1,12 @@
-//! The check of a daemon's own `logs:` path, which the shim, running as the daemon's account, opens for appending
-//! and follows no link to: `install` judges it, so that no account that can change the path makes the daemon's
-//! account create or append to a file it names.
-//!
-//! The log's folder is the one the log's name is looked up in once links are followed (a junction on the way leads
-//! to it): that object is read as itself and judged strictly ([`ObjectKind::LogFolder`]), and every folder on the way
-//! as any folder is ([`verdict`]). The file is judged where it is: a file that is there by its own permissions,
-//! refused outright when it is a link or has more than one name (a hard link planted while the folder could be
-//! added to would survive the folder's remedy); a file the shim would make by what it would inherit
-//! ([`inherited_file`]). A folder that is missing is refused: the shim makes none.
+//! Judges a daemon's own `logs:` path at install; the shim opens it as the daemon's account and refuses a link at
+//! its name. The log's folder is the one the name is looked up in after links are followed; it is judged strictly
+//! ([`ObjectKind::LogFolder`]), every folder above it as any folder. A log that exists is judged by its own
+//! permissions and refused if it is a link or has more than one name; one that does not is judged by what it would
+//! inherit ([`inherited_file`]). A missing folder is refused, and so is a name with a stream in it.
 
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -21,98 +17,139 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
 use crate::backend::scm::sid::sid_from_parts;
-use crate::error::log_folder_remedy;
+use crate::error::{LogRefusal, log_folder_command};
 use crate::spec::Id;
 
 /// `OBJECT_INHERIT_ACE`: the entry is passed on to the files made in the folder it is on.
 const OBJECT_INHERIT_ACE: u8 = 0x01;
 
-impl FolderCheck {
-    /// `Ok` under [`Disable`](CheckPermissions::Disable), without reading anything. Otherwise judges `log`, the
-    /// `logs:` path of the daemon `id`, which runs as `daemon`: what the module documentation says. A refusal for
-    /// the permissions of a folder on the way, of the log's own folder or of the log is
-    /// [`Error::FolderUnsafe`] for a daemon's log; one for what the path is or where (a folder that does not exist,
-    /// a link, a file with more than one name, a folder where a file is wanted or the other way round) is
-    /// [`Error::Invalid`]. Nothing is made.
-    pub(crate) fn check_log(&self, id: &Id, log: &Path, daemon: &Sid) -> Result<()> {
-        if self.mode == CheckPermissions::Disable {
-            return Ok(());
-        }
-        let refuse = |message: String| Error::Invalid {
-            daemon: id.to_string(),
-            message,
-            source: None,
-        };
-        let absolute = std::path::absolute(log).map_err(|e| Error::os_at("make absolute", log, e))?;
-        let (Some(folder), Some(name)) = (absolute.parent(), absolute.file_name()) else {
-            return Err(refuse(format!("`logs: {}` does not name a file", log.display())));
-        };
-        let daemon_name = account_name(daemon);
-        let daemon_sid = sid_display(daemon);
-        let remedy = |folder: &Path| log_folder_remedy(folder, &daemon_name, &daemon_sid);
+/// Judges `log`, the `logs:` path of the daemon `id`, which runs as `daemon`, whatever a manager's
+/// [`CheckPermissions`] is: no caller vouches for a path the user names. A refusal for the permissions of a folder
+/// on the way, of the log's own folder or of the log is [`Error::FolderUnsafe`] for a daemon's log, naming what was
+/// refused ([`LogRefusal`]); one for what the path is or where is [`Error::Invalid`]. Nothing is made.
+pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid) -> Result<()> {
+    let refuse = |message: String| Error::Invalid {
+        daemon: id.to_string(),
+        message,
+        source: None,
+    };
+    let absolute = std::path::absolute(log).map_err(|e| Error::os_at("make absolute", log, e))?;
+    let (Some(folder), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(refuse(format!("`logs: {}` does not name a file", log.display())));
+    };
+    // A stream is opened through the entry it belongs to, which is what the check would have to judge.
+    if name.encode_wide().any(|unit| unit == u16::from(b':')) {
+        return Err(refuse(format!(
+            "`logs: {}` names a stream of a file (after its `:`), and a stream is not allowed; name the file alone",
+            log.display()
+        )));
+    }
+    let daemon_name = account_name(daemon);
+    let daemon_sid = sid_display(daemon);
 
-        let final_folder = match fs::canonicalize(folder) {
-            Ok(final_folder) => final_folder,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(refuse(format!(
-                    "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; {}",
-                    log.display(),
-                    first_missing(folder)?.display(),
-                    remedy(folder)
-                )));
-            }
-            Err(e) => return Err(Error::os_at("resolve", folder, e)),
-        };
-        let shown_folder = display_path(&final_folder);
-        let mut own = read_path(&final_folder)?;
-        if own.kind != ObjectKind::Folder {
+    let final_folder = match fs::canonicalize(folder) {
+        Ok(final_folder) => final_folder,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Err(refuse(format!(
-                "`logs: {}` is in {}, which is not a folder",
+                "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, so that \
+                 only administrators and {daemon_name} can change it: in an elevated prompt run `{}`; or remove \
+                 `logs:` to use goetia's own log",
                 log.display(),
-                shown_folder.display()
+                first_missing(folder)?.display(),
+                log_folder_command(folder, None, &daemon_sid)
             )));
         }
-        let made = inherited_file(&own, daemon, shown_folder.join(name));
-        own.kind = ObjectKind::LogFolder;
-        let mut chain = system::read_chain(folder)?;
-        chain.insert(0, own);
+        Err(e) => return Err(Error::os_at("resolve", folder, e)),
+    };
+    let shown_folder = display_path(&final_folder);
+    let as_log = |refused: LogRefusal| FolderRole::DaemonLog {
+        folder: shown_folder.clone(),
+        daemon: daemon_name.clone(),
+        daemon_sid: daemon_sid.clone(),
+        refused,
+    };
+    // The reads refuse a volume that keeps no permissions in the words for the shim's own folders.
+    let on_volume = |e: Error| match e {
+        Error::FolderUnsafe {
+            path, account, right, ..
+        } if right == BYPASS_ACCESS_CONTROL_ON => Error::FolderUnsafe {
+            path,
+            account,
+            right,
+            role: Box::new(as_log(LogRefusal::Volume)),
+        },
+        other => other,
+    };
 
-        match open_as_itself(&absolute)? {
-            None => chain.push(made),
-            Some(file) => {
-                let info = standard_info(&file).map_err(|e| Error::os_at("read", &absolute, e))?;
-                if is_link(&file).map_err(|e| Error::os_at("read the type of", &absolute, e))? {
-                    return Err(refuse(format!(
-                        "`logs: {}` is a link, which the daemon's log does not follow; remove it, or name the file the \
-                         log is to be in",
-                        log.display()
-                    )));
-                }
-                if info.Directory {
-                    return Err(refuse(format!(
-                        "`logs: {}` is a folder; name the file the log is to be in",
-                        log.display()
-                    )));
-                }
-                if info.NumberOfLinks > 1 {
-                    return Err(refuse(format!(
-                        "`logs: {}` has more than one name (a hard link), so appending to it may change a file that is \
-                         somewhere else; delete the extra names, or name another file",
-                        log.display()
-                    )));
-                }
-                chain.push(read_object(&file, display_path(&absolute))?);
-            }
-        }
-
-        verdict(&chain, Some(daemon)).map_err(|refusal| {
-            refusal.into_error_as(FolderRole::DaemonLog {
-                folder: shown_folder,
-                daemon: daemon_name.clone(),
-                daemon_sid: daemon_sid.clone(),
-            })
-        })
+    let mut own = read_path(&final_folder).map_err(on_volume)?;
+    if own.kind != ObjectKind::Folder {
+        return Err(refuse(format!(
+            "`logs: {}` is in {}, which is not a folder",
+            log.display(),
+            shown_folder.display()
+        )));
     }
+    let made = inherited_file(&own, daemon, shown_folder.join(name));
+    let made_at = made.path.clone();
+    own.kind = ObjectKind::LogFolder;
+    let mut chain = system::read_chain(folder).map_err(on_volume)?;
+    chain.insert(0, own);
+
+    let existing = match open_as_itself(&absolute)? {
+        None => {
+            chain.push(made);
+            None
+        }
+        Some(file) => {
+            let info = standard_info(&file).map_err(|e| Error::os_at("read", &absolute, e))?;
+            if is_link(&file).map_err(|e| Error::os_at("read the type of", &absolute, e))? {
+                return Err(refuse(format!(
+                    "`logs: {}` is a link, which the daemon's log does not follow; remove it, or name the file the \
+                     log is to be in",
+                    log.display()
+                )));
+            }
+            if info.Directory {
+                return Err(refuse(format!(
+                    "`logs: {}` is a folder; name the file the log is to be in",
+                    log.display()
+                )));
+            }
+            if info.NumberOfLinks > 1 {
+                return Err(refuse(format!(
+                    "`logs: {}` has more than one name (a hard link), so appending to it may change a file that is \
+                     somewhere else; delete the extra names, or name another file",
+                    log.display()
+                )));
+            }
+            let shown = display_path(&absolute);
+            chain.push(read_object(&file, shown.clone())?);
+            Some(shown)
+        }
+    };
+
+    verdict(&chain, Some(daemon)).map_err(|refusal| {
+        let account_sid = sid_display(&refusal.account);
+        let refused = if refusal.right == OWN {
+            LogRefusal::Owner {
+                object: refusal.path.clone(),
+            }
+        } else if existing.as_ref() == Some(&refusal.path) {
+            LogRefusal::LogEntry {
+                log: refusal.path.clone(),
+                account_sid,
+            }
+        } else {
+            // The log the shim would make holds what its folder passes on: the folder is what to fix.
+            let object = if refusal.path == made_at {
+                shown_folder.clone()
+            } else {
+                refusal.path.clone()
+            };
+            LogRefusal::FolderEntry { object, account_sid }
+        };
+        refusal.into_error_as(as_log(refused))
+    })
 }
 
 /// The first folder of `folder`'s path that does not exist: the one to make first. `folder` is not there.

@@ -649,9 +649,8 @@ owns it, since `install` is not a start and you may still be preparing it.
   writing, in one handed to it) is left, and named, and so are the directories above it.
 - **An install stopped abruptly** (power loss, `SIGKILL`) may leave a `.goetia-*` directory beside the
   path, holding only the empty directories it was making. Nothing uses it, and `rm -r` removes it.
-- **scm** makes none of these at `install`, and the shim makes no directory either: the directory of a user's
-  own `logs:` path must exist, and `install` refuses it unless only administrators and the daemon's account can
-  change it (see [the shim's log on Windows](#restarts-on-windows)).
+- **scm** makes none of these at `install`, and neither does the shim: a user's own `logs:` directory must already
+  exist (see [the shim's log on Windows](#restarts-on-windows)).
 
 ## Per-backend overrides
 
@@ -1845,18 +1844,24 @@ daemon runs as are trusted. `install` refuses the path when:
 - the log is there and is a link, a directory or a file with more than one name, or another account can write
   it, change its permissions, take it over or delete it; or it is not there and would inherit such a right from
   its directory;
+- the log's name has a stream in it (`app.log:out`, `app.log::$DATA`);
 - the directory the log is in does not exist.
 
-The error names the object, the account and the right. A directory that passes is made in an elevated prompt:
+The error names the object it refused (a directory on the way, the log's directory, or the log), the account and
+the right, and gives the commands to run in an elevated prompt that fix that refusal:
 
-```
-icacls "C:\logs\app" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *<daemon's SID>:(OI)(CI)M
-```
+| Refused | Command |
+|---|---|
+| An owner | `icacls "<object>" /L /setowner *S-1-5-32-544`, which makes Administrators the owner |
+| An entry of a directory, or one the log would inherit from its directory | `icacls "<directory>" /L /inheritance:r /remove:g *<account's SID> /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *<daemon's SID>:(OI)(CI)M`, which leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it, and passes those on |
+| An entry of the log that is there | the command above on the log's directory, then `icacls "<log>" /L /reset`, which drops the log's own entries for those it inherits |
+| A missing directory | make it, then the command above on it |
 
-A directory made with a plain `mkdir` under `C:\` or `%ProgramData%` does not pass: it inherits rights for other
-users. Changes made after `install` are not judged. Earlier versions let the shim make the missing directories
-of `logs:` when the daemon started; an install whose `logs:` directory is missing, or one that other accounts
-can change, is now refused. Make the directory as above, or remove `logs:` to use goetia's own log.
+A directory on a volume that keeps no permissions (FAT) never passes. A directory made with a plain `mkdir`
+under `C:\` or `%ProgramData%` does not pass either: it inherits rights for other users. Changes made after
+`install` are not judged, except that the shim refuses a link at the log's name each time it opens the log. A
+manifest whose `logs:` directory is missing or changeable by others is refused: make the directory as above, or
+remove `logs:` to use goetia's own log.
 
 Goetia before this change left `%ProgramData%\Goetia\logs` readable by every
 user, and `goetia daemon install` refuses a folder it did not make this way. To

@@ -21,15 +21,17 @@
 //! - deny ACEs are not credited, wherever they stand.
 //!
 //! The same judgement serves a daemon's own `logs:` path, which the shim, running as the daemon's account,
-//! appends to without following a link ([`ObjectKind::LogFolder`], [`verdict`]'s `daemon`). The daemon's account
+//! appends to, refusing a link at its name ([`ObjectKind::LogFolder`], [`verdict`]'s `daemon`). The daemon's account
 //! is trusted beside the three, since a writer that is the shim's own account gains nothing by redirecting its own
-//! appends. The folder the log's name is looked up in is judged strictly: an account that can add an entry to it
-//! can plant a link, hard link or junction at the log's name.
+//! appends.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 #[cfg(windows)]
 mod log;
 mod protected;
+
+#[cfg(windows)]
+pub(crate) use log::check_log;
 
 use std::path::PathBuf;
 
@@ -79,7 +81,7 @@ pub(crate) enum ObjectKind {
     /// over, deleting or renaming it, or deleting or renaming entries in it.
     Folder,
     /// The directory a daemon's own log is looked up in: a [`Folder`](ObjectKind::Folder) in which no untrusted
-    /// account may also add an entry.
+    /// account may also add an entry, since it could plant a link, hard link or junction at the log's name.
     LogFolder,
 }
 

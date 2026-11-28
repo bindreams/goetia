@@ -337,19 +337,37 @@ pub(crate) fn is_deleted(file: &File) -> io::Result<bool> {
     Ok(info.DeletePending || info.NumberOfLinks == 0)
 }
 
-/// Opens the default log at `path`, which an install made, for append and nothing else: the rights an
-/// account is granted on it ([`DEFAULT_LOG_ACCESS`]), `OPEN_EXISTING`, and not following a link. A file
-/// that is not there is [`NotFound`](io::ErrorKind::NotFound): the shim makes none. A link, seen on the
-/// handle itself, is refused.
+/// Opens the default log at `path`, which an install made: [`open_appending`], making nothing. A file that is
+/// not there is [`NotFound`](io::ErrorKind::NotFound): the shim makes none.
 pub(crate) fn open_for_append(path: &Path) -> io::Result<File> {
+    match open_appending(path, false)? {
+        AppendOutcome::Opened(file) => Ok(file),
+        AppendOutcome::Link => Err(link_error(path)),
+    }
+}
+
+/// What [`open_appending`] found at the path.
+pub(crate) enum AppendOutcome {
+    Opened(File),
+    /// A link, which was not followed and is not written.
+    Link,
+}
+
+/// Opens the log at `path` for append and nothing else: the rights an account is granted on the default log
+/// ([`DEFAULT_LOG_ACCESS`]), not following a link at `path` (a link on the way to it is followed). `make` makes the
+/// file when it is not there, and no folder; otherwise a missing file is [`NotFound`](io::ErrorKind::NotFound). A
+/// link is seen on the handle itself, so one set after any check is still refused.
+pub(crate) fn open_appending(path: &Path, make: bool) -> io::Result<AppendOutcome> {
     let file = OpenOptions::new()
+        .append(true)
+        .create(make)
         .access_mode(DEFAULT_LOG_ACCESS)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     if is_link(&file)? {
-        return Err(link_error(path));
+        return Ok(AppendOutcome::Link);
     }
-    Ok(file)
+    Ok(AppendOutcome::Opened(file))
 }
 
 /// The refusal of a default log that is a link, which goetia did not make: the install's and the shim's.

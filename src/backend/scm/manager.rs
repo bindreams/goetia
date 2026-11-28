@@ -129,7 +129,7 @@ use crate::backend::scm::generate::{self, FailureActions as GenFailureActions, S
 use crate::backend::scm::kill::system::Held;
 use crate::backend::scm::kill::{HeldProcess, HoldOutcome, hold_if_possible};
 use crate::backend::scm::parameters::Parameters;
-use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck};
+use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, check_log};
 use crate::backend::scm::shim::embedded::{ShimFile, folder_in, shim_file};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::shim::marker;
@@ -352,7 +352,7 @@ impl Scm {
                 args: desired.arguments.clone(),
             },
             spec,
-            || service_account_for_check(desired, written),
+            || service_account(desired, written),
         )
         .map(Some)
     }
@@ -361,13 +361,13 @@ impl Scm {
     /// alike: see [`Self::service_begin_install`]. `rendered` is the host the definition names. A `logs:` of
     /// `spec` in goetia's logs folder is refused here, for every install, up to date or not: see
     /// [`default_log::refuse_logs_in_folder`]. So is one that others can change the path of, or whose folder is
-    /// missing: see [`FolderCheck::check_log`], which `daemon` serves with the SID of the account the daemon runs
-    /// as. `daemon` is called only for a `logs:`, and is a lookup that changes nothing.
+    /// missing: see [`check_log`], which `daemon` serves with the account the daemon runs as. `daemon` is called
+    /// only for a `logs:`, and is a lookup that changes nothing.
     fn begin_hosted_install(
         &self,
         rendered: HostCommand,
         spec: &DaemonSpec,
-        daemon: impl FnOnce() -> Result<Sid>,
+        daemon: impl FnOnce() -> Result<identity::DaemonAccount>,
     ) -> Result<InstallLock> {
         let shim = self.provider()?;
         let lock = InstallLock::acquire()?;
@@ -378,7 +378,7 @@ impl Scm {
         make_goetia_folders(&program_data, |path| judge.check(path))?;
         default_log::refuse_logs_in_folder(&program_data, &spec.common().id, spec.common().logs.as_deref())?;
         if let Some(logs) = spec.common().logs.as_deref() {
-            judge.check_log(&spec.common().id, logs, &daemon()?)?;
+            check_log(&spec.common().id, logs, daemon()?.sid())?;
         }
         self.sweep_before_install(shim);
         let provided = shim.provide(&self.folders)?;
@@ -670,7 +670,7 @@ impl Backend for Scm {
             WindowsDefinition::Service(desired) => self.service_begin_install(spec, desired),
             WindowsDefinition::Task(desired) => self
                 .begin_hosted_install(desired.host(), spec, || {
-                    task::task_account_sid(&desired.account(), written_user(&spec.common().user))
+                    task::task_account(&desired.account(), written_user(&spec.common().user))
                 })
                 .map(Some),
         }
@@ -765,7 +765,7 @@ impl Backend for Scm {
         match (definition, snapshot) {
             (WindowsDefinition::Service(definition), WindowsSnapshot::Service(_)) => {
                 let gated = service_gate(definition, written_user(&spec.common().user), Password::Unneeded)?;
-                make_default_log(spec, definition, gated.checked.as_ref(), &[], default_log::Step::Narrow).map(drop)
+                make_default_log(spec, &gated.account, &[], default_log::Step::Narrow).map(drop)
             }
             (WindowsDefinition::Task(definition), WindowsSnapshot::Task(installed)) => {
                 task_beside(spec, definition, installed)
@@ -1194,25 +1194,23 @@ fn written_user(user: &User) -> Option<identity::Written<'_>> {
     }
 }
 
-/// Write `reg`: the preconditions first (`SeServiceLogonRight` for a real
-/// account, the event source), then the service itself (create or update),
-/// then `Parameters`, `Environment` and the failure actions. A precondition
-/// that fails fails the install before any service write, leaving no new
-/// service and an existing one unchanged, so the next `install` retries as a
-/// create or an update, as systemd and launchd do. The daemon's default log
-/// ([`make_default_log`]) is not a precondition: an update makes it for the new account before the
-/// configuration changes, so that no start finds a shim that cannot open it, and a create makes it once the
-/// service exists, before any start. An update that
-/// changes the account names the registered account and the new one before the configuration changes, and the
-/// new one alone once it has landed, unless a start is in progress or this install made the log under a live run
-/// ([`default_log::naming`]), so that a change that fails leaves the account the service still runs as its
-/// log, and the next install corrects what a failure left. The names come from what install knows (the snapshot's account, the new account), never from the file.
-/// A failure of the log after a create leaves the new service, and the next `install` finds it up to date and
-/// makes the log ([`Backend::ensure_beside`]).
-/// `Parameters` follows create/update immediately, minimizing the window in which a crash leaves a service
-/// with no marker; a failure in the two writes after it leaves a registration the next `install` reads as
-/// hand-edited (`Conflict`, cleared by `--force`). An update restates the start type the service has, rather
-/// than resetting it; see `service_info`. `written` is what [`written_user`] says of the account's spec value.
+/// Write `reg`: the preconditions first (`SeServiceLogonRight` for a real account, the event source), then the
+/// service itself (create or update), then `Parameters`, `Environment` and the failure actions. A precondition
+/// that fails fails the install before any service write, leaving no new service and an existing one unchanged, so
+/// the next `install` retries as a create or an update, as systemd and launchd do. The daemon's default log
+/// ([`make_default_log`]) is not a precondition: an update makes it for the new account before the configuration
+/// changes, so that no start finds a shim that cannot open it, and a create makes it once the service exists,
+/// before any start. An update that changes the account names the registered account and the new one before the
+/// configuration changes, and the new one alone once it has landed, unless a start is in progress or this install
+/// made the log under a live run ([`default_log::naming`]), so that a change that fails leaves the account the
+/// service still runs as its log, and the next install corrects what a failure left. The names come from what
+/// install knows (the snapshot's account, the new account), never from the file. A failure of the log after a
+/// create leaves the new service, and the next `install` finds it up to date and makes the log
+/// ([`Backend::ensure_beside`]). `Parameters` follows create/update immediately, minimizing the window in which a
+/// crash leaves a service with no marker; a failure in the two writes after it leaves a registration the next
+/// `install` reads as hand-edited (`Conflict`, cleared by `--force`). An update restates the start type the service
+/// has, rather than resetting it; see `service_info`. `written` is what [`written_user`] says of the account's spec
+/// value.
 fn apply(
     spec: &DaemonSpec,
     reg: &ScmRegistration,
@@ -1235,11 +1233,11 @@ fn apply(
         } else {
             default_log::Step::Narrow
         };
-        let change = make_default_log(spec, reg, gated.checked.as_ref(), before.as_slice(), step)?;
+        let change = make_default_log(spec, &gated.account, before.as_slice(), step)?;
         after = change.map_or(default_log::Step::Narrow, |change| change.step_after());
     }
     apply_gated(reg, gated.password, installed.is_none())?;
-    make_default_log(spec, reg, gated.checked.as_ref(), before.as_slice(), after).map(drop)
+    make_default_log(spec, &gated.account, before.as_slice(), after).map(drop)
 }
 
 /// The registered account of a service, which its default log names beside the new account until a change of
@@ -1262,9 +1260,9 @@ fn accounts_kept_before_change(
 struct Gated {
     /// What `CreateServiceW` and `ChangeServiceConfigW` log on with: a real user's password.
     password: Option<String>,
-    /// The SID of the real user the gate checked and granted the logon right to, which the daemon's
-    /// default log names too. `None` for the accounts that need no check.
-    checked: Option<Sid>,
+    /// The SID of the account the service runs as, which the daemon's default log names: for a real user, the one
+    /// the gate checked and granted the logon right to.
+    account: Sid,
 }
 
 /// Whether `prepare`/`service_gate` read a real user's password: `Read` before a registration, `Unneeded` when
@@ -1279,81 +1277,66 @@ enum Password {
 /// before it removes the task: the account is a user and its right is granted, the password is read,
 /// and the event source is registered. See [`apply`].
 fn service_gate(reg: &ScmRegistration, written: Option<identity::Written>, reads: Password) -> Result<Gated> {
-    // Driven by `generate::account_needs_password`, not merely whether
-    // `reg.account` is `Some`: a canonicalised built-in
-    // (`NT AUTHORITY\LocalService`) or virtual (`NT SERVICE\<id>`) account
-    // is `Some`, yet needs no password at all — see that function's own
-    // doc comment for the exact table. `LookupAccountNameW`, which
-    // `identity::require_user_account` goes through, does not resolve
-    // `LocalSystem`, `LocalService` or `NetworkService` by those spellings
-    // at all, and every such account already holds the right.
+    let account = service_account(reg, written)?;
+    // A real account was refused if it is not a user, before its password is read, and the right is granted to
+    // the SID that check found. Without a password, install would report success and every start would fail
+    // with error 1069 (`ERROR_LOGON_FAILURE`), so a missing one is refused.
     //
-    // The `false` arm must never call `identity::service_password()`:
-    // `service_password` is a bare read of `GOETIA_SERVICE_PASSWORD` with
-    // no knowledge of which account is being installed, so it returns
-    // `Some(pw)` whenever that variable happens to be set for any reason —
-    // a value left over from installing a different daemon in the same
-    // shell or CI job. That stale value has no other diff to catch it
-    // (`ScmRegistration` has no password field), so it would otherwise
-    // ride silently into `CreateServiceW`/`ChangeServiceConfigW`, which
-    // Windows rejects outright for a built-in/virtual account — a live
-    // Win32 failure being the only way it would ever surface. "Needs no
-    // password" must mean "is never given one", not merely "is not
-    // required to have one".
-    let (password, checked) = if generate::account_needs_password(reg.account.as_deref()) {
-        let account = reg.account.as_deref().expect(
-            "account_needs_password(None) is always false (LocalSystem), so this branch is only reached for Some",
-        );
-        // A real account is refused here if it is not a user, before its password is read, and the
-        // right is granted to the SID that check found. Without a password, install would report
-        // success and every start would fail with error 1069 (`ERROR_LOGON_FAILURE`), so a missing
-        // one is refused.
-        let user = identity::require_user_account(account, written)?;
-        let pw = match reads {
-            Password::Read => Some(identity::service_password()?.ok_or_else(|| Error::PasswordRequired {
-                account: account.to_string(),
-                kind: DaemonKind::Service,
-            })?),
-            Password::Unneeded => None,
-        };
-        identity::grant_logon_right(&user, identity::Right::Service)?;
-        (pw, Some(user.sid().clone()))
-    } else {
-        (None, None)
+    // Any other account is never given a password: `service_password` is a bare read of
+    // `GOETIA_SERVICE_PASSWORD`, which may be left over from installing another daemon, and nothing else would
+    // catch it (`ScmRegistration` has no password field) before Windows refused it for a built-in or virtual
+    // account. "Needs no password" means "is never given one".
+    let password = match &account {
+        identity::DaemonAccount::User(user) => {
+            let password = match reads {
+                Password::Read => Some(identity::service_password()?.ok_or_else(|| Error::PasswordRequired {
+                    account: reg.account.clone().unwrap_or_default(),
+                    kind: DaemonKind::Service,
+                })?),
+                Password::Unneeded => None,
+            };
+            identity::grant_logon_right(user, identity::Right::Service)?;
+            password
+        }
+        identity::DaemonAccount::Service(_) => None,
     };
 
     // Here rather than in the shim: it writes under HKLM, and the shim may run as an unprivileged
     // account.
     registry::register_event_source()?;
-    Ok(Gated { password, checked })
+    Ok(Gated {
+        password,
+        account: account.sid().clone(),
+    })
 }
 
-/// The SID of the account the service `reg` runs as, for the check of its own `logs:` before anything is
-/// registered, with the dispatch the gate and the default log use: a real user (the account needs a password) is
-/// found by [`identity::require_user_account`], which only looks it up, and any other account (LocalSystem, a
-/// built-in, a virtual account, a SID the spec gave) by [`identity::service_account_sid`], which needs no service.
-fn service_account_for_check(reg: &ScmRegistration, written: Option<identity::Written>) -> Result<Sid> {
+/// The account the service `reg` runs as, found by lookup alone (no service needed): what the gate grants rights
+/// to and the check of its own `logs:` trusts.
+///
+/// A user is told apart by [`generate::account_needs_password`], not by whether `reg.account` is `Some`: a
+/// built-in (`NT AUTHORITY\LocalService`) or virtual (`NT SERVICE\<id>`) account is `Some` and needs none, and
+/// `LookupAccountNameW`, which [`identity::require_user_account`] goes through, does not resolve LocalSystem,
+/// LocalService or NetworkService by those spellings.
+fn service_account(reg: &ScmRegistration, written: Option<identity::Written>) -> Result<identity::DaemonAccount> {
     match reg.account.as_deref() {
         Some(account) if generate::account_needs_password(Some(account)) => {
-            identity::require_user_account(account, written).map(|user| user.sid().clone())
+            identity::require_user_account(account, written).map(identity::DaemonAccount::User)
         }
-        account => identity::service_account_sid(account, written),
+        account => identity::service_account_sid(account, written).map(identity::DaemonAccount::Service),
     }
 }
 
-/// The default log of the service `reg` registers, for the account it runs as, made or set to name it:
-/// the shim opens it and never makes it ([`default_log`]). Only a service that runs the shim host has one.
-/// The account is the gate's SID (`checked`, for a real user, which the log names rather than looking the
-/// account up again), else the one the spec gave as a SID, else the registered name's. `kept` is the account
-/// it names beside it, the one this install changes the service from, at `step` ([`default_log::naming`]), by how
-/// far the service's run is ([`default_log::Run`]), which SCM is asked once: a shim holds its log from before its
-/// first status report, and reopens by path one that was deleted. Call it once the service exists and before it
-/// starts, or for the account an update is about to give a service that exists. The change it returns says what the install's
-/// next step does with the file ([`default_log::LogChange::step_after`]); `None` for a service with no default log.
+/// The default log of the service `spec` registers, for `account`, the gate's, made or set to name it: the shim
+/// opens it and never makes it ([`default_log`]). Only a service that runs the shim host has one. `kept` is the
+/// account it names beside it, the one this install changes the service from, at `step` ([`default_log::naming`]),
+/// by how far the service's run is ([`default_log::Run`]), which SCM is asked once: a shim holds its log from
+/// before its first status report, and reopens by path one that was deleted. Call it once the service exists and
+/// before it starts, or for the account an update is about to give a service that exists. The change it returns
+/// says what the install's next step does with the file ([`default_log::LogChange::step_after`]); `None` for a
+/// service with no default log.
 fn make_default_log(
     spec: &DaemonSpec,
-    reg: &ScmRegistration,
-    checked: Option<&Sid>,
+    account: &Sid,
     kept: &[Sid],
     step: default_log::Step,
 ) -> Result<Option<default_log::LogChange>> {
@@ -1361,12 +1344,8 @@ fn make_default_log(
         return Ok(None);
     }
     let id = &spec.common().id;
-    let account = match checked {
-        Some(sid) => sid.clone(),
-        None => identity::service_account_sid(reg.account.as_deref(), written_user(&spec.common().user))?,
-    };
     let program_data = program_data()?;
-    default_log::make(&program_data, id, step, service_run(id)?, kept, &account).map(Some)
+    default_log::make(&program_data, id, step, service_run(id)?, kept, account).map(Some)
 }
 
 /// How far the run of the service `id` is, from the state SCM reports for it.
