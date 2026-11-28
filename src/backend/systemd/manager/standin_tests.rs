@@ -1841,6 +1841,34 @@ fn an_install_whose_clearing_fails_still_writes_its_units(#[fixture(systemd_grou
     }
 }
 
+/// The clearing failure an `install` goes on past is handed back for its warning, which names the unit, the
+/// command that clears it, and what the call removed.
+#[skuld::test]
+fn an_installs_failed_clearing_is_handed_back_as_its_warning(#[fixture(systemd_group)] _group: &Group) {
+    let id = fresh_id("systemd");
+    let _left = Leftovers::new(&id);
+    seed_standin(&id, "15", "1min 30s");
+    let refused = reply(&["reset-failed"], exited(1, "", "Access denied"));
+    let fake = read_then_gate([read_of(&id, true)], [reload(), removed_unit(true), refused]);
+    let mgr = over(&fake);
+
+    let warning = mgr
+        .release_standin(&id, false, &mut held(&mgr))
+        .expect("the stand-in is released")
+        .expect("the clearing failed");
+
+    let Error::Step { what, .. } = &warning else {
+        panic!("a step that could not finish: {warning:?}");
+    };
+    assert!(
+        what.contains(&format!("`systemctl reset-failed {id}.service`")),
+        "{what}"
+    );
+    assert!(what.contains("stand-in"), "{what}");
+    assert_eq!(calls_of(&fake).last(), Some(&reset_call(&id)));
+    assert_eq!(standin_text(&id), None);
+}
+
 // An absent id with a stand-in is not installed =======================================================================
 
 /// The stand-in is a fragment under `/run/systemd/system`, and goetia reads fragments in `/etc/systemd/system`

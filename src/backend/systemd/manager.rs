@@ -93,7 +93,7 @@ pub(crate) use run::{JournalOutput, Run};
 use systemctl::{Held, Systemctl};
 pub(crate) use task::Fragment;
 
-use crate::backend::created_dirs::CreatedDirs;
+use crate::backend::created_dirs::{self, CreatedDirs};
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{
@@ -219,7 +219,9 @@ impl Backend for Systemd {
         // Over an installed job file a stand-in is stale and goes; with none it is the unit's definition, and one
         // with a run in flight stays: systemd adopts the run under the new definition.
         let over_job = snapshot.is_some_and(|old| old.service_text().is_some());
-        self.release_standin(spec.common().id.as_str(), over_job, reservation)?;
+        if let Some(uncleared) = self.release_standin(spec.common().id.as_str(), over_job, reservation)? {
+            created_dirs::report(format_args!("{}", uncleared.report()));
+        }
         match outcome {
             Outcome::Create => self.create_units(spec.common().id.as_str(), definition, reservation),
             Outcome::Update { .. } | Outcome::Stale { .. } => {

@@ -2120,8 +2120,9 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   failed. Under either choice, none is then listed `not-found failed`, and none makes the machine read
   `degraded`. goetia clears only a unit whose file this call removed. A left run that fails later stays listed as
   `not-found failed`, and the machine reads `degraded`, until `systemctl reset-failed <id>` or a reboot. If
-  goetia cannot read a unit or clear it, `uninstall` fails with an error that says the daemon is uninstalled and
-  names the `systemctl reset-failed` command that clears the unit.
+  goetia cannot read a unit or clear it, `uninstall` fails with an error that says what it removed and names the
+  `systemctl reset-failed` command that clears the unit. An `install` that removed a stand-in installs the daemon
+  all the same, and prints those words as a warning.
 - An `install` of the same id while the left run lives is not refused: systemd adopts the process under the new
   definition until it exits. The left run is then governed by the new definition, its start timeout included,
   which can end a run that is still starting.

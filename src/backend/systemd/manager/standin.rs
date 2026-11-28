@@ -16,7 +16,7 @@ use crate::manager::RunInFlight;
 
 use super::discover::{RawState, ReadFailure, classify_and_read};
 use super::systemctl::Held;
-use super::task::Fragment;
+use super::task::{Fragment, Settled};
 use super::write::{CreateOutcome, ReplaceOutcome, create_unit_in, remove_verified_in, replace_unit_verified_in};
 use super::{Systemd, UnitKind, unit_name, unit_path};
 
@@ -141,15 +141,21 @@ impl Systemd {
     /// stale and removed. With no job file it is the unit's definition: removed when its run has no process, and
     /// kept with one, as an install never stops a run. Asks nothing of systemd where there is no stand-in of
     /// ours, or where the job file is installed.
-    pub(super) fn release_standin(&self, id: &str, over_job: bool, held: &mut Held) -> Result<()> {
+    ///
+    /// `Ok(Some(_))`: the stand-in is dealt with, but the failed state of the unit it defined could not be cleared
+    /// (rule 8). That is not what the install was asked for, so it goes on and gives this as a warning.
+    pub(super) fn release_standin(&self, id: &str, over_job: bool, held: &mut Held) -> Result<Option<Error>> {
         let target = if over_job { Target::Update } else { Target::Install };
-        self.settle(id, RunInFlight::Leave, target, held)
+        let Settled { done, cleared } = self.settle(id, RunInFlight::Leave, target, held)?;
+        done?;
+        Ok(cleared.err())
     }
 
     /// `uninstall` of an id nothing is installed at: see rule 6 of [`mod@plan`]. A failed reload is the call's error,
     /// not "not installed".
     pub(super) fn uninstall_leftovers(&self, id: &str, in_flight: RunInFlight, held: &mut Held) -> Result<()> {
         self.settle(id, in_flight, Target::Sweep, held)
+            .and_then(Settled::into_result)
     }
 }
 

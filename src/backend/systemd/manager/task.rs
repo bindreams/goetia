@@ -357,6 +357,7 @@ impl Systemd {
     /// A task or service removed, with the run it has: see [`Systemd::settle`].
     pub(super) fn uninstall_units(&self, snapshot: Fragment, in_flight: RunInFlight, held: &mut Held) -> Result<()> {
         self.settle(snapshot.id.as_str(), in_flight, Target::Installed(&snapshot), held)
+            .and_then(Settled::into_result)
     }
 
     /// The one executor of `uninstall` and `install` over a run and a stand-in. What is done is
@@ -372,9 +373,16 @@ impl Systemd {
     /// manager at once and a reload that finds the unit's file gone and no stand-in ends a run in its start job.
     ///
     /// The last step is rule 8's: the failed state of each unit whose file this call removed is cleared, after the
-    /// reload and only if it succeeded. Its failure is the call's error, since the daemon is uninstalled by then and
-    /// a re-run would remove nothing.
-    pub(super) fn settle(&self, id: &str, in_flight: RunInFlight, target: Target<'_>, held: &mut Held) -> Result<()> {
+    /// reload and only if it succeeded. Its outcome is kept apart from the rest ([`Settled`]): an `uninstall` fails
+    /// on it, since the daemon is uninstalled by then and a re-run would remove nothing, and an `install` goes on.
+    /// An `Err` is a step that ended the call where it failed.
+    pub(super) fn settle(
+        &self,
+        id: &str,
+        in_flight: RunInFlight,
+        target: Target<'_>,
+        held: &mut Held,
+    ) -> Result<Settled> {
         let installed = match target {
             Target::Installed(snapshot) => Some(snapshot),
             Target::Sweep | Target::Install | Target::Update => None,
@@ -404,7 +412,12 @@ impl Systemd {
         }
         let seen = match self.look(id, &known) {
             // Nothing can be asked, so nothing is held: as before a held definition could be asked about.
-            Err(Error::NoManager { .. }) if known.call == Call::Sweep => return Ok(()),
+            Err(Error::NoManager { .. }) if known.call == Call::Sweep => {
+                return Ok(Settled {
+                    done: Ok(()),
+                    cleared: Ok(()),
+                });
+            }
             seen => seen?,
         };
         let plan = standin::plan(&known, seen.as_ref());
@@ -477,71 +490,88 @@ impl Systemd {
             Ok(())
         };
         let reload_failed = reloaded.is_err();
-        let settled = match both(removed, reloaded) {
+        let whole = removed.is_ok();
+        let done = match both(removed, reloaded) {
             Err(e @ Error::Both { .. }) if installed.is_some() => Err(Error::Step {
                 what: format!("uninstall for `{id}` partially failed, and the unit fragment is already gone"),
                 source: Box::new(e),
             }),
-            settled => settled,
+            done => done,
         };
-        if reload_failed {
-            return settled;
-        }
-        both(settled, self.clear_failed(id, known.call, &gone, held))
+        let cleared = if reload_failed {
+            Ok(())
+        } else {
+            self.clear_failed(id, known.call, whole, &gone, held)
+        };
+        Ok(Settled { done, cleared })
     }
 
     /// Rule 8 of the plan: each unit in `gone` is read once, and one that read `failed` is sent `reset-failed`.
-    /// Every unit is tried, and every failure is reported, each as what `call` says is done and the command that
-    /// clears the unit by hand.
-    fn clear_failed(&self, id: &str, call: Call, gone: &[UnitKind], held: &mut Held) -> Result<()> {
+    /// Every unit is tried, and every failure is reported, each as what `call` says is done (`whole`: every removal
+    /// succeeded) and the command that clears the unit by hand.
+    fn clear_failed(&self, id: &str, call: Call, whole: bool, gone: &[UnitKind], held: &mut Held) -> Result<()> {
+        let done = done_of(id, call, whole);
         let mut cleared = Ok(());
         for kind in UnitKind::ALL.into_iter().filter(|kind| gone.contains(kind)) {
             let unit = unit_name(id, kind);
             let failed = match self.systemctl.run_of(id, kind) {
                 Ok(run) => run.failed,
                 Err(e) => {
-                    cleared = both(cleared, Err(failed_state_unread(id, call, &unit, e)));
+                    cleared = both(cleared, Err(failed_state_unread(&done, &unit, e)));
                     continue;
                 }
             };
             if failed && let Err(e) = self.systemctl.reset_failed(id, kind, held) {
-                cleared = both(cleared, Err(failed_state_left(id, call, &unit, e)));
+                cleared = both(cleared, Err(failed_state_left(&done, &unit, e)));
             }
         }
         cleared
     }
 }
 
-/// What the call has done by the time it clears a failed unit: the daemon's uninstall, or the removal of the
-/// stand-in an earlier `uninstall --no-stop` left (the sweep of an absent id, an `install`).
-fn done_of(id: &str, call: Call) -> String {
+/// How a call of [`Systemd::settle`] ended past the steps that end it where they fail.
+pub(super) struct Settled {
+    /// The removals and the reload: every failure among them.
+    pub done: Result<()>,
+    /// Rule 8's clearing: `Ok` too where there was nothing to clear, or the reload failed and nothing was read.
+    pub cleared: Result<()>,
+}
+
+impl Settled {
+    /// Every failure, the clearing's last: what an `uninstall` reports.
+    pub(super) fn into_result(self) -> Result<()> {
+        both(self.done, self.cleared)
+    }
+}
+
+/// What the call has done by the time it clears a failed unit: the daemon's uninstall (`whole`: every removal
+/// succeeded, else a drop-in directory or a stale stand-in is left), or the removal of the stand-in an earlier
+/// `uninstall --no-stop` left (the sweep of an absent id, an `install`).
+fn done_of(id: &str, call: Call, whole: bool) -> String {
     match call {
-        Call::Job | Call::TimerAlone => format!("`{id}` is uninstalled"),
+        Call::Job | Call::TimerAlone if whole => format!("`{id}` is uninstalled"),
+        Call::Job | Call::TimerAlone => format!("`{id}` is partly uninstalled (its unit files are removed)"),
         Call::Sweep | Call::Install | Call::Update => {
             format!("the stand-in unit that `uninstall --no-stop` left for `{id}` is removed")
         }
     }
 }
 
-/// The error for a unit read `failed` that `reset-failed` could not clear. The work is done and a re-run of it
-/// would remove nothing, so the remedy is the one command.
-fn failed_state_left(id: &str, call: Call, unit: &str, source: Error) -> Error {
+/// The error for a unit read `failed` that `reset-failed` could not clear, after `done`. The work is done and a
+/// re-run of it would remove nothing, so the remedy is the one command.
+fn failed_state_left(done: &str, unit: &str, source: Error) -> Error {
     Error::Step {
-        what: format!(
-            "{}, but `{unit}` stays listed as failed: run `systemctl reset-failed {unit}` to clear it",
-            done_of(id, call)
-        ),
+        what: format!("{done}, but `{unit}` stays listed as failed: run `systemctl reset-failed {unit}` to clear it"),
         source: Box::new(source),
     }
 }
 
-/// The error for a unit whose state could not be read after the call removed it.
-fn failed_state_unread(id: &str, call: Call, unit: &str, source: Error) -> Error {
+/// The error for a unit whose state could not be read after the call removed it, after `done`.
+fn failed_state_unread(done: &str, unit: &str, source: Error) -> Error {
     Error::Step {
         what: format!(
-            "{}, but goetia could not read whether `{unit}` failed: if `systemctl list-units --all {unit}` lists it \
-             as failed, run `systemctl reset-failed {unit}` to clear it",
-            done_of(id, call)
+            "{done}, but goetia could not read whether `{unit}` failed: if `systemctl list-units --all {unit}` lists \
+             it as failed, run `systemctl reset-failed {unit}` to clear it"
         ),
         source: Box::new(source),
     }
