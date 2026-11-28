@@ -1472,7 +1472,7 @@ fn jobs() -> [Job; 4] {
     ]
 }
 
-/// What an `uninstall` of `job` reads and sends, launchd showing `shows`, before the read that decides
+/// What an `uninstall` of `job` reads and sends first, launchd showing `shows`, after any read that decides
 /// whether a run is left: a task reads which labels launchd holds and boots its timer out where it is held
 /// (an armed task's timer is held with its job); a service sends nothing.
 fn timer_out(job: &Job, shows: Shows) -> Vec<Entry> {
@@ -1497,25 +1497,26 @@ fn stopping_script(job: &Job, shows: Shows) -> Vec<Entry> {
     script
 }
 
-/// What an uninstall that leaves a run in flight reads and sends for `job`: [`timer_out`], then the read that
-/// decides, and nothing sent to the job.
+/// What an uninstall that leaves a run in flight reads and sends for `job`: the read that decides, then
+/// [`timer_out`], and nothing sent to the job.
 fn leaving_script(job: &Job, shows: Shows) -> Vec<Entry> {
-    let mut script = timer_out(job, shows);
-    script.push(shows.read());
-    script
+    [shows.read()].into_iter().chain(timer_out(job, shows)).collect()
 }
 
-/// [`stopping_script`] with the read that decides after the timer's boot-out: what `--no-stop` with no run in
-/// flight reads and sends.
+/// [`stopping_script`] after the read that decides: what `--no-stop` with no run in flight reads and sends. A
+/// task whose timer went out has its job read again, before the job's boot-out, showing `shows` still.
 fn deciding_stop_script(job: &Job, shows: Shows) -> Vec<Entry> {
-    let mut script = stopping_script(job, shows);
-    script.insert(timer_out(job, shows).len(), shows.read());
+    let mut script = vec![shows.read()];
+    script.extend(stopping_script(job, shows));
+    if job.is_task() && shows.held() {
+        script.insert(1 + timer_out(job, shows).len(), shows.read());
+    }
     script
 }
 
-/// With no run in flight, `--no-stop` is the plain uninstall, whatever the plist says: the one extra call is
-/// the read that decided, after the timer's boot-out. Each choice is run over the script of the stopping
-/// uninstall.
+/// With no run in flight, `--no-stop` is the plain uninstall, whatever the plist says: the extra calls are the
+/// read that decided, before anything, and a task's read again once its timer is out. Each choice is run over
+/// the script of the stopping uninstall.
 #[skuld::test]
 fn with_no_run_in_flight_leave_runs_the_stopping_path() {
     for job in jobs() {
@@ -1544,24 +1545,30 @@ fn with_no_run_in_flight_leave_runs_the_stopping_path() {
     }
 }
 
-/// An armed task's timer goes out, and is waited for, before the read that decides whether a run is left, for
-/// either outcome: no fire of goetia's own timer can start a run after that read, which a boot-out of the job
-/// would end.
+/// An armed task's job is read before anything changes, and, where that read saw no run, again once the timer
+/// is out and waited for, before the job's boot-out: whatever goetia's timer starts meanwhile is read before it.
 #[skuld::test]
-fn the_timer_is_out_before_the_read_that_decides() {
-    for (shows, decided) in [(Shows::Idle, "a plain uninstall"), (Shows::Process, "a run left")] {
-        let tree = Tree::new();
-        installed(&tree, &task_spec(Some(SCHEDULE)), true);
-        let mut script = vec![
+fn a_task_is_read_before_any_change_and_again_once_its_timer_is_out() {
+    let head = || {
+        vec![
             print(job_label(), LOADED, IDLE),
             print(timer_target(), LOADED, ""),
             bootout(timer_target()),
             print(timer_target(), UNLOADED, ""),
-            shows.read(),
-        ];
-        if !shows.in_flight() {
-            script.extend([bootout(job_label()), print(job_label(), UNLOADED, "")]);
-        }
+        ]
+    };
+    let mut plain = vec![Shows::Idle.read()];
+    plain.extend(head());
+    plain.extend([
+        Shows::Idle.read(),
+        bootout(job_label()),
+        print(job_label(), UNLOADED, ""),
+    ]);
+    let mut leaving = vec![Shows::Process.read()];
+    leaving.extend(head());
+    for (decided, script) in [("a plain uninstall", plain), ("a run left", leaving)] {
+        let tree = Tree::new();
+        installed(&tree, &task_spec(Some(SCHEDULE)), true);
         let fake = Fake::new(script);
 
         leave(&tree, &fake).unwrap_or_else(|e| panic!("{decided}: {e}"));
@@ -1574,8 +1581,60 @@ fn the_timer_is_out_before_the_read_that_decides() {
     }
 }
 
+/// A run the timer starts between the read that decides and its own boot-out is left: the job, read again once
+/// the timer is out, is sent nothing, its label stays loaded, and the files go.
+#[skuld::test]
+fn a_run_the_timer_starts_after_the_read_is_left() {
+    for fired in [Shows::Process, Shows::Accepted] {
+        let tree = Tree::new();
+        installed(&tree, &task_spec(Some(SCHEDULE)), true);
+        let fake = Fake::new(
+            [Shows::Idle.read()]
+                .into_iter()
+                .chain(armed_reads(IDLE))
+                .chain([fired.read()]),
+        );
+
+        leave(&tree, &fake).unwrap_or_else(|e| panic!("{fired:?}: {e}"));
+
+        fake.assert_spent(&format!("{fired:?}: nothing sent to the job"));
+        assert!(
+            !exists(&tree, true, ID) && !exists(&tree, true, &timer_name()),
+            "{fired:?}"
+        );
+    }
+}
+
+/// The read again, once the timer is out, that cannot be made is an error that says the timer is out and to
+/// re-run the uninstall: no boot-out is sent to the job.
+#[skuld::test]
+fn a_read_again_that_cannot_be_made_says_the_timer_is_out() {
+    let tree = Tree::new();
+    installed(&tree, &task_spec(Some(SCHEDULE)), true);
+    let not_run = ClientError::NotRun(std::io::Error::other("no launchctl").into());
+    let fake = Fake::new(
+        [Shows::Idle.read()]
+            .into_iter()
+            .chain(armed_reads(IDLE))
+            .chain([fail(&["print", &job_label()], not_run)]),
+    );
+
+    let e = leave(&tree, &fake).expect_err("the read again could not be made");
+
+    let Error::Step { what, source } = &e else {
+        panic!("expected a step, got {e:?}")
+    };
+    assert!(what.contains("is not loaded: re-run uninstall"), "{what}");
+    assert!(matches!(&**source, Error::Spawn { .. }), "{source:?}");
+    fake.assert_spent("the read, the timer's boot-out, and the read again");
+    assert!(
+        exists(&tree, true, ID) && exists(&tree, true, &timer_name()),
+        "nothing was removed"
+    );
+}
+
 /// A run in flight of a job launchd does not keep alive is left: nothing is sent to the job, its label stays
-/// loaded, and the timer goes out. No file is removed before the read that decides.
+/// loaded, and the timer goes out after the read that decides.
 #[skuld::test]
 fn a_run_in_flight_of_a_job_launchd_does_not_keep_alive_is_left() {
     for job in jobs().into_iter().filter(|job| !job.kept_alive) {
@@ -1591,8 +1650,8 @@ fn a_run_in_flight_of_a_job_launchd_does_not_keep_alive_is_left() {
                 )
             };
             let mut script = leaving_script(&job, shows);
-            let decided = script.pop().expect("the read that decides").then(untouched);
-            script.push(decided);
+            let decided = script.remove(0).then(untouched);
+            script.insert(0, decided);
             let fake = Fake::new(script);
 
             leave(&tree, &fake).unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -1663,37 +1722,35 @@ fn a_run_not_ruled_out_of_a_job_launchd_keeps_alive_is_refused_saying_what_launc
     }
 }
 
-/// A refusal after the timer went out loads it again first, so the task is left as it was: armed, and both
-/// files in place. A timer that cannot be loaded again is told beside the refusal.
+/// A task whose job launchd keeps alive (a plist edited by hand), with a run in flight, is refused after the read
+/// alone: no label is read and nothing is booted out, so the timer stays armed, or a stray timer label (loaded,
+/// with no timer plist) stays loaded, and the files are as they were.
 #[skuld::test]
-fn a_refusal_after_the_timer_went_out_loads_it_again() {
-    let spec = task_spec(Some(SCHEDULE));
-    for rearmed in [true, false] {
+fn a_refused_task_is_sent_nothing() {
+    for stray in [false, true] {
         let tree = Tree::new();
-        let plists = installed(&tree, &spec, true);
+        let plists = installed(&tree, &task_spec(Some(SCHEDULE)), true);
         let job = with_keep_alive(&plists.job, "<true/>");
         tree.put(true, ID, &job);
-        let timer = at(&tree, true, &timer_name());
-        let load = if rearmed {
-            bootstrap(&timer)
-        } else {
-            reply(
-                &["bootstrap", "system", timer.to_str().expect("a UTF-8 path")],
-                exited(5, "", "boom"),
-            )
-        };
-        let fake = Fake::new(armed_reads(BUSY).into_iter().chain([Shows::Process.read(), load]));
+        if stray {
+            std::fs::remove_file(at(&tree, true, &timer_name())).expect("remove the timer's plist");
+        }
+        let fake = Fake::new([Shows::Process.read()]);
 
         let e = leave(&tree, &fake).expect_err("a task launchd keeps alive, with a run in flight");
 
-        match (&e, rearmed) {
-            (Error::KeptAlive { .. }, true) => {}
-            (Error::Both { first, .. }, false) if matches!(**first, Error::KeptAlive { .. }) => {}
-            other => panic!("{other:?}"),
-        }
-        fake.assert_spent("the timer's boot-out, the read that decides, and the timer loaded again");
-        assert_eq!(text_at(&tree, true, ID), job, "the job's plist is as it was");
-        assert!(exists(&tree, true, &timer_name()), "the timer's plist is in place");
+        assert!(matches!(&e, Error::KeptAlive { .. }), "stray {stray}: {e:?}");
+        fake.assert_spent(&format!("stray {stray}: only the read"));
+        assert_eq!(
+            text_at(&tree, true, ID),
+            job,
+            "stray {stray}: the job's plist is as it was"
+        );
+        assert_eq!(
+            exists(&tree, true, &timer_name()),
+            !stray,
+            "stray {stray}: the timer's plist is as it was"
+        );
     }
 }
 
@@ -1708,7 +1765,7 @@ fn a_state_that_is_not_shown_idle_is_a_run_in_flight() {
     ] {
         let tree = Tree::new();
         installed(&tree, &task_spec(Some(SCHEDULE)), true);
-        let fake = Fake::new(armed_reads(body).into_iter().chain([print(job_label(), LOADED, body)]));
+        let fake = Fake::new([print(job_label(), LOADED, body)].into_iter().chain(armed_reads(body)));
 
         leave(&tree, &fake).unwrap_or_else(|e| panic!("{what}: {e}"));
 
@@ -1727,35 +1784,30 @@ fn a_print_that_failed_is_a_run_in_flight() {
     let tree = Tree::new();
     installed(&tree, &task_spec(Some(SCHEDULE)), true);
     let fake = Fake::new(
-        armed_reads(BUSY)
+        [reply(&["print", &job_label()], exited(1, "", "boom"))]
             .into_iter()
-            .chain([reply(&["print", &job_label()], exited(1, "", "boom"))]),
+            .chain(armed_reads(BUSY)),
     );
 
     leave(&tree, &fake).expect("an uninstall that leaves what it cannot rule out");
 
-    fake.assert_spent("the timer's boot-out, the read, and nothing sent to the job");
+    fake.assert_spent("the read, the timer's boot-out, and nothing sent to the job");
     assert!(!exists(&tree, true, ID) && !exists(&tree, true, &timer_name()));
 }
 
-/// A read that decides and cannot be made is the read's own error, with nothing changed: the timer, booted
-/// out before it, is loaded again, and both files are there.
+/// A read that decides and cannot be made is the read's own error, with nothing changed: the timer is still
+/// loaded and both files are there.
 #[skuld::test]
 fn a_read_that_cannot_be_made_changes_nothing() {
     let tree = Tree::new();
     installed(&tree, &task_spec(Some(SCHEDULE)), true);
     let not_run = ClientError::NotRun(std::io::Error::other("no launchctl").into());
-    let timer = at(&tree, true, &timer_name());
-    let fake = Fake::new(
-        armed_reads(IDLE)
-            .into_iter()
-            .chain([fail(&["print", &job_label()], not_run), bootstrap(&timer)]),
-    );
+    let fake = Fake::new([fail(&["print", &job_label()], not_run)]);
 
     let e = leave(&tree, &fake).expect_err("the read could not be made");
 
     assert!(matches!(&e, Error::Spawn { .. }), "{e:?}");
-    fake.assert_spent("the timer's boot-out, the read, and the timer loaded again");
+    fake.assert_spent("only the read");
     assert!(
         exists(&tree, true, ID) && exists(&tree, true, &timer_name()),
         "nothing was removed"
@@ -1840,26 +1892,22 @@ fn a_timer_with_no_job_plist_matters_only_for_a_run_in_flight() {
 
     let tree = timer_only();
     let fake = Fake::new([
+        Shows::Unheld.read(),
         print(job_label(), UNLOADED, ""),
         print(timer_target(), UNLOADED, ""),
-        Shows::Unheld.read(),
     ]);
     leave(&tree, &fake).expect("a plain uninstall of a timer alone");
-    fake.assert_spent("the two reads of the plain uninstall, and the read that decides");
+    fake.assert_spent("the read that decides, and the two reads of the plain uninstall");
     assert!(!exists(&tree, false, &timer_name()));
 
     let tree = timer_only();
-    let fake = Fake::new([
-        Shows::Process.read(),
-        print(timer_target(), UNLOADED, ""),
-        Shows::Process.read(),
-    ]);
+    let fake = Fake::new([Shows::Process.read()]);
     let e = leave(&tree, &fake).expect_err("no job plist to read");
     assert!(
         matches!(&e, Error::Step { what, .. } if what.contains("KeepAlive")),
         "{e:?}"
     );
-    fake.assert_spent("the two reads of which labels launchd holds, and the read that decides");
+    fake.assert_spent("only the read");
     assert!(exists(&tree, false, &timer_name()));
 }
 
@@ -2267,20 +2315,21 @@ fn the_verbs_draw_no_more_than_they_reserved() {
     );
 
     // An uninstall's paths, the longest being `--no-stop` with no run in flight (see TASK_UNINSTALL_CALLS):
-    // the one that stops makes no read of the job, and the one that leaves a run sends no boot-out of it.
+    // the one that stops makes neither read of the job, and the one that leaves a run makes no read again and
+    // sends no boot-out of it.
     let job = &jobs()[0];
     for (choice, shows, script, held) in [
         (
             RunInFlight::Stop,
             Shows::Process,
             stopping_script(job, Shows::Process),
-            (0, files),
+            (0, 2 * files),
         ),
         (
             RunInFlight::Leave,
             Shows::Process,
             leaving_script(job, Shows::Process),
-            (1, 2 * files),
+            (1, 3 * files),
         ),
         (
             RunInFlight::Leave,

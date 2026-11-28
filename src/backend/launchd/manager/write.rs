@@ -189,19 +189,19 @@ impl Launchd {
         }
     }
 
-    /// `uninstall` of a task, or of an id that has a timer: see `uninstall_plan`. The timer goes out first, and
-    /// only then does [`Launchd::run_to_leave`] read what `asked` does with a run: no fire of the timer can start
-    /// a run after that read, which the job's boot-out would end. An error or refusal of that decision loads the
-    /// timer again first, so nothing is changed. Unbounded, like a service's: it has no `--timeout`, and bounding
-    /// the job's `bootout` would turn a slow-stopping run into a failed uninstall.
+    /// `uninstall` of a task, or of an id that has a timer: see `uninstall_plan`. `asked` is what the caller
+    /// asked of a run, and `in_flight` what [`Launchd::run_to_leave`] decided from it before anything changed.
+    /// Unbounded, like a service's: it has no `--timeout`, and bounding the job's `bootout` would turn a
+    /// slow-stopping run into a failed uninstall.
     pub(super) fn uninstall_task(
         &self,
         snapshot: Plist,
         asked: RunInFlight,
+        in_flight: RunInFlight,
         reservation: &mut Reservation,
     ) -> Result<()> {
         let old = self.old_of(&snapshot, reservation)?;
-        let mut executor = Executor {
+        let executed = Executor {
             launchd: self,
             id: &snapshot.id,
             old: &old,
@@ -214,19 +214,8 @@ impl Launchd {
             verb: Verb::Uninstall,
             timer_out: false,
             prepare: None,
-        };
-        let timer_first: &[Action] = if old.timer_loaded { &[Action::BootoutTimer] } else { &[] };
-        executor.run(timer_first, reservation)?;
-        let in_flight = match self.run_to_leave(&snapshot, asked, reservation) {
-            Ok(in_flight) => in_flight,
-            Err(e) => return Err(executor.refuse(e, reservation)),
-        };
-        let plan = uninstall_plan(&old, in_flight);
-        debug_assert!(
-            plan.starts_with(timer_first),
-            "the timer's boot-out is the plan's first action"
-        );
-        let executed = executor.run(&plan[timer_first.len()..], reservation)?;
+        }
+        .run(&uninstall_plan(&old, asked, in_flight), reservation)?;
         debug_assert!(matches!(executed, WriteOutcome::Done), "an uninstall refuses nothing");
         Ok(())
     }
@@ -234,13 +223,15 @@ impl Launchd {
     /// What `uninstall` does with a run: [`RunInFlight::Leave`] only when `asked` for it and a run is not ruled
     /// out (see [`Self::job_verdict`]); otherwise `Stop`, the plain uninstall, which `Leave` is by construction
     /// when there is no run to leave. Such a run of a job launchd keeps alive is refused, and its plist is read
-    /// only now, for that. The reads change nothing.
+    /// only now, for that. The reads change nothing, and come before anything is changed, so every refusal
+    /// leaves the id as it was.
     ///
-    /// A task's timer is out before this (see [`Self::uninstall_task`]). launchd's own `KeepAlive` starts no
-    /// run after the read: a job it is about to restart reads `spawn scheduled`, a run in flight, and is
-    /// refused; a kept-alive job that reads idle is one it does not restart (measured: knowledge-base note
-    /// "macOS launchd - A loaded job whose plist is removed keeps its definition", run 44817779556). A run
-    /// somebody else starts after the read is ended by the plain uninstall's boot-out, like any run it meets.
+    /// A run a task's timer starts after the read, before the timer goes out, is read by the plan's
+    /// [`Action::BootoutJobIfIdle`] and left. launchd's own `KeepAlive` starts no run after the read: a job it
+    /// is about to restart reads `spawn scheduled`, a run in flight, and is refused; a kept-alive job that reads
+    /// idle is one it does not restart (measured: knowledge-base note "macOS launchd - A loaded job whose plist
+    /// is removed keeps its definition", run 44817779556). A run somebody else starts after the read is ended
+    /// by the plain uninstall's boot-out, like any run it meets.
     pub(super) fn run_to_leave(
         &self,
         snapshot: &Plist,
@@ -271,9 +262,9 @@ impl Launchd {
     /// not hold is idle; a read that cannot be made is an error. A service's `print` reads the same way for
     /// this question: its states differ from a task's in name only.
     ///
-    /// `--no-stop` asks this of a task and a service alike ([`Self::run_to_leave`]); `CheckJobIdle` asks it of
-    /// a task only, and refuses a service launchd holds at all, since a loaded job's plist cannot be replaced,
-    /// run or not.
+    /// `--no-stop` asks this of a task and a service alike ([`Self::run_to_leave`]), and of a task again once
+    /// its timer is out (`BootoutJobIfIdle`); `CheckJobIdle` asks it of a task only, and refuses a service
+    /// launchd holds at all, since a loaded job's plist cannot be replaced, run or not.
     fn job_verdict(&self, id: &Id, reservation: &mut Reservation) -> Result<Verdict> {
         let print = self
             .launchctl
@@ -518,6 +509,14 @@ impl Executor<'_> {
             Action::BootoutJob => {
                 never_expires(launchctl.bootout(id, deadline, reservation)?);
             }
+            Action::BootoutJobIfIdle => {
+                // Only a job shown idle is booted out, which signals nothing. A run, or a state not shown
+                // idle, is left as `--no-stop` leaves one: the files go, the label stays loaded. Nothing is
+                // refused here: goetia writes no `KeepAlive` for a task, so launchd restarts no left run.
+                if matches!(self.launchd.job_verdict(self.id, reservation)?, Verdict::Idle) {
+                    never_expires(launchctl.bootout(id, deadline, reservation)?);
+                }
+            }
             Action::MoveJobToStaging => {
                 let from = self.job.take().expect("a job moved is where it was read");
                 let to = plist_in(self.staging, id);
@@ -613,9 +612,8 @@ impl Executor<'_> {
             })
     }
 
-    /// `refusal`, an error before any file changed (the job not being idle, or what `uninstall --no-stop`
-    /// decides), with the timer loaded again first if this plan booted it out. A timer that cannot be loaded
-    /// again is told beside the refusal: the task is not armed.
+    /// `refusal`, the job not being idle, with the timer loaded again first if this plan booted it out.
+    /// A timer that cannot be loaded again is told beside the refusal: the task is not armed.
     fn refuse(&mut self, refusal: Error, reservation: &mut Reservation) -> Error {
         let ours = std::mem::take(&mut self.timer_out);
         // Before any file changes, the timer's path is where it was read.

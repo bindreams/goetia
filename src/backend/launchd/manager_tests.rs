@@ -924,7 +924,7 @@ fn a_reservation_holds_what_its_steps_count() {
         (&[Step::Start], (5, 26)),
         (&[Step::Stop], (1, 4)),
         (&[Step::Kill], (0, 6)),
-        (&[Step::Uninstall], (2, 14)),
+        (&[Step::Uninstall], (2, 16)),
         (&[Step::RequestStartAfterStop], (5, 26)),
         (&[Step::Stop, Step::Start], (6, 30)),
     ];
