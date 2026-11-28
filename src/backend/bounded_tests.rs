@@ -557,8 +557,7 @@ fn a_left_request_whose_root_kill_is_refused_says_its_tree_was_sent_the_kill() {
     let warning = end_left(&child.child, Duration::from_millis(50)).expect("the root's kill was refused");
 
     assert!(
-        warning
-            .starts_with("warning: the kill of a request left running was refused, and its tree was sent the kill: "),
+        warning.starts_with("warning: the kill of a request left running failed, and its tree was sent the kill: "),
         "{warning}"
     );
     assert!(warning.contains("Permission denied"), "the refusal is named: {warning}");
@@ -577,9 +576,8 @@ fn a_left_request_whose_root_and_tree_kills_both_fail_says_both() {
     let warning = end_left(&child.child, Duration::from_millis(50)).expect("the root's kill was refused");
 
     assert!(
-        warning.starts_with(
-            "warning: the kill of a request left running was refused, and the kill of its tree failed too: "
-        ),
+        warning
+            .starts_with("warning: the kill of a request left running failed, and the kill of its tree failed too: "),
         "{warning}"
     );
     assert!(
@@ -589,6 +587,23 @@ fn a_left_request_whose_root_and_tree_kills_both_fail_says_both() {
     assert!(
         warning.contains("; the tree: "),
         "the tree's failure is named: {warning}"
+    );
+}
+
+/// A request left running whose root is sent the kill, with a tree that cannot be killed, says the
+/// tree's failure: a descendant may be left running. An uncontained child has no tree to kill
+/// (`Unsupported`).
+#[skuld::test]
+fn a_left_request_whose_tree_kill_fails_says_so() {
+    let mut cmd = cosca::run(["sleep", "2147483647"]);
+    cmd.stdin(cosca::Stdio::null()).unwrap();
+    let child = spawned(cmd, Role::Query);
+
+    let warning = end_left(&child.child, Duration::from_millis(50)).expect("the tree's kill failed");
+
+    assert!(
+        warning.starts_with("warning: a request left running was sent the kill, but the kill of its tree failed: "),
+        "{warning}"
     );
 }
 
@@ -705,13 +720,13 @@ fn an_eperm_is_settled_by_what_the_process_is_read_to_be_on_macos() {
 /// The warning prints the cause of the refusal, not only the refusal's own text. A refusal other than
 /// `EPERM` is returned at once on every platform.
 #[skuld::test]
-fn the_warning_for_a_left_request_that_cannot_be_ended_prints_the_cause() {
+fn the_warning_for_a_left_request_whose_root_kill_is_refused_prints_the_cause() {
     let child = spawned(command("sleep", &["2147483647"]).unwrap(), Role::Query);
     let _refused = test_hook::kill_fails(|_| {
         cosca::error::Error::Io(within("send the kill", io::Error::other("the signal was refused")))
     });
 
-    let warning = end_left(&child.child, Duration::from_millis(50)).expect("the child could not be ended");
+    let warning = end_left(&child.child, Duration::from_millis(50)).expect("the root's kill was refused");
 
     assert!(
         warning.ends_with("its tree was sent the kill: an I/O operation failed: send the kill: the signal was refused"),
@@ -919,9 +934,7 @@ mod refused_kill {
         let warning = end_left(&child.child, Duration::from_millis(50)).expect("the root's kill was refused");
 
         assert!(
-            warning.starts_with(
-                "warning: the kill of a request left running was refused, and its tree was sent the kill: "
-            ),
+            warning.starts_with("warning: the kill of a request left running failed, and its tree was sent the kill: "),
             "{warning}"
         );
         assert!(

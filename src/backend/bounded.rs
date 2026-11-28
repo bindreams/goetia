@@ -116,8 +116,8 @@ impl Left {
 
     /// End the child and its contained tree ([`end`]). One that already exited is not an error, nor
     /// is one seen exited after refusing the kill. One whose root's kill is refused is sent the tree
-    /// kill all the same, which may end it; stderr says the root's kill was refused and what became of
-    /// the tree's, and the child is handed to its [`Reaper`] either way.
+    /// kill all the same, which may end it. stderr says which kill failed, the root's or the tree's, and
+    /// what became of the other, and the child is handed to its [`Reaper`] either way.
     ///
     /// How long this can block: see [`EXIT_AFTER_REFUSED_KILL`].
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -478,19 +478,28 @@ fn end(child: &cosca::Child, bound: Duration) -> Ended {
     Ended { root, tree }
 }
 
-/// [`end`] for the child of a [`Left`]: what to say on stderr if its root's kill was refused. It says
-/// what was refused and what became of the tree's kill, not what became of the child: the tree kill
-/// may have ended the root, and the child is released to its reaper either way.
+/// [`end`] for the child of a [`Left`]: what to say on stderr if either kill failed. It says which
+/// failed and what became of the other, not what became of the child: the tree kill may have ended the
+/// root, and the child is released to its reaper either way.
 fn end_left(child: &cosca::Child, bound: Duration) -> Option<String> {
     let Ended { root, tree } = end(child, bound);
-    let refused = root.err()?;
+    let refused = match root {
+        Ok(_) => {
+            let tree = tree.err()?;
+            return Some(format!(
+                "warning: a request left running was sent the kill, but the kill of its tree failed: {}",
+                Chain(&tree)
+            ));
+        }
+        Err(refused) => refused,
+    };
     let said = match tree {
         Ok(()) => format!(
-            "warning: the kill of a request left running was refused, and its tree was sent the kill: {}",
+            "warning: the kill of a request left running failed, and its tree was sent the kill: {}",
             Chain(&refused)
         ),
         Err(tree) => format!(
-            "warning: the kill of a request left running was refused, and the kill of its tree failed too: {}; \
+            "warning: the kill of a request left running failed, and the kill of its tree failed too: {}; \
              the tree: {}",
             Chain(&refused),
             Chain(&tree)
