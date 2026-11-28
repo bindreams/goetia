@@ -1692,6 +1692,7 @@ fn the_tree_wait_counts_its_timeout_from_when_the_stop_was_seen() {
         .ask(AskReply::SentAndExits(0))
         .wait_tree(TreeWaitReply::Drained);
     let (supervisor, waiter, child) = launched_with_period(&fake, &daemon, HOUR);
+    let started = Instant::now();
     assert!(supervisor.bus.request_stop());
 
     supervisor.wait_for_child_or_stop(waiter, &child, ID, ask_and_wait(Some(HOUR)), |_| {});
@@ -1703,7 +1704,12 @@ fn the_tree_wait_counts_its_timeout_from_when_the_stop_was_seen() {
         first <= HOUR - REASK_PACE_FIRST,
         "the wait did not count the pause before it: {first:?} of {HOUR:?}"
     );
-    let _ = (fake.take_warnings(), fake.take_infos(), fake.take_failures());
+    assert!(
+        first >= HOUR - started.elapsed(),
+        "the wait counted from before the stop was seen: {first:?} of {HOUR:?}"
+    );
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    let _ = (fake.take_warnings(), fake.take_infos());
 }
 
 /// Every pass of `Unsupported` starts a proxy, so the pauses between passes grow: the first re-ask is fast, and

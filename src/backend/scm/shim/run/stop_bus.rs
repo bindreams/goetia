@@ -79,8 +79,8 @@ pub enum WaitEnd {
 pub enum StopEvent {
     /// The wait has ended, by `WaitEnd`, and nothing has been asked, waited for or torn down yet.
     Began(WaitEnd),
-    /// The stop is going on: an ask-and-wait plan has waited a slice of its time for the tree, or paused before asking
-    /// again, and goes on. Never after the wait for the tree has ended, and never for another plan.
+    /// The stop is going on: an ask-and-wait plan has waited a slice of its time for the tree, or paused between asks
+    /// with time left, and goes on. Never after the wait for the tree has ended, and never for another plan.
     Progress,
 }
 
@@ -430,7 +430,8 @@ impl Supervisor {
     ///
     /// It is told [`StopEvent::Progress`], from the calling thread and only after `Began`, while an ask-and-wait plan
     /// goes on: after each slice of the wait for the tree (at most the supervisor's period, [`PROGRESS_PERIOD`] in a run)
-    /// that left members and had a next one, and after each pause of the re-ask loop that is followed by another ask.
+    /// that left members and had a next one, and after each pause of the re-ask loop whose deadline has not passed
+    /// (another ask follows only if the daemon is still there).
     /// The service reports `STOP_PENDING` with a higher checkpoint in it, which is what keeps Windows from ending a
     /// service whose stop takes long at a shutdown. Nothing is told while the ask itself is being made: cosca 0.10's
     /// `terminate_tree` waits for its proxy with no bound.

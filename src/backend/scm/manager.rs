@@ -1465,7 +1465,8 @@ enum Write {
 ///   reads it as up to date, that `install` finds it equal to neither the wanted registration nor the one the blob
 ///   regenerates and answers `Conflict`, cleared by `--force`. If `Parameters` itself fails: the service as far as the
 ///   write got, which with no `Marker` is foreign (only deleting it recovers it, [`read_marker`]) and with the
-///   `Marker` but not the rest is goetia's with a blob that does not decode. Without `Parameters` first, a failed
+///   `Marker` is goetia's: its blob decodes once `Spec` is written (`Schema` and `Version` are not read), and is
+///   missing when the failure came before it. Without `Parameters` first, a failed
 ///   later write would leave a service that reads as foreign;
 /// - on an update, the pre-shutdown time first: the old blob stays. If `change_config` changed nothing the
 ///   registration shows (only the `stop-action` changed), the next `install` finds the service equal to what the old
