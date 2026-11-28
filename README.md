@@ -1855,12 +1855,12 @@ daemon runs as are trusted. `install` refuses the path when:
 The error names the object it refused (a directory on the way, the log's directory, or the log), the account and
 the right, and gives the commands to run in an elevated prompt that fix that refusal:
 
-| Refused | Command |
-|---|---|
-| An owner | `icacls "<object>" /L /setowner *S-1-5-32-544`, which makes Administrators the owner |
+| Refused                                                                  | Command                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An owner                                                                 | `icacls "<object>" /L /setowner *S-1-5-32-544`, which makes Administrators the owner                                                                                                                                                                                  |
 | An entry of a directory, or one the log would inherit from its directory | `icacls "<directory>" /L /inheritance:r /remove:g *<account's SID> /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *<daemon's SID>:(OI)(CI)M`, which leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it, and passes those on |
-| An entry of the log that is there | the command above on the log's directory, then `icacls "<log>" /L /reset`, which drops the log's own entries for those it inherits |
-| A missing directory | make it, then the command above on it |
+| An entry of the log that is there                                        | the command above on the log's directory, then `icacls "<log>" /L /reset`, which drops the log's own entries for those it inherits                                                                                                                                    |
+| A missing directory                                                      | make it, then the command above on it                                                                                                                                                                                                                                 |
 
 A directory on a volume that keeps no permissions (FAT) never passes. A directory made with a plain `mkdir`
 under `C:\` or `%ProgramData%` does not pass either: it inherits rights for other users. Changes made after

@@ -52,7 +52,6 @@ fn make_file_with(path: &Path, extra: &str) {
     Descriptor::from_sddl(&sddl).unwrap().create_file(path).unwrap();
 }
 
-
 fn check(log: &Path) -> Result<()> {
     check_log(&id(), log, &daemon())
 }

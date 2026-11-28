@@ -37,12 +37,7 @@ fn a_services_account_is_found_without_the_service() {
     use crate::backend::scm::sid::{sid_display, sid_from_parts};
     use crate::elevation::test_support::process_user_sid;
 
-    let sid = |account: Option<&str>, written| {
-        service_account(&dummy_reg(account), written)
-            .unwrap()
-            .sid()
-            .clone()
-    };
+    let sid = |account: Option<&str>, written| service_account(&dummy_reg(account), written).unwrap().sid().clone();
     assert_eq!(sid(None, None), sid_from_parts(5, &[18]));
     assert_eq!(sid(Some(r"NT AUTHORITY\LocalService"), None), sid_from_parts(5, &[19]));
     let virtual_account = sid(Some(r"NT SERVICE\goetia-not-installed-yet"), None);

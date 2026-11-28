@@ -183,11 +183,7 @@ fn a_log_another_account_owns_is_refused_until_the_printed_command_is_run(#[fixt
         let folder = support::protected_dir(&[]);
         let logs = folder.path().join("app.log");
         std::fs::write(&logs, "").expect("a log");
-        support::cmd::run(
-            "icacls",
-            &[logs.to_str().expect("UTF-8"), "/setowner", "*S-1-5-32-545"],
-        )
-        .expect_ok();
+        support::cmd::run("icacls", &[logs.to_str().expect("UTF-8"), "/setowner", "*S-1-5-32-545"]).expect_ok();
         let spec = kind.spec(&guard.id, Protocol::Plain, &logs);
 
         let refused = mgr.install(&spec, false).expect_err("a log Users own");

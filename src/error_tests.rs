@@ -1138,7 +1138,9 @@ fn report_of_an_unsafe_daemon_log_gives_the_commands_that_fix_what_was_refused()
                 object: PathBuf::from(r"C:\logs\app")
             }
         ),
-        format!(r#"refusing to use C:\logs\app: Users can own it, {lead} `icacls "C:\logs\app" /L /setowner *S-1-5-32-544`{tail}"#)
+        format!(
+            r#"refusing to use C:\logs\app: Users can own it, {lead} `icacls "C:\logs\app" /L /setowner *S-1-5-32-544`{tail}"#
+        )
     );
     assert_eq!(
         unsafe_log(r"E:\", "bypass access control on", "S-1-5-19", LogRefusal::Volume),

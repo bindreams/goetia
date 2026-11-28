@@ -738,7 +738,10 @@ fn an_own_log_that_is_a_link_is_refused_and_nothing_is_written_through_it(#[fixt
     let refused = opened.expect_err("the daemon's output through a link");
     assert!(refused.to_string().contains(&log.display().to_string()), "{refused}");
     appended.expect_err("a line through a link");
-    assert_eq!(std::fs::read_to_string(&target).expect("the file the link names"), "kept");
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("the file the link names"),
+        "kept"
+    );
 }
 
 /// Records each `write` call; fails them all when `fail` is set.
