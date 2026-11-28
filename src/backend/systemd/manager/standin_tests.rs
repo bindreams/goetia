@@ -345,7 +345,7 @@ fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_an
             ("failed at the first read", read_after_reload(true), 1, true),
             (
                 "still waiting at the first read",
-                [vec![still_waiting], read_after_reload(true)].concat(),
+                std::iter::once(still_waiting).chain(read_after_reload(true)).collect(),
                 2,
                 true,
             ),
@@ -354,7 +354,7 @@ fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_an
             let id = fresh_id("systemd");
             let _left = Leftovers::new(&id);
             seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
-            let fake = gate_then([vec![state(&id, "activating", sub), disabled(), reload()], after].concat());
+            let fake = gate_then([state(&id, "activating", sub), disabled(), reload()].into_iter().chain(after));
             let mgr = over(&fake);
             let snapshot = marked(&mgr, &id);
 
