@@ -168,8 +168,9 @@ pub enum Error {
     StopUnconfirmed { id: String, shown: String },
 
     /// A `kill` of the service's process `pid` came to no established end: a wait failed, and `progress` is
-    /// how far the kill had got. The manager could not be read, still shows the pid, or cannot be waited
-    /// on. The kill did not fail, and `source` does not say what it came to, whatever it is on its own:
+    /// how far the kill had got. For [`Signalled`](KillProgress::Signalled) the wait for the process's exit
+    /// failed; otherwise the manager could not be read, still shows the pid, or cannot be waited on. The
+    /// kill did not fail, and `source` does not say what it came to, whatever it is on its own:
     /// this is indeterminate (exit `4`) by its own arm, and no wrapper, so [`cause`](Error::cause) stops
     /// here. A Windows task with several live runs kills each, and their errors fold into a
     /// [`Both`](Error::Both), which is indeterminate only when no run's kill failed outright.

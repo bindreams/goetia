@@ -224,7 +224,7 @@ pub(crate) enum Hold<P> {
     #[cfg_attr(not(test), allow(dead_code))]
     Gone { pid: u32 },
     /// The manager no longer vouches for `pid` as the daemon's: it moved off the pid, or the open was
-    /// refused after it moved on, or the process opened (`held`) is not the daemon's. Nothing is signalled,
+    /// refused and a second read no longer reports the pid, or the process opened (`held`) is not the daemon's. Nothing is signalled,
     /// and whether that process is alive is not known. The manager may still report `pid` for a moment, so
     /// a caller who needs its record waits with [`KillTarget::await_recorded`] over `pid` and `held`.
     Disowned { pid: u32, held: Option<P> },

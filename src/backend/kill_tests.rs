@@ -527,7 +527,7 @@ fn a_restart_during_the_kill_is_not_followed() {
 /// An open that failed for a pid the manager has since moved off is the pid having been somebody
 /// else's or gone, not a refusal about the service.
 #[skuld::test]
-fn an_open_that_failed_on_a_pid_the_manager_moved_off_is_an_ended_process() {
+fn an_open_that_failed_on_a_pid_the_manager_moved_off_is_disowned() {
     let mut target = Scripted::new([Some(100), Some(200)], [Open::Fails]);
 
     assert_eq!(kill_service(&mut target, ID).unwrap(), KillOutcome::Ended);
@@ -538,7 +538,7 @@ fn an_open_that_failed_on_a_pid_the_manager_moved_off_is_an_ended_process() {
 }
 
 #[skuld::test]
-fn an_open_that_failed_on_a_service_that_stopped_is_an_ended_process() {
+fn an_open_that_failed_on_a_service_that_stopped_is_disowned() {
     let mut target = Scripted::new([Some(100), None], [Open::Fails]);
 
     assert_eq!(kill_service(&mut target, ID).unwrap(), KillOutcome::Ended);
