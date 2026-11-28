@@ -283,8 +283,8 @@ fn a_service_that_uninstalls_itself_with_no_stop_keeps_running_and_is_not_restar
 }
 
 /// A service whose process has exited and whose restart is waiting (a long delay holds it there) is uninstalled
-/// with `--no-stop`: nothing is sent and nothing is started. The reload fails the restart on the missing unit, and
-/// the uninstall clears that failure as its last step, so the unit is not listed once the uninstall returns.
+/// with `--no-stop`: nothing is sent and nothing is started. The restart fails on the missing unit once the reload
+/// is done, and the uninstall waits for that failure and clears it, so the unit is not listed once it returns.
 #[skuld::test]
 fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_nothing_listed(
     #[fixture(systemd_group)] _group: &Group,
@@ -309,7 +309,7 @@ fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_nothi
 
     mgr.uninstall(&id_of(&id), RunInFlight::Leave).expect("uninstall");
 
-    // Read at once, with nothing waited for: the reload ended the restart, and the uninstall cleared it.
+    // Read at once, with nothing waited for: the uninstall waited for the restart to fail and cleared it.
     let listed = list_units(&id);
     assert!(!listed.stdout.contains(&id), "nothing is listed: {listed}");
     assert_not_installed(&mgr, &id);

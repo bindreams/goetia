@@ -330,32 +330,31 @@ fn leaving_a_task_whose_start_job_is_queued_writes_the_standin_and_one_with_no_j
 }
 
 /// A service whose restart is waiting is no run goetia can end without a race, and gets no stand-in either: it
-/// is sent no stop and nothing before the reload. The reload fails the restart on the missing unit, which the read
-/// after it finds `failed` and clears, so the unit is not listed `not-found failed` afterwards. A restart that has
-/// not failed by that read is not failed, and is left alone.
+/// is sent no stop and nothing before the reload. The restart fails on the missing unit when its timer fires, which
+/// can be after the reload returns: the read after it is repeated while the restart is still waiting, and the
+/// failure it then finds is cleared, so the unit is not listed `not-found failed` afterwards. A unit read in its
+/// start job is read once and left alone: nothing it waits for is due.
 #[skuld::test]
 fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_and_clears_its_failure_after_it(
     #[fixture(systemd_group)] _group: &Group,
 ) {
     for sub in ["auto-restart", "auto-restart-queued"] {
-        for failed in [true, false] {
+        let still_waiting = unit_state("activating", sub, "not-found", "", "15", "1min 30s");
+        let in_start_job = unit_state("activating", "start", "not-found", "", "15", "1min 30s");
+        for (case, after, reads, reset) in [
+            ("failed at the first read", read_after_reload(true), 1, true),
+            (
+                "still waiting at the first read",
+                [vec![still_waiting], read_after_reload(true)].concat(),
+                2,
+                true,
+            ),
+            ("in its start job", vec![in_start_job], 1, false),
+        ] {
             let id = fresh_id("systemd");
             let _left = Leftovers::new(&id);
             seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
-            let mut steps = vec![state(&id, "activating", sub), disabled(), reload()];
-            steps.extend(if failed {
-                read_after_reload(true)
-            } else {
-                vec![unit_state(
-                    "activating",
-                    "auto-restart",
-                    "not-found",
-                    "",
-                    "15",
-                    "1min 30s",
-                )]
-            });
-            let fake = gate_then(steps);
+            let fake = gate_then([vec![state(&id, "activating", sub), disabled(), reload()], after].concat());
             let mgr = over(&fake);
             let snapshot = marked(&mgr, &id);
 
@@ -363,8 +362,9 @@ fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_an
                 .expect("uninstall");
 
             let mut expected = vec![read_call(&id), disable_call(&id), reload_call()];
-            expected.extend(cleared_job(&id, failed));
-            assert_eq!(calls_of(&fake), expected, "{sub}, failed: {failed}: no stop");
+            expected.extend(std::iter::repeat_n(read_call(&id), reads - 1));
+            expected.extend(cleared_job(&id, reset));
+            assert_eq!(calls_of(&fake), expected, "{sub}, {case}: no stop");
             assert_eq!(standin_text(&id), None, "{sub}: no stand-in");
             assert!(!unit_path(&id, UnitKind::Service).exists(), "{sub}");
         }
