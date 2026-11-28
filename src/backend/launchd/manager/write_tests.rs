@@ -1724,17 +1724,15 @@ fn a_run_not_ruled_out_of_a_job_launchd_keeps_alive_is_refused_saying_what_launc
 
 /// A task whose job launchd keeps alive (a plist edited by hand), with a run in flight, is refused after the read
 /// alone: no label is read and nothing is booted out, so the timer stays armed, or a stray timer label (loaded,
-/// with no timer plist) stays loaded, and the files are as they were.
+/// with no timer plist, as an unscheduled task has) stays loaded, and the files are as they were.
 #[skuld::test]
 fn a_refused_task_is_sent_nothing() {
     for stray in [false, true] {
         let tree = Tree::new();
-        let plists = installed(&tree, &task_spec(Some(SCHEDULE)), true);
+        let schedule = if stray { None } else { Some(SCHEDULE) };
+        let plists = installed(&tree, &task_spec(schedule), true);
         let job = with_keep_alive(&plists.job, "<true/>");
         tree.put(true, ID, &job);
-        if stray {
-            std::fs::remove_file(at(&tree, true, &timer_name())).expect("remove the timer's plist");
-        }
         let fake = Fake::new([Shows::Process.read()]);
 
         let e = leave(&tree, &fake).expect_err("a task launchd keeps alive, with a run in flight");
