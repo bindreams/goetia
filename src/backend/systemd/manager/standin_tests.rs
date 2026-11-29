@@ -1775,7 +1775,7 @@ fn a_refused_stop_of_a_waiting_restart_is_the_calls_error_and_the_daemon_is_unin
 }
 
 /// A waiting restart that the read after its stop still shows waiting, with no file and no process, is the call's
-/// error: the daemon is uninstalled, the unit stays listed, and the error names the commands that unlist it, the
+/// error: the daemon is uninstalled, the unit may still be listed, and the error names the commands that unlist it, the
 /// restart's timer having perhaps failed it meanwhile. The stop is sent once.
 #[skuld::test]
 fn a_stop_of_a_waiting_restart_that_did_not_take_is_the_calls_error(#[fixture(systemd_group)] _group: &Group) {
@@ -1986,8 +1986,8 @@ fn a_failed_reload_names_what_clears_each_removed_unit_and_nothing_is_cleared_af
 
 /// A removal of the job that fails after the timer's file was removed ends the call there, with no reload: the
 /// error says the timer's file is gone and names the commands that clear the timer by hand, which a re-run does not.
-/// Only where a unit file of goetia's is at the job's path does it say the id is still installed and a re-run
-/// removes it: a stranger's file there, or none, is no installed id.
+/// It says what the job's path holds then: a unit file of goetia's (the id is still installed and a re-run removes
+/// it), a stranger's file (which no uninstall removes), or nothing.
 #[skuld::test]
 fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fixture(systemd_group)] _group: &Group) {
     for (case, still_installed) in [("ours", true), ("foreign", false), ("vanished", false)] {
@@ -2029,6 +2029,11 @@ fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fi
         assert_eq!(
             message.contains("a re-run of the uninstall removes it"),
             still_installed,
+            "{case}: {message}"
+        );
+        assert_eq!(
+            message.contains("not goetia's, which no uninstall removes"),
+            case == "foreign",
             "{case}: {message}"
         );
         assert!(message.contains("`systemctl daemon-reload`"), "{case}: {message}");

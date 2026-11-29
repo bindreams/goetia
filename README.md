@@ -2173,9 +2173,9 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   error that says what it removed and names the commands that clear each unit by hand: `systemctl daemon-reload`
   where the reload did not happen, then `systemctl reset-failed`, or `systemctl stop` for a restart left waiting
   (above). A re-run of the `uninstall` clears only the units whose files it removes itself. If it removed the
-  timer's file and could not remove the job's, the error says the timer's file is removed. Where the job's file
-  changed after goetia read it and a unit file of goetia's is at the job's path, the error also says the id is
-  still installed: a re-run removes the job.
+  timer's file and could not remove the job's, the error says the timer's file is removed and what the job's path
+  holds then: a unit file of goetia's (the id is still installed, and a re-run removes it), a file that is not
+  goetia's, or nothing.
   An `install` that removed a stand-in and then cannot read or clear the unit installs the daemon all the same,
   and prints those words as a warning. One whose reload after the removal fails ends with that error and writes no
   unit.

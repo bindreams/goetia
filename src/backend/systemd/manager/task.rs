@@ -55,7 +55,7 @@ use crate::manager::flow::NOTHING_TO_ARM;
 use crate::manager::{Budget, DaemonStatus, RunInFlight, State, Status, TaskStatus};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
-use super::discover::{self, foreign_timer_recovery, timer_is_foreign};
+use super::discover::{self, HeldAt, foreign_timer_recovery, timer_is_foreign};
 use super::standin::{
     self, Call, Clearing, Known, Standin, StandinFile, Target, remove_standin, standin_file, standin_path,
 };
@@ -468,7 +468,7 @@ impl Systemd {
             }
             if let Some(job) = snapshot.service_text() {
                 remove_verified(Path::new(UNIT_DIR), id, UnitKind::Service, job)
-                    .map_err(|e| unreloaded(&job_unremoved(id, &e), id, &gone, e))?;
+                    .map_err(|e| unreloaded(&job_unremoved(id), id, &gone, e))?;
                 gone.push(UnitKind::Service);
             }
             removed = remove_dir_if_present(&dropin_dir(id, UnitKind::Service));
@@ -634,19 +634,22 @@ fn failed_state_unread(done: &str, unit: &str, kind: UnitKind, source: Error) ->
     }
 }
 
-/// What an uninstall has done when the removal of `id`'s job, `removing` its error, ends it after the timer's file
-/// was removed. The id is said to be still installed, which a re-run removes, only where the job changed since `read`
-/// ([`Error::ConcurrentChange`]) and a unit file of goetia's is at its path now (read once): no file there, or a
-/// stranger's, is no installed id, and what another failure left is its own error's to say.
-fn job_unremoved(id: &str, removing: &Error) -> String {
+/// What an uninstall has done when the removal of `id`'s job ends it after the timer's file was removed, whatever
+/// the removal's error: the timer's file is removed, and the job's path holds what it holds now (read once).
+fn job_unremoved(id: &str) -> String {
     let timer = format!("the file of `{id}.timer` is removed");
-    if matches!(removing, Error::ConcurrentChange { .. }) && discover::holds_ours(id, UnitKind::Service) {
-        format!(
+    match discover::held_at(id, UnitKind::Service) {
+        HeldAt::Ours => format!(
             "{timer} and `{id}.service` still holds a unit file of goetia's, so `{id}` is still installed and a \
              re-run of the uninstall removes it"
-        )
-    } else {
-        timer
+        ),
+        HeldAt::Nothing => timer,
+        HeldAt::Other => {
+            format!("{timer}, and `{id}.service` now holds a file that is not goetia's, which no uninstall removes")
+        }
+        HeldAt::Unread => {
+            format!("{timer}; goetia could not read what `{id}.service` holds now, so `{id}` may still be installed")
+        }
     }
 }
 

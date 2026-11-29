@@ -405,13 +405,25 @@ pub(super) fn timer_is_foreign(id: &str) -> Result<bool> {
         .map_err(|failure| failure.undetermined(id))
 }
 
-/// Whether a unit file of goetia's (marked, whether or not its blob decodes) is at `id`'s `kind` path now: `false`
-/// for nothing, a stranger's file, or a read that failed.
-pub(super) fn holds_ours(id: &str, kind: UnitKind) -> bool {
-    matches!(
-        classify_and_read(&unit_path(id, kind)).map(artifact),
-        Ok(Artifact::Marked { .. })
-    )
+/// What is at `id`'s `kind` path now, read once.
+pub(super) enum HeldAt {
+    /// A unit file of goetia's (marked, whether or not its blob decodes).
+    Ours,
+    Nothing,
+    /// A file that is not goetia's.
+    Other,
+    /// The read failed.
+    Unread,
+}
+
+/// [`HeldAt`] for `id`'s `kind` path.
+pub(super) fn held_at(id: &str, kind: UnitKind) -> HeldAt {
+    match classify_and_read(&unit_path(id, kind)).map(artifact) {
+        Ok(Artifact::Marked { .. }) => HeldAt::Ours,
+        Ok(Artifact::Absent) => HeldAt::Nothing,
+        Ok(Artifact::Foreign) => HeldAt::Other,
+        Err(_) => HeldAt::Unread,
+    }
 }
 
 /// What `Backend::read` answers for `id`.
