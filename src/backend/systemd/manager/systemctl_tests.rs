@@ -127,7 +127,7 @@ pub(in crate::backend::systemd::manager) fn gate_then(rest: impl IntoIterator<It
 }
 
 /// A wait that failed after the client started.
-fn lost(announced: bool) -> ClientError {
+pub(in crate::backend::systemd::manager) fn lost(announced: bool) -> ClientError {
     ClientError::Lost {
         error: std::io::Error::other("the wait failed").into(),
         announced,

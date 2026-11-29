@@ -1453,9 +1453,8 @@ stderr:
 
 // An uninstall leaves no failed unit listed ===========================================================================
 
-/// Whether systemd lists a unit of `id` in memory (`not-found failed` is how a failed one whose file is gone
-/// reads), and whether it counts the unit failed, which is what makes the system `degraded`.
-fn assert_nothing_listed_of(id: &str, context: &str) {
+/// Asserts that systemd lists no unit of `id`, and counts none failed (which would make the system `degraded`).
+pub(crate) fn assert_nothing_listed_of(id: &str, context: &str) {
     let listed = crate::leave::list_units(id);
     assert!(!listed.stdout.contains(id), "{context}: still listed: {listed}");
     let failed = cmd::run("systemctl", &["list-units", "--failed", "--plain", "--no-legend"]);

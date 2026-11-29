@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::super::busctl::Busctl;
 use super::super::journal::fake::Fake as JournalFake;
 use super::super::systemctl::Systemctl;
-use super::super::systemctl::systemctl_tests::{booted, gate_passes, gate_refuses, gate_then, unbooted};
+use super::super::systemctl::systemctl_tests::{booted, gate_passes, gate_refuses, gate_then, lost, unbooted};
 use super::super::task::task_tests::{
     Leftovers, call, enqueued, held, marked, not_loaded, over, reload, removed_unit, seed, service_spec, show_call,
     shown, task_spec, text_of, unit_state, units_of,
@@ -16,7 +16,7 @@ use super::super::task::task_tests::{
 use super::super::task::{Body, Fragment, Timer};
 use super::super::{Systemd, dropin_dir, unit_path};
 use super::*;
-use crate::backend::client::fake::{Entry, Fake, exited, reply};
+use crate::backend::client::fake::{Entry, Fake, exited, fail, reply};
 use crate::backend::systemd::generate;
 use crate::backend::{Backend, ReadOutcome};
 use crate::decide::Outcome;
@@ -345,52 +345,45 @@ fn restarting(sub: &str, pid: u32, delay: &str) -> Entry {
     )
 }
 
-/// A service whose restart is waiting is no run goetia can end without a race, and gets no stand-in either: it
-/// is sent no stop and nothing before the reload. A restart waiting on its delay fails on the missing unit when its
-/// timer fires, which can be after the reload returns: the read after it is repeated while the unit reads
-/// `auto-restart` and `not-found`, and the failure it then finds is cleared, so the unit is not listed `not-found
-/// failed` afterwards. A restart whose job was queued is not failed by the reload, which leaves it `activating` with
-/// no file: with no process it is sent a stop, which ends nothing and unlists it, as is a restart whose delay is
-/// infinite (its timer never fires). Read once and left alone: a unit in its start job, one defined again by a file
-/// elsewhere (its restart runs, at that file's delay), and a restart that never fails but shows a process.
+/// A waiting restart gets no stop and nothing else before the reload, and no stand-in. After it, one with no file
+/// and no process is stopped, read once more, and cleared if its timer failed it first; otherwise it is read once,
+/// and cleared if failed.
 #[skuld::test]
-fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_and_clears_its_failure_after_it(
+fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_and_ends_it_after_it(
     #[fixture(systemd_group)] _group: &Group,
 ) {
     for sub in ["auto-restart", "auto-restart-queued"] {
         let waiting = |load: &str, fragment: &str| unit_state("activating", sub, load, fragment, "15", "1min 30s");
-        let cases: &[&str] = match sub {
-            "auto-restart" => &[
-                "failed at the first read",
-                "still waiting at the first read",
-                "infinite delay",
-                "infinite delay with a process",
-            ],
-            _ => &["queued with no process", "queued with a process"],
-        };
-        for case in cases.iter().chain(&["in its start job", "defined again"]) {
+        let cases = [
+            "failed at the first read",
+            "no process",
+            "failed before the stop",
+            "with a process",
+            "in its start job",
+            "defined again",
+        ];
+        for case in cases {
             let id = fresh_id("systemd");
             let _left = Leftovers::new(&id);
             seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
+            let stopped = || vec![read_call(&id), stop_call(&id), read_call(&id)];
             // The answers after the reload, and the calls they draw.
-            let (after, calls_after): (Vec<Entry>, Vec<Vec<String>>) = match *case {
+            let (after, calls_after): (Vec<Entry>, Vec<Vec<String>>) = match case {
                 "failed at the first read" => (read_after_reload(true), cleared_job(&id, true)),
-                "still waiting at the first read" => (
-                    std::iter::once(waiting("not-found", ""))
-                        .chain(read_after_reload(true))
-                        .collect(),
-                    [vec![read_call(&id)], cleared_job(&id, true)].concat(),
+                "no process" => (
+                    vec![restarting(sub, 0, "1h"), enqueued("stop", 7), removed_unit(false)],
+                    stopped(),
                 ),
-                "infinite delay" => (
-                    vec![restarting(sub, 0, "infinity"), enqueued("stop", 7)],
-                    vec![read_call(&id), stop_call(&id)],
+                "failed before the stop" => (
+                    vec![
+                        restarting(sub, 0, "1h"),
+                        enqueued("stop", 7),
+                        removed_unit(true),
+                        reset_failed(),
+                    ],
+                    [stopped(), vec![reset_call(&id)]].concat(),
                 ),
-                "queued with no process" => (
-                    vec![restarting(sub, 0, "100ms"), enqueued("stop", 7)],
-                    vec![read_call(&id), stop_call(&id)],
-                ),
-                "queued with a process" => (vec![restarting(sub, 412, "100ms")], vec![read_call(&id)]),
-                "infinite delay with a process" => (vec![restarting(sub, 412, "infinity")], vec![read_call(&id)]),
+                "with a process" => (vec![restarting(sub, 412, "1h")], vec![read_call(&id)]),
                 "in its start job" => (
                     vec![unit_state("activating", "start", "not-found", "", "15", "1min 30s")],
                     vec![read_call(&id)],
@@ -1384,6 +1377,10 @@ fn an_install_with_no_standin_of_ours_reads_nothing(#[fixture(systemd_group)] _g
 }
 
 fn install(mgr: &Systemd, spec: &DaemonSpec) -> Outcome {
+    try_install(mgr, spec).expect("install")
+}
+
+fn try_install(mgr: &Systemd, spec: &DaemonSpec) -> crate::error::Result<Outcome> {
     flow::install(
         mgr,
         spec,
@@ -1391,7 +1388,6 @@ fn install(mgr: &Systemd, spec: &DaemonSpec) -> Outcome {
         &mut Backend::reserve(mgr, &[crate::manager::Step::Install], crate::manager::Budget::Unbounded)
             .expect("reserve"),
     )
-    .expect("install")
 }
 
 // The absent id =======================================================================================================
@@ -1741,38 +1737,78 @@ fn a_failed_reset_failed_is_the_calls_error_and_the_daemon_is_uninstalled(#[fixt
     }
 }
 
-/// A stop of a queued restart left with no file that fails is reported as a failed clearing is: the daemon is
+/// A stop of a waiting restart left with no file that fails is reported as a failed clearing is: the daemon is
 /// uninstalled, and the error names the command that unlists the unit.
 #[skuld::test]
-fn a_refused_stop_of_a_queued_restart_is_the_calls_error_and_the_daemon_is_uninstalled(
+fn a_refused_stop_of_a_waiting_restart_is_the_calls_error_and_the_daemon_is_uninstalled(
     #[fixture(systemd_group)] _group: &Group,
 ) {
-    let id = fresh_id("systemd");
-    let _left = Leftovers::new(&id);
-    seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
-    let refused = reply(&["stop"], exited(1, "", "Failed to stop x.service: Access denied"));
-    let fake = gate_then([
-        state(&id, "activating", "auto-restart-queued"),
-        disabled(),
-        reload(),
-        restarting("auto-restart-queued", 0, "100ms"),
-        refused,
-    ]);
-    let mgr = over(&fake);
-    let snapshot = marked(&mgr, &id);
+    for sub in ["auto-restart", "auto-restart-queued"] {
+        let id = fresh_id("systemd");
+        let _left = Leftovers::new(&id);
+        seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
+        let refused = reply(&["stop"], exited(1, "", "Failed to stop x.service: Access denied"));
+        let fake = gate_then([
+            state(&id, "activating", sub),
+            disabled(),
+            reload(),
+            restarting(sub, 0, "1h"),
+            refused,
+        ]);
+        let mgr = over(&fake);
+        let snapshot = marked(&mgr, &id);
 
-    let e = mgr
-        .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
-        .expect_err("the stop failed");
+        let e = mgr
+            .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
+            .expect_err("the stop failed");
 
-    let Error::Step { what, source } = &e else {
-        panic!("a step that could not finish: {e:?}");
-    };
-    assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
-    assert!(what.contains(&format!("`systemctl stop {id}.service`")), "{what}");
-    assert!(matches!(**source, Error::Command { .. }), "{e:?}");
-    assert_eq!(calls_of(&fake).last(), Some(&stop_call(&id)));
-    assert!(!unit_path(&id, UnitKind::Service).exists(), "uninstalled");
+        let Error::Step { what, source } = &e else {
+            panic!("{sub}: a step that could not finish: {e:?}");
+        };
+        assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
+        assert!(what.contains(&format!("`systemctl stop {id}.service`")), "{what}");
+        assert!(matches!(**source, Error::Command { .. }), "{e:?}");
+        assert_eq!(calls_of(&fake).last(), Some(&stop_call(&id)), "{sub}");
+        assert!(!unit_path(&id, UnitKind::Service).exists(), "{sub}: uninstalled");
+    }
+}
+
+/// A `reset-failed` or a stop of the clearing whose `systemctl` was lost may have reached the manager: the error
+/// stays in doubt (exit 4), and says the unit may still be listed, never that it is.
+#[skuld::test]
+fn a_clearing_in_doubt_says_the_unit_may_still_be_listed(#[fixture(systemd_group)] _group: &Group) {
+    for verb in ["reset-failed", "stop"] {
+        let id = fresh_id("systemd");
+        let _left = Leftovers::new(&id);
+        seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
+        let read = match verb {
+            "reset-failed" => removed_unit(true),
+            _ => restarting("auto-restart", 0, "1h"),
+        };
+        let fake = gate_then([
+            state(&id, "activating", "auto-restart"),
+            disabled(),
+            reload(),
+            read,
+            fail(&[verb], lost(false)),
+        ]);
+        let mgr = over(&fake);
+        let snapshot = marked(&mgr, &id);
+
+        let e = mgr
+            .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
+            .expect_err("the clearing was lost");
+
+        assert!(matches!(e, Error::RequestInDoubt { .. }), "{verb}: {e:?}");
+        let message = e.to_string();
+        assert!(message.contains(&format!("`{id}` is uninstalled")), "{message}");
+        assert!(message.contains("may still be listed"), "{message}");
+        assert!(
+            message.contains(&format!("`systemctl {verb} {id}.service`")),
+            "{message}"
+        );
+        assert!(!message.contains("stays listed"), "{message}");
+    }
 }
 
 /// A read that fails after the reload is the same error: goetia cannot tell whether the unit is failed. The unit
@@ -1811,30 +1847,132 @@ fn a_failed_read_after_the_reload_is_the_calls_error_and_the_other_unit_is_still
         panic!("both failures are the error: {e:?}");
     };
     assert_failed_state_left(first, &id, &format!("{id}.service"));
+    assert!(
+        first.to_string().contains(&format!("`systemctl stop {id}.service`")),
+        "a service's remedy names the stop of a waiting restart: {first}"
+    );
     assert_failed_state_left(then, &id, &format!("{id}.timer"));
     assert!(paths(&id).iter().all(|p| !p.exists()), "uninstalled");
 }
 
-/// A reload that fails is the call's error as it was: no unit is read or cleared after it, since the manager may
-/// still hold what the removal was meant to drop.
+/// The read after the stop of a waiting restart that fails is a failed read too: the stop was made, and the timer
+/// may have failed the unit before it, so the error names what clears that.
 #[skuld::test]
-fn a_failed_reload_is_the_calls_error_and_nothing_is_cleared_after_it(#[fixture(systemd_group)] _group: &Group) {
+fn a_failed_read_after_the_stop_of_a_waiting_restart_is_the_calls_error(#[fixture(systemd_group)] _group: &Group) {
     let id = fresh_id("systemd");
     let _left = Leftovers::new(&id);
-    installed(&id, None);
+    seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
     let fake = gate_then([
-        enqueued("stop", 3),
-        reply(&["daemon-reload"], exited(1, "", "Failed to reload")),
+        state(&id, "activating", "auto-restart-queued"),
+        disabled(),
+        reload(),
+        restarting("auto-restart-queued", 0, "1h"),
+        enqueued("stop", 7),
+        reply(&["show"], exited(1, "", "Failed to connect to bus")),
+    ]);
+    let mgr = over(&fake);
+    let snapshot = marked(&mgr, &id);
+
+    let e = mgr
+        .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
+        .expect_err("the read failed");
+
+    assert_failed_state_left(&e, &id, &format!("{id}.service"));
+    assert_eq!(
+        calls_of(&fake)[3..],
+        [read_call(&id), stop_call(&id), read_call(&id)],
+        "the stop was made before the read that failed"
+    );
+}
+
+/// A reload that fails is the call's error: no unit is read or cleared after it, since the manager may still hold
+/// what the removal was meant to drop. A re-run finds nothing to remove and clears nothing, so the error says what
+/// was removed and names the commands that clear each removed unit by hand once the manager has reloaded. A reload
+/// in doubt stays in doubt (exit 4).
+#[skuld::test]
+fn a_failed_reload_names_what_clears_each_removed_unit_and_nothing_is_cleared_after_it(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    for in_doubt in [false, true] {
+        let id = fresh_id("systemd");
+        let _left = Leftovers::new(&id);
+        installed(&id, SCHEDULE);
+        let failed = if in_doubt {
+            fail(&["daemon-reload"], lost(false))
+        } else {
+            reply(&["daemon-reload"], exited(1, "", "Failed to reload"))
+        };
+        let fake = gate_then([disabled(), enqueued("stop", 3), failed]);
+        let mgr = over(&fake);
+        let snapshot = marked(&mgr, &id);
+
+        let e = mgr
+            .uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
+            .expect_err("the reload failed");
+
+        if in_doubt {
+            assert!(matches!(e, Error::RequestInDoubt { .. }), "{e:?}");
+        } else {
+            assert!(
+                matches!(&e, Error::Step { source, .. } if matches!(**source, Error::Command { .. })),
+                "{e:?}"
+            );
+        }
+        let message = e.report().to_string();
+        assert!(message.contains(&format!("`{id}` is uninstalled")), "{message}");
+        assert!(message.contains("`systemctl daemon-reload`"), "{message}");
+        for unit in [format!("{id}.service"), format!("{id}.timer")] {
+            assert!(
+                message.contains(&format!("`systemctl reset-failed {unit}`")),
+                "{message}"
+            );
+        }
+        assert!(message.contains(&format!("`systemctl stop {id}.service`")), "{message}");
+        assert!(!message.contains(&format!("`systemctl stop {id}.timer`")), "{message}");
+        assert_eq!(calls_of(&fake).last(), Some(&reload_call()), "in doubt: {in_doubt}");
+        assert!(paths(&id).iter().all(|p| !p.exists()), "in doubt: {in_doubt}: removed");
+    }
+}
+
+/// A removal of the job that fails after the timer's file was removed ends the call there, with no reload: the
+/// error says the timer's file is gone and names the commands that clear it by hand.
+#[skuld::test]
+fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fixture(systemd_group)] _group: &Group) {
+    let id = fresh_id("systemd");
+    let _left = Leftovers::new(&id);
+    installed(&id, SCHEDULE);
+    let job = unit_path(&id, UnitKind::Service);
+    let replaced = job.clone();
+    let fake = gate_then([
+        disabled(),
+        enqueued("stop", 3).then(move || {
+            std::fs::write(&replaced, seed_foreign()).expect("replace the job with another file");
+        }),
     ]);
     let mgr = over(&fake);
     let snapshot = marked(&mgr, &id);
 
     let e = mgr
         .uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
-        .expect_err("the reload failed");
+        .expect_err("the job changed");
 
-    assert!(matches!(e, Error::Command { .. }), "{e:?}");
-    assert_eq!(calls_of(&fake).last(), Some(&reload_call()));
+    assert!(
+        matches!(e.cause(), Error::ConcurrentChange { path: Some(path), .. } if *path == job),
+        "{e:?}"
+    );
+    let message = e.report().to_string();
+    assert!(message.contains(&format!("`{id}.timer`")), "{message}");
+    assert!(message.contains("`systemctl daemon-reload`"), "{message}");
+    assert!(
+        message.contains(&format!("`systemctl reset-failed {id}.timer`")),
+        "{message}"
+    );
+    assert!(
+        !message.contains(&format!("reset-failed {id}.service")),
+        "only the timer was removed: {message}"
+    );
+    assert!(!unit_path(&id, UnitKind::Timer).exists(), "the timer's file is gone");
+    assert_eq!(calls_of(&fake).last(), Some(&stop_call(&id)), "no reload");
 }
 
 /// A stand-in removed by an `install` or the sweep of an absent id is no uninstalled daemon: the words say what
@@ -1922,6 +2060,31 @@ fn an_install_whose_clearing_fails_still_writes_its_units(#[fixture(systemd_grou
             "the unit is written"
         );
     }
+}
+
+/// An `install` whose reload after removing a stand-in fails is that error, and writes no unit: the manager may still
+/// hold the stand-in's definition.
+#[skuld::test]
+fn an_install_whose_reload_after_the_standin_fails_is_that_error_and_writes_no_unit(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    let id = fresh_id("systemd");
+    let _left = Leftovers::new(&id);
+    let spec = task_spec(&id, "/bin/a", SCHEDULE);
+    seed_standin(&id, "15", "1min 30s");
+    let fake = gate_then([
+        read_of(&id, false),
+        reply(&["daemon-reload"], exited(1, "", "Failed to reload")),
+    ]);
+    let mgr = over(&fake);
+
+    let e = try_install(&mgr, &spec).expect_err("the reload failed");
+
+    assert!(matches!(e.cause(), Error::Command { .. }), "{e:?}");
+    assert_eq!(calls_of(&fake), [read_call(&id), reload_call()]);
+    assert_eq!(standin_text(&id), None, "the stand-in was removed");
+    assert_eq!(text_of(&id, UnitKind::Service), None, "no unit is written");
+    assert_eq!(text_of(&id, UnitKind::Timer), None, "no unit is written");
 }
 
 /// The clearing failure an `install` goes on past is handed back for its warning, which names the unit, the
