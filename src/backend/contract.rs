@@ -438,10 +438,10 @@ pub(crate) struct Scan<S> {
 
 // RunInFlight::Leave, where it is not built yet =======================================================================
 
-/// The refusal of [`RunInFlight::Leave`] for `what`, a kind of daemon that does not honour it yet (launchd, a
-/// Windows service): the removal has changed nothing, and
-/// `uninstall` without `--no-stop` still works. Systemd and a Windows task honour it.
-#[cfg(any(target_os = "macos", windows))]
+/// The refusal of [`RunInFlight::Leave`] for `what`, a kind of daemon that does not honour it yet (a Windows
+/// service): the removal has changed nothing, and `uninstall` without `--no-stop` still works. Systemd, launchd and a
+/// Windows task honour it.
+#[cfg(windows)]
 pub(crate) fn leave_not_built(id: &Id, what: &str) -> Error {
     Error::Invalid {
         daemon: id.to_string(),

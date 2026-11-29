@@ -300,10 +300,27 @@ records the end as it does.
     that never has a console is asked again, about once a second, until `goetia daemon kill`.
   - `stop` and `restart` wait the `timeout` plus 10 s, as above. `uninstall` waits up to the `timeout`
     too, holding the machine-wide install lock as it does for any stop, so an `install` or `uninstall` of
-    another daemon waits behind it. For `timeout: null` and a tree that never exits it waits until
-    `goetia daemon kill` ends the daemon; a `stop --timeout` ends only goetia's own wait.
+    another daemon waits behind it, saying on stderr that it waits for the lock. The uninstall, for
+    `timeout: null` and a tree that never exits, waits until `goetia daemon kill` ends the daemon; a
+    `stop --timeout` ends only goetia's own wait.
   - The service reports `STOP_PENDING` with a wait hint that covers the `timeout` and the teardown (the
-    largest value the field holds for `null`); SCM does nothing when a hint runs out.
+    largest value the field holds for `null`); SCM does nothing when a hint runs out. While the stop waits for
+    the daemon's tree it reports `STOP_PENDING` again every 5 s, with the checkpoint one higher; nothing is
+    reported while the ask itself is being made.
+  - **At a system shutdown** a `protocol: plain` service is stopped as `stop` stops it: it accepts `PRESHUTDOWN`,
+    and `install` sets its pre-shutdown time from the `stop-action`: the `timeout` plus 10 s, the largest value
+    for `null`, 10 s for `kill`. A `protocol: native` service's is its own, which `install` leaves alone, except
+    that changing a service from `plain` to `native` puts it back to Windows' default of 10 s, once. Windows waits
+    for a `plain` service at least its pre-shutdown time, which is what goetia promises at a shutdown, as long as
+    the service's checkpoint moves: Windows ends a service whose checkpoint stays put for about 45 s. The stop moves
+    it while it waits for the daemon, but not while it is asking the daemon to exit, so an ask that hangs for 45 s
+    ends the service early (both times measured in Server Core containers of Windows Server 2025, build 26100; not measured on other machines).
+    - A service whose `timeout` is `null` and whose daemon does not exit holds the shutdown for as long as the
+      daemon runs (still waited for at 900 s when measured), and the waits of services that do not exit add up.
+      Write a finite `timeout`.
+    - A `stop`, `restart` or `uninstall` of a service that is still in flight when the shutdown begins is cut
+      within about two seconds, whatever its `timeout`: a limit of the platform.
+    - A task's run at a shutdown is as it was: see [Stopping and killing a task](#stopping-and-killing-a-task).
   - A program that hosts the shim itself calls `goetia::shim::init_host()` first in its `main` (see
     [Shipping the shim from a library](#shipping-the-shim-from-a-library)); a host that does not is refused when the service starts, with an error that names the
     call. `send-signal: kill` and `wm-close` need no such host.
@@ -1265,6 +1282,10 @@ could not parse.
 **The invariant:** whenever `--json` is given together with a subcommand
 that clap accepted, stdout is exactly one JSON document, and nothing else.
 Warnings and human-readable errors go to stderr.
+So do notices from a command that goes on to succeed: on Windows, a command
+that has to wait for the machine-wide install lock writes
+``waiting for the install lock `Global\goetia-shim` to be released`` each time
+it waits, and then waits for as long as the holder keeps it.
 
 The carve-out is what clap short-circuits before goetia's dispatcher runs:
 `--json --help` and `--json --version` print their own text and exit `0`,
@@ -1693,6 +1714,19 @@ share one pair of flags:
 | `--timeout 0`          | Issue the request and return without waiting.                                                                                         |
 | `--no-timeout`         | Wait indefinitely.                                                                                                                    |
 
+On Linux and macOS, a bound ends goetia's wait for its own `systemctl` or
+`launchctl` by killing it, and sends the kill to what it started too. goetia waits
+for the killed `systemctl` or `launchctl` to die, however long that takes, and for
+what it started only where its tree is a cgroup (Linux with cgroup v2
+containment). On Linux without it, and on macOS, what it started is sent the kill
+and not waited for.
+
+On macOS the bound does not kill a `launchctl` request (`bootstrap`, `kickstart`
+or `bootout`): it is left running, and goetia does not wait for it. A `kickstart`
+is killed only when a `launchctl print` of the job shows that launchd has the
+request, and is then sent the kill and not waited for, beyond up to 5 s when the
+kill is refused while it exits.
+
 On macOS, launchd keeps a job's label until the job's process has exited, and
 goetia does not load a job over one that is still going away. So on macOS, for a
 service (a task's `stop` never boots its job out: see [Stopping and killing a
@@ -2039,6 +2073,12 @@ ends the wait and the signal stands. On every platform, when the process has sti
 not exited a second after it was signalled, goetia prints
 `<id>: waiting for process <pid> to exit` to stderr.
 
+A wait that fails once the kill's outcome is open exits `4`, and the error says how far the kill had got: the process
+was signalled and its exit is not established; it was signalled and has exited, and the manager's record of the exit is
+not confirmed; or it had already exited, nothing was signalled, and the record is not confirmed. A failed wait for the
+manager to stop reporting a process it moved off, whose state goetia does not know, is a failed kill (exit `1`). For a
+Windows task with several runs in flight the result is indeterminate only when no run's kill failed outright.
+
 A daemon with no process, whether stopped or between runs, is an error: exit
 `1` and "is not running", because nothing was killed. A launchd task whose
 start launchd has accepted and not yet forked (`goetia daemon start`, then
@@ -2123,6 +2163,41 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   which can end a run that is still starting.
 - A run somebody else starts between goetia's reading that a run is in flight and the reload is that caller's own
   conflicting action, and goetia does not guard against it.
+
+**launchd.** launchd keeps a loaded job's definition in memory and never rereads its plist, so a run can be left
+alone only by leaving its label loaded. goetia reads from launchd whether a run is in flight: the job has a
+process, launchd shows a start it has accepted, its state is not shown to be idle, or launchd answered the read
+with an error, so a run cannot be ruled out. A label launchd does not hold is not.
+
+- With no run in flight `--no-stop` is a plain `uninstall`, whatever the job's plist says. That includes a job
+  launchd keeps alive and holds with no process, such as `restart: on-failure` after its program exited 0, which
+  launchd does not start again by itself. A kept-alive job that launchd is about to restart shows as
+  `spawn scheduled`: that counts as a run in flight.
+- With a run in flight of a job launchd does not keep alive (a task's job, or a service with `restart: never`),
+  `uninstall` boots out a task's timer, sends nothing to the job and removes the plists. The job's label stays
+  loaded. The id is not installed, and the process is the caller's.
+- After a left process exits, launchd keeps the label, idle, until a reboot or the next `install` of the id.
+  `launchctl bootout system/<id>` removes it by hand. `uninstall` of an id nothing is installed at does nothing on
+  launchd, with or without `--no-stop`, and leaves that label alone.
+- A run in flight of a job launchd keeps alive (`restart: always` or `restart: on-failure`, in the plist
+  `KeepAlive` as `true` or a dict) is refused with nothing changed: launchd restarts the job from memory when its
+  process ends, whatever is removed. The refusal says whether launchd showed a run, or what it showed instead when
+  a run cannot be ruled out. To uninstall it, run `uninstall` without `--no-stop` from a process that is not part
+  of the job: that boots the job out, which ends its main process. A descendant of the job that has left its
+  process group and session survives the boot-out.
+- The plist's `KeepAlive` is read only for a run in flight, from the installed file and not from goetia's own
+  metadata, so an id whose metadata cannot be decoded is decided all the same. A plist edited by hand since
+  launchd loaded the job is the user's own change, and goetia does not guard against it. A `KeepAlive` that is
+  neither a boolean nor a dict, a plist that is not XML, or a timer whose job plist is missing is refused then
+  with that reason and nothing changed.
+- An `install` of the same id while a left run lives boots the label out, which ends the left run: launchd would
+  otherwise refuse to load the new plist under the same label. That includes an installer that is itself a process
+  of the run: a run that uninstalls with `--no-stop` and then installs the same id can be ended by its own install
+  before the plist is written. Install from a process outside the job, or after the run has ended.
+- goetia reads the job before it changes anything, so a refusal leaves the id as it was. Where that read shows no
+  run, goetia reads a task's job again once the timer is booted out, and a run the timer started in between is left.
+  A run somebody else starts after goetia's last read of the job is ended by the plain uninstall's boot-out, as a
+  plain `uninstall` ends it: that caller's own conflicting action, and goetia does not guard against it.
 
 **Windows task.** `uninstall --no-stop` disables the task, so nothing starts another run, and deletes it, so the id is
 not installed. It lists no run, sends nothing to one and waits for nothing: what it cannot remove is left, and it
