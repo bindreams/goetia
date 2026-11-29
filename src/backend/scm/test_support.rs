@@ -243,6 +243,33 @@ pub(crate) fn delete_pending(path: &std::path::Path) -> std::fs::File {
     reader
 }
 
+/// [`delete_pending`] for the existing empty directory `path`: deleted while the returned handle, which shares
+/// delete, is open on it, so its name stays until that handle is dropped.
+#[cfg(windows)]
+pub(crate) fn directory_delete_pending(path: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let holder = std::fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path)
+        .unwrap();
+    let reader = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap();
+    drop(holder);
+    reader
+}
+
 /// Gives the existing empty directory `dir` the reparse tag `tag` with `payload`, as the account that may
 /// add files to it can: it is the same directory, so a handle held on it before is on a
 /// reparse point now.

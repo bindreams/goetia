@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
 };
@@ -244,11 +245,11 @@ fn a_service_create_reads_nothing_under_folders_nobody_judged() {
     drop(pin);
 }
 
-/// A chain that cannot be judged at all (a folder whose security descriptor cannot be read, which a standard user can
-/// arrange for a folder they made) is no left run's for this caller, which neither makes nor uses those folders: the
-/// install goes on, and nothing under the chain is read or deleted.
+/// A chain whose read is refused (a folder whose security descriptor the caller may not read, which a standard user
+/// can arrange for a folder they made) is no left run's for this caller, which neither makes nor uses those folders:
+/// the install goes on, and nothing under the chain is read or deleted.
 #[skuld::test]
-fn a_service_create_goes_on_over_a_chain_that_cannot_be_judged() {
+fn a_service_create_goes_on_over_a_chain_whose_read_is_refused() {
     let (dir, runs) = made_records();
     let pin = runs.hold().unwrap();
     let judged = std::cell::Cell::new(0);
@@ -258,12 +259,41 @@ fn a_service_create_goes_on_over_a_chain_that_cannot_be_judged() {
         Err(Error::os_at(
             "read the permissions of",
             path,
-            std::io::Error::other("unreadable"),
+            std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32),
         ))
     })
-    .expect("a chain that cannot be judged holds no records of goetia's");
+    .expect("a chain goetia may not read holds no records of goetia's");
 
     assert!(judged.get() > 0, "the chain was judged");
+    assert_eq!(
+        std::fs::read_dir(records_dir(&dir)).unwrap().count(),
+        1,
+        "the pin in it is still there"
+    );
+    drop(pin);
+}
+
+/// Any other failure to judge the chain (here a sharing violation, which passes) says nothing of whose the chain is:
+/// the install fails with it, and nothing under the chain is read or deleted.
+#[skuld::test]
+fn a_service_create_fails_on_a_chain_that_fails_to_be_judged_for_another_reason() {
+    let (dir, runs) = made_records();
+    let pin = runs.hold().unwrap();
+
+    let failed = refuse_held_records_in(dir.path(), &id(), |path| {
+        Err(Error::os_at(
+            "read the permissions of",
+            path,
+            std::io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32),
+        ))
+    })
+    .expect_err("a judgement that failed is no verdict");
+
+    assert_eq!(
+        failed.raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION as i32),
+        "{failed:?}"
+    );
     assert_eq!(
         std::fs::read_dir(records_dir(&dir)).unwrap().count(),
         1,

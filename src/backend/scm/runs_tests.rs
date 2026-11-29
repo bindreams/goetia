@@ -19,7 +19,7 @@ use crate::backend::scm::shim::acl::acl_tests::windows::junction;
 use crate::backend::scm::shim::acl::{Ace, CheckPermissions, ObjectSecurity, is_as_wanted, read_object};
 use crate::backend::scm::sid::{administrators, sid_from_parts, system};
 use crate::backend::scm::test_support::{
-    Undeletable, delete_pending, directory_held_open, directory_with_a_file, make_mount_point,
+    Undeletable, delete_pending, directory_delete_pending, directory_held_open, directory_with_a_file, make_mount_point,
 };
 use crate::elevation::test_support::process_user_sid;
 use crate::testing::groups::{Group, scm_group};
@@ -1576,6 +1576,29 @@ fn a_marker_gone_from_a_pass_is_a_takeover_only_while_the_directory_stands() {
     assert!(!runs.dir.exists() && !runs.is_closed().unwrap());
 }
 
+/// A directory another removal deleted while a handle that shares delete is still open on it keeps its name until
+/// that handle closes, and an open of it is refused (`STATUS_DELETE_PENDING`): it is gone, and no install took it.
+#[skuld::test]
+fn a_marker_gone_from_a_pass_with_the_directory_being_deleted_is_no_takeover() {
+    let (_dir, runs) = fixture();
+    let takings = Cell::new(0);
+    let reader = std::cell::RefCell::new(None);
+
+    runs.remove_all(no_note, || {
+        takings.set(takings.get() + 1);
+        if takings.get() == 2 {
+            runs.reopen().unwrap();
+            *reader.borrow_mut() = Some(directory_delete_pending(&runs.dir));
+        }
+        Ok(())
+    })
+    .expect("a directory whose delete is pending is gone");
+
+    assert!(runs.dir.exists(), "the name stays while the handle is open");
+    drop(reader);
+    assert!(!runs.dir.exists() && !runs.is_closed().unwrap());
+}
+
 /// What a pass says it is held up by is one thing for the wait's note and for the notice of a removal that leaves
 /// what it could not remove: a held path is held, and a directory not yet empty with nothing known to hold it is
 /// emptying, and names the directory.
@@ -1604,7 +1627,7 @@ fn remove_unheld_removes_what_nothing_holds_and_leaves_and_names_what_is_held() 
     let pin = runs.hold().unwrap();
     runs.reopen().unwrap();
 
-    let RemoveUnheldOutcome::Left(held, PauseKind::Held) = runs.remove_unheld().unwrap() else {
+    let RemoveUnheldOutcome::Left(Leftover::Records(held, PauseKind::Held)) = runs.remove_unheld().unwrap() else {
         panic!("a pin holds the records");
     };
     assert_eq!(held.parent(), Some(runs.dir.as_path()));
@@ -1613,7 +1636,7 @@ fn remove_unheld_removes_what_nothing_holds_and_leaves_and_names_what_is_held() 
 
     let held_record = runs.dir.join(file_of(&instance(1)));
     let _open = OpenOptions::new().read(true).share_mode(0).open(&held_record).unwrap();
-    let RemoveUnheldOutcome::Left(held, PauseKind::Held) = runs.remove_unheld().unwrap() else {
+    let RemoveUnheldOutcome::Left(Leftover::Records(held, PauseKind::Held)) = runs.remove_unheld().unwrap() else {
         panic!("a record another program holds is left");
     };
     assert_eq!(held, held_record);
@@ -1621,6 +1644,29 @@ fn remove_unheld_removes_what_nothing_holds_and_leaves_and_names_what_is_held() 
 
     assert!(matches!(runs.remove_unheld().unwrap(), RemoveUnheldOutcome::Done));
     assert!(!runs.dir.exists() && !runs.is_closed().unwrap());
+}
+
+/// A marker another program holds is all that is left once the records are gone, and is told as the marker.
+#[skuld::test]
+fn remove_unheld_tells_a_held_marker_as_the_marker_with_the_records_gone() {
+    let (_dir, runs) = fixture();
+    runs.write(&record(1, 1), None).unwrap();
+    leave_marker(&runs);
+    let holder = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&runs.marker)
+        .unwrap();
+
+    let RemoveUnheldOutcome::Left(Leftover::Marker(left)) = runs.remove_unheld().unwrap() else {
+        panic!("the marker is held");
+    };
+
+    assert_eq!(left, runs.marker);
+    assert!(!runs.dir.exists(), "the records are gone");
+    drop(holder);
+    assert!(matches!(runs.remove_unheld().unwrap(), RemoveUnheldOutcome::Done));
+    assert!(!runs.is_closed().unwrap());
 }
 
 /// What is not goetia's is removed too: a file of another name, and a directory with files in it.
@@ -2469,8 +2515,8 @@ fn judging_the_roots_refuses_what_ensure_roots_refuses_with_the_same_error() {
     }
     assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
 
-    // `Goetia` passes, as an elevated install's does; `logs` is missing, which holds no records and is passed over,
-    // so `runs`, which is there and is not as goetia makes it, is what is refused.
+    // `Goetia` passes, as an elevated install's does, and `logs`, which holds no records, is not judged, so `runs`,
+    // which is there and is not as goetia makes it, is what is refused.
     fs::create_dir(&runs.root).unwrap();
     let refused = runs.judge_roots(|_| Ok(())).unwrap_err();
     assert!(
@@ -2480,18 +2526,21 @@ fn judging_the_roots_refuses_what_ensure_roots_refuses_with_the_same_error() {
     assert_eq!(fs::read_dir(&runs.root).unwrap().count(), 0, "nothing was made in it");
 }
 
-/// `logs` is judged as the making routine judges it: one that is there and is not as made is refused, naming it.
+/// `logs` holds no records, so the read-only judgement leaves it out: one that is there and is not as made refuses
+/// nothing, and is not judged at all.
 #[skuld::test]
-fn judging_the_roots_refuses_a_logs_folder_that_is_not_as_made() {
+fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made() {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let logs = dir.path().join("Goetia").join("logs");
     fs::create_dir_all(&logs).unwrap();
 
-    let refused = runs.judge_roots(|_| Ok(())).unwrap_err();
+    let judged = runs
+        .judge_roots(|path| {
+            assert_ne!(path, logs, "`logs` is not judged");
+            Ok(())
+        })
+        .unwrap();
 
-    assert!(
-        matches!(&refused, Error::FolderNotAsMade { path } if path == &logs),
-        "{refused:?}"
-    );
+    assert_eq!(judged, FolderOutcome::Absent, "`runs` is not there");
 }

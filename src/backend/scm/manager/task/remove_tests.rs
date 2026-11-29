@@ -1164,14 +1164,14 @@ fn leaving_takes_the_lock_once_and_leaves_what_a_pass_could_not_remove() {
             takings.set(takings.get() + 1);
             Ok(())
         },
-        |path, kind| left.borrow_mut().push((path.to_owned(), kind)),
+        |leftover| left.borrow_mut().push(leftover.clone()),
     )
     .unwrap();
 
     assert_eq!(takings.get(), 1, "one taking, no pause");
     assert_eq!(
         left.borrow().as_slice(),
-        [(stuck.clone(), PauseKind::Held)],
+        [Leftover::Records(stuck.clone(), PauseKind::Held)],
         "it said what it left"
     );
     assert!(
@@ -1191,17 +1191,15 @@ fn leaving_takes_the_lock_once_and_leaves_what_a_pass_could_not_remove() {
             takings.set(takings.get() + 1);
             Ok(())
         },
-        |path, kind| left.borrow_mut().push((path.to_owned(), kind)),
+        |leftover| left.borrow_mut().push(leftover.clone()),
     )
     .unwrap();
     assert_eq!(takings.get(), 1);
-    assert_eq!(left.borrow().len(), 1);
-    assert_eq!(left.borrow()[0].1, PauseKind::Held);
-    assert_eq!(
-        left.borrow()[0].0.parent(),
-        Some(records_dir.as_path()),
-        "the pin is named"
-    );
+    let left = left.borrow();
+    let [Leftover::Records(pin_path, PauseKind::Held)] = left.as_slice() else {
+        panic!("the pin is left, held: {left:?}");
+    };
+    assert_eq!(pin_path.parent(), Some(records_dir.as_path()), "the pin is named");
     assert!(runs.is_closed().unwrap());
     drop(pin);
 }
@@ -1211,7 +1209,7 @@ fn leaving_takes_the_lock_once_and_leaves_what_a_pass_could_not_remove() {
 /// clears the marker and makes the id its own, and the next pass then removes nothing of it, places no marker, and
 /// fails saying so.
 #[skuld::test]
-fn a_waiting_uninstall_whose_id_is_installed_again_removes_nothing_of_the_new_install() {
+fn a_waiting_uninstall_whose_id_is_taken_over_removes_nothing_of_the_new_install() {
     let (dir, records_dir, runs) = records();
     let run_pin = std::cell::RefCell::new(Some(runs.hold().unwrap()));
     let takings = Cell::new(0);
@@ -1255,11 +1253,13 @@ fn a_waiting_uninstall_whose_id_is_installed_again_removes_nothing_of_the_new_in
 
 /// Only a failed FIRST taking of the lock is "nothing changed". One that fails after the marker was placed leaves the
 /// marker (so `run`, `enable` and `disable` of the id refuse) and perhaps some records: it is the removal's own
-/// failure, with the retry that finishes it.
+/// failure, with the retry that finishes it. The sweep, which takes the same lock, is not tried, so the lock's failure
+/// is told once.
 #[skuld::test]
 fn a_lock_that_fails_after_the_marker_was_placed_is_wrapped_with_the_retry() {
     let (_dir, records_dir, runs) = records();
     let takings = Cell::new(0);
+    let swept = Cell::new(false);
 
     let failed = scm(&Fake::new())
         .uninstall_absent_with(
@@ -1275,7 +1275,10 @@ fn a_lock_that_fails_after_the_marker_was_placed_is_wrapped_with_the_retry() {
                 }
                 Ok(())
             },
-            || Ok(()),
+            || {
+                swept.set(true);
+                Ok(())
+            },
         )
         .unwrap_err();
 
@@ -1285,7 +1288,9 @@ fn a_lock_that_fails_after_the_marker_was_placed_is_wrapped_with_the_retry() {
             && text.contains("Re-run `goetia daemon uninstall nightly`"),
         "{text}"
     );
+    assert!(matches!(failed, Error::Step { .. }), "one failure, not two: {failed:?}");
     assert!(matches!(failed.cause(), Error::ElevationRequired { .. }), "{failed:?}");
+    assert!(!swept.get(), "the sweep needs the same lock");
     assert!(records_dir.exists() && runs.is_closed().unwrap(), "the marker stands");
 }
 
@@ -1297,7 +1302,7 @@ fn the_notice_of_left_records_says_what_was_left_by_whom_and_what_removes_it() {
     let dir = Path::new(r"C:\ProgramData\Goetia\runs\nightly");
 
     assert_eq!(
-        left_notice(&id(), pin, PauseKind::Held),
+        left_notice(&id(), &Leftover::Records(pin.to_path_buf(), PauseKind::Held)),
         format!(
             "the run records of `nightly` were left: {} is held by {RECORD_HOLDERS}; `goetia daemon uninstall nightly` \
              removes them once it is released",
@@ -1305,11 +1310,27 @@ fn the_notice_of_left_records_says_what_was_left_by_whom_and_what_removes_it() {
         )
     );
     assert_eq!(
-        left_notice(&id(), dir, PauseKind::Emptying),
+        left_notice(&id(), &Leftover::Records(dir.to_path_buf(), PauseKind::Emptying)),
         format!(
             "the run records of `nightly` were left: {} was not yet empty, and nothing is known to hold what is in it; \
              `goetia daemon uninstall nightly` removes them",
             dir.display()
+        )
+    );
+}
+
+/// A removal's marker that another program holds once the records are gone is no record held by a run: the notice
+/// says the records are gone, names the marker, and what removes it.
+#[skuld::test]
+fn the_notice_of_a_left_marker_says_the_records_are_gone_and_what_removes_the_marker() {
+    let marker = Path::new(r"C:\ProgramData\Goetia\runs\nightly~removing");
+
+    assert_eq!(
+        left_notice(&id(), &Leftover::Marker(marker.to_path_buf())),
+        format!(
+            "the run records of `nightly` were removed, but the removal's marker {} was left: another program has it \
+             open; `goetia daemon uninstall nightly` removes it once it is closed",
+            marker.display()
         )
     );
 }

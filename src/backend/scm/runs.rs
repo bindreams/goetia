@@ -62,8 +62,10 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
+use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
-use self::dir::Dir;
+use self::dir::{Dir, SHARE_ALL};
 use self::files::DeleteOutcome;
 use super::folder::{FolderOutcome, Making, ensure_as_made, goetia_folder, goetia_folders};
 use super::shim::acl::{Descriptor, FolderCheck};
@@ -413,9 +415,10 @@ impl Runs {
 
     /// [`Runs::ensure_roots`] making nothing, for a caller that only reads records and must not read them under
     /// folders that are not goetia's: records under a chain that is not goetia's can be no left run's of goetia's,
-    /// and an elevated read of them would follow what a standard user put there. The verdict for the folders that
-    /// are there is the one `ensure_roots` reaches, with the same error (`judge` judges each folder). A missing
-    /// folder is [`FolderOutcome::Absent`]: there are no records under it.
+    /// and an elevated read of them would follow what a standard user put there. The verdict for `Goetia` and `runs`,
+    /// when they are there, is the one `ensure_roots` reaches, with the same error (`judge` judges each folder);
+    /// `logs`, which holds no records, is not judged. A missing folder is [`FolderOutcome::Absent`]: there are no
+    /// records under it.
     pub(crate) fn judge_roots(&self, judge: impl Fn(&Path) -> Result<()>) -> Result<FolderOutcome> {
         self.roots(judge, Making::Nothing)
     }
@@ -638,9 +641,17 @@ impl Runs {
         self.has_directory() || !matches!(self.marker.try_exists(), Ok(false))
     }
 
-    /// Whether the directory stands (a link where it was counts, a path that cannot be looked at is taken to be there).
+    /// Whether the directory stands. A link where it was counts; one whose delete is pending does not, since it goes
+    /// when the last handle on it closes ([`files::is_gone`]); a path that cannot be looked at is taken to be there.
     fn has_directory(&self) -> bool {
-        !matches!(Dir::open_even_if_link(&self.dir), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        let name = self.dir.file_name().expect("the directory has a name");
+        match Dir::open(&self.root) {
+            Ok(root) => match root.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0) {
+                Ok(_) => true,
+                Err(status) => !files::is_gone(status),
+            },
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        }
     }
 
     /// Removes the directory and everything in it, pins too: the task is uninstalled. A directory that is
@@ -666,9 +677,9 @@ impl Runs {
     /// under its own taking, that the marker still stands. One that is gone with the directory still there means an
     /// install cleared it (its [`Runs::ensure`], whether or not the install then finished): the removal ends at once
     /// with [`Error::RunRecordsTakenOver`], deleting and placing nothing. One that is gone with the directory gone
-    /// too means another uninstall of the id finished: the records are removed, and so is this removal. A caller that
-    /// holds what `lock` stands for already, and so cannot have an install clear the marker, passes one that takes
-    /// nothing.
+    /// too (or its delete pending) means another uninstall of the id finished: the records are removed, and so is this
+    /// removal. A caller that holds what `lock` stands for already, and so cannot have an install clear the marker,
+    /// passes one that takes nothing.
     ///
     /// **A limit, stated:** a directory someone placed in the task's directory that a program holds open
     /// (a handle on a file in it, say) fails the removal, which names that directory; once the program
@@ -713,16 +724,20 @@ impl Runs {
     /// The removal that waits for nothing: places the marker, and then, if no pin holds the records, makes one pass
     /// ([`Runs::remove_pass`]). What the pass could not remove (a record or the directory another program holds)
     /// is left with the marker, and so is everything when a pin is held (the pass looks at the pins before it deletes
-    /// anything): the path of what is left, and why, is returned. The caller makes this one call under one taking of
+    /// anything): the path of what is left, and why, is returned. A marker another program holds once the directory is
+    /// gone is returned as the marker ([`Leftover::Marker`]). The caller makes this one call under one taking of
     /// the install lock; there is no wait and no re-check to make.
     pub(crate) fn remove_unheld(&self) -> Result<RemoveUnheldOutcome> {
         if self.close()? == Closed::NoRecords {
             return Ok(RemoveUnheldOutcome::Done);
         }
         let pass = self.remove_pass()?;
+        if let PassOutcome::MarkerHeld(marker) = pass {
+            return Ok(RemoveUnheldOutcome::Left(Leftover::Marker(marker)));
+        }
         Ok(match pass.pause(&self.dir) {
             None => RemoveUnheldOutcome::Done,
-            Some((path, kind)) => RemoveUnheldOutcome::Left(path, kind),
+            Some((path, kind)) => RemoveUnheldOutcome::Left(Leftover::Records(path, kind)),
         })
     }
 
@@ -785,7 +800,7 @@ impl Runs {
     /// The marker's delete, which ends a removal whose directory is gone.
     fn remove_marker(&self) -> Result<PassOutcome> {
         match self.delete_marker() {
-            DeleteOutcome::Held => Ok(PassOutcome::Waiting(self.marker.clone())),
+            DeleteOutcome::Held => Ok(PassOutcome::MarkerHeld(self.marker.clone())),
             done => done
                 .into_result()
                 .map(|()| PassOutcome::Done)
@@ -1053,8 +1068,18 @@ fn entries(dir: &Dir) -> io::Result<Vec<Entry>> {
 pub(crate) enum RemoveUnheldOutcome {
     /// The directory and the marker are gone.
     Done,
+    /// Something held the removal back, and is left.
+    Left(Leftover),
+}
+
+/// What a [`Runs::remove_unheld`] that was held back left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Leftover {
     /// This path held the removal back, in the way [`PauseKind`] says, and what is under it and the marker are left.
-    Left(PathBuf, PauseKind),
+    Records(PathBuf, PauseKind),
+    /// The records are gone, and the marker, at this path, is left: another program has it open without sharing
+    /// delete.
+    Marker(PathBuf),
 }
 
 /// How one pass of [`Runs::remove_all`] went.
@@ -1064,6 +1089,8 @@ enum PassOutcome {
     Done,
     /// Something is left, and this is the path of what is waited for.
     Waiting(PathBuf),
+    /// The directory is gone, and the marker, at this path, is held: the last thing waited for.
+    MarkerHeld(PathBuf),
     /// Nothing is known to hold the removal back: what stopped the directory's delete went before the
     /// listing that was to name it. Another pass follows the pause.
     Retry,
@@ -1075,7 +1102,7 @@ impl PassOutcome {
     fn pause(&self, dir: &Path) -> Option<(PathBuf, PauseKind)> {
         match self {
             PassOutcome::Done => None,
-            PassOutcome::Waiting(path) => Some((path.clone(), PauseKind::Held)),
+            PassOutcome::Waiting(path) | PassOutcome::MarkerHeld(path) => Some((path.clone(), PauseKind::Held)),
             PassOutcome::Retry => Some((dir.to_path_buf(), PauseKind::Emptying)),
         }
     }

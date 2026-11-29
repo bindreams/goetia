@@ -19,6 +19,8 @@
 
 use std::path::Path;
 
+use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
 use super::api::{Registered, Registration};
 use super::live::Liveness;
 use super::read::{StoredRegistration, sid_of_account};
@@ -452,8 +454,10 @@ fn whose(accounts: &[Sid]) -> &'static str {
 /// at an id that no daemon has: a task of that id may have left records a run still holds.
 ///
 /// A native service's install makes and judges no Goetia folders, so the folders are judged first, as a task's
-/// create judges them but making nothing ([`Runs::judge_roots`]): records under a chain that is not goetia's own, or
-/// that cannot be judged, are no left run's of goetia's and are neither read nor deleted, and the install goes on.
+/// create judges them but making nothing ([`Runs::judge_roots`]). Records under a chain that is not goetia's own
+/// (refused as unsafe or not as made), or whose read is refused (an ACL goetia did not make), are no left run's of
+/// goetia's and are neither read nor deleted, and the install goes on: a standard user who makes the folders
+/// unreadable does not block an administrator's install. Any other failure of the judgement fails the install.
 pub(in crate::backend::scm) fn refuse_held_records_at(id: &Id) -> Result<()> {
     let folders = FolderCheck::new(CheckPermissions::Enable);
     refuse_held_records_in(&program_data()?, id, |path| folders.check(path))
@@ -464,8 +468,17 @@ fn refuse_held_records_in(program_data: &Path, id: &Id, judge: impl Fn(&Path) ->
     let runs = Runs::of(program_data, id);
     match runs.judge_roots(judge) {
         Ok(FolderOutcome::Present) => refuse_held_records(id, &runs),
-        Ok(FolderOutcome::Absent) | Err(_) => Ok(()),
+        Ok(FolderOutcome::Absent) => Ok(()),
+        Err(e) if is_not_goetias(&e) => Ok(()),
+        Err(e) => Err(e),
     }
+}
+
+/// Whether a failed judgement of the folders says they are not goetia's: refused as unsafe or not as made, or read
+/// refused with access denied.
+fn is_not_goetias(e: &Error) -> bool {
+    matches!(e.cause(), Error::FolderUnsafe { .. } | Error::FolderNotAsMade { .. })
+        || e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
 }
 
 /// Refuses an install of `id` over run records something holds ([`Error::RunRecordsHeld`]), e.g. a run left by

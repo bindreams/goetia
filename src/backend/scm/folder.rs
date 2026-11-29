@@ -51,8 +51,8 @@ pub(crate) fn make_goetia_folders(program_data: &Path, judge: impl Fn(&Path) -> 
 pub(crate) enum Making {
     /// Makes them: the install's.
     Make,
-    /// Makes nothing: a caller that only reads what is under them judges first, with the verdict `Make` would reach
-    /// for the folders that are there.
+    /// Makes nothing: a caller that only reads the records under them judges first, with the verdict `Make` would
+    /// reach for the folders above the records that are there.
     Nothing,
 }
 
@@ -67,8 +67,7 @@ pub(crate) enum FolderOutcome {
 
 /// [`make_goetia_folders`] with `making` saying what becomes of a missing folder; one that is there is judged and
 /// held to what it would have been made as in either mode, with the same error. Under [`Making::Nothing`], `Goetia`
-/// missing is [`FolderOutcome::Absent`], and `logs`, which holds no records, is judged when it is there and passed
-/// over when it is not.
+/// missing is [`FolderOutcome::Absent`], and `logs`, which holds no records, is not judged.
 pub(crate) fn goetia_folders(
     program_data: &Path,
     judge: impl Fn(&Path) -> Result<()>,
@@ -85,8 +84,8 @@ pub(crate) fn goetia_folders(
             (false, Making::Nothing) => Ok(FolderOutcome::Absent),
         }
     })?;
-    if found == FolderOutcome::Absent {
-        return Ok(FolderOutcome::Absent);
+    if found == FolderOutcome::Absent || making == Making::Nothing {
+        return Ok(found);
     }
     let logs = logs_folder(program_data);
     judged(&logs, &judge, || {
