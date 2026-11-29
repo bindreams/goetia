@@ -138,14 +138,19 @@ pub(crate) trait Backend {
         reservation: &mut Self::Reservation,
     ) -> Result<WriteOutcome>;
 
-    /// What an install that found the definition up to date still sees to: what a [`Self::write`] makes
-    /// besides the definition, and nothing else would make again if it were gone. `snapshot` is what `read`
-    /// found. A failure fails the install. Nothing by default.
+    /// What an install that found the definition up to date still sees to: what a [`Self::write`] makes or
+    /// does besides the definition, and nothing else would make or do again if it were gone or undone.
+    /// `snapshot` is what `read` found; `scope` and `reservation` are the install's, as `write` gets
+    /// them. Runs before the scope settles, which is as standing whatever this returns: what a step that
+    /// finished made is kept, and a step that fails undoes what it made itself (as `write`'s directories
+    /// do). An error fails the install. Does nothing by default.
     fn ensure_beside(
         &self,
         _spec: &DaemonSpec,
         _definition: &Self::Definition,
         _snapshot: &Self::Snapshot,
+        _scope: &mut Self::InstallScope,
+        _reservation: &mut Self::Reservation,
     ) -> Result<()> {
         Ok(())
     }
