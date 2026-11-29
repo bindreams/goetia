@@ -1164,14 +1164,14 @@ fn leaving_takes_the_lock_once_and_leaves_what_a_pass_could_not_remove() {
             takings.set(takings.get() + 1);
             Ok(())
         },
-        |path| left.borrow_mut().push(path.to_owned()),
+        |path, kind| left.borrow_mut().push((path.to_owned(), kind)),
     )
     .unwrap();
 
     assert_eq!(takings.get(), 1, "one taking, no pause");
     assert_eq!(
         left.borrow().as_slice(),
-        std::slice::from_ref(&stuck),
+        [(stuck.clone(), PauseKind::Held)],
         "it said what it left"
     );
     assert!(
@@ -1191,13 +1191,14 @@ fn leaving_takes_the_lock_once_and_leaves_what_a_pass_could_not_remove() {
             takings.set(takings.get() + 1);
             Ok(())
         },
-        |path| left.borrow_mut().push(path.to_owned()),
+        |path, kind| left.borrow_mut().push((path.to_owned(), kind)),
     )
     .unwrap();
     assert_eq!(takings.get(), 1);
     assert_eq!(left.borrow().len(), 1);
+    assert_eq!(left.borrow()[0].1, PauseKind::Held);
     assert_eq!(
-        left.borrow()[0].parent(),
+        left.borrow()[0].0.parent(),
         Some(records_dir.as_path()),
         "the pin is named"
     );
@@ -1235,7 +1236,10 @@ fn a_waiting_uninstall_whose_id_is_installed_again_removes_nothing_of_the_new_in
         )
         .unwrap_err();
 
-    assert!(matches!(failed.cause(), Error::InstalledAgain { .. }), "{failed:?}");
+    assert!(
+        matches!(failed, Error::RunRecordsTakenOver { .. }),
+        "the install's own records are not an uninstall that is \"not installed\": {failed:?}"
+    );
     assert_eq!(
         takings.get(),
         3,
@@ -1247,6 +1251,67 @@ fn a_waiting_uninstall_whose_id_is_installed_again_removes_nothing_of_the_new_in
     );
     assert!(!runs.is_closed().unwrap(), "and no marker was placed on it");
     drop(dir);
+}
+
+/// Only a failed FIRST taking of the lock is "nothing changed". One that fails after the marker was placed leaves the
+/// marker (so `run`, `enable` and `disable` of the id refuse) and perhaps some records: it is the removal's own
+/// failure, with the retry that finishes it.
+#[skuld::test]
+fn a_lock_that_fails_after_the_marker_was_placed_is_wrapped_with_the_retry() {
+    let (_dir, records_dir, runs) = records();
+    let takings = Cell::new(0);
+
+    let failed = scm(&Fake::new())
+        .uninstall_absent_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            || -> Result<()> {
+                takings.set(takings.get() + 1);
+                if takings.get() == 2 {
+                    return Err(Error::ElevationRequired {
+                        what: "take the install lock".into(),
+                    });
+                }
+                Ok(())
+            },
+            || Ok(()),
+        )
+        .unwrap_err();
+
+    let text = failed.to_string();
+    assert!(
+        text.contains("run records left for it could not be removed")
+            && text.contains("Re-run `goetia daemon uninstall nightly`"),
+        "{text}"
+    );
+    assert!(matches!(failed.cause(), Error::ElevationRequired { .. }), "{failed:?}");
+    assert!(records_dir.exists() && runs.is_closed().unwrap(), "the marker stands");
+}
+
+/// What a `--no-stop` uninstall says when it leaves run records: what was left, by whom, and what removes it, in the
+/// words of the wait's own note for each kind of hold.
+#[skuld::test]
+fn the_notice_of_left_records_says_what_was_left_by_whom_and_what_removes_it() {
+    let pin = Path::new(r"C:\ProgramData\Goetia\runs\nightly\pin-1.pin");
+    let dir = Path::new(r"C:\ProgramData\Goetia\runs\nightly");
+
+    assert_eq!(
+        left_notice(&id(), pin, PauseKind::Held),
+        format!(
+            "the run records of `nightly` were left: {} is held by {RECORD_HOLDERS}; `goetia daemon uninstall nightly` \
+             removes them once it is released",
+            pin.display()
+        )
+    );
+    assert_eq!(
+        left_notice(&id(), dir, PauseKind::Emptying),
+        format!(
+            "the run records of `nightly` were left: {} was not yet empty, and nothing is known to hold what is in it; \
+             `goetia daemon uninstall nightly` removes them",
+            dir.display()
+        )
+    );
 }
 
 /// A plain `uninstall` of an absent id waits, with no bound, for a pin a left run holds; the install lock is a

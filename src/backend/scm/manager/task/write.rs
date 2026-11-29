@@ -25,7 +25,7 @@ use super::read::{StoredRegistration, sid_of_account};
 use super::verbs::{Processes, System, gone};
 use super::{TaskPath, TaskSnapshot};
 use crate::backend::scm::default_log::{self, Naming, Step};
-use crate::backend::scm::folder::program_data;
+use crate::backend::scm::folder::{FolderOutcome, program_data};
 use crate::backend::scm::generate::{self, ScmRegistration, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
 use crate::backend::scm::manager::identity::{self, Right, Written};
@@ -452,19 +452,19 @@ fn whose(accounts: &[Sid]) -> &'static str {
 /// at an id that no daemon has: a task of that id may have left records a run still holds.
 ///
 /// A native service's install makes and judges no Goetia folders, so the folders are judged first, as a task's
-/// create judges them but making nothing: records under a chain that is not goetia's own are no left run's, and are
-/// neither read nor deleted ([`Runs::chain_is_goetias`]).
+/// create judges them but making nothing ([`Runs::judge_roots`]): records under a chain that is not goetia's own, or
+/// that cannot be judged, are no left run's of goetia's and are neither read nor deleted, and the install goes on.
 pub(in crate::backend::scm) fn refuse_held_records_at(id: &Id) -> Result<()> {
-    refuse_held_records_in(&program_data()?, id, &FolderCheck::new(CheckPermissions::Enable))
+    let folders = FolderCheck::new(CheckPermissions::Enable);
+    refuse_held_records_in(&program_data()?, id, |path| folders.check(path))
 }
 
-/// [`refuse_held_records_at`] under `program_data`, whose folders `folders` judges.
-fn refuse_held_records_in(program_data: &Path, id: &Id, folders: &FolderCheck) -> Result<()> {
+/// [`refuse_held_records_at`] under `program_data`, whose folders `judge` judges.
+fn refuse_held_records_in(program_data: &Path, id: &Id, judge: impl Fn(&Path) -> Result<()>) -> Result<()> {
     let runs = Runs::of(program_data, id);
-    if runs.chain_is_goetias(folders)? {
-        refuse_held_records(id, &runs)
-    } else {
-        Ok(())
+    match runs.judge_roots(judge) {
+        Ok(FolderOutcome::Present) => refuse_held_records(id, &runs),
+        Ok(FolderOutcome::Absent) | Err(_) => Ok(()),
     }
 }
 

@@ -109,6 +109,8 @@ fn a_run_that_uninstalls_its_own_task_with_no_stop_goes_on_until_it_exits(#[fixt
     );
     assert!(records_of(id).is_dir(), "the run's records stay");
     assert!(marker_of(id).exists(), "and so does the removal's marker");
+    // Shows the run's shim file survives the uninstall, not that the sweep spares one it placed: this build-tree
+    // shim is no file the provider placed, so the sweep never touches it.
     assert!(
         std::path::Path::new(env!("CARGO_BIN_EXE_goetia-shim")).exists(),
         "the shim file the run uses is still there after the uninstall's sweep"

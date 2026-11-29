@@ -230,11 +230,11 @@ fn a_service_create_reads_nothing_under_folders_nobody_judged() {
     let folders = FolderCheck::new(CheckPermissions::Enable);
 
     let missing = tempfile::tempdir().unwrap();
-    refuse_held_records_in(missing.path(), &id(), &folders).expect("no `Goetia` folder, no records");
+    refuse_held_records_in(missing.path(), &id(), |path| folders.check(path)).expect("no `Goetia` folder, no records");
 
     let (dir, runs) = made_records();
     let pin = runs.hold().unwrap();
-    refuse_held_records_in(dir.path(), &id(), &folders)
+    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path))
         .expect("a chain this test made is not goetia's, so it is not read");
     assert_eq!(
         std::fs::read_dir(records_dir(&dir)).unwrap().count(),
@@ -244,19 +244,51 @@ fn a_service_create_reads_nothing_under_folders_nobody_judged() {
     drop(pin);
 }
 
+/// A chain that cannot be judged at all (a folder whose security descriptor cannot be read, which a standard user can
+/// arrange for a folder they made) is no left run's for this caller, which neither makes nor uses those folders: the
+/// install goes on, and nothing under the chain is read or deleted.
+#[skuld::test]
+fn a_service_create_goes_on_over_a_chain_that_cannot_be_judged() {
+    let (dir, runs) = made_records();
+    let pin = runs.hold().unwrap();
+    let judged = std::cell::Cell::new(0);
+
+    refuse_held_records_in(dir.path(), &id(), |path| {
+        judged.set(judged.get() + 1);
+        Err(Error::os_at(
+            "read the permissions of",
+            path,
+            std::io::Error::other("unreadable"),
+        ))
+    })
+    .expect("a chain that cannot be judged holds no records of goetia's");
+
+    assert!(judged.get() > 0, "the chain was judged");
+    assert_eq!(
+        std::fs::read_dir(records_dir(&dir)).unwrap().count(),
+        1,
+        "the pin in it is still there"
+    );
+    drop(pin);
+}
+
 /// Folders made as an install makes them are judged and read: a held pin in them refuses the service's install.
-/// Making them needs an elevated token (the `scm` group).
+/// Making them needs an elevated token (the `scm` group). The folder check is switched off, as in the neighbouring
+/// tests that make folders under a temporary directory: it would refuse the directory itself, which the test's own
+/// account owns; what is judged here is that the folders are as made (owner, protection, entries).
 #[skuld::test]
 fn a_service_create_over_judged_folders_with_a_held_pin_is_refused(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
-    let folders = FolderCheck::new(CheckPermissions::Enable);
+    let folders = FolderCheck::new(CheckPermissions::Disable);
     let runs = Runs::of(dir.path(), &id());
     runs.ensure_roots(&folders).unwrap();
     runs.ensure(&[system()]).unwrap();
-    refuse_held_records_in(dir.path(), &id(), &folders).expect("no pin is held");
+    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path)).expect("no pin is held");
 
     let pin = runs.hold().unwrap();
-    let Err(Error::RunRecordsHeld { pin: named, .. }) = refuse_held_records_in(dir.path(), &id(), &folders) else {
+    let Err(Error::RunRecordsHeld { pin: named, .. }) =
+        refuse_held_records_in(dir.path(), &id(), |path| folders.check(path))
+    else {
         panic!("a pin holds the records in judged folders")
     };
     assert_eq!(named.parent(), Some(records_dir(&dir).as_path()));

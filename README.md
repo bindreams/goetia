@@ -2135,9 +2135,12 @@ own exit and shows in no listing.
   shim file it is using until an `uninstall` or an `install` of that id after the run has ended.
 - `uninstall` of the id without the flag waits, with no time limit, for the records to be released and says on stderr
   what it waits for; it then removes the records and the marker. The wait holds no lock, so no other install or
-  uninstall waits for it. If the id is installed again meanwhile, the uninstall ends with an error and removes
-  nothing of the new install. `uninstall --no-stop` of the id removes what nothing holds and returns at once,
-  leaving the rest.
+  uninstall waits for it. If a task is installed at the id meanwhile, it takes over the run records (whether or not
+  its install finishes), and the uninstall ends with an error ("an install of `<id>` took over its run records while
+  this uninstall waited for them") and removes nothing of the install's. A service installed at the id meanwhile (of
+  either protocol) takes over nothing: the marker and the old records stay as they were, so the uninstall removes
+  the old records, ends normally and removes nothing of the service. `uninstall --no-stop` of the id removes what
+  nothing holds and returns at once, leaving the rest.
 - A run that is starting when `--no-stop` runs counts as a run in flight. If its shim has pinned the records it is
   left like any run; if not, it finds the marker and starts no program. The uninstall does not tell the two apart,
   which would mean waiting, so records that a starting run's pin holds at that moment are left the same way, for

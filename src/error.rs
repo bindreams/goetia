@@ -602,13 +602,14 @@ pub enum Error {
     #[error("{}", run_records_held(id, pin))]
     RunRecordsHeld { id: String, pin: PathBuf },
 
-    /// An `uninstall` of an id that is not installed was waiting for the run records a left run holds, and an
-    /// `install` took the id back meanwhile (the removal's marker is gone). The uninstall ended at once and removed
-    /// nothing of the new install. Determinate, like [`Error::RunRecordsHeld`].
+    /// An `uninstall` was waiting for the run records a left run holds, and an install cleared the removal's marker
+    /// (`Runs::ensure`), whether or not it finished. The uninstall ended at once and removed nothing of the install's.
+    /// Determinate, like [`Error::RunRecordsHeld`].
     #[error(
-        "`{id}` was installed again while this uninstall waited for its old run records: the new install was left as it is, and nothing of it was removed"
+        "an install of `{id}` took over its run records while this uninstall waited for them; the uninstall stopped \
+         there and removed nothing of the install's"
     )]
-    InstalledAgain { id: String },
+    RunRecordsTakenOver { id: String },
 
     /// `uninstall --no-stop` on systemd found a file that is not goetia's at the path of the unit that
     /// keeps a left run alive, and refused: raised whether or not a run is in flight, since the next run
@@ -933,7 +934,7 @@ impl Error {
             | Error::AccountChangeRunning { .. }
             | Error::AccountChangeHeld { .. }
             | Error::RunRecordsHeld { .. }
-            | Error::InstalledAgain { .. }
+            | Error::RunRecordsTakenOver { .. }
             | Error::StandinBlocked { .. }
             | Error::RunNotStarted { .. }
             | Error::NoManager { .. }
@@ -1145,7 +1146,7 @@ impl Error {
             | Error::AccountChangeRunning { .. }
             | Error::AccountChangeHeld { .. }
             | Error::RunRecordsHeld { .. }
-            | Error::InstalledAgain { .. }
+            | Error::RunRecordsTakenOver { .. }
             | Error::StandinBlocked { .. }
             | Error::RunStateUnknown { .. }
             | Error::RunNotStarted { .. }

@@ -46,9 +46,9 @@
 //! The folders above it are goetia's to make ([`Runs::ensure_roots`]): a standard user can create
 //! `%ProgramData%\Goetia` first, so one that exists must be one goetia could trust, and `runs` must
 //! be as goetia makes it. None is repaired. `Goetia` and its `logs` are made by an elevated install and
-//! never by a shim: [`make_goetia_folders`] does it, called when an install of any daemon that runs
-//! through the shim host begins (a service or a task, a change between them included) and by
-//! [`Runs::ensure_roots`].
+//! never by a shim: [`make_goetia_folders`](super::folder::make_goetia_folders) does it, called when an
+//! install of any daemon that runs through the shim host begins (a service or a task, a change between
+//! them included) and by [`Runs::ensure_roots`].
 
 pub(in crate::backend::scm) mod dir;
 mod files;
@@ -65,7 +65,7 @@ use serde::{Deserialize, Serialize};
 
 use self::dir::Dir;
 use self::files::DeleteOutcome;
-use super::folder::{ensure_as_made, goetia_folder, is_as_made, make_goetia_folders};
+use super::folder::{FolderOutcome, Making, ensure_as_made, goetia_folder, goetia_folders};
 use super::shim::acl::{Descriptor, FolderCheck};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};
@@ -399,17 +399,33 @@ impl Runs {
     /// Sees to the folders above the task's directory, which a standard user can make before goetia
     /// does (`%ProgramData%` lets any user create a folder in it). None is ever adopted or repaired:
     ///
-    /// - `Goetia` and `Goetia\logs` are [`make_goetia_folders`]'s, judged by `folders`: one that is
-    ///   missing is made, one that is there must pass over its whole chain or it is refused
-    ///   ([`Error::FolderUnsafe`]), and one that appears after it was found missing is refused too.
+    /// - `Goetia` and `Goetia\logs` are [`make_goetia_folders`](super::folder::make_goetia_folders)'s, judged
+    ///   by `folders`: one that is missing is made, one that is there must pass over its whole chain or it is
+    ///   refused ([`Error::FolderUnsafe`]), and one that appears after it was found missing is refused too.
     /// - `runs` that is missing is made with [`Descriptor::for_folder`]. One that is there must be as
     ///   that is (owner, protection and entries), or it is refused ([`Error::FolderNotAsMade`]); so is
-    ///   `logs`, which [`make_goetia_folders`] makes protected.
+    ///   `logs`, which [`make_goetia_folders`](super::folder::make_goetia_folders) makes protected.
     ///
     /// Call it before [`Runs::ensure`] on every write of a task, since a reinstall may find them gone.
     pub(crate) fn ensure_roots(&self, folders: &FolderCheck) -> Result<()> {
-        make_goetia_folders(self.program_data(), |path| folders.check(path))?;
-        ensure_as_made(&self.root, &Descriptor::for_folder()?)
+        self.roots(|path| folders.check(path), Making::Make).map(drop)
+    }
+
+    /// [`Runs::ensure_roots`] making nothing, for a caller that only reads records and must not read them under
+    /// folders that are not goetia's: records under a chain that is not goetia's can be no left run's of goetia's,
+    /// and an elevated read of them would follow what a standard user put there. The verdict for the folders that
+    /// are there is the one `ensure_roots` reaches, with the same error (`judge` judges each folder). A missing
+    /// folder is [`FolderOutcome::Absent`]: there are no records under it.
+    pub(crate) fn judge_roots(&self, judge: impl Fn(&Path) -> Result<()>) -> Result<FolderOutcome> {
+        self.roots(judge, Making::Nothing)
+    }
+
+    /// The one judgement of the folders above the directory, which `making` says makes what is missing or not.
+    fn roots(&self, judge: impl Fn(&Path) -> Result<()>, making: Making) -> Result<FolderOutcome> {
+        if goetia_folders(self.program_data(), judge, making)? == FolderOutcome::Absent {
+            return Ok(FolderOutcome::Absent);
+        }
+        ensure_as_made(&self.root, &Descriptor::for_folder()?, making)
     }
 
     pub(crate) fn program_data(&self) -> &Path {
@@ -438,28 +454,6 @@ impl Runs {
             made => made,
         }?;
         self.reopen()
-    }
-
-    /// Whether `Goetia` and `runs` are goetia's own folders as an install makes them, judged as
-    /// [`Runs::ensure_roots`] judges them but making nothing: `false` for a folder that is missing, that `folders`
-    /// refuses ([`Error::FolderUnsafe`]) or that is not as made. Records under a chain that is not goetia's can be
-    /// no left run's of goetia's, and are not to be read: an elevated read of them would follow what a standard user
-    /// put there. A folder that cannot be read is an error.
-    pub(crate) fn chain_is_goetias(&self, folders: &FolderCheck) -> Result<bool> {
-        let goetia = self.root.parent().expect("`runs` is in `Goetia`");
-        for folder in [goetia, self.root.as_path()] {
-            match fs::symlink_metadata(folder) {
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-                Err(e) => return Err(Error::os_at("look at", folder, e)),
-            }
-            match folders.check(folder) {
-                Ok(()) => {}
-                Err(Error::FolderUnsafe { .. }) => return Ok(false),
-                Err(e) => return Err(e),
-            }
-        }
-        is_as_made(&self.root, &Descriptor::for_folder()?)
     }
 
     /// Read-only: refuses what [`Runs::ensure`] would refuse of an existing directory (a link: NotADirectory). A
@@ -641,8 +635,12 @@ impl Runs {
     /// its directory went leaves it, and a `run` of the id would back off for good
     /// ([`Runs::remove_all`]).
     pub(crate) fn is_present(&self) -> bool {
-        let directory = !matches!(Dir::open_even_if_link(&self.dir), Err(e) if e.kind() == io::ErrorKind::NotFound);
-        directory || !matches!(self.marker.try_exists(), Ok(false))
+        self.has_directory() || !matches!(self.marker.try_exists(), Ok(false))
+    }
+
+    /// Whether the directory stands (a link where it was counts, a path that cannot be looked at is taken to be there).
+    fn has_directory(&self) -> bool {
+        !matches!(Dir::open_even_if_link(&self.dir), Err(e) if e.kind() == io::ErrorKind::NotFound)
     }
 
     /// Removes the directory and everything in it, pins too: the task is uninstalled. A directory that is
@@ -665,9 +663,12 @@ impl Runs {
     ///
     /// `lock` is taken to place the marker and for each pass, and let go before each pause, so that a wait for a
     /// held pin blocks nothing that needs it. No decision is carried across the release: each pass first checks,
-    /// under its own taking, that the marker still stands. One that is gone means an install took the id back, and
-    /// the removal ends at once with [`Error::InstalledAgain`], deleting and placing nothing. A caller that holds
-    /// what `lock` stands for already, and so cannot have an install clear the marker, passes one that takes nothing.
+    /// under its own taking, that the marker still stands. One that is gone with the directory still there means an
+    /// install cleared it (its [`Runs::ensure`], whether or not the install then finished): the removal ends at once
+    /// with [`Error::RunRecordsTakenOver`], deleting and placing nothing. One that is gone with the directory gone
+    /// too means another uninstall of the id finished: the records are removed, and so is this removal. A caller that
+    /// holds what `lock` stands for already, and so cannot have an install clear the marker, passes one that takes
+    /// nothing.
     ///
     /// **A limit, stated:** a directory someone placed in the task's directory that a program holds open
     /// (a handle on a file in it, say) fails the removal, which names that directory; once the program
@@ -695,8 +696,10 @@ impl Runs {
                     .map_err(|e| Error::os_at("look for the removal's marker", &self.marker, e))?
                 {
                     self.remove_pass()
+                } else if self.has_directory() {
+                    Err(Error::RunRecordsTakenOver { id: self.id.clone() })
                 } else {
-                    Err(Error::InstalledAgain { id: self.id.clone() })
+                    Ok(PassOutcome::Done)
                 }
             })?;
             if matches!(pass, PassOutcome::Done) {
@@ -709,19 +712,17 @@ impl Runs {
 
     /// The removal that waits for nothing: places the marker, and then, if no pin holds the records, makes one pass
     /// ([`Runs::remove_pass`]). What the pass could not remove (a record or the directory another program holds)
-    /// is left with the marker, and so is everything when a pin is held: the path of what is left is returned. The
-    /// caller makes this one call under one taking of the install lock; there is no wait and no re-check to make.
-    pub(crate) fn remove_unheld(&self) -> Result<Removal> {
+    /// is left with the marker, and so is everything when a pin is held (the pass looks at the pins before it deletes
+    /// anything): the path of what is left, and why, is returned. The caller makes this one call under one taking of
+    /// the install lock; there is no wait and no re-check to make.
+    pub(crate) fn remove_unheld(&self) -> Result<RemoveUnheldOutcome> {
         if self.close()? == Closed::NoRecords {
-            return Ok(Removal::Done);
+            return Ok(RemoveUnheldOutcome::Done);
         }
-        if let Some(pin) = self.held_pin()? {
-            return Ok(Removal::Left(pin));
-        }
-        Ok(match self.remove_pass()? {
-            PassOutcome::Done => Removal::Done,
-            PassOutcome::Waiting(path) => Removal::Left(path),
-            PassOutcome::Retry => Removal::Left(self.dir.clone()),
+        let pass = self.remove_pass()?;
+        Ok(match pass.pause(&self.dir) {
+            None => RemoveUnheldOutcome::Done,
+            Some((path, kind)) => RemoveUnheldOutcome::Left(path, kind),
         })
     }
 
@@ -1049,14 +1050,15 @@ fn entries(dir: &Dir) -> io::Result<Vec<Entry>> {
 }
 
 /// How [`Runs::remove_unheld`] went.
-pub(crate) enum Removal {
+pub(crate) enum RemoveUnheldOutcome {
     /// The directory and the marker are gone.
     Done,
-    /// This path held the removal back, and what is under it and the marker are left.
-    Left(PathBuf),
+    /// This path held the removal back, in the way [`PauseKind`] says, and what is under it and the marker are left.
+    Left(PathBuf, PauseKind),
 }
 
 /// How one pass of [`Runs::remove_all`] went.
+#[derive(Debug, PartialEq, Eq)]
 enum PassOutcome {
     /// The directory and the marker are gone.
     Done,
@@ -1065,6 +1067,18 @@ enum PassOutcome {
     /// Nothing is known to hold the removal back: what stopped the directory's delete went before the
     /// listing that was to name it. Another pass follows the pause.
     Retry,
+}
+
+impl PassOutcome {
+    /// What holds the removal up, for the note of a wait and the notice of a removal that leaves it: the path (the
+    /// directory `dir` for a phase of emptying) and why. `None` for a pass that is done.
+    fn pause(&self, dir: &Path) -> Option<(PathBuf, PauseKind)> {
+        match self {
+            PassOutcome::Done => None,
+            PassOutcome::Waiting(path) => Some((path.clone(), PauseKind::Held)),
+            PassOutcome::Retry => Some((dir.to_path_buf(), PauseKind::Emptying)),
+        }
+    }
 }
 
 /// What the removal last told its caller about the wait, so that each pause is told once and a pause that
@@ -1081,10 +1095,10 @@ impl Said {
     /// Calls `waiting` for the pause `pass` is, unless it is what was said last. `dir` is the directory
     /// being removed, which an emptying phase names.
     fn note(&mut self, dir: &Path, pass: &PassOutcome, waiting: &mut impl FnMut(&Path, PauseKind)) {
-        let now = match pass {
-            PassOutcome::Done => return,
-            PassOutcome::Retry => Said::Emptying,
-            PassOutcome::Waiting(path) => Said::Held(path.clone()),
+        let now = match pass.pause(dir) {
+            None => return,
+            Some((_, PauseKind::Emptying)) => Said::Emptying,
+            Some((path, PauseKind::Held)) => Said::Held(path),
         };
         if *self == now {
             return;

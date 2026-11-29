@@ -1,5 +1,6 @@
 //! `Runs` over a temporary directory. Every test makes its own, removed when the test ends.
 
+use std::cell::Cell;
 use std::fs::{self, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::Path;
@@ -1536,6 +1537,92 @@ fn remove_all_is_not_blocked_by_a_marker_a_cut_short_removal_left() {
     assert!(!runs.dir.exists());
 }
 
+/// A removal whose marker is gone at a pass was either taken over (an install cleared it and its directory stands: the
+/// removal stops, removes nothing, and says so) or finished by another uninstall of the id (the directory is gone
+/// too: the removal is done, and was not taken over by anything).
+#[skuld::test]
+fn a_marker_gone_from_a_pass_is_a_takeover_only_while_the_directory_stands() {
+    let (_dir, runs) = fixture();
+    runs.write(&record(1, 1), None).unwrap();
+    let takings = Cell::new(0);
+
+    let taken = runs
+        .remove_all(no_note, || {
+            takings.set(takings.get() + 1);
+            if takings.get() == 2 {
+                runs.reopen().unwrap();
+            }
+            Ok(())
+        })
+        .unwrap_err();
+
+    assert!(matches!(taken, Error::RunRecordsTakenOver { .. }), "{taken:?}");
+    assert!(runs.dir.exists(), "nothing of the install's was removed");
+    assert!(!runs.is_closed().unwrap(), "and no marker was placed again");
+
+    let (_dir, runs) = fixture();
+    runs.write(&record(1, 1), None).unwrap();
+    takings.set(0);
+
+    runs.remove_all(no_note, || {
+        takings.set(takings.get() + 1);
+        if takings.get() == 2 {
+            // Another uninstall of the id ran to its end between the two takings.
+            runs.remove_all(no_note, no_lock).unwrap();
+        }
+        Ok(())
+    })
+    .expect("the records are gone, which is what this removal was for");
+    assert!(!runs.dir.exists() && !runs.is_closed().unwrap());
+}
+
+/// What a pass says it is held up by is one thing for the wait's note and for the notice of a removal that leaves
+/// what it could not remove: a held path is held, and a directory not yet empty with nothing known to hold it is
+/// emptying, and names the directory.
+#[skuld::test]
+fn a_pass_says_what_it_is_held_up_by_in_the_words_of_a_pause() {
+    let dir = Path::new(r"C:\runs\frpc");
+    let pin = dir.join("a.pin");
+
+    assert_eq!(PassOutcome::Done.pause(dir), None);
+    assert_eq!(
+        PassOutcome::Waiting(pin.clone()).pause(dir),
+        Some((pin, PauseKind::Held))
+    );
+    assert_eq!(
+        PassOutcome::Retry.pause(dir),
+        Some((dir.to_path_buf(), PauseKind::Emptying))
+    );
+}
+
+/// The removal that waits for nothing: with nothing holding the records they and the marker go; a held pin or a held
+/// record is left with the marker and named, as held.
+#[skuld::test]
+fn remove_unheld_removes_what_nothing_holds_and_leaves_and_names_what_is_held() {
+    let (_dir, runs) = fixture();
+    runs.write(&record(1, 1), None).unwrap();
+    let pin = runs.hold().unwrap();
+    runs.reopen().unwrap();
+
+    let RemoveUnheldOutcome::Left(held, PauseKind::Held) = runs.remove_unheld().unwrap() else {
+        panic!("a pin holds the records");
+    };
+    assert_eq!(held.parent(), Some(runs.dir.as_path()));
+    assert!(runs.is_closed().unwrap() && runs.dir.exists(), "left, with the marker");
+    drop(pin);
+
+    let held_record = runs.dir.join(file_of(&instance(1)));
+    let _open = OpenOptions::new().read(true).share_mode(0).open(&held_record).unwrap();
+    let RemoveUnheldOutcome::Left(held, PauseKind::Held) = runs.remove_unheld().unwrap() else {
+        panic!("a record another program holds is left");
+    };
+    assert_eq!(held, held_record);
+    drop(_open);
+
+    assert!(matches!(runs.remove_unheld().unwrap(), RemoveUnheldOutcome::Done));
+    assert!(!runs.dir.exists() && !runs.is_closed().unwrap());
+}
+
 /// What is not goetia's is removed too: a file of another name, and a directory with files in it.
 #[skuld::test]
 fn remove_all_removes_files_and_directories_of_names_that_are_not_goetias() {
@@ -2346,4 +2433,65 @@ fn the_folders_are_made_goetia_inheriting_and_runs_as_wanted_and_a_second_call_a
     let wanted = Descriptor::for_folder().unwrap().wanted().unwrap();
     assert!(is_as_wanted(&security_of(&goetia.join("runs")), &wanted));
     runs.ensure_roots(&disabled()).unwrap();
+}
+
+/// The read-only judgement of the folders ([`Runs::judge_roots`]) is the routine `ensure_roots` makes with nothing
+/// made: folders that are not there are reported and none is created.
+#[skuld::test]
+fn judging_the_roots_makes_nothing_and_reports_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+
+    let judged = runs.judge_roots(|_| Ok(())).unwrap();
+
+    assert_eq!(judged, FolderOutcome::Absent);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "nothing was made");
+}
+
+/// For folders that are there, the read-only judgement gives the verdict `ensure_roots` gives, with the same error:
+/// `Goetia` that an untrusted account owns, and `runs` that is not as goetia makes it.
+#[skuld::test]
+fn judging_the_roots_refuses_what_ensure_roots_refuses_with_the_same_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    let goetia = dir.path().join("Goetia");
+    fs::create_dir(&goetia).unwrap();
+
+    let (making, judging) = (
+        runs.ensure_roots(&enabled()).unwrap_err(),
+        runs.judge_roots(|path| enabled().check(path)).unwrap_err(),
+    );
+    for refused in [&making, &judging] {
+        assert!(
+            matches!(refused, Error::FolderUnsafe { path, .. } if path == &goetia),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
+
+    // `Goetia` passes, as an elevated install's does; `logs` is missing, which holds no records and is passed over,
+    // so `runs`, which is there and is not as goetia makes it, is what is refused.
+    fs::create_dir(&runs.root).unwrap();
+    let refused = runs.judge_roots(|_| Ok(())).unwrap_err();
+    assert!(
+        matches!(&refused, Error::FolderNotAsMade { path } if path == &runs.root),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read_dir(&runs.root).unwrap().count(), 0, "nothing was made in it");
+}
+
+/// `logs` is judged as the making routine judges it: one that is there and is not as made is refused, naming it.
+#[skuld::test]
+fn judging_the_roots_refuses_a_logs_folder_that_is_not_as_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    let logs = dir.path().join("Goetia").join("logs");
+    fs::create_dir_all(&logs).unwrap();
+
+    let refused = runs.judge_roots(|_| Ok(())).unwrap_err();
+
+    assert!(
+        matches!(&refused, Error::FolderNotAsMade { path } if path == &logs),
+        "{refused:?}"
+    );
 }

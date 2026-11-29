@@ -114,7 +114,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             id: id(),
             pin: PathBuf::new(),
         },
-        Error::InstalledAgain { id: id() },
+        Error::RunRecordsTakenOver { id: id() },
         Error::StandinBlocked {
             id: id(),
             path: PathBuf::new(),
@@ -1729,8 +1729,9 @@ fn error_messages_and_exit_class() {
             false,
         ),
         (
-            Error::InstalledAgain { id: id() },
-            "`nightly` was installed again while this uninstall waited for its old run records: the new install was left as it is, and nothing of it was removed",
+            Error::RunRecordsTakenOver { id: id() },
+            "an install of `nightly` took over its run records while this uninstall waited for them; the uninstall \
+             stopped there and removed nothing of the install's",
             false,
         ),
         (
