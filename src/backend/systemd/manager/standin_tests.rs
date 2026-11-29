@@ -1986,11 +1986,10 @@ fn a_failed_reload_names_what_clears_each_removed_unit_and_nothing_is_cleared_af
 
 /// A removal of the job that fails after the timer's file was removed ends the call there, with no reload: the
 /// error says the timer's file is gone and names the commands that clear the timer by hand, which a re-run does not.
-/// It says what the job's path holds then: a unit file of goetia's (the id is still installed and a re-run removes
-/// it), a stranger's file (which no uninstall removes), or nothing.
+/// It says the job's removal failed, and claims nothing of what the job's path holds: the removal's own error does.
 #[skuld::test]
 fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fixture(systemd_group)] _group: &Group) {
-    for (case, still_installed) in [("ours", true), ("foreign", false), ("vanished", false)] {
+    for case in ["ours", "foreign", "vanished"] {
         let id = fresh_id("systemd");
         let _left = Leftovers::new(&id);
         installed(&id, SCHEDULE);
@@ -2021,20 +2020,13 @@ fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fi
             message.contains(&format!("`{id}.timer` is removed")),
             "{case}: {message}"
         );
-        assert_eq!(
-            message.contains(&format!("`{id}` is still installed")),
-            still_installed,
+        assert!(
+            message.contains(&format!("the removal of the file of `{id}.service` failed")),
             "{case}: {message}"
         );
-        assert_eq!(
-            message.contains("a re-run of the uninstall removes it"),
-            still_installed,
-            "{case}: {message}"
-        );
-        assert_eq!(
-            message.contains("not goetia's, which no uninstall removes"),
-            case == "foreign",
-            "{case}: {message}"
+        assert!(
+            !message.contains("still installed"),
+            "{case}: no guess at the job: {message}"
         );
         assert!(message.contains("`systemctl daemon-reload`"), "{case}: {message}");
         assert!(

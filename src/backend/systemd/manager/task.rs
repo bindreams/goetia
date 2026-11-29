@@ -55,7 +55,7 @@ use crate::manager::flow::NOTHING_TO_ARM;
 use crate::manager::{Budget, DaemonStatus, RunInFlight, State, Status, TaskStatus};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
-use super::discover::{self, HeldAt, foreign_timer_recovery, timer_is_foreign};
+use super::discover::{self, foreign_timer_recovery, timer_is_foreign};
 use super::standin::{
     self, Call, Clearing, Known, Standin, StandinFile, Target, remove_standin, standin_file, standin_path,
 };
@@ -378,8 +378,8 @@ impl Systemd {
     /// `install`, which was not asked for it, goes on. An `Err` is a step that ended the call where it failed. A
     /// reload that fails, or a removal that ends the call, after a file was removed names what clears each removed
     /// unit by hand: a re-run clears only the units whose files it removes itself. A removal of the job that ends the
-    /// call after the timer's says the timer's file is removed, and the id still installed only as
-    /// [`job_unremoved`] reads it.
+    /// call after the timer's says the timer's file is removed and that the job's removal failed
+    /// ([`job_unremoved`]); its own error says why.
     pub(super) fn settle(
         &self,
         id: &str,
@@ -634,23 +634,10 @@ fn failed_state_unread(done: &str, unit: &str, kind: UnitKind, source: Error) ->
     }
 }
 
-/// What an uninstall has done when the removal of `id`'s job ends it after the timer's file was removed, whatever
-/// the removal's error: the timer's file is removed, and the job's path holds what it holds now (read once).
+/// What an uninstall has done when the removal of `id`'s job ends it after the timer's file was removed: only that.
+/// What became of the job is the removal's own error, chained after it; nothing here guesses at it.
 fn job_unremoved(id: &str) -> String {
-    let timer = format!("the file of `{id}.timer` is removed");
-    match discover::held_at(id, UnitKind::Service) {
-        HeldAt::Ours => format!(
-            "{timer} and `{id}.service` still holds a unit file of goetia's, so `{id}` is still installed and a \
-             re-run of the uninstall removes it"
-        ),
-        HeldAt::Nothing => timer,
-        HeldAt::Other => {
-            format!("{timer}, and `{id}.service` now holds a file that is not goetia's, which no uninstall removes")
-        }
-        HeldAt::Unread => {
-            format!("{timer}; goetia could not read what `{id}.service` holds now, so `{id}` may still be installed")
-        }
-    }
+    format!("the file of `{id}.timer` is removed, and the removal of the file of `{id}.service` failed")
 }
 
 /// The error for a reload that failed, or a removal that ended the call, after `done` and the removal of the files
