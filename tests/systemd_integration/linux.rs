@@ -2163,8 +2163,7 @@ fn an_up_to_date_install_reloads_a_manager_that_holds_a_record_of_the_unit_witho
     fs::remove_file(unit_path(guard.id())).expect("remove the unit file");
     cmd::run("systemctl", &["daemon-reload"]).expect_ok();
     fs::write(unit_path(guard.id()), text).expect("write the new unit without reloading");
-    let [load_state, reload, exec_before] =
-        show_properties(&unit_of(guard.id()), ["LoadState", "NeedDaemonReload", "ExecStart"]);
+    let [load_state] = show_properties(&unit_of(guard.id()), ["LoadState"]);
     assert!(
         matches!(load_state.as_str(), "not-found" | "error"),
         "the manager holds a record of a unit it cannot load: {load_state}"
@@ -2174,9 +2173,9 @@ fn an_up_to_date_install_reloads_a_manager_that_holds_a_record_of_the_unit_witho
 
     assert!(matches!(outcome, Outcome::UpToDate), "{outcome:?}");
     let [exec] = show_properties(&unit_of(guard.id()), ["ExecStart"]);
-    assert_eq!(
-        exec, "ZZ",
-        "DIAG {load_state} {reload} before={exec_before} after={exec}"
+    assert!(
+        exec.contains("1000000"),
+        "the manager runs the unit as its file says: {exec}"
     );
 }
 
