@@ -4,7 +4,7 @@ use crate::spec::test_support::program;
 use crate::spec::{DaemonFields, DaemonSpec, Protocol, Restart, ServiceFields, ServiceSpec};
 use crate::testing::{base_fields, service_fields};
 
-fn spec_fixture() -> DaemonSpec {
+pub(in crate::backend::launchd) fn spec_fixture() -> DaemonSpec {
     ServiceSpec::new({
         let base = base_fields("frpc", vec![program("frpc")]);
         ServiceFields {
@@ -26,7 +26,7 @@ fn identity(user: &str) -> Identity {
 }
 
 /// The plist `install` would write for `spec` as `user`.
-fn rendered(spec: &DaemonSpec, user: &str) -> String {
+pub(in crate::backend::launchd) fn rendered(spec: &DaemonSpec, user: &str) -> String {
     generate::plists(spec, &identity(user)).unwrap().job
 }
 
@@ -427,4 +427,72 @@ fn a_plist_changed_during_install_is_a_plain_failure_that_says_to_rerun() {
     assert!(message.contains("`frpc`"), "{message}");
     assert!(message.contains(&path.display().to_string()), "{message}");
     assert!(message.contains("re-run"), "{message}");
+}
+
+// kept_alive ==========================================================================================================
+
+/// `spec` with its restart policy set to `restart`.
+pub(in crate::backend::launchd) fn with_restart(spec: &DaemonSpec, restart: Restart) -> DaemonSpec {
+    let mut fields = service_fields(spec.clone());
+    fields.restart = restart;
+    ServiceSpec::new(fields).map(DaemonSpec::from).unwrap()
+}
+
+/// What `refuse_kept_alive` makes of the plist `install` would write for `restart`, for a run as `run` reads.
+fn refused_for(restart: Restart, run: RunReading) -> Result<()> {
+    let text = rendered(&with_restart(&spec_fixture(), restart), "root");
+    refuse_kept_alive(
+        &Id::try_from("frpc").unwrap(),
+        Ok((std::path::Path::new("/p/frpc.plist"), &text)),
+        run,
+    )
+}
+
+/// What each restart policy makes of the plist's `KeepAlive`: only `never` is not kept alive, and a job that
+/// is kept alive is refused, saying what launchd showed of the run.
+#[skuld::test]
+fn a_job_launchd_keeps_alive_is_refused_from_its_plist() {
+    let not_ruled_out = || RunReading::NotRuledOut("launchd shows its job in state `waiting` with no process".into());
+    for run in [RunReading::InFlight, not_ruled_out()] {
+        refused_for(Restart::Never, run.clone()).expect("a job with no `KeepAlive`");
+        for restart in [Restart::Always, Restart::OnFailure] {
+            match refused_for(restart, run.clone()) {
+                Err(Error::KeptAlive { id, run: refused }) => {
+                    assert_eq!((id.as_str(), &refused), ("frpc", &run), "{restart:?}")
+                }
+                other => panic!("{restart:?}: expected the refusal, got {other:?}"),
+            }
+        }
+    }
+}
+
+/// A plist whose key cannot be read, and an id with no job plist to read, are each a step that says what
+/// was being decided over the failure, never a refusal for a job that is kept alive.
+#[skuld::test]
+fn a_key_that_cannot_be_read_is_a_step_over_the_reads_own_error() {
+    let id = Id::try_from("frpc").unwrap();
+    let path = std::path::Path::new("/p/frpc.plist");
+
+    let e = refuse_kept_alive(&id, Ok((path, "this is not a plist")), RunReading::InFlight).expect_err("not a plist");
+    let Error::Step { what, source } = &e else {
+        panic!("expected a step, got {e:?}")
+    };
+    assert!(what.contains("`frpc`") && what.contains("KeepAlive"), "{what}");
+    assert!(what.contains("nothing was changed"), "{what}");
+    assert!(
+        matches!(&**source, Error::Os { path: Some(p), .. } if p == path),
+        "{source:?}"
+    );
+
+    let e = refuse_kept_alive(
+        &id,
+        Err(Error::blob("the job's plist is missing")),
+        RunReading::InFlight,
+    )
+    .expect_err("no plist");
+    assert!(
+        matches!(&e, Error::Step { what, source }
+            if what.contains("KeepAlive") && matches!(**source, Error::Blob { .. })),
+        "{e:?}"
+    );
 }

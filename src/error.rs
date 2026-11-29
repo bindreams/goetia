@@ -28,7 +28,7 @@ pub(crate) use report::find;
 #[cfg(windows)]
 pub(crate) use report::os_error_in;
 pub(crate) use report::{Chain, Pieces};
-pub(crate) use within::{target_failed, unread_after_open_refused, within, within_delivered};
+pub(crate) use within::{kill_unconfirmed, target_failed, unread_after_open_refused, within};
 
 use report::Report;
 
@@ -166,6 +166,21 @@ pub enum Error {
     /// sentence.
     #[error("`{id}` may not have stopped: {shown}")]
     StopUnconfirmed { id: String, shown: String },
+
+    /// A `kill` of the service's process `pid` came to no established end: a wait failed, and `progress` is
+    /// how far the kill had got. For [`Signalled`](KillProgress::Signalled) the wait for the process's exit
+    /// failed; otherwise the manager could not be read, still shows the pid, or cannot be waited on. The
+    /// kill did not fail, and `source` does not say what it came to, whatever it is on its own:
+    /// this is indeterminate (exit `4`) by its own arm, and no wrapper, so [`cause`](Error::cause) stops
+    /// here. A Windows task with several live runs kills each, and their errors fold into a
+    /// [`Both`](Error::Both), which is indeterminate only when no run's kill failed outright.
+    #[error("{}", kill_unconfirmed_message(*pid, *progress))]
+    KillUnconfirmed {
+        pid: u32,
+        progress: KillProgress,
+        #[source]
+        source: Box<Error>,
+    },
 
     /// launchd cannot update a loaded job, so the changed definition was not installed. `kind` is the
     /// kind of the loaded job: a service is refused while it is loaded at all, a task only while it
@@ -602,6 +617,12 @@ pub enum Error {
     #[error("{}", standin_blocked(id, path))]
     StandinBlocked { id: String, path: PathBuf },
 
+    /// `uninstall --no-stop` on launchd met a job launchd keeps alive (its plist's `KeepAlive`) with a run in
+    /// flight, or one it could not rule out (`run`): launchd would restart it from memory whatever is removed.
+    /// Determinate: nothing was changed.
+    #[error("{}", kept_alive(id, run))]
+    KeptAlive { id: String, run: RunReading },
+
     /// `run` could not tell whether the task is running, and so did not start it. Exit `4`
     /// (indeterminate): the run itself was never requested, but the manager's state is unestablished.
     #[error("the manager does not say whether `{id}` is running, so `run` did not start it")]
@@ -865,6 +886,7 @@ impl Error {
             | Error::StaleJobBootedOut { .. }
             | Error::StartUnconfirmed { .. }
             | Error::StopUnconfirmed { .. }
+            | Error::KillUnconfirmed { .. }
             | Error::RunStateUnknown { .. }
             | Error::RunUnrecorded { .. } => true,
             wrapper!(source)
@@ -918,6 +940,7 @@ impl Error {
             | Error::AccountChangeRunning { .. }
             | Error::AccountChangeHeld { .. }
             | Error::StandinBlocked { .. }
+            | Error::KeptAlive { .. }
             | Error::RunNotStarted { .. }
             | Error::NoManager { .. }
             | Error::ElevationRequired { .. }
@@ -1027,6 +1050,10 @@ impl Error {
             Error::StopActionUnreadable { .. } => {
                 Some("Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself.")
             }
+            Error::KeptAlive { .. } => Some(
+                "Uninstall it without `--no-stop`, from a process that is not part of the job: that stops the job, and \
+                 its main process is ended with it.",
+            ),
             Error::Kept(kept) => kept.remedy(),
             _ => None,
         }
@@ -1088,6 +1115,7 @@ impl Error {
             | Error::NotStarted { .. }
             | Error::StartUnconfirmed { .. }
             | Error::StopUnconfirmed { .. }
+            | Error::KillUnconfirmed { .. }
             | Error::LoadedJob { .. }
             | Error::PutBackBlocked { .. }
             | Error::InvalidPassword { .. }
@@ -1128,6 +1156,7 @@ impl Error {
             | Error::AccountChangeRunning { .. }
             | Error::AccountChangeHeld { .. }
             | Error::StandinBlocked { .. }
+            | Error::KeptAlive { .. }
             | Error::RunStateUnknown { .. }
             | Error::RunNotStarted { .. }
             | Error::RunUnrecorded { .. }
@@ -1448,6 +1477,54 @@ fn in_doubt(request: &str, reached: bool, note: &Option<String>) -> String {
         format!(
             "`{request}` may have started before it failed, so it may or may not have reached the service manager{note}"
         )
+    }
+}
+
+/// What launchd showed of a job's run when `uninstall --no-stop` was refused ([`Error::KeptAlive`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunReading {
+    /// A process, state `running`, or a start launchd has accepted.
+    InFlight,
+    /// A state not shown to be idle, or a read that showed none: what launchd showed.
+    NotRuledOut(String),
+}
+
+/// [`Error::KeptAlive`]'s message.
+fn kept_alive(id: &str, run: &RunReading) -> String {
+    let run = match run {
+        RunReading::InFlight => "the job has a run in flight".to_string(),
+        RunReading::NotRuledOut(shown) => format!("a run cannot be ruled out: {shown}"),
+    };
+    format!(
+        "`{id}` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and restarts it from memory \
+         whatever is removed, and {run}; nothing was changed"
+    )
+}
+
+/// How far a `kill` whose outcome is open had got when a wait failed: see [`Error::KillUnconfirmed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillProgress {
+    /// The signal was sent; whether the process exited is not established.
+    Signalled,
+    /// The signal was sent and the process exited; the manager's record of the exit is not confirmed.
+    Exited,
+    /// The process had exited before it could be opened, so nothing was signalled; the manager's record of
+    /// the exit is not confirmed.
+    AlreadyGone,
+}
+
+/// [`Error::KillUnconfirmed`]'s message: what is known of the process.
+fn kill_unconfirmed_message(pid: u32, progress: KillProgress) -> String {
+    match progress {
+        KillProgress::Signalled => {
+            format!("process {pid} was signalled, but goetia could not establish that it exited")
+        }
+        KillProgress::Exited => format!(
+            "process {pid} was signalled and has exited, but goetia could not confirm that the manager recorded it"
+        ),
+        KillProgress::AlreadyGone => {
+            format!("process {pid} had already exited, but goetia could not confirm that the manager recorded it")
+        }
     }
 }
 

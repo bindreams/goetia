@@ -91,6 +91,13 @@ pub trait ServiceManager {
     /// stand-in's path is refused with [`Error::StandinBlocked`] whenever the job goetia removes is there. Other
     /// states: README "Uninstalling a daemon".
     ///
+    /// **launchd**: a run can be left only by leaving its label loaded. A run of a job launchd keeps alive (its
+    /// plist's `KeepAlive`) would be restarted from memory whatever is removed, so `Leave` is refused with
+    /// [`Error::KeptAlive`], with nothing changed, for a run in flight and for one not ruled out (a state not
+    /// shown idle, a read of the job launchd answered with an error); a plist whose `KeepAlive` cannot be read is
+    /// that read's own error. Where a run is ruled out, `Leave` never reads the plist. The job is read before
+    /// anything changes, and a task's again once its timer is out, so a run the timer started meanwhile is left.
+    ///
     /// On Windows a `protocol: plain` service leaves shim files behind (see
     /// `EmbeddedStockShim`), and this removes the ones no other
     /// service or process uses once its own host has exited. If that cleanup fails the service is
@@ -234,7 +241,8 @@ pub trait ServiceManager {
     /// Stop the service now, waiting up to `budget` for it, or, with `None`, for as long as the daemon's
     /// own stop takes ([`Budget::for_stop`]): its `stop-action` `timeout` plus
     /// [`StopAction::TEARDOWN_MARGIN`](crate::spec::StopAction::TEARDOWN_MARGIN), without bound where it has
-    /// no `timeout`, and [`Budget::DEFAULT`] for `send-signal: kill`. `None` is read from the definition this
+    /// no `timeout`, and the margin alone for `send-signal: kill`
+    /// ([`StopAction::longest_stop`](crate::spec::StopAction::longest_stop)). `None` is read from the definition this
     /// call reads and acts on, so the wait and the stop cannot disagree; a definition that does not decode
     /// has none to read, and `None` is then [`Error::StopActionUnreadable`], over the decode failure.
     /// Does not change its boot-enablement.
@@ -305,8 +313,9 @@ pub trait ServiceManager {
     /// the kill**: the manager reports none. Not an `Ok(())`: nothing was killed. A launchd task whose
     /// accepted start has not forked yet (which `status` reports as running, after `kickstart`
     /// returned) has no process to kill, so its `kill` waits, under no budget, for the pid and then
-    /// kills it; where the start does not happen, or the job was idle, it is `NotRunning`. An error
-    /// after the signal was sent says so.
+    /// kills it; where the start does not happen, or the job was idle, it is `NotRunning`. A wait
+    /// that fails once the kill's outcome is open (the signal was sent, or the process had already exited) is
+    /// indeterminate ([`Error::is_indeterminate`], exit `4`): see [`Error::KillUnconfirmed`].
     ///
     /// Takes no budget. The exit of a process whose kill was delivered is an event, not a wait to
     /// bound, on every backend; a process the kernel holds (one in uninterruptible sleep, on a hung
@@ -314,6 +323,8 @@ pub trait ServiceManager {
     /// does. The CLI's wait ends on Ctrl-C with the signal standing.
     ///
     /// [`Error::NotRunning`]: crate::Error::NotRunning
+    /// [`Error::KillUnconfirmed`]: crate::Error::KillUnconfirmed
+    /// [`Error::is_indeterminate`]: crate::Error::is_indeterminate
     fn kill(&self, id: &Id) -> Result<()>;
 
     /// The live state of one installed service: `state`, `pid` and `enabled` are read through
