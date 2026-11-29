@@ -2165,8 +2165,8 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
 
 **launchd.** launchd keeps a loaded job's definition in memory and never rereads its plist, so a run can be left
 alone only by leaving its label loaded. goetia reads from launchd whether a run is in flight: the job has a
-process, launchd shows a start it has accepted, its state is not shown to be idle, or the read failed, so a run
-cannot be ruled out. A label launchd does not hold is not.
+process, launchd shows a start it has accepted, its state is not shown to be idle, or launchd answered the read
+with an error, so a run cannot be ruled out. A label launchd does not hold is not.
 
 - With no run in flight `--no-stop` is a plain `uninstall`, whatever the job's plist says. That includes a job
   launchd keeps alive and holds with no process, such as `restart: on-failure` after its program exited 0, which

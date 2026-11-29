@@ -557,7 +557,7 @@ fn uninstall_plan_that_leaves_the_run_is_the_stopping_plan_without_the_jobs_boot
         ("a task, the job held and the timer not", installed(&task, true, JOB)),
         ("a task, nothing held", installed(&task, false, NOTHING)),
         (
-            "a service (no timer), the job held",
+            "an unscheduled task (no timer), the job held",
             installed(&unscheduled("a"), false, JOB),
         ),
         ("a service, not held", installed(&service("a"), false, NOTHING)),
@@ -604,7 +604,7 @@ fn uninstall_plan_that_read_no_run_reads_again_once_the_timer_is_out() {
     for (what, old) in [
         ("a task, the job held and the timer not", installed(&task, true, JOB)),
         (
-            "a service (no timer), the job held",
+            "an unscheduled task (no timer), the job held",
             installed(&unscheduled("a"), false, JOB),
         ),
         ("a task, nothing held", installed(&task, false, NOTHING)),

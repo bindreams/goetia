@@ -1723,8 +1723,8 @@ fn a_run_not_ruled_out_of_a_job_launchd_keeps_alive_is_refused_saying_what_launc
 }
 
 /// A task whose job launchd keeps alive (a plist edited by hand), with a run in flight, is refused after the read
-/// alone: no label is read and nothing is booted out, so the timer stays armed, or a stray timer label (loaded,
-/// with no timer plist, as an unscheduled task has) stays loaded, and the files are as they were.
+/// alone: no label is read and nothing is booted out, so the timer of a scheduled task stays armed, and the files
+/// of a scheduled and an unscheduled task are as they were.
 #[skuld::test]
 fn a_refused_task_is_sent_nothing() {
     for stray in [false, true] {
