@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use std::error::Error as _;
 
-use super::{BoxError, Error, KillProgress, Occupant, PutBackFound, SharedError, VersionReading};
+use super::{BoxError, Error, KillProgress, Occupant, PutBackFound, RunReading, SharedError, VersionReading};
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
 
@@ -118,6 +118,10 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::StandinBlocked {
             id: id(),
             path: PathBuf::new(),
+        },
+        Error::KeptAlive {
+            id: id(),
+            run: RunReading::InFlight,
         },
         Error::RunNotStarted {
             id: id(),
@@ -384,6 +388,31 @@ fn a_failed_read_of_the_installed_host_is_indeterminate_when_the_read_is() {
     assert!(over(in_doubt()).is_indeterminate());
     assert!(!over(not_installed()).is_indeterminate());
     assert!(matches!(over(not_installed()).cause(), Error::NotInstalled { .. }));
+}
+
+/// A job launchd keeps alive, with a run in flight, is refused `--no-stop` with nothing changed: the message
+/// says what happened, and what to do instead is the remedy, which the report prints after it.
+#[skuld::test]
+fn a_kept_alive_job_says_what_to_do_instead_as_its_remedy() {
+    let refusal = Error::KeptAlive {
+        id: "nightly".to_string(),
+        run: RunReading::InFlight,
+    };
+    assert_eq!(
+        refusal.remedy(),
+        Some(
+            "Uninstall it without `--no-stop`, from a process that is not part of the job: that stops the job, and \
+             its main process is ended with it."
+        )
+    );
+    assert_eq!(
+        refusal.report().to_string(),
+        "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and restarts it from memory \
+         whatever is removed, and the job has a run in flight; nothing was changed. Uninstall it without \
+         `--no-stop`, from a process that is not part of the job: that stops the job, and its main process is \
+         ended with it."
+    );
+    assert!(!refusal.is_indeterminate());
 }
 
 #[skuld::test]
@@ -1735,6 +1764,25 @@ fn error_messages_and_exit_class() {
             "`nightly` cannot be uninstalled with `--no-stop`: `/run/systemd/system/nightly.service` is not goetia's, \
              and a run that uninstall leaves needs that path, whether or not one is running now: remove the file, or \
              uninstall without `--no-stop`",
+            false,
+        ),
+        (
+            Error::KeptAlive {
+                id: id(),
+                run: RunReading::InFlight,
+            },
+            "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and restarts it from \
+             memory whatever is removed, and the job has a run in flight; nothing was changed",
+            false,
+        ),
+        (
+            Error::KeptAlive {
+                id: id(),
+                run: RunReading::NotRuledOut("launchd shows its job in state `waiting` with no process".to_string()),
+            },
+            "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and restarts it from \
+             memory whatever is removed, and a run cannot be ruled out: launchd shows its job in state `waiting` \
+             with no process; nothing was changed",
             false,
         ),
         (

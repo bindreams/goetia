@@ -5,6 +5,7 @@ use crate::backend::Identity;
 use crate::backend::launchd::generate::{self, Plists};
 use crate::backend::launchd::{ENABLED_DIR, STAGING_DIR};
 use crate::error::Error;
+use crate::manager::RunInFlight;
 use crate::spec::DaemonSpec;
 use crate::spec::test_support::program;
 use crate::testing::{base_fields, task};
@@ -516,26 +517,104 @@ fn rename(spec: DaemonSpec, name: &str) -> DaemonSpec {
 fn uninstall_plan_boots_out_then_removes_timer_before_job() {
     let task = scheduled("a", "30 3 * * *");
     assert_eq!(
-        uninstall_plan(&installed(&task, true, BOTH)),
+        uninstall_plan(&installed(&task, true, BOTH), RunInFlight::Stop, RunInFlight::Stop),
         vec![BootoutTimer, BootoutJob, RemoveTimer, RemoveJob]
     );
     assert_eq!(
-        uninstall_plan(&installed(&task, false, NOTHING)),
+        uninstall_plan(&installed(&task, false, NOTHING), RunInFlight::Stop, RunInFlight::Stop),
         vec![RemoveTimer, RemoveJob],
         "launchd is asked only about what it holds"
     );
     assert_eq!(
-        uninstall_plan(&installed(&unscheduled("a"), false, JOB)),
+        uninstall_plan(
+            &installed(&unscheduled("a"), false, JOB),
+            RunInFlight::Stop,
+            RunInFlight::Stop
+        ),
         vec![BootoutJob, RemoveJob]
     );
     assert_eq!(
-        uninstall_plan(&Old {
-            job: None,
-            ..installed(&task, false, NOTHING)
-        }),
+        uninstall_plan(
+            &Old {
+                job: None,
+                ..installed(&task, false, NOTHING)
+            },
+            RunInFlight::Stop,
+            RunInFlight::Stop
+        ),
         vec![RemoveTimer],
         "a timer alone at the id"
     );
+}
+
+/// An uninstall that leaves a run in flight is the plan that stops it without the job's boot-out: the timer
+/// still goes out first, so that nothing starts another run, and the files go.
+#[skuld::test]
+fn uninstall_plan_that_leaves_the_run_is_the_stopping_plan_without_the_jobs_boot_out() {
+    let task = scheduled("a", "30 3 * * *");
+    let cases = [
+        ("a task, both labels held", installed(&task, true, BOTH)),
+        ("a task, the job held and the timer not", installed(&task, true, JOB)),
+        ("a task, nothing held", installed(&task, false, NOTHING)),
+        (
+            "an unscheduled task (no timer), the job held",
+            installed(&unscheduled("a"), false, JOB),
+        ),
+        ("a service, not held", installed(&service("a"), false, NOTHING)),
+        (
+            "a timer alone at the id",
+            Old {
+                job: None,
+                ..installed(&task, false, NOTHING)
+            },
+        ),
+        (
+            "a timer alone, held",
+            Old {
+                job: None,
+                ..installed(&task, false, BOTH)
+            },
+        ),
+    ];
+    for (what, old) in cases {
+        let stop = uninstall_plan(&old, RunInFlight::Stop, RunInFlight::Stop);
+        let without_the_job_out: Vec<_> = stop.iter().copied().filter(|&action| action != BootoutJob).collect();
+        assert_eq!(
+            uninstall_plan(&old, RunInFlight::Leave, RunInFlight::Leave),
+            without_the_job_out,
+            "{what}"
+        );
+    }
+    assert_eq!(
+        uninstall_plan(&installed(&task, true, BOTH), RunInFlight::Leave, RunInFlight::Leave),
+        vec![BootoutTimer, RemoveTimer, RemoveJob]
+    );
+}
+
+/// `--no-stop` that read no run before the timer went out reads the job again after it: a fire in between may
+/// have started one, which is left. With no timer booted out nothing of goetia's can start a run, and the plan
+/// is the plain one.
+#[skuld::test]
+fn uninstall_plan_that_read_no_run_reads_again_once_the_timer_is_out() {
+    let task = scheduled("a", "30 3 * * *");
+    assert_eq!(
+        uninstall_plan(&installed(&task, true, BOTH), RunInFlight::Leave, RunInFlight::Stop),
+        vec![BootoutTimer, BootoutJobIfIdle, RemoveTimer, RemoveJob]
+    );
+    for (what, old) in [
+        ("a task, the job held and the timer not", installed(&task, true, JOB)),
+        (
+            "an unscheduled task (no timer), the job held",
+            installed(&unscheduled("a"), false, JOB),
+        ),
+        ("a task, nothing held", installed(&task, false, NOTHING)),
+    ] {
+        assert_eq!(
+            uninstall_plan(&old, RunInFlight::Leave, RunInFlight::Stop),
+            uninstall_plan(&old, RunInFlight::Stop, RunInFlight::Stop),
+            "{what}"
+        );
+    }
 }
 
 /// A task is enabled where its timer is, and where its job is when it has no timer.

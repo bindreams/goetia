@@ -7,6 +7,7 @@
 use crate::backend::Decoded;
 use crate::backend::launchd::generate::Plists;
 use crate::backend::launchd::refuse::changes_loaded_job;
+use crate::manager::RunInFlight;
 use crate::spec::{DaemonKind, DaemonSpec};
 
 /// What one file name (`<id>.plist` or `<id>@timer.plist`) holds in the two directories a plist can
@@ -101,6 +102,10 @@ pub(crate) enum Action {
     /// says what launchd showed.
     CheckJobIdle,
     BootoutJob,
+    /// [`Action::BootoutJob`] once the job is read again and shown idle; a run in flight, or a state not shown
+    /// idle, is sent nothing and its label stays loaded. What `uninstall --no-stop` does where its first read
+    /// saw no run and a timer has gone out since, which may have started one.
+    BootoutJobIfIdle,
     /// Move the job's plist from the enabled directory to staging, so that a retyped daemon does not
     /// start at boot as the other kind.
     MoveJobToStaging,
@@ -136,8 +141,8 @@ pub(crate) struct Old {
     pub(crate) job: Option<OnDisk>,
     pub(crate) timer: Option<OnDisk>,
     /// Whether launchd has the job's label, and the timer's. A run in flight is not a fact here:
-    /// whether the job has one is read by [`Action::CheckJobIdle`], after the timer is out, since a
-    /// fire between this read and the bootout could start one.
+    /// whether the job has one is read after the timer is out (by [`Action::CheckJobIdle`] and
+    /// [`Action::BootoutJobIfIdle`]), since a fire between this read and the bootout could start one.
     pub(crate) job_loaded: bool,
     pub(crate) timer_loaded: bool,
     /// Whether the job's metadata names a schedule, so the task has a timer or should: what `enable`
@@ -231,7 +236,14 @@ pub(crate) fn update_plan(old: &Old, new: &Plists, spec: &DaemonSpec) -> Vec<Act
 /// What `uninstall` does: boot out the timer, then the job (each only if launchd holds it, and the
 /// job's boot-out ends a run in flight), then remove the timer's file, then the job's. A crash
 /// anywhere leaves a state the read table names, and running the verb again finishes it.
-pub(crate) fn uninstall_plan(old: &Old) -> Vec<Action> {
+///
+/// `asked` is what the caller asked of a run; `in_flight` what the caller decided from one read of the job,
+/// before anything changed. With `in_flight` [`RunInFlight::Leave`] there is no boot-out of the job: its run
+/// is sent nothing, and its label stays loaded. The caller decides `Leave` only for a run, in flight or not
+/// ruled out, of a job launchd does not keep alive: a job launchd keeps alive would be restarted from memory
+/// whatever the plan did. Where `Leave` was asked and the read saw no run, a timer booted out after that read
+/// may have fired before it went, so the job is read again ([`Action::BootoutJobIfIdle`]).
+pub(crate) fn uninstall_plan(old: &Old, asked: RunInFlight, in_flight: RunInFlight) -> Vec<Action> {
     let mut plan = Vec::new();
     let mut push = |condition: bool, action: Action| {
         if condition {
@@ -239,7 +251,14 @@ pub(crate) fn uninstall_plan(old: &Old) -> Vec<Action> {
         }
     };
     push(old.timer_loaded, Action::BootoutTimer);
-    push(old.job_loaded, Action::BootoutJob);
+    let job_out = match (asked, in_flight) {
+        (_, RunInFlight::Leave) => None,
+        (RunInFlight::Leave, RunInFlight::Stop) if old.timer_loaded => Some(Action::BootoutJobIfIdle),
+        (_, RunInFlight::Stop) => Some(Action::BootoutJob),
+    };
+    if let Some(action) = job_out {
+        push(old.job_loaded, action);
+    }
     push(old.timer.is_some(), Action::RemoveTimer);
     push(old.job.is_some(), Action::RemoveJob);
     plan
