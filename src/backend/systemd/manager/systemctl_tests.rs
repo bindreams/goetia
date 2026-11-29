@@ -127,7 +127,7 @@ pub(in crate::backend::systemd::manager) fn gate_then(rest: impl IntoIterator<It
 }
 
 /// A wait that failed after the client started.
-fn lost(announced: bool) -> ClientError {
+pub(in crate::backend::systemd::manager) fn lost(announced: bool) -> ClientError {
     ClientError::Lost {
         error: std::io::Error::other("the wait failed").into(),
         announced,
@@ -1442,9 +1442,9 @@ fn task_state_table() {
 }
 
 /// The one read `uninstall` decides from. `inactive` and `failed` are no run, unless a job is pending for the unit
-/// (a start job queued and not yet running reads `inactive`), which is a run in its start job; `activating` with a
-/// `SubState` that begins with `auto-restart` (`auto-restart`, and `auto-restart-queued` of systemd 254 and later)
-/// is a restart that is waiting; every other `activating`, a sub-state goetia does not know included, is a run in
+/// (a start job queued and not yet running reads `inactive`), which is a run in its start job; `activating` with
+/// `SubState=auto-restart` is a restart waiting on its delay, and with `auto-restart-queued` (systemd 254 and later)
+/// a restart whose job is queued; every other `activating`, a sub-state goetia does not know included, is a run in
 /// its start job, the safe side. Every other state, the ones goetia does not know included, is a run. The unit's own
 /// words for the two stop settings and the file it was loaded from come back as they were printed.
 #[skuld::test]
@@ -1456,7 +1456,9 @@ fn run_of_table() {
         ("failed", "failed", "412", RunPhase::InStartJob),
         ("activating", "auto-restart", "", RunPhase::PendingRestart),
         ("activating", "auto-restart", "412", RunPhase::PendingRestart),
-        ("activating", "auto-restart-queued", "", RunPhase::PendingRestart),
+        ("activating", "auto-restart-queued", "", RunPhase::QueuedRestart),
+        ("activating", "auto-restart-queued", "412", RunPhase::QueuedRestart),
+        ("activating", "auto-restart-of-the-future", "", RunPhase::InStartJob),
         ("activating", "start", "", RunPhase::InStartJob),
         ("activating", "start-pre", "412", RunPhase::InStartJob),
         ("activating", "a-substate-of-the-future", "", RunPhase::InStartJob),
@@ -1473,10 +1475,11 @@ fn run_of_table() {
     ] {
         let answer = format!(
             "ActiveState={active}\nSubState={sub}\nJob={job}\nKillSignal=12\n\
-             TimeoutStopUSec=1min 30s\nLoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\n"
+             TimeoutStopUSec=1min 30s\nLoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\n\
+             MainPID=0\n"
         );
         assert_eq!(
-            showing(&answer).run_of("x.service").expect(active),
+            showing(&answer).run_of("x", UnitKind::Service).expect(active),
             UnitRun {
                 phase,
                 failed: active == "failed",
@@ -1484,9 +1487,23 @@ fn run_of_table() {
                 stop_timeout: "1min 30s".to_string(),
                 load_state: "loaded".to_string(),
                 fragment_path: "/etc/systemd/system/x.service".to_string(),
+                main_pid: None,
             },
             "{active:?} {sub:?} job {job:?}"
         );
+    }
+}
+
+/// `MainPID` is the main process when it names one.
+#[skuld::test]
+fn run_of_reads_the_main_process() {
+    for (pid, main_pid) in [("0", None), ("412", Some(412))] {
+        let answer = format!(
+            "ActiveState=activating\nSubState=auto-restart\nJob=\nKillSignal=15\nTimeoutStopUSec=1min 30s\n\
+             LoadState=not-found\nFragmentPath=\nMainPID={pid}\n"
+        );
+        let run = showing(&answer).run_of("x", UnitKind::Service).expect("a read");
+        assert_eq!(run.main_pid, main_pid, "{pid}");
     }
 }
 
@@ -1503,17 +1520,19 @@ fn run_of_reads_a_missing_job_line_as_no_job_pending() {
     ] {
         let answer = format!(
             "ActiveState={active}\nSubState=dead\n{spelling}KillSignal=15\nTimeoutStopUSec=1min 30s\n\
-             LoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\n"
+             LoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\nMainPID=0\n"
         );
         assert_eq!(
-            showing(&answer).run_of("x.service").expect(active).phase,
+            showing(&answer).run_of("x", UnitKind::Service).expect(active).phase,
             phase,
             "{active} {spelling:?}"
         );
     }
     let no_kill_signal =
         "ActiveState=inactive\nSubState=dead\nTimeoutStopUSec=1min 30s\nLoadState=loaded\nFragmentPath=\n";
-    let e = showing(no_kill_signal).run_of("x.service").expect_err("incomplete");
+    let e = showing(no_kill_signal)
+        .run_of("x", UnitKind::Service)
+        .expect_err("incomplete");
     assert!(matches!(e, Error::IncompleteAnswer { .. }), "{e:?}");
 }
 
@@ -1521,12 +1540,29 @@ fn run_of_reads_a_missing_job_line_as_no_job_pending() {
 #[skuld::test]
 fn run_of_a_unit_systemd_has_not_loaded_is_a_read_not_an_error() {
     let answer = "ActiveState=inactive\nSubState=dead\nJob=\nKillSignal=15\n\
-                  TimeoutStopUSec=1min 30s\nLoadState=not-found\nFragmentPath=\n";
+                  TimeoutStopUSec=1min 30s\nLoadState=not-found\nFragmentPath=\nMainPID=0\n";
 
-    let run = showing(answer).run_of("x.service").expect("a read");
+    let run = showing(answer).run_of("x", UnitKind::Service).expect("a read");
 
     assert_eq!(run.phase, RunPhase::None);
     assert!(!run.loaded_from(std::path::Path::new("/etc/systemd/system/x.service")));
+}
+
+/// A timer has no kill, stop or process settings, and systemd leaves them out of its answer: that is a read, whose
+/// settings are empty. A service's answer without them is still no answer.
+#[skuld::test]
+fn run_of_a_timer_reads_without_the_stop_settings_that_only_a_service_has() {
+    let answer = "ActiveState=failed\nSubState=failed\nJob=\nLoadState=not-found\nFragmentPath=\n";
+
+    let run = showing(answer).run_of("x", UnitKind::Timer).expect("a read");
+
+    assert!(run.failed);
+    assert_eq!((run.kill_signal.as_str(), run.stop_timeout.as_str()), ("", ""));
+    assert_eq!(run.main_pid, None);
+    let e = showing(answer)
+        .run_of("x", UnitKind::Service)
+        .expect_err("a service answers them");
+    assert!(matches!(e, Error::IncompleteAnswer { .. }), "{e:?}");
 }
 
 /// Only a definition loaded from the path asked about is "held".
@@ -1535,9 +1571,9 @@ fn a_run_is_loaded_from_a_path_only_when_systemd_says_loaded_from_it() {
     let read = |load: &str, fragment: &str| {
         let answer = format!(
             "ActiveState=active\nSubState=running\nJob=\nKillSignal=15\n\
-             TimeoutStopUSec=infinity\nLoadState={load}\nFragmentPath={fragment}\n"
+             TimeoutStopUSec=infinity\nLoadState={load}\nFragmentPath={fragment}\nMainPID=7\n"
         );
-        showing(&answer).run_of("x.service").expect("a read")
+        showing(&answer).run_of("x", UnitKind::Service).expect("a read")
     };
     let path = std::path::Path::new("/etc/systemd/system/x.service");
 

@@ -516,7 +516,7 @@ impl Systemctl {
 
 /// Whose version [`Systemctl::supported`] judges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Source {
+pub(crate) enum Source {
     /// The running manager's `Version` property. PID 1 is what parses `Type=exec` and answers
     /// `--show-transaction`'s `EnqueueUnitJob`.
     Manager,
@@ -563,7 +563,7 @@ impl Systemctl {
 /// The major version in what `source` reported: the `Version` property (`257.13-1~deb13u1`,
 /// `252-78.el9`, `258~rc1`), or `systemctl --version`'s first line (`systemd 257 (...)`). `None` for
 /// anything else — escapes included, which a colour goetia failed to switch off would add.
-fn major(source: Source, reported: &str) -> Option<u32> {
+pub(crate) fn major(source: Source, reported: &str) -> Option<u32> {
     if reported.chars().any(char::is_control) {
         return None;
     }
@@ -1046,11 +1046,15 @@ impl Systemctl {
         })
     }
 
-    /// `unit`'s run as `uninstall` has to treat it, in one `systemctl show`: see [`UnitRun`]. Any unit
-    /// name is answered, one systemd has no file for included, so nothing here is an error for an absent
-    /// unit.
-    pub(super) fn run_of(&self, unit: &str) -> Result<UnitRun> {
-        let props = self.show_with_optional(unit, &UnitRun::PROPERTIES, &["Job"])?;
+    /// `id`'s `kind` unit's run as `uninstall` has to treat it, in one `systemctl show`: see [`UnitRun`]. Any
+    /// unit is answered, one systemd has no file for included, so nothing here is an error for an absent unit.
+    /// A timer has no kill, stop or process settings (`show` omits them): its [`UnitRun`] has them empty or `None`.
+    pub(super) fn run_of(&self, id: &str, kind: UnitKind) -> Result<UnitRun> {
+        let optional: &[&str] = match kind {
+            UnitKind::Service => &["Job"],
+            UnitKind::Timer => &["Job", "KillSignal", "TimeoutStopUSec", "MainPID"],
+        };
+        let props = self.show_with_optional(&unit_name(id, kind), &UnitRun::PROPERTIES, optional)?;
         let active = props["ActiveState"].as_str();
         // No `Job` line is no job pending, as an empty `Job=` is.
         let job_pending = props.get("Job").is_some_and(|job| !job.is_empty());
@@ -1061,16 +1065,18 @@ impl Systemctl {
                 "inactive" | "failed" if job_pending => RunPhase::InStartJob,
                 "inactive" | "failed" => RunPhase::None,
                 // Positive evidence: no process is not, since a start job has none before its first fork.
-                "activating" if props["SubState"].starts_with("auto-restart") => RunPhase::PendingRestart,
+                "activating" if props["SubState"] == "auto-restart" => RunPhase::PendingRestart,
+                "activating" if props["SubState"] == "auto-restart-queued" => RunPhase::QueuedRestart,
                 "activating" => RunPhase::InStartJob,
                 // Every other state systemd reports, the ones goetia does not know included.
                 _ => RunPhase::Running,
             },
             failed: active == "failed",
-            kill_signal: props["KillSignal"].clone(),
-            stop_timeout: props["TimeoutStopUSec"].clone(),
+            kill_signal: props.get("KillSignal").cloned().unwrap_or_default(),
+            stop_timeout: props.get("TimeoutStopUSec").cloned().unwrap_or_default(),
             load_state: props["LoadState"].clone(),
             fragment_path: props["FragmentPath"].clone(),
+            main_pid: main_pid(&props),
         })
     }
 
@@ -1105,9 +1111,12 @@ pub(super) struct TaskJob {
 pub(super) enum RunPhase {
     /// `inactive` or `failed`, with no job pending.
     None,
-    /// `activating` with a `SubState` that begins with `auto-restart` (`auto-restart`, `auto-restart-queued` from
-    /// systemd 254): a restart waiting for its delay. See rule 3 of the stand-in plan.
+    /// `activating`/`auto-restart`: a restart waiting for its delay. See rules 3 and 8 of the stand-in plan.
     PendingRestart,
+    /// `activating`/`auto-restart-queued` (systemd 254 and later): a restart whose start job is queued. A reload that
+    /// drops its unit file fails that job and leaves the unit in this state, not `failed`, until a stop. As
+    /// [`RunPhase::PendingRestart`] for rules 3 and 8.
+    QueuedRestart,
     /// Any other `activating`, the unknown sub-states included, the safe side; or `inactive` or `failed` with a job
     /// pending, a start job queued and not yet running. A reload that drops its unit file ends it at the start
     /// timeout.
@@ -1131,11 +1140,13 @@ pub(super) struct UnitRun {
     pub load_state: String,
     /// The file systemd loaded the unit from, empty if none.
     pub fragment_path: String,
+    /// `MainPID`, when it names a process.
+    pub main_pid: Option<u32>,
 }
 
 impl UnitRun {
     /// What the read asks, in this order.
-    const PROPERTIES: [&'static str; 7] = [
+    const PROPERTIES: [&'static str; 8] = [
         "ActiveState",
         "SubState",
         "Job",
@@ -1143,6 +1154,7 @@ impl UnitRun {
         "TimeoutStopUSec",
         "LoadState",
         "FragmentPath",
+        "MainPID",
     ];
 
     /// Whether systemd still holds a definition loaded from `path`: `uninstall` of the unit's file left no
