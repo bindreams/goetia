@@ -15,7 +15,7 @@ use crate::backend::scm::sid::{administrators, owner_rights, sid_display, sid_fr
 use crate::backend::scm::test_support::set_dacl;
 use crate::elevation::test_support::process_user_sid;
 use crate::testing::groups::root_dirs;
-use crate::testing::run_printed_commands;
+use crate::testing::{printed_statements, run_printed_commands};
 
 const CONTAINER_INHERIT_ONLY: u8 = 0x02 | 0x08;
 const OBJECT_INHERIT_ONLY: u8 = OBJECT_INHERIT | 0x08;
@@ -92,10 +92,18 @@ fn invalid_refusal(log: &Path) -> String {
     }
 }
 
+/// The refusal of `log` for a folder that does not exist, as the report the CLI prints writes it.
+fn missing_refusal(log: &Path) -> String {
+    match check(log) {
+        Err(e @ (Error::LogFolderMissing { .. } | Error::Invalid { .. })) => e.report().to_string(),
+        other => panic!("{} must be refused for a missing folder: {other:?}", log.display()),
+    }
+}
+
 /// That `said` prints no statement to run.
 fn assert_no_statement(said: &str) {
     assert!(
-        !said.lines().any(|line| line.starts_with(PRINTED_STATEMENT_INDENT)),
+        printed_statements(said).is_empty(),
         "{said}"
     );
 }
@@ -327,7 +335,7 @@ fn described(folder: &Path) -> String {
 /// that they made each of those folders, owned by Administrators, and that the path then passes and the daemon can
 /// append to the log.
 fn assert_the_printed_commands_make_the_path_pass(log: &Path, first_missing: &Path) {
-    let said = invalid_refusal(log);
+    let said = missing_refusal(log);
     run_printed_commands(&said);
 
     let made: Vec<&Path> = log
@@ -381,22 +389,22 @@ fn the_statements_for_missing_folders_grant_by_sid_and_make_each_folder_outermos
     let folders = [r"C:\logs", r"C:\logs\app"];
     let rule = |sid: &str, rights: &str| {
         format!(
-            "$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(\
+            "$goetiaLogAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(\
              [System.Security.Principal.SecurityIdentifier]'{sid}', '{rights}', 'ContainerInherit, ObjectInherit', \
              'None', 'Allow')))"
         )
     };
     let expected = |daemon: Option<&str>| {
         let mut lines = vec![
-            "$acl = New-Object System.Security.AccessControl.DirectorySecurity".to_string(),
-            "$acl.SetOwner([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')".to_string(),
-            "$acl.SetAccessRuleProtection($true, $false)".to_string(),
+            "$goetiaLogAcl = New-Object System.Security.AccessControl.DirectorySecurity".to_string(),
+            "$goetiaLogAcl.SetOwner([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')".to_string(),
+            "$goetiaLogAcl.SetAccessRuleProtection($true, $false)".to_string(),
             rule("S-1-5-18", "FullControl"),
             rule("S-1-5-32-544", "FullControl"),
         ];
         lines.extend(daemon.map(|sid| rule(sid, "Modify")));
-        lines.push(r"[System.IO.Directory]::CreateDirectory('C:\logs', $acl)".to_string());
-        lines.push(r"[System.IO.Directory]::CreateDirectory('C:\logs\app', $acl)".to_string());
+        lines.push(r"[System.IO.Directory]::CreateDirectory('C:\logs', $goetiaLogAcl)".to_string());
+        lines.push(r"[System.IO.Directory]::CreateDirectory('C:\logs\app', $goetiaLogAcl)".to_string());
         lines
     };
     let unmapped = "S-1-5-80-1-2-3-4-5";
@@ -442,16 +450,13 @@ fn a_missing_folder_is_refused_naming_the_first_that_is_missing(#[fixture(temp_d
     let root = dir.canonicalize().unwrap();
     let log = root.join("a").join("b").join("app.log");
 
-    let said = invalid_refusal(&log);
+    let said = missing_refusal(&log);
 
     assert!(
         said.contains(&format!("does not exist ({})", display_path(&root.join("a")).display())),
         "{said}"
     );
-    let printed: Vec<&str> = said
-        .lines()
-        .filter_map(|line| line.strip_prefix(PRINTED_STATEMENT_INDENT))
-        .collect();
+    let printed = printed_statements(&said);
     let a = display_path(&root.join("a"));
     let b = display_path(&root.join("a").join("b"));
     assert_eq!(
@@ -719,6 +724,23 @@ fn a_missing_folder_whose_path_is_not_unicode_is_refused_with_no_statement(#[fix
     let said = invalid_refusal(&log);
 
     assert!(said.contains("not valid Unicode"), "{said}");
+    assert_no_statement(&said);
+}
+
+/// A missing folder's path that holds a character the report escapes (here NEL, a control character Windows allows
+/// in a name) is printed escaped, as a statement cannot hold it: pasted, the escape would name another folder. So no
+/// statement is printed for it.
+#[skuld::test]
+fn a_missing_folder_whose_path_holds_a_control_character_is_printed_escaped_with_no_statement(
+    #[fixture(temp_dir)] dir: &Path,
+) {
+    let root = dir.canonicalize().unwrap();
+    let log = root.join("a\u{85}b").join("app.log");
+
+    let said = missing_refusal(&log);
+
+    assert!(said.contains(r"a\u{85}b"), "{said}");
+    assert!(!said.contains('\u{85}'), "{said}");
     assert_no_statement(&said);
 }
 

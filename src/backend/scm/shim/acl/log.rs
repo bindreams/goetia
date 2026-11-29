@@ -19,7 +19,7 @@ use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
 use crate::backend::scm::manager::identity;
 use crate::backend::scm::sid::creator_owner;
-use crate::error::LogRefusal;
+use crate::error::{LogRefusal, is_escaped};
 use crate::spec::Id;
 
 /// `OBJECT_INHERIT_ACE`: the entry is passed on to the files made in the folder it is on.
@@ -28,9 +28,10 @@ const OBJECT_INHERIT_ACE: u8 = 0x01;
 /// Judges `log`, the `logs:` path of the daemon `id`, which runs as `daemon`, whatever a manager's
 /// [`CheckPermissions`] is: no caller vouches for a path the user names. A refusal for the permissions of a folder
 /// on the way, of the log's own folder or of the log is [`Error::FolderUnsafe`] for a daemon's log, naming what was
-/// refused ([`LogRefusal`]); one for what the path is or where is [`Error::Invalid`]. Nothing is made. The refusal
-/// names the daemon's account by its SID's name, or by `given_name` (the install's) when the SID has none yet (a
-/// virtual account before its service exists).
+/// refused ([`LogRefusal`]); a folder that does not exist, under folders that pass, is [`Error::LogFolderMissing`],
+/// with the statements that make it; one for what the path is or where is [`Error::Invalid`]. Nothing is made. The
+/// refusal names the daemon's account by its SID's name, or by `given_name` (the install's) when the SID has none yet
+/// (a virtual account before its service exists).
 pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> Result<()> {
     let refuse = |message: String| Error::Invalid {
         daemon: id.to_string(),
@@ -100,16 +101,23 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                     shown[0].display(),
                 ));
             };
-            let statements = printed_statements(&folders, &sid_display(daemon));
-            refuse(format!(
-                "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, and each \
-                 missing folder above it, so that only administrators and {daemon_name} can change them (a folder \
-                 made takes what its parent passes on, and each is judged), or remove `logs:` to use goetia's own \
-                 log. To make them, run these lines in an elevated Windows PowerShell, then install again:\n\
-                 {statements}",
-                log.display(),
-                shown[0].display(),
-            ))
+            // The report escapes such a character, and pasted, the escape names another folder.
+            if folders.iter().any(|made| made.chars().any(is_escaped)) {
+                return refuse(format!(
+                    "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; its path holds \
+                     a character that is escaped when printed, so no statement can be printed to make it: name a \
+                     `logs:` path that does not, or remove `logs:` to use goetia's own log",
+                    log.display(),
+                    shown[0].display(),
+                ));
+            }
+            Error::LogFolderMissing {
+                daemon: id.to_string(),
+                log: log.to_path_buf(),
+                missing: shown[0].clone(),
+                account: daemon_name.clone(),
+                statements: missing_folder_statements(&folders, &sid_display(daemon)),
+            }
         }
         Missing::DanglingLink(link) => refuse(format!(
             "`logs: {}` is in a folder that does not exist: {} is a link that leads to nothing, and the shim makes no \
@@ -171,9 +179,6 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
     verdict(&chain, Some(daemon)).map_err(|refusal| unsafe_as_log(refusal, LogRefusal::Permissions))
 }
 
-/// How [`check_log`] indents each statement it prints, one to a line, after the rest of the refusal.
-pub(crate) const PRINTED_STATEMENT_INDENT: &str = "    ";
-
 /// The Windows PowerShell statements, one to a line, that make `folders` (missing, the outermost first), each owned by
 /// Administrators and with rights for SYSTEM, Administrators and the daemon's account (`daemon_sid`, as `S-1-5-...`)
 /// alone, passed on to what is made in it. Written with SIDs, which no language of Windows changes and which need no
@@ -184,21 +189,24 @@ pub(crate) const PRINTED_STATEMENT_INDENT: &str = "    ";
 /// .NET Framework has: not PowerShell 7), and no statement acts on a path after it: a folder or a junction put there in
 /// between, or before, is left as it is (measured), so nothing it leads to is changed, and the next install judges it.
 /// Setting Administrators as the owner needs an elevated token; without one nothing is made (measured: "This security
-/// ID may not be assigned as the owner of this object").
-fn missing_folder_statements(folders: &[&str], daemon_sid: &str) -> Vec<String> {
+/// ID may not be assigned as the owner of this object"). A folder is named as it is, never in the `\\?\` form, which
+/// Windows PowerShell 5.1 refuses ("Illegal characters in path"); a path of 391 characters is made where long paths
+/// are enabled (both measured). The session variable is named for goetia, so that a paste overwrites no `$acl` of the
+/// user's.
+pub(crate) fn missing_folder_statements(folders: &[&str], daemon_sid: &str) -> Vec<String> {
     const SYSTEM: &str = "S-1-5-18";
     const ADMINISTRATORS: &str = "S-1-5-32-544";
     let rule = |sid: &str, rights: &str| {
         format!(
-            "$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(\
+            "$goetiaLogAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(\
              [System.Security.Principal.SecurityIdentifier]'{sid}', '{rights}', 'ContainerInherit, ObjectInherit', \
              'None', 'Allow')))"
         )
     };
     let mut statements = vec![
-        "$acl = New-Object System.Security.AccessControl.DirectorySecurity".to_string(),
-        format!("$acl.SetOwner([System.Security.Principal.SecurityIdentifier]'{ADMINISTRATORS}')"),
-        "$acl.SetAccessRuleProtection($true, $false)".to_string(),
+        "$goetiaLogAcl = New-Object System.Security.AccessControl.DirectorySecurity".to_string(),
+        format!("$goetiaLogAcl.SetOwner([System.Security.Principal.SecurityIdentifier]'{ADMINISTRATORS}')"),
+        "$goetiaLogAcl.SetAccessRuleProtection($true, $false)".to_string(),
         rule(SYSTEM, "FullControl"),
         rule(ADMINISTRATORS, "FullControl"),
     ];
@@ -207,20 +215,11 @@ fn missing_folder_statements(folders: &[&str], daemon_sid: &str) -> Vec<String> 
     }
     statements.extend(folders.iter().map(|folder| {
         format!(
-            "[System.IO.Directory]::CreateDirectory({}, $acl)",
+            "[System.IO.Directory]::CreateDirectory({}, $goetiaLogAcl)",
             powershell_quoted(folder)
         )
     }));
     statements
-}
-
-/// [`missing_folder_statements`] as [`check_log`] prints them: each on a line of its own, indented.
-pub(crate) fn printed_statements(folders: &[&str], daemon_sid: &str) -> String {
-    missing_folder_statements(folders, daemon_sid)
-        .iter()
-        .map(|statement| format!("{PRINTED_STATEMENT_INDENT}{statement}"))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// `path` as a PowerShell string that holds it as it is: in single quotes, in which nothing is expanded, with each

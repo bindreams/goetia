@@ -20,6 +20,8 @@ pub(crate) use debug_privilege::debug_privilege_also_failed;
 pub(crate) use escape::EscapedStream;
 #[cfg(any(feature = "cli", unix))]
 pub(crate) use escape::escape;
+#[cfg(windows)]
+pub(crate) use escape::is_escaped;
 pub use reason::Reason;
 #[cfg(feature = "cli")]
 pub(crate) use report::Sink;
@@ -450,6 +452,19 @@ pub enum Error {
         message: String,
         #[source]
         source: Option<SharedError>,
+    },
+
+    /// A Windows daemon's own `logs:` path is in a folder that does not exist, `missing` the first such, and the shim
+    /// does not make it. `statements` make it and each missing folder below it so that only administrators and
+    /// `account` can change them; the report prints each on a line of its own, indented by
+    /// [`PRINTED_STATEMENT_INDENT`].
+    #[error("{}", Written(self))]
+    LogFolderMissing {
+        daemon: String,
+        log: PathBuf,
+        missing: PathBuf,
+        account: String,
+        statements: Vec<String>,
     },
 
     /// A metadata blob (`blob::decode`) is not usable: malformed base64,
@@ -930,6 +945,7 @@ impl Error {
             | Error::Interpolate { .. }
             | Error::Yaml(_)
             | Error::Invalid { .. }
+            | Error::LogFolderMissing { .. }
             | Error::Blob { .. }
             | Error::NotInstalled { .. }
             | Error::Foreign { .. }
@@ -1090,6 +1106,13 @@ impl Error {
             }
             Error::OutputAlsoFailed { id, shown, .. } => Some(output_also_failed_message(id, shown)),
             Error::RawOs { os } => Some(raw_os_message(os)),
+            Error::LogFolderMissing {
+                daemon,
+                log,
+                missing,
+                account,
+                statements,
+            } => Some(log_folder_missing_message(daemon, log, missing, account, statements)),
             Error::ProcessWaitTimeout {
                 id,
                 pid,
@@ -1582,6 +1605,40 @@ fn kill_unconfirmed_message(pid: u32, progress: KillProgress) -> String {
 /// [`Error::Both`]'s message: `first; then: then`, each written as any error is.
 fn both_message<'a>(first: &'a Error, then: &'a Error) -> Pieces<'a> {
     Pieces::new().cause(first).text("; then: ").cause(then)
+}
+
+/// How [`Error::LogFolderMissing`] indents each statement it prints, one to a line, after the rest of its message.
+pub(crate) const PRINTED_STATEMENT_INDENT: &str = "    ";
+
+/// [`Error::LogFolderMissing`]'s message: the refusal, then [`statement_lines`].
+fn log_folder_missing_message<'a>(
+    daemon: &str,
+    log: &Path,
+    missing: &Path,
+    account: &str,
+    statements: &'a [String],
+) -> Pieces<'a> {
+    Pieces::new()
+        .text(format!(
+            "daemon `{daemon}`: `logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make \
+             it, and each missing folder above it, so that only administrators and {account} can change them (a folder \
+             made takes what its parent passes on, and each is judged), or remove `logs:` to use goetia's own log. To \
+             make them, run these lines in an elevated Windows PowerShell, then install again:",
+            log.display(),
+            missing.display(),
+        ))
+        .then(statement_lines(statements))
+}
+
+/// `statements`, each on a line of its own after what comes before, indented by [`PRINTED_STATEMENT_INDENT`]: only
+/// the line breaks are layout, so a statement is escaped as any text is.
+pub(crate) fn statement_lines(statements: &[String]) -> Pieces<'_> {
+    statements.iter().fold(Pieces::new(), |lines, statement| {
+        lines
+            .line_break()
+            .text(PRINTED_STATEMENT_INDENT)
+            .text(statement.as_str())
+    })
 }
 
 /// [`Error::StaleJobBootedOut`]'s message.

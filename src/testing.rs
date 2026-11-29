@@ -79,22 +79,27 @@ pub fn sid_for_account_name(account_name: &str) -> Result<Vec<u8>> {
     crate::backend::scm::manager::sid_for_account_name(account_name, None).map(|(sid, _kind)| sid)
 }
 
+/// The statements `text`, a report, prints for a person to run: its lines indented as statements are, without the
+/// indent.
+#[cfg(windows)]
+pub fn printed_statements(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix(crate::error::PRINTED_STATEMENT_INDENT))
+        .collect()
+}
+
 /// Runs the statements `text` prints, one to a line, in order, in one session, as a user who pastes them into an
 /// elevated PowerShell would: Windows PowerShell (`powershell`, on every Windows), handed them encoded so that no
-/// command line rewrites them, with the module path it finds when started on its own (one inherited from PowerShell 7
-/// loads that version's `Get-Acl`, which Windows PowerShell cannot). The first statement that fails fails the calling
-/// test, named with the exit code and the output; so does a text that prints none.
+/// command line rewrites them, with the module path it finds when started on its own (with one inherited from
+/// PowerShell 7, `New-Object` and `Write-Output` load PowerShell 7's `Microsoft.PowerShell.Utility`: measured). The
+/// first statement that fails fails the calling test, named with the exit code and the output; so does a text that
+/// prints none.
 #[cfg(windows)]
 pub fn run_printed_commands(text: &str) {
     use base64::Engine as _;
 
-    use crate::backend::scm::shim::acl::PRINTED_STATEMENT_INDENT;
-
     const MARK: &str = "goetia-test-statement ";
-    let statements: Vec<&str> = text
-        .lines()
-        .filter_map(|line| line.strip_prefix(PRINTED_STATEMENT_INDENT))
-        .collect();
+    let statements = printed_statements(text);
     assert!(!statements.is_empty(), "no statement in: {text}");
     // A paste goes on past a failed statement; this stops at it, after a mark that names it.
     let mut script = String::from("$ErrorActionPreference = 'Stop'\n");
@@ -129,7 +134,9 @@ pub fn run_printed_commands(text: &str) {
 /// line as printed: what [`run_printed_commands`] runs.
 #[cfg(windows)]
 pub fn missing_folder_statements(folder: &str, daemon_sid: Option<&str>) -> String {
-    crate::backend::scm::shim::acl::printed_statements(&[folder], daemon_sid.unwrap_or("S-1-5-18"))
+    let statements =
+        crate::backend::scm::shim::acl::missing_folder_statements(&[folder], daemon_sid.unwrap_or("S-1-5-18"));
+    crate::error::statement_lines(&statements).to_string()
 }
 
 /// The SID of the account a service registered as `account` runs as, as `install` finds it for the check of the

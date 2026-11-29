@@ -34,7 +34,7 @@ mod protected;
 #[cfg(windows)]
 pub(crate) use log::check_log;
 #[cfg(all(windows, any(test, feature = "testing")))]
-pub(crate) use log::{PRINTED_STATEMENT_INDENT, printed_statements};
+pub(crate) use log::missing_folder_statements;
 
 use std::path::PathBuf;
 
