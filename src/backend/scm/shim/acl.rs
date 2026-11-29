@@ -247,7 +247,11 @@ pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::re
 /// or passed on), each once, in the order of the entries. An inherited entry is not counted, nor a deny.
 pub(crate) fn untrusted_grantees(object: &ObjectSecurity, daemon: &Sid) -> Vec<Sid> {
     let mut grantees: Vec<Sid> = Vec::new();
-    let own = object.dacl.iter().flatten().filter(|ace| ace.allow && ace.flags & INHERITED_ACE == 0);
+    let own = object
+        .dacl
+        .iter()
+        .flatten()
+        .filter(|ace| ace.allow && ace.flags & INHERITED_ACE == 0);
     for ace in own {
         if !entry_is_trusted(object, ace, Some(daemon)) && !grantees.contains(&ace.trustee) {
             grantees.push(ace.trustee.clone());

@@ -5,8 +5,8 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, PutBackFound, RunReading,
-    SharedError, VersionReading,
+    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, PutBackFound, RunReading, SharedError,
+    VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;

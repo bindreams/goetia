@@ -63,42 +63,41 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
         Err(e) if e.kind() == io::ErrorKind::NotFound => match missing(folder)? {
             // Made since the first look: judged as it is now.
             None => fs::canonicalize(folder).map_err(|e| Error::os_at("resolve", folder, e))?,
-            Some(missing) => return Err(match missing {
-                Missing::Folders(missing) => {
-                    let commands: String = missing
-                        .iter()
-                        .map(|made| {
-                            format!(
-                                ", then `{}`",
-                                log_folder_command(&display_path(made), &[], &daemon_sid)
-                            )
-                        })
-                        .collect();
-                    refuse(format!(
-                        "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, \
+            Some(missing) => {
+                return Err(match missing {
+                    Missing::Folders(missing) => {
+                        let commands: String = missing
+                            .iter()
+                            .map(|made| {
+                                format!(", then `{}`", log_folder_command(&display_path(made), &[], &daemon_sid))
+                            })
+                            .collect();
+                        refuse(format!(
+                            "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, \
                          and each missing folder above it, so that only administrators and {daemon_name} can change \
                          them (a folder made takes what its parent passes on, and each is judged): in an elevated \
                          prompt run `mkdir \"{}\"`{commands}; or remove `logs:` to use goetia's own log",
-                        log.display(),
-                        display_path(missing[0]).display(),
-                        display_path(folder).display(),
-                    ))
-                }
-                Missing::DanglingLink(link) => refuse(format!(
-                    "`logs: {}` is in a folder that does not exist: {} is a link that leads to nothing, and the shim \
+                            log.display(),
+                            display_path(missing[0]).display(),
+                            display_path(folder).display(),
+                        ))
+                    }
+                    Missing::DanglingLink(link) => refuse(format!(
+                        "`logs: {}` is in a folder that does not exist: {} is a link that leads to nothing, and the shim \
                      makes no folder; remove the link or name another `logs:` path, or remove `logs:` to use goetia's \
                      own log",
-                    log.display(),
-                    display_path(link).display()
-                )),
-                Missing::Root(root) => refuse(format!(
-                    "`logs: {}` is on {}, a drive or share that is not there; name a `logs:` path on one that is, or \
+                        log.display(),
+                        display_path(link).display()
+                    )),
+                    Missing::Root(root) => refuse(format!(
+                        "`logs: {}` is on {}, a drive or share that is not there; name a `logs:` path on one that is, or \
                      remove `logs:` to use goetia's own log",
-                    log.display(),
-                    display_path(root).display()
-                )),
-                Missing::NotAFolder(object) => not_a_folder(object),
-            }),
+                        log.display(),
+                        display_path(root).display()
+                    )),
+                    Missing::NotAFolder(object) => not_a_folder(object),
+                });
+            }
         },
         Err(e) => return Err(Error::os_at("resolve", folder, e)),
     };
@@ -128,7 +127,10 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
     }
     let made = inherited_file(&own, daemon, shown_folder.join(name));
     let made_at = made.path.clone();
-    let remove: Vec<String> = untrusted_grantees(&own, daemon).iter().map(|sid| sid_display(sid)).collect();
+    let remove: Vec<String> = untrusted_grantees(&own, daemon)
+        .iter()
+        .map(|sid| sid_display(sid))
+        .collect();
     own.kind = ObjectKind::LogFolder;
     let mut chain = system::read_chain(folder).map_err(on_volume)?;
     chain.insert(0, own);

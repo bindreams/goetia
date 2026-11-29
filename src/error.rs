@@ -1328,7 +1328,7 @@ pub enum LogRefusal {
     Owner { object: PathBuf },
     /// An entry of the log's folder `object`, for itself or for the log it would pass the entry on to, grants the
     /// right. `remove` holds the SIDs (`S-1-5-...`) of every untrusted account the folder has an entry of its own
-    /// for, which [`log_folder_command`] removes.
+    /// for, which the command printed for the folder removes.
     FolderEntry { object: PathBuf, remove: Vec<String> },
     /// An entry of the log, which is there, grants the right: its own, or one it inherited. The log's folder is fixed
     /// as for [`FolderEntry`](LogRefusal::FolderEntry), with `remove`, so that it passes on the daemon's entry and no
@@ -1362,11 +1362,9 @@ impl fmt::Display for FolderRole {
                         "{elevated} `icacls \"{}\" /L /setowner *{ADMINISTRATORS}`",
                         object.display()
                     )?,
-                    LogRefusal::FolderEntry { object, remove } => write!(
-                        f,
-                        "{elevated} `{}`",
-                        log_folder_command(object, remove, daemon_sid)
-                    )?,
+                    LogRefusal::FolderEntry { object, remove } => {
+                        write!(f, "{elevated} `{}`", log_folder_command(object, remove, daemon_sid))?
+                    }
                     LogRefusal::LogEntry { log, remove } => write!(
                         f,
                         "{elevated} `{}`, then `icacls \"{}\" /L /reset`",
