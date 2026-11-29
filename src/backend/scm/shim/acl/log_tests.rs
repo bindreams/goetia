@@ -229,30 +229,14 @@ fn a_log_that_inherited_an_owner_rights_entry_passes(#[fixture(temp_dir)] dir: &
     }
 }
 
-/// That the daemon can open `log` as the shim does, for append, making it when it is not there: judged from the
-/// permissions as they are ([`granted_to`] the daemon's SID alone), then by the shim's own open, which this process,
-/// the daemon of these tests, makes.
+/// That the daemon can open `log` as the shim does, for append, making it when it is not there: the shim's own open,
+/// made by this process, the daemon of these tests.
 fn assert_the_daemon_can_append(log: &Path) {
-    let folder = read_path(log.parent().unwrap()).unwrap();
-    let file = match open_as_itself(log).unwrap() {
-        Some(file) => read_object(&file, log.to_path_buf()).unwrap(),
-        None => {
-            assert_ne!(
-                granted_to(&folder, &daemon()) & FILE_ADD_FILE,
-                0,
-                "the daemon can make {}: {folder:?}",
-                log.display()
-            );
-            inherited_file(&folder, &daemon(), log.to_path_buf())
-        }
-    };
-    assert_eq!(
-        granted_to(&file, &daemon()) & DEFAULT_LOG_ACCESS,
-        DEFAULT_LOG_ACCESS,
-        "the daemon can append to {}: {file:?}",
-        log.display()
-    );
-    assert!(matches!(open_appending(log, true), Ok(AppendOutcome::Opened(_))));
+    match open_appending(log, true) {
+        Ok(AppendOutcome::Opened(_)) => {}
+        Ok(AppendOutcome::Link) => panic!("{} is a link", log.display()),
+        Err(e) => panic!("the daemon cannot append to {}: {e}", log.display()),
+    }
 }
 
 /// Each refusal names what it refused, and the commands it prints, run as printed, make the path pass and leave the
@@ -282,6 +266,11 @@ fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &P
         .create_dir(&own_grant)
         .unwrap();
     make_file_with(&own_grant.join("app.log"), "(A;;FA;;;BU)");
+    // Two accounts in the folder's entries, each refused: for the log the shim would make, and for one that is there.
+    let two_accounts = "(A;OIIO;FA;;;BU)(A;OIIO;FA;;;AU)";
+    let two_passed_on = make_folder(&root, "two-passed-on", two_accounts);
+    let two_inherited = make_folder(&root, "two-inherited", two_accounts);
+    fs::write(two_inherited.join("app.log"), "x").unwrap();
 
     for (folder, refused) in [
         (&explicit, display_path(&explicit)),
@@ -289,6 +278,8 @@ fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &P
         (&own_entry, display_path(&own_entry.join("app.log"))),
         (&inherited, display_path(&inherited.join("app.log"))),
         (&own_grant, display_path(&own_grant.join("app.log"))),
+        (&two_passed_on, display_path(&two_passed_on.join("app.log"))),
+        (&two_inherited, display_path(&two_inherited.join("app.log"))),
     ] {
         let log = folder.join("app.log");
         let (path, ..) = unsafe_refusal(&log);
@@ -324,43 +315,6 @@ fn a_folder_on_the_way_is_refused_with_no_command_that_changes_it(#[fixture(temp
 
     assert_eq!(path, display_path(&outer));
     assert_eq!(refused_as(&log), LogRefusal::OnTheWay);
-}
-
-/// The log's own entry is fixed on the log alone where its folder passes on what lets the daemon append and nothing
-/// that is refused, and by the folder first where it passes on what is refused, or nothing for the daemon.
-#[skuld::test]
-fn a_log_that_is_there_is_fixed_by_its_folder_only_where_the_folder_passes_on_what_is_refused(
-    #[fixture(temp_dir)] dir: &Path,
-) {
-    let root = dir.canonicalize().unwrap();
-    let own_entry = make_folder(&root, "own-entry", "");
-    make_file_with(&own_entry.join("app.log"), "(A;;FA;;;BU)");
-    let inherited = make_folder(&root, "inherited", "(A;OIIO;FA;;;BU)");
-    fs::write(inherited.join("app.log"), "x").unwrap();
-    let own_grant = root.join("own-grant");
-    let only_trusted = format!(
-        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FA;;;{})",
-        sid_display(&daemon())
-    );
-    Descriptor::from_sddl(&only_trusted)
-        .unwrap()
-        .create_dir(&own_grant)
-        .unwrap();
-    make_file_with(&own_grant.join("app.log"), "(A;;FA;;;BU)");
-
-    let folder_first = |folder: &Path| match refused_as(&folder.join("app.log")) {
-        LogRefusal::LogEntry { folder_first, .. } => folder_first,
-        other => panic!("the log's entry is refused: {other:?}"),
-    };
-
-    assert_eq!(folder_first(&own_entry), FolderFirst::Nothing);
-    assert_eq!(
-        folder_first(&inherited),
-        FolderFirst::Remove {
-            account_sid: sid_display(&users())
-        }
-    );
-    assert_eq!(folder_first(&own_grant), FolderFirst::Grant);
 }
 
 /// Before its service exists, a virtual account's SID has no name: the refusal names it as the install does.
@@ -533,6 +487,58 @@ fn a_junction_on_the_way_that_another_account_can_retarget_is_refused(#[fixture(
         assert_eq!(account, account_name(&users()), "{mask}");
         assert_eq!(refused_as(&log), LogRefusal::OnTheWay, "{mask}");
     }
+}
+
+/// Windows does not open a path through a symlink without the directory attribute that leads to a folder
+/// (measured: access denied), so no such link is on the way to a log's folder that resolves: the check fails there,
+/// whatever the link's permissions, and judges nothing.
+#[skuld::test]
+fn a_log_through_a_file_symlink_to_a_folder_is_not_checked(#[fixture(temp_dir)] dir: &Path) {
+    let root = dir.canonicalize().unwrap();
+    let safe = make_folder(&root, "safe", "");
+    let link = root.join("to-safe");
+    std::os::windows::fs::symlink_file(display_path(&safe), &link)
+        .expect("a symlink, which an unelevated account makes only with Developer Mode on");
+    let sddl = format!(
+        "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})(A;;0x100;;;BU)",
+        sid_display(&daemon())
+    );
+    set_dacl(&Descriptor::from_sddl(&sddl).unwrap(), &link).unwrap();
+
+    match check(&link.join("app.log")) {
+        Err(Error::Os { what, path, .. }) => assert_eq!((what.as_str(), path), ("resolve", Some(link))),
+        other => panic!("the folder does not resolve: {other:?}"),
+    }
+}
+
+/// A drive that is not there is no folder to make.
+#[skuld::test]
+fn a_log_on_a_drive_that_is_not_there_is_refused_with_no_folder_to_make() {
+    // SAFETY: no arguments; it returns a bitmask of the drive letters that are mapped.
+    let mapped = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    let letter = (b'A'..=b'Z')
+        .rev()
+        .find(|letter| mapped & (1 << (letter - b'A')) == 0)
+        .map(char::from)
+        .expect("a drive letter that is not mapped");
+    let log = PathBuf::from(format!(r"{letter}:\logs\app.log"));
+
+    let said = invalid_refusal(&log);
+
+    assert!(
+        said.contains(&format!(r"is on {letter}:\, a drive or share that is not there")),
+        "{said}"
+    );
+    assert!(!said.contains("mkdir") && !said.contains("icacls"), "{said}");
+}
+
+/// The log's folder can be made between the check's first look and its walk up: the walk then finds no folder
+/// missing, and names none.
+#[skuld::test]
+fn a_folder_that_is_there_when_walked_is_no_missing_folder(#[fixture(temp_dir)] dir: &Path) {
+    let folder = make_folder(&dir.canonicalize().unwrap(), "app", "");
+
+    assert!(missing(&folder).unwrap().is_none());
 }
 
 /// A link on the way whose target is gone is no folder to make: the refusal names the link and makes nothing.

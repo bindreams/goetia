@@ -1326,40 +1326,19 @@ pub enum FolderRole {
 pub enum LogRefusal {
     /// The owner of `object`, the log's folder or the log, is not trusted.
     Owner { object: PathBuf },
-    /// An entry of the log's folder `object`, for itself or for the log it would pass the entry on to, grants
-    /// `account_sid` the right.
-    FolderEntry { object: PathBuf, account_sid: String },
-    /// An entry of the log, which is there, grants the right: its own, or one it inherited. The log is reset to what
-    /// its folder passes on, after `folder_first`.
-    LogEntry { log: PathBuf, folder_first: FolderFirst },
+    /// An entry of the log's folder `object`, for itself or for the log it would pass the entry on to, grants the
+    /// right. `remove` holds the SIDs (`S-1-5-...`) of every untrusted account the folder has an entry of its own
+    /// for, which [`log_folder_command`] removes.
+    FolderEntry { object: PathBuf, remove: Vec<String> },
+    /// An entry of the log, which is there, grants the right: its own, or one it inherited. The log's folder is fixed
+    /// as for [`FolderEntry`](LogRefusal::FolderEntry), with `remove`, so that it passes on the daemon's entry and no
+    /// untrusted one; then the log is reset to what the folder passes on.
+    LogEntry { log: PathBuf, remove: Vec<String> },
     /// A folder on the way to the log's folder (its owner or an entry), which may be anyone's and is not goetia's to
     /// change.
     OnTheWay,
     /// The volume keeps no permissions, which no command changes.
     Volume,
-}
-
-/// What is changed of a daemon's log folder before the log is reset to what the folder passes on to files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FolderFirst {
-    /// Nothing: the folder passes on what lets the daemon append and no untrusted account tamper.
-    Nothing,
-    /// The folder is given the daemon's entry: it passes on nothing that lets the daemon append.
-    Grant,
-    /// The folder loses `account_sid`'s entries and is given the daemon's: it passes on what lets that account
-    /// tamper with the log.
-    Remove { account_sid: String },
-}
-
-impl FolderFirst {
-    /// The command that changes the log's `folder` for the daemon `daemon_sid`, if any.
-    fn command(&self, folder: &Path, daemon_sid: &str) -> Option<String> {
-        match self {
-            FolderFirst::Nothing => None,
-            FolderFirst::Grant => Some(log_folder_command(folder, None, daemon_sid)),
-            FolderFirst::Remove { account_sid } => Some(log_folder_command(folder, Some(account_sid), daemon_sid)),
-        }
-    }
 }
 
 impl fmt::Display for FolderRole {
@@ -1383,18 +1362,17 @@ impl fmt::Display for FolderRole {
                         "{elevated} `icacls \"{}\" /L /setowner *{ADMINISTRATORS}`",
                         object.display()
                     )?,
-                    LogRefusal::FolderEntry { object, account_sid } => write!(
+                    LogRefusal::FolderEntry { object, remove } => write!(
                         f,
                         "{elevated} `{}`",
-                        log_folder_command(object, Some(account_sid), daemon_sid)
+                        log_folder_command(object, remove, daemon_sid)
                     )?,
-                    LogRefusal::LogEntry { log, folder_first } => {
-                        write!(f, "{elevated} ")?;
-                        if let Some(command) = folder_first.command(folder, daemon_sid) {
-                            write!(f, "`{command}`, then ")?;
-                        }
-                        write!(f, "`icacls \"{}\" /L /reset`", log.display())?
-                    }
+                    LogRefusal::LogEntry { log, remove } => write!(
+                        f,
+                        "{elevated} `{}`, then `icacls \"{}\" /L /reset`",
+                        log_folder_command(folder, remove, daemon_sid),
+                        log.display()
+                    )?,
                     LogRefusal::OnTheWay => {
                         f.write_str("choose a `logs:` path in folders that account cannot change")?
                     }
@@ -1410,10 +1388,10 @@ const SYSTEM: &str = "S-1-5-18";
 const ADMINISTRATORS: &str = "S-1-5-32-544";
 
 /// The `icacls` command that leaves only SYSTEM, Administrators and the daemon's account (`daemon_sid`) with rights
-/// in `folder`, passed on to what is made in it: inherited entries are cut, `remove`'s own entries removed. It
-/// acts on a link itself (`/L`). Written with SIDs, which no language of Windows changes.
-pub(crate) fn log_folder_command(folder: &Path, remove: Option<&str>, daemon_sid: &str) -> String {
-    let removal = remove.map_or(String::new(), |sid| format!(" /remove:g *{sid}"));
+/// in `folder`, passed on to what is made in it: inherited entries are cut, and the allow entries of each SID in
+/// `remove`. It acts on a link itself (`/L`). Written with SIDs, which no language of Windows changes.
+pub(crate) fn log_folder_command(folder: &Path, remove: &[String], daemon_sid: &str) -> String {
+    let removal: String = remove.iter().map(|sid| format!(" /remove:g *{sid}")).collect();
     let daemon_grant = if [SYSTEM, ADMINISTRATORS].contains(&daemon_sid) {
         String::new()
     } else {

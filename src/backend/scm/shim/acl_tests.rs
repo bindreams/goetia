@@ -679,46 +679,31 @@ fn a_link_on_the_way_to_a_daemons_log_refuses_the_rights_that_retarget_it() {
     }
 }
 
+/// What a log's folder command removes: each account its own allow entries are for that `verdict` does not trust,
+/// once, whatever the rights.
 #[skuld::test]
-fn the_rights_granted_to_an_account_are_read_in_order_and_for_it_alone() {
-    let granted = |owner: Sid, dacl: Vec<Ace>| granted_to(&file(r"C:\Logs\app\app.log", owner, dacl), &daemon());
+fn the_untrusted_grantees_of_a_folder_are_its_own_allow_entries_for_untrusted_accounts() {
+    const INHERITED: u8 = 0x10;
+    let folder = log_folder(
+        r"C:\Logs\app",
+        administrators(),
+        vec![
+            allow(system(), FULL, OI_CI),
+            allow(users(), READ_EXECUTE, 0),
+            allow(daemon(), MODIFY, OI_CI),
+            allow(owner_rights(), FULL, OI_CI),
+            allow(authenticated_users(), FILE_WRITE_DATA, OI_CI_IO),
+            allow(users(), FULL, OBJECT_INHERIT),
+            allow(creator_owner(), FULL, OI_CI_IO),
+            allow(application_packages(), FULL, OI_CI | INHERITED),
+            deny(everyone(), FULL, 0),
+        ],
+    );
 
     assert_eq!(
-        granted(
-            administrators(),
-            vec![deny(daemon(), FILE_APPEND_DATA, 0), allow(daemon(), MODIFY, 0)]
-        ),
-        MODIFY & !FILE_APPEND_DATA,
-        "a right denied first is not granted"
+        untrusted_grantees(&folder, &daemon()),
+        vec![users(), authenticated_users(), creator_owner()]
     );
-    assert_eq!(
-        granted(
-            administrators(),
-            vec![allow(daemon(), MODIFY, 0), deny(daemon(), FILE_APPEND_DATA, 0)]
-        ),
-        MODIFY,
-        "a right granted first stays"
-    );
-    assert_eq!(
-        granted(
-            administrators(),
-            vec![
-                allow(users(), FULL, 0),
-                allow(daemon(), FULL, INHERIT_ONLY),
-                allow(owner_rights(), FULL, 0)
-            ]
-        ),
-        0,
-        "a group, an inherit-only entry and another's OWNER RIGHTS grant nothing"
-    );
-    assert_eq!(
-        granted(daemon(), vec![allow(owner_rights(), GENERIC_WRITE, 0)]),
-        FILE_GENERIC_WRITE,
-        "OWNER RIGHTS is the owner's, mapped"
-    );
-    let mut null = file(r"C:\Logs\app\app.log", administrators(), vec![]);
-    null.dacl = None;
-    assert_eq!(granted_to(&null, &daemon()), FILE_ALL_ACCESS);
 }
 
 fn refused_by(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> Unsafe {

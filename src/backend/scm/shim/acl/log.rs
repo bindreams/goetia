@@ -19,7 +19,7 @@ use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
 use crate::backend::scm::manager::identity;
 use crate::backend::scm::sid::creator_owner;
-use crate::error::{FolderFirst, LogRefusal, log_folder_command};
+use crate::error::{LogRefusal, log_folder_command};
 use crate::spec::Id;
 
 /// `OBJECT_INHERIT_ACE`: the entry is passed on to the files made in the folder it is on.
@@ -60,15 +60,17 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
     };
     let final_folder = match fs::canonicalize(folder) {
         Ok(final_folder) => final_folder,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(match missing(folder)? {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match missing(folder)? {
+            // Made since the first look: judged as it is now.
+            None => fs::canonicalize(folder).map_err(|e| Error::os_at("resolve", folder, e))?,
+            Some(missing) => return Err(match missing {
                 Missing::Folders(missing) => {
                     let commands: String = missing
                         .iter()
                         .map(|made| {
                             format!(
                                 ", then `{}`",
-                                log_folder_command(&display_path(made), None, &daemon_sid)
+                                log_folder_command(&display_path(made), &[], &daemon_sid)
                             )
                         })
                         .collect();
@@ -96,8 +98,8 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                     display_path(root).display()
                 )),
                 Missing::NotAFolder(object) => not_a_folder(object),
-            });
-        }
+            }),
+        },
         Err(e) => return Err(Error::os_at("resolve", folder, e)),
     };
     let shown_folder = display_path(&final_folder);
@@ -126,8 +128,7 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
     }
     let made = inherited_file(&own, daemon, shown_folder.join(name));
     let made_at = made.path.clone();
-    // What a log that is there holds once `/reset` gives it what its folder passes on; its owner stays.
-    let mut reset = made.clone();
+    let remove: Vec<String> = untrusted_grantees(&own, daemon).iter().map(|sid| sid_display(sid)).collect();
     own.kind = ObjectKind::LogFolder;
     let mut chain = system::read_chain(folder).map_err(on_volume)?;
     chain.insert(0, own);
@@ -160,32 +161,18 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                 )));
             }
             let shown = display_path(&absolute);
-            let held = read_object(&file, shown.clone())?;
-            reset.owner = held.owner.clone();
-            chain.push(held);
+            chain.push(read_object(&file, shown.clone())?);
             Some(shown)
         }
     };
 
     verdict(&chain, Some(daemon)).map_err(|refusal| {
         let path = refusal.path.clone();
-        let account_sid = sid_display(&refusal.account);
         let refused = if existing.as_ref() == Some(&path) {
             if refusal.right == OWN {
                 LogRefusal::Owner { object: path }
             } else {
-                LogRefusal::LogEntry {
-                    log: path,
-                    folder_first: match verdict(std::slice::from_ref(&reset), Some(daemon)) {
-                        Err(passed) => FolderFirst::Remove {
-                            account_sid: sid_display(&passed.account),
-                        },
-                        Ok(()) if granted_to(&reset, daemon) & DEFAULT_LOG_ACCESS != DEFAULT_LOG_ACCESS => {
-                            FolderFirst::Grant
-                        }
-                        Ok(()) => FolderFirst::Nothing,
-                    },
-                }
+                LogRefusal::LogEntry { log: path, remove }
             }
         } else if path == shown_folder && refusal.right == OWN {
             LogRefusal::Owner { object: path }
@@ -193,7 +180,7 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
             // The log the shim would make holds what its folder passes on: the folder is what to fix.
             LogRefusal::FolderEntry {
                 object: shown_folder.clone(),
-                account_sid,
+                remove,
             }
         } else {
             LogRefusal::OnTheWay
@@ -204,7 +191,7 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
 
 /// Why a log's folder that does not resolve is not there.
 enum Missing<'a> {
-    /// These folders are not there, the first to make first.
+    /// These folders are not there, the first to make first; at least one.
     Folders(Vec<&'a Path>),
     /// A link on the way leads to nothing.
     DanglingLink(&'a Path),
@@ -214,27 +201,38 @@ enum Missing<'a> {
     NotAFolder(&'a Path),
 }
 
-/// Why `folder`, which does not resolve, is not there: it and its ancestors, walked up to the first that is there.
-fn missing(folder: &Path) -> Result<Missing<'_>> {
+/// Why `folder`, which did not resolve, is not there: it and its ancestors, walked up to the first that is there.
+/// `None` when `folder` is there now.
+fn missing(folder: &Path) -> Result<Option<Missing<'_>>> {
     let mut missing = Vec::new();
     for ancestor in folder.ancestors() {
         match fs::canonicalize(ancestor) {
-            Ok(resolved) if resolved.is_dir() => break,
-            Ok(_) => return Ok(Missing::NotAFolder(ancestor)),
+            Ok(resolved) => {
+                let is_dir = fs::metadata(&resolved)
+                    .map_err(|e| Error::os_at("read the type of", &resolved, e))?
+                    .is_dir();
+                if !is_dir {
+                    return Ok(Some(Missing::NotAFolder(ancestor)));
+                }
+                if missing.is_empty() {
+                    return Ok(None);
+                }
+                break;
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::os_at("resolve", ancestor, e)),
         }
         if ancestor.parent().is_none() {
-            return Ok(Missing::Root(ancestor));
+            return Ok(Some(Missing::Root(ancestor)));
         }
         // An entry that is there but does not resolve is a link to what is not.
         if open_as_itself(ancestor)?.is_some() {
-            return Ok(Missing::DanglingLink(ancestor));
+            return Ok(Some(Missing::DanglingLink(ancestor)));
         }
         missing.push(ancestor);
     }
     missing.reverse();
-    Ok(Missing::Folders(missing))
+    Ok(Some(Missing::Folders(missing)))
 }
 
 /// The file at `path`, opened as itself (a link is not followed) for its permissions and attributes alone, or

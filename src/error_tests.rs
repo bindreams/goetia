@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderFirst, FolderRole, KillProgress, LogRefusal, Occupant, PutBackFound, RunReading,
+    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, PutBackFound, RunReading,
     SharedError, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
@@ -1167,12 +1167,13 @@ fn report_of_an_unsafe_daemon_log_gives_the_commands_that_fix_what_was_refused()
     let tail = ", or remove `logs:` to use goetia's own log";
     let folder_line = |folder: &str| {
         format!(
-            r#"icacls "{folder}" /L /inheritance:r /remove:g *S-1-5-32-545 /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-19:(OI)(CI)M"#
+            r#"icacls "{folder}" /L /inheritance:r /remove:g *S-1-5-32-545 /remove:g *S-1-5-11 /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-19:(OI)(CI)M"#
         )
     };
+    let remove = || vec!["S-1-5-32-545".to_string(), "S-1-5-11".to_string()];
     let folder_entry = |object: &str| LogRefusal::FolderEntry {
         object: PathBuf::from(object),
-        account_sid: "S-1-5-32-545".to_string(),
+        remove: remove(),
     };
 
     assert_eq!(
@@ -1187,48 +1188,21 @@ fn report_of_an_unsafe_daemon_log_gives_the_commands_that_fix_what_was_refused()
             folder_line(r"C:\logs\app")
         )
     );
-    let log_entry = |folder_first: FolderFirst| LogRefusal::LogEntry {
-        log: PathBuf::from(r"C:\logs\app\app.log"),
-        folder_first,
-    };
     assert_eq!(
         unsafe_log(
             r"C:\logs\app\app.log",
             "write to",
             "S-1-5-19",
-            log_entry(FolderFirst::Nothing)
-        ),
-        format!(
-            r#"refusing to use C:\logs\app\app.log: Users can write to it, {lead} `icacls "C:\logs\app\app.log" /L /reset`{tail}"#
-        ),
-        "the folder passed, and so does what it passes on: only the log is changed"
-    );
-    assert_eq!(
-        unsafe_log(
-            r"C:\logs\app\app.log",
-            "write to",
-            "S-1-5-19",
-            log_entry(FolderFirst::Remove {
-                account_sid: "S-1-5-32-545".to_string()
-            })
+            LogRefusal::LogEntry {
+                log: PathBuf::from(r"C:\logs\app\app.log"),
+                remove: remove(),
+            }
         ),
         format!(
             r#"refusing to use C:\logs\app\app.log: Users can write to it, {lead} `{}`, then `icacls "C:\logs\app\app.log" /L /reset`{tail}"#,
             folder_line(r"C:\logs\app")
-        )
-    );
-    assert_eq!(
-        unsafe_log(
-            r"C:\logs\app\app.log",
-            "write to",
-            "S-1-5-19",
-            log_entry(FolderFirst::Grant)
         ),
-        format!(
-            r#"refusing to use C:\logs\app\app.log: Users can write to it, {lead} `{}`, then `icacls "C:\logs\app\app.log" /L /reset`{tail}"#,
-            folder_line(r"C:\logs\app").replace(" /remove:g *S-1-5-32-545", "")
-        ),
-        "what the folder passes on gives the daemon nothing: it is given the daemon's entry, and loses none"
+        "the log's folder first, which the reset log then inherits from"
     );
     assert_eq!(
         unsafe_log(
