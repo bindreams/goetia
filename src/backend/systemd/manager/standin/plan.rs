@@ -1,12 +1,11 @@
 //! What `uninstall` and `install` do about a run in flight and a stand-in, decided here and nowhere else.
 //!
-//! [`plan`] takes everything known and returns everything to do; `Systemd::settle` reads the facts, calls it
-//! and carries the plan out in one order. The rules, each written once:
+//! [`plan`] takes everything known and returns everything to do, and [`clearing`] what rule 8 sends after the
+//! reload; `Systemd::settle` reads the facts, calls them and carries the answers out in one order. The rules, each
+//! written once:
 //!
 //! 1. [`RunInFlight::Leave`] never stops a run: a stop sent after a read of a restart that is waiting could land on
-//!    a process systemd started in between. Rule 8's stop of a restart that never fails (queued, or waiting on an
-//!    infinite delay) with no file and no process is not of a run: systemd cannot start such a unit, so the stop
-//!    reaches no process.
+//!    a process systemd started in between. Rule 8's stop is not of a run: its unit has no file and no process.
 //! 2. [`RunInFlight::Stop`] stops when goetia holds a job or a stand-in of its own is there, and never
 //!    otherwise. Nothing is read before the stop for this; the sweep of an absent id reads first for its own
 //!    sake (rule 6).
@@ -33,18 +32,17 @@
 //! 8. After the reload, the call clears the failed state of every unit whose file it removed, as its last step.
 //!    Those are the job and the timer of an installed id that the call removed, and a stand-in of ours that it
 //!    removed where the stand-in is the unit's definition (rule 4); a stand-in removed under an installed job file
-//!    (rule 3) leaves the unit defined, and is no such unit. Each is read once, or, while it reads `not-found` with
-//!    a restart waiting for a finite delay, until it does not: that restart fails on the missing unit when its timer
-//!    fires, which can be after the reload, up to `DefaultRestartSec=` after the unit began waiting. With an infinite
-//!    delay the timer never fires: the unit is read once. A restart whose job is queued is read once: the reload
-//!    fails the job and leaves the unit `activating`. Either, with no file and no process, is sent `stop`, which
-//!    unlists it. A unit that read `failed`
-//!    is sent `reset-failed` (systemd refuses it for a unit that is not in memory, so only a failed one is asked).
-//!    The failure a stop leaves (a program that died of the stop's signal), one the unit had before, and a waiting
-//!    restart's are all cleared this way, under either choice. A unit whose file the call did not remove
-//!    (a stand-in that vanished or changed, a timer alone's job unit, a definition loaded from elsewhere) is not
-//!    read, and a unit that still has a process is not `failed`. Nothing is read or sent before the reload, and
-//!    nothing after a reload that failed: the manager may still hold what the removal was meant to drop.
+//!    (rule 3) leaves the unit defined, and is no such unit. Each is read once ([`clearing`]). A service whose
+//!    restart is waiting, for its delay or as a queued job, with no file and no process is sent `stop`: the reload
+//!    leaves it `activating`, where a delay's timer fails it only up to `DefaultRestartSec=` later and a queued job
+//!    never does. The stop starts nothing, since systemd cannot start a unit with no file, and unlists the unit; it
+//!    is read once more, since the timer may have failed it first. A unit that read `failed` is sent `reset-failed`
+//!    (systemd refuses it for a unit that is not in memory, so only a failed one is asked). The failure a stop leaves
+//!    (a program that died of the stop's signal), one the unit had before, and a restart's are all cleared this way,
+//!    under either choice. A unit whose file the call did not remove (a stand-in that vanished or changed, a timer
+//!    alone's job unit, a definition loaded from elsewhere) is not read, and a unit that still has a process is not
+//!    `failed`. Nothing is read or sent before the reload, and nothing after a reload that failed: the manager may
+//!    still hold what the removal was meant to drop.
 //!
 //! Every plan that stops, writes or removes also reloads, so the plan that reloads passes the version gate
 //! before its first change; one that does not changes nothing and passes none.
@@ -52,6 +50,7 @@
 use crate::manager::RunInFlight;
 
 use super::StandinFile;
+use crate::backend::systemd::manager::UnitKind;
 use crate::backend::systemd::manager::systemctl::{RunPhase, UnitRun};
 
 /// What a call is about: one fact, from which what goetia removes and what it looks for follow.
@@ -112,7 +111,7 @@ pub(in crate::backend::systemd::manager) enum Standin {
 }
 
 /// Everything to do, in the order `Systemd::settle` does it: the stop, the stand-in, the reload. The clearing of
-/// rule 8 follows from what the call removed, and is not in the plan.
+/// rule 8 follows from what the call removed and from reads after the reload: [`clearing`].
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::backend::systemd::manager) struct Plan {
     /// Stop the run.
@@ -167,6 +166,29 @@ pub(in crate::backend::systemd::manager) fn plan(known: &Known<'_>, seen: Option
         "a plan that stops, writes or removes reloads: the version gate is passed by the reload"
     );
     Plan { stop, standin, reload }
+}
+
+/// What rule 8 sends a unit this call removed, from a read of it after the reload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::backend::systemd::manager) enum Clearing {
+    /// `systemctl stop`, then one more read, which [`clearing`] is given with `stopped`.
+    Stop,
+    /// `systemctl reset-failed`.
+    ResetFailed,
+    Nothing,
+}
+
+/// Rule 8 for a `kind` unit this call removed, read as `run` after the reload; `stopped`: the read follows this rule's
+/// stop, which is sent once.
+pub(in crate::backend::systemd::manager) fn clearing(kind: UnitKind, run: &UnitRun, stopped: bool) -> Clearing {
+    let restart = matches!(run.phase, RunPhase::PendingRestart | RunPhase::QueuedRestart);
+    if !stopped && kind == UnitKind::Service && restart && run.load_state == "not-found" && run.main_pid.is_none() {
+        Clearing::Stop
+    } else if run.failed {
+        Clearing::ResetFailed
+    } else {
+        Clearing::Nothing
+    }
 }
 
 #[cfg(test)]

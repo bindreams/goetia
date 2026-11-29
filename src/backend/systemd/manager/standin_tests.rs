@@ -329,16 +329,15 @@ fn leaving_a_task_whose_start_job_is_queued_writes_the_standin_and_one_with_no_j
     }
 }
 
-/// The read after the reload of a removed service whose restart is waiting under `sub`, with `pid` as its `MainPID`
-/// and `delay` as its `RestartUSec`.
-fn restarting(sub: &str, pid: u32, delay: &str) -> Entry {
+/// The read after the reload of a removed service whose restart is waiting under `sub`, with `pid` as its `MainPID`.
+fn restarting(sub: &str, pid: u32) -> Entry {
     reply(
         &["show"],
         exited(
             0,
             &format!(
                 "ActiveState=activating\nSubState={sub}\nJob=\nKillSignal=15\nTimeoutStopUSec=1min 30s\n\
-                 LoadState=not-found\nFragmentPath=\nMainPID={pid}\nRestartUSec={delay}\n"
+                 LoadState=not-found\nFragmentPath=\nMainPID={pid}\n"
             ),
             "",
         ),
@@ -371,19 +370,19 @@ fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_an
             let (after, calls_after): (Vec<Entry>, Vec<Vec<String>>) = match case {
                 "failed at the first read" => (read_after_reload(true), cleared_job(&id, true)),
                 "no process" => (
-                    vec![restarting(sub, 0, "1h"), enqueued("stop", 7), removed_unit(false)],
+                    vec![restarting(sub, 0), enqueued("stop", 7), removed_unit(false)],
                     stopped(),
                 ),
                 "failed before the stop" => (
                     vec![
-                        restarting(sub, 0, "1h"),
+                        restarting(sub, 0),
                         enqueued("stop", 7),
                         removed_unit(true),
                         reset_failed(),
                     ],
                     [stopped(), vec![reset_call(&id)]].concat(),
                 ),
-                "with a process" => (vec![restarting(sub, 412, "1h")], vec![read_call(&id)]),
+                "with a process" => (vec![restarting(sub, 412)], vec![read_call(&id)]),
                 "in its start job" => (
                     vec![unit_state("activating", "start", "not-found", "", "15", "1min 30s")],
                     vec![read_call(&id)],
@@ -1655,9 +1654,6 @@ fn an_absent_ids_foreign_runtime_unit_is_left_alone(#[fixture(systemd_group)] _g
 }
 
 // The clearing after the reload =======================================================================================
-//
-// Which units are read and cleared, and what a failure of it is: the clearing is the call's last step, after the
-// removals and the reload.
 
 /// A timer alone's job unit is somebody's or nobody's, never a file this call removed: a `failed` run of it is
 /// neither read after the reload nor cleared, while the timer, which was removed, is.
@@ -1752,7 +1748,7 @@ fn a_refused_stop_of_a_waiting_restart_is_the_calls_error_and_the_daemon_is_unin
             state(&id, "activating", sub),
             disabled(),
             reload(),
-            restarting(sub, 0, "1h"),
+            restarting(sub, 0),
             refused,
         ]);
         let mgr = over(&fake);
@@ -1783,7 +1779,7 @@ fn a_clearing_in_doubt_says_the_unit_may_still_be_listed(#[fixture(systemd_group
         seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
         let read = match verb {
             "reset-failed" => removed_unit(true),
-            _ => restarting("auto-restart", 0, "1h"),
+            _ => restarting("auto-restart", 0),
         };
         let fake = gate_then([
             state(&id, "activating", "auto-restart"),
@@ -1866,7 +1862,7 @@ fn a_failed_read_after_the_stop_of_a_waiting_restart_is_the_calls_error(#[fixtur
         state(&id, "activating", "auto-restart-queued"),
         disabled(),
         reload(),
-        restarting("auto-restart-queued", 0, "1h"),
+        restarting("auto-restart-queued", 0),
         enqueued("stop", 7),
         reply(&["show"], exited(1, "", "Failed to connect to bus")),
     ]);

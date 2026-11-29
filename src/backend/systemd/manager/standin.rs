@@ -20,7 +20,7 @@ use super::task::{Fragment, Settled};
 use super::write::{CreateOutcome, ReplaceOutcome, create_unit_in, remove_verified_in, replace_unit_verified_in};
 use super::{Systemd, UnitKind, unit_name, unit_path};
 
-pub(super) use plan::{Call, Known, Seen, Standin, plan};
+pub(super) use plan::{Call, Clearing, Known, Seen, Standin, clearing, plan};
 
 /// Where systemd reads runtime unit files: a tmpfs, so a stand-in is gone at a reboot.
 pub(super) const RUNTIME_UNIT_DIR: &str = "/run/systemd/system";
@@ -55,9 +55,8 @@ pub(super) fn standin_file(id: &str) -> Result<StandinFile> {
     }
 }
 
-/// The stand-in of `id` removed if it is still the file read as ours (`text`), the manager being reloaded by the
-/// caller: whether it was removed. One that has vanished, or is another file now, is not goetia's to remove and
-/// not an error: it is left as it is.
+/// Removes the stand-in of `id` if it is still the file read as ours (`text`), and returns whether it did. A vanished
+/// or changed one is left, and is no error. The caller reloads the manager.
 pub(super) fn remove_standin(id: &str, text: &str) -> Result<bool> {
     remove_verified_in(Path::new(RUNTIME_UNIT_DIR), id, UnitKind::Service, text)
 }

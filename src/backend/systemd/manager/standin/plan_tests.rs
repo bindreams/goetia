@@ -120,7 +120,6 @@ fn unit_run(run: Run) -> UnitRun {
         load_state: "loaded".to_string(),
         fragment_path: String::new(),
         main_pid: None,
-        infinite_restart_delay: false,
     }
 }
 
@@ -444,6 +443,51 @@ fn a_file_that_is_not_ours_refuses_leave_on_a_held_job_and_nothing_else() {
             file: &file,
         };
         assert_eq!(known.blocked(), cell.refused(), "{cell:?}");
+    }
+}
+
+// Rule 8 after the reload =============================================================================================
+
+/// What rule 8 sends a removed unit after the reload, before and after its stop: a service's waiting restart with no
+/// file and no process is stopped, once; a unit that read `failed` is sent `reset-failed`; the rest nothing.
+#[skuld::test]
+fn clearing_stops_a_removed_waiting_restart_with_no_process_once_and_resets_a_failed_unit() {
+    use crate::backend::systemd::manager::UnitKind::{Service, Timer};
+    use Clearing::{Nothing, ResetFailed, Stop};
+    const GONE: &str = "not-found";
+    const PID: Option<u32> = Some(412);
+    // (kind, run, LoadState, MainPID, after the stop, what is sent)
+    let rows = [
+        (Service, Pending, GONE, None, false, Stop),
+        (Service, Queued, GONE, None, false, Stop),
+        (Service, Pending, GONE, None, true, Nothing),
+        (Service, Queued, GONE, None, true, Nothing),
+        (Service, Pending, GONE, PID, false, Nothing),
+        (Service, Queued, GONE, PID, false, Nothing),
+        (Service, Pending, "loaded", None, false, Nothing),
+        (Service, Queued, "loaded", None, false, Nothing),
+        (Timer, Pending, GONE, None, false, Nothing),
+        (Service, Failed, GONE, None, false, ResetFailed),
+        (Service, Failed, GONE, None, true, ResetFailed),
+        (Timer, Failed, GONE, None, false, ResetFailed),
+        (Service, Failed, "loaded", None, false, ResetFailed),
+        (Service, Idle, GONE, None, false, Nothing),
+        (Service, Idle, GONE, None, true, Nothing),
+        (Service, Start, GONE, None, false, Nothing),
+        (Service, Start, GONE, PID, false, Nothing),
+        (Service, Running, GONE, PID, false, Nothing),
+        (Timer, Running, "loaded", None, false, Nothing),
+    ];
+    for (kind, run, load, pid, stopped, sent) in rows {
+        let mut read = unit_run(run);
+        read.load_state = load.to_string();
+        read.main_pid = pid;
+
+        assert_eq!(
+            clearing(kind, &read, stopped),
+            sent,
+            "{kind:?} {run:?} {load} {pid:?}, after the stop: {stopped}"
+        );
     }
 }
 

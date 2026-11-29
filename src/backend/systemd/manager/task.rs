@@ -45,8 +45,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
 
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{Decoded, InstalledService, WriteOutcome};
@@ -58,8 +56,10 @@ use crate::manager::{Budget, DaemonStatus, RunInFlight, State, Status, TaskStatu
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
 use super::discover::{self, foreign_timer_recovery, timer_is_foreign};
-use super::standin::{self, Call, Known, Standin, StandinFile, Target, remove_standin, standin_file, standin_path};
-use super::systemctl::{Held, RunPhase, TimerArming};
+use super::standin::{
+    self, Call, Clearing, Known, Standin, StandinFile, Target, remove_standin, standin_file, standin_path,
+};
+use super::systemctl::{Held, TimerArming};
 use super::write::{
     CreateOutcome, ReplaceOutcome, create_unit, quarantine_if_still_ours, remove_verified, replace_unit_verified,
 };
@@ -374,10 +374,10 @@ impl Systemd {
     /// No `systemctl enable` or `disable` comes between the first removal and the reload, since both reload the
     /// manager at once and a reload that finds the unit's file gone and no stand-in ends a run in its start job.
     ///
-    /// The last step is rule 8's: the failed state of each unit whose file this call removed is cleared, after the
-    /// reload and only if it succeeded. Its outcome is kept apart from the rest ([`Settled`]): an `uninstall` fails
-    /// on it, since the daemon is uninstalled by then and a re-run would remove nothing, and an `install` goes on.
-    /// An `Err` is a step that ended the call where it failed.
+    /// Rule 8's clearing is returned apart from the rest ([`Settled`]): an `uninstall` fails on it, and an
+    /// `install`, which was not asked for it, goes on. An `Err` is a step that ended the call where it failed. A
+    /// reload that fails, or a removal that ends the call, after a file was removed names what clears each removed
+    /// unit by hand: a re-run finds nothing to remove and clears nothing.
     pub(super) fn settle(
         &self,
         id: &str,
@@ -465,7 +465,8 @@ impl Systemd {
                 gone.push(UnitKind::Timer);
             }
             if let Some(job) = snapshot.service_text() {
-                remove_verified(Path::new(UNIT_DIR), id, UnitKind::Service, job)?;
+                remove_verified(Path::new(UNIT_DIR), id, UnitKind::Service, job)
+                    .map_err(|e| unreloaded(&format!("the file of `{id}.timer` is removed"), id, &gone, e))?;
                 gone.push(UnitKind::Service);
             }
             removed = remove_dir_if_present(&dropin_dir(id, UnitKind::Service));
@@ -479,20 +480,26 @@ impl Systemd {
             };
             match remove_standin(id, text) {
                 // Under an installed job file the unit stays defined, and is none this call removed.
-                Ok(true) if !known.call.outranks_standin() && !gone.contains(&UnitKind::Service) => {
+                Ok(true) if !known.call.outranks_standin() => {
+                    debug_assert!(
+                        !gone.contains(&UnitKind::Service),
+                        "a call that removed the job file outranks the stand-in"
+                    );
                     gone.push(UnitKind::Service);
                 }
                 Ok(_) => {}
                 Err(e) => removed = both(removed, Err(e)),
             }
         }
+        let whole = removed.is_ok();
         let reloaded = if plan.reload {
-            self.systemctl.daemon_reload(held)
+            self.systemctl
+                .daemon_reload(held)
+                .map_err(|e| unreloaded(&done_of(id, known.call, whole), id, &gone, e))
         } else {
             Ok(())
         };
         let reload_failed = reloaded.is_err();
-        let whole = removed.is_ok();
         let done = match both(removed, reloaded) {
             Err(e @ Error::Both { .. }) if installed.is_some() => Err(Error::Step {
                 what: format!("uninstall for `{id}` partially failed, and the unit fragment is already gone"),
@@ -508,65 +515,44 @@ impl Systemd {
         Ok(Settled { done, cleared })
     }
 
-    /// Rule 8 of the plan: each unit in `gone` is read, and one that read `failed` is sent `reset-failed`. A unit
-    /// whose restart waits for a finite delay ([`RunPhase::PendingRestart`]) with no file (`LoadState=not-found`) is
-    /// read again until it is not; any other is read once. A service whose restart is queued
-    /// ([`RunPhase::QueuedRestart`]) or waits on an infinite delay, with no file and no process, is sent `stop`.
-    /// Every unit is tried, and every failure is reported, each as what `call` says is done (`whole`: every
-    /// removal succeeded) and the command that clears the unit by hand.
-    ///
-    /// The reload re-arms the restart timer (`service_coldplug` in `service.c`), and systemd replies to the reload
-    /// before it dispatches that timer (`manager_dispatch_dbus_queue` in `manager.c`), so a read after the reload can
-    /// precede the restart's failure on the missing unit. The timer fires the unit's `RestartUSec` after the unit
-    /// began waiting, which bounds the wait: a unit with no file takes `DefaultRestartSec=` (system.conf, 100 ms by
-    /// default), and the wait lasts up to that value, however large. With `infinity` the timer never fires: the unit
-    /// is read once and, with no process, sent the stop a queued restart is. Also read once: a unit defined again by
-    /// a file elsewhere, which restarts at that file's delay, and a queued restart, which the reload leaves
-    /// `activating` with no job and never fails. A restart that never fails, with no file and no process, cannot be
-    /// started and has no run to end, so the stop ends nothing and unlists it.
+    /// Rule 8 of the plan over the units in `gone`, each as [`standin::clearing`] says. Every unit is tried and every
+    /// failure reported, each with what `call` has done (`whole`: every removal succeeded) and the command that clears
+    /// the unit by hand.
     fn clear_failed(&self, id: &str, call: Call, whole: bool, gone: &[UnitKind], held: &mut Held) -> Result<()> {
-        // Between reads of a waiting restart: a pace, not a bound.
-        const PACE: Duration = Duration::from_millis(20);
         let done = done_of(id, call, whole);
         let mut cleared = Ok(());
         for kind in UnitKind::ALL.into_iter().filter(|kind| gone.contains(kind)) {
-            let unit = unit_name(id, kind);
-            let read = loop {
-                match self.systemctl.run_of(id, kind) {
-                    Ok(run)
-                        if run.phase == RunPhase::PendingRestart
-                            && run.load_state == "not-found"
-                            && !run.infinite_restart_delay =>
-                    {
-                        thread::sleep(PACE);
-                    }
-                    read => break read,
-                }
-            };
-            let run = match read {
-                Ok(run) => run,
-                Err(e) => {
-                    cleared = both(cleared, Err(failed_state_unread(&done, &unit, e)));
-                    continue;
-                }
-            };
-            // A restart that never comes to an end on its own: queued, or waiting on an infinite delay.
-            let stuck = run.phase == RunPhase::QueuedRestart
-                || (run.phase == RunPhase::PendingRestart && run.infinite_restart_delay);
-            if kind == UnitKind::Service && stuck && run.load_state == "not-found" && run.main_pid.is_none() {
-                if let Err(e) = self
-                    .systemctl
-                    .stop_impl(id, Budget::Unbounded, Budget::Unbounded.start(), held)
-                {
-                    cleared = both(cleared, Err(left_listed(&done, &unit, "activating", "stop", e)));
-                }
-            } else if run.failed
-                && let Err(e) = self.systemctl.reset_failed(id, kind, held)
-            {
-                cleared = both(cleared, Err(left_listed(&done, &unit, "failed", "reset-failed", e)));
-            }
+            cleared = both(cleared, self.clear(id, kind, &done, held));
         }
         cleared
+    }
+
+    /// One unit of [`Systemd::clear_failed`], read and sent what [`standin::clearing`] says until it says no more: a
+    /// stop is sent once, so a unit is read at most twice.
+    fn clear(&self, id: &str, kind: UnitKind, done: &str, held: &mut Held) -> Result<()> {
+        let unit = unit_name(id, kind);
+        let mut stopped = false;
+        loop {
+            let run = self
+                .systemctl
+                .run_of(id, kind)
+                .map_err(|e| failed_state_unread(done, &unit, kind, e))?;
+            match standin::clearing(kind, &run, stopped) {
+                Clearing::Stop => {
+                    self.systemctl
+                        .stop_impl(id, Budget::Unbounded, Budget::Unbounded.start(), held)
+                        .map_err(|e| left_listed(done, &unit, "activating", "stop", e))?;
+                    stopped = true;
+                }
+                Clearing::ResetFailed => {
+                    return self
+                        .systemctl
+                        .reset_failed(id, kind, held)
+                        .map_err(|e| left_listed(done, &unit, "failed", "reset-failed", e));
+                }
+                Clearing::Nothing => return Ok(()),
+            }
+        }
     }
 }
 
@@ -600,23 +586,66 @@ fn done_of(id: &str, call: Call, whole: bool) -> String {
     }
 }
 
-/// The error for a unit read `state` that `systemctl verb` could not clear, after `done`. The work is done and a
-/// re-run of it would remove nothing, so the remedy is the one command.
+/// The error for a unit read `state` that `systemctl verb` could not clear, after `done`. A re-run would remove
+/// nothing, so the remedy is the one command. A request in doubt may have cleared the unit, and stays in doubt.
 fn left_listed(done: &str, unit: &str, state: &str, verb: &str, source: Error) -> Error {
+    let remedy = format!("run `systemctl {verb} {unit}` to clear it");
+    match source {
+        e @ Error::RequestInDoubt { .. } => {
+            e.in_doubt_context(format!("{done}, but `{unit}` may still be listed as {state}: {remedy}"))
+        }
+        source => Error::Step {
+            what: format!("{done}, but `{unit}` stays listed as {state}: {remedy}"),
+            source: Box::new(source),
+        },
+    }
+}
+
+/// The error for a `kind` unit whose state could not be read after the call removed it, after `done`.
+fn failed_state_unread(done: &str, unit: &str, kind: UnitKind, source: Error) -> Error {
     Error::Step {
-        what: format!("{done}, but `{unit}` stays listed as {state}: run `systemctl {verb} {unit}` to clear it"),
+        what: format!(
+            "{done}, but goetia could not read `{unit}`: {}",
+            clearing_by_hand(unit, kind)
+        ),
         source: Box::new(source),
     }
 }
 
-/// The error for a unit whose state could not be read after the call removed it, after `done`.
-fn failed_state_unread(done: &str, unit: &str, source: Error) -> Error {
-    Error::Step {
-        what: format!(
-            "{done}, but goetia could not read whether `{unit}` failed: if `systemctl list-units --all {unit}` lists \
-             it as failed, run `systemctl reset-failed {unit}` to clear it"
-        ),
-        source: Box::new(source),
+/// The error for a reload that failed, or a removal that ended the call, after `done` and the removal of the files
+/// of `gone`: the manager may still hold them, and nothing was cleared. With nothing removed, `source` as it is.
+fn unreloaded(done: &str, id: &str, gone: &[UnitKind], source: Error) -> Error {
+    if gone.is_empty() {
+        return source;
+    }
+    let clear = UnitKind::ALL
+        .into_iter()
+        .filter(|kind| gone.contains(kind))
+        .map(|kind| clearing_by_hand(&unit_name(id, kind), kind))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let remedy = format!("run `systemctl daemon-reload`, then {clear}");
+    match source {
+        e @ Error::RequestInDoubt { .. } => {
+            e.in_doubt_context(format!("{done}, but the manager may not have reloaded: {remedy}"))
+        }
+        source => Error::Step {
+            what: format!("{done}, but the manager was not reloaded: {remedy}"),
+            source: Box::new(source),
+        },
+    }
+}
+
+/// What clears a removed `kind` unit by hand, by what systemd lists of it: a failed one, and for a service a restart
+/// left waiting with no file (rule 8 of the plan).
+fn clearing_by_hand(unit: &str, kind: UnitKind) -> String {
+    let failed =
+        format!("if `systemctl list-units --all {unit}` lists it as failed, run `systemctl reset-failed {unit}`");
+    match kind {
+        UnitKind::Service => {
+            format!("{failed}, and if as activating `auto-restart` or `auto-restart-queued`, `systemctl stop {unit}`")
+        }
+        UnitKind::Timer => failed,
     }
 }
 

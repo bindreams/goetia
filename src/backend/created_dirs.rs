@@ -838,8 +838,7 @@ impl Drop for CreatedDirs {
     }
 }
 
-/// A warning on stderr: an install's, from this scope and from a backend's `write`. A failed write is ignored:
-/// `eprintln!` would panic on one.
+/// An install's warning on stderr. A failed write is ignored: `eprintln!` would panic on one.
 pub(crate) fn report(message: std::fmt::Arguments<'_>) {
     let _ = writeln!(io::stderr(), "{}", warning_line(message));
 }

@@ -505,14 +505,14 @@ pub(in crate::backend::systemd::manager) fn call(args: &[&str]) -> Vec<String> {
 }
 
 /// The one read of a unit's run: these properties, in this order.
-const READ: &str = "ActiveState,SubState,Job,KillSignal,TimeoutStopUSec,LoadState,FragmentPath,MainPID,RestartUSec";
+const READ: &str = "ActiveState,SubState,Job,KillSignal,TimeoutStopUSec,LoadState,FragmentPath,MainPID";
 
 /// The call that reads `unit`'s run.
 pub(in crate::backend::systemd::manager) fn show_call(unit: &str) -> Vec<String> {
     call(&["show", "--property", READ, "--", unit])
 }
 
-/// The read of a unit's run, with no job pending: these properties, whatever the unit.
+/// [`shown`] with no job pending.
 pub(in crate::backend::systemd::manager) fn unit_state(
     active: &str,
     sub: &str,
@@ -524,7 +524,7 @@ pub(in crate::backend::systemd::manager) fn unit_state(
     shown(active, sub, "", load, fragment, kill, timeout)
 }
 
-/// The read of a unit's run, with no main process and the default restart delay.
+/// The read of a unit's run, with no main process.
 pub(in crate::backend::systemd::manager) fn shown(
     active: &str,
     sub: &str,
@@ -540,7 +540,7 @@ pub(in crate::backend::systemd::manager) fn shown(
             0,
             &format!(
                 "ActiveState={active}\nSubState={sub}\nJob={job}\nKillSignal={kill}\nTimeoutStopUSec={timeout}\n\
-                 LoadState={load}\nFragmentPath={fragment}\nMainPID=0\nRestartUSec=100ms\n"
+                 LoadState={load}\nFragmentPath={fragment}\nMainPID=0\n"
             ),
             "",
         ),
