@@ -1887,21 +1887,17 @@ path when:
   share that is not there.
 
 The error names the object it refused (a directory on the way, the log's directory, or the log), the account and
-the right, and, for what goetia may change, the commands to run in an elevated prompt that fix that refusal:
-
-| Refused                                                               | Command                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The owner of the log's directory or of the log                        | `icacls "<object>" /L /setowner *S-1-5-32-544`, which makes Administrators the owner                                                                                                                                                                                                                                                                                                    |
-| An entry of the log's directory, or one the log would inherit from it | `icacls "<directory>" /L /inheritance:r /remove:g *<account's SID> /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *<daemon's SID>:(OI)(CI)M`, with one `/remove:g` for each account that is not trusted and that an entry of the directory's own grants rights, which leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it, and passes those on |
-| An entry of the log that is there                                     | the command for an entry of the log's directory, then `icacls "<log>" /L /reset`, which replaces the log's entries with those its directory passes on. The first command also changes what the other files in the directory inherit                                                                                                                                                     |
-| A directory or link on the way to the log's directory                 | none: it may be another user's, such as a profile, and the commands above would change everything in it. Choose a `logs:` path in directories that account cannot change                                                                                                                                                                                                                |
-| A missing directory                                                   | `mkdir "<directory>"`, then the command for an entry of the log's directory, without `/remove:g`, on each directory it made, outermost first: each takes what its parent passes on, and each is judged                                                                                                                                                                                  |
+the right, and prints no command for a directory or a log that is there. A log in a directory of its own passes when
+that directory is made for it by the commands `install` prints: name a `logs:` path in a directory that does not
+exist yet, under directories the refused account cannot change, and run `install`. It refuses the path and prints
+a `mkdir` for the missing directories, then, for each directory it makes, outermost first, an `icacls` command
+that leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it and passes those on.
+Run them in an elevated prompt, then run `install` again.
 
 A directory on a volume that keeps no permissions (FAT) never passes. A directory made with a plain `mkdir`
 under `C:\` or `%ProgramData%` does not pass either: it inherits rights for other users. Changes made after
-`install` are not judged, except that the shim refuses a link at the log's name each time it opens the log. A
-manifest whose `logs:` directory is missing or changeable by others is refused: make the directory as above, or
-remove `logs:` to use goetia's own log.
+`install` are not judged, except that the shim refuses a link at the log's name each time it opens the log. To
+use goetia's own log instead, remove `logs:`.
 
 Goetia before this change left `%ProgramData%\Goetia\logs` readable by every
 user, and `goetia daemon install` refuses a folder it did not make this way. To

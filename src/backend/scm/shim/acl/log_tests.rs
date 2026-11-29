@@ -80,17 +80,6 @@ fn unsafe_refusal(log: &Path) -> (PathBuf, &'static str, String) {
     }
 }
 
-/// What `check` refused of `log` for its permissions, as the error says what to fix.
-fn refused_as(log: &Path) -> LogRefusal {
-    match check(log) {
-        Err(Error::FolderUnsafe { role, .. }) => match *role {
-            FolderRole::DaemonLog { refused, .. } => refused,
-            other => panic!("a daemon's log is refused as one: {other:?}"),
-        },
-        other => panic!("{} must be refused for its permissions: {other:?}", log.display()),
-    }
-}
-
 /// What `check` refused of `log` for what it is or where it is, as the text the user reads.
 fn invalid_refusal(log: &Path) -> String {
     match check(log) {
@@ -230,7 +219,8 @@ fn a_log_that_inherited_an_owner_rights_entry_passes(#[fixture(temp_dir)] dir: &
 }
 
 /// That the daemon can open `log` as the shim does, for append, making it when it is not there: the shim's own open,
-/// made by this process, the daemon of these tests.
+/// made by this process, the daemon of these tests. It shows the daemon's own grant only when this process is not
+/// elevated: an elevated one passes on Administrators' access.
 fn assert_the_daemon_can_append(log: &Path) {
     match open_appending(log, true) {
         Ok(AppendOutcome::Opened(_)) => {}
@@ -239,10 +229,10 @@ fn assert_the_daemon_can_append(log: &Path) {
     }
 }
 
-/// Each refusal names what it refused, and the commands it prints, run as printed, make the path pass and leave the
-/// daemon able to append to the log.
+/// A refusal of a path that is there names what it refused and prints no command: it points to a new folder, whose
+/// commands install prints, whatever was refused.
 #[skuld::test]
-fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &Path) {
+fn a_refusal_of_what_is_there_names_it_and_prints_no_command(#[fixture(temp_dir)] dir: &Path) {
     let root = dir.canonicalize().unwrap();
 
     // The log's folder: users may add entries to it.
@@ -254,67 +244,71 @@ fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &P
     make_file_with(&own_entry.join("app.log"), "(A;;FA;;;BU)");
     let inherited = make_folder(&root, "inherited", "(A;OIIO;FA;;;BU)");
     fs::write(inherited.join("app.log"), "x").unwrap();
-    // A log whose own entries alone give the daemon its rights, in a folder that passes on only SYSTEM's and
-    // Administrators' (the daemon's entry is for the folder itself): reset, it would give the daemon nothing.
-    let own_grant = root.join("own-grant");
-    let only_trusted = format!(
-        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FA;;;{})",
+    // A folder on the way, which may be anyone's (a user's profile): users may delete it.
+    let outer = root.join("outer");
+    let sddl = format!(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{})(A;;0x10000;;;BU)",
         sid_display(&daemon())
     );
-    Descriptor::from_sddl(&only_trusted)
-        .unwrap()
-        .create_dir(&own_grant)
-        .unwrap();
-    make_file_with(&own_grant.join("app.log"), "(A;;FA;;;BU)");
-    // Two accounts in the folder's entries, each refused: for the log the shim would make, and for one that is there.
-    let two_accounts = "(A;OIIO;FA;;;BU)(A;OIIO;FA;;;AU)";
-    let two_passed_on = make_folder(&root, "two-passed-on", two_accounts);
-    let two_inherited = make_folder(&root, "two-inherited", two_accounts);
-    fs::write(two_inherited.join("app.log"), "x").unwrap();
+    Descriptor::from_sddl(&sddl).unwrap().create_dir(&outer).unwrap();
+    let below_outer = make_folder(&outer, "app", "");
+    // A link on the way that users may retarget.
+    let link = root.join("to-safe");
+    junction(&link, &make_folder(&root, "safe", ""));
+    let sddl = format!(
+        "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})(A;;0x100;;;BU)",
+        sid_display(&daemon())
+    );
+    set_dacl(&Descriptor::from_sddl(&sddl).unwrap(), &link).unwrap();
 
     for (folder, refused) in [
         (&explicit, display_path(&explicit)),
         (&passes_on, display_path(&passes_on.join("app.log"))),
         (&own_entry, display_path(&own_entry.join("app.log"))),
         (&inherited, display_path(&inherited.join("app.log"))),
-        (&own_grant, display_path(&own_grant.join("app.log"))),
-        (&two_passed_on, display_path(&two_passed_on.join("app.log"))),
-        (&two_inherited, display_path(&two_inherited.join("app.log"))),
+        (&below_outer, display_path(&outer)),
+        (&link, display_path(&link)),
     ] {
         let log = folder.join("app.log");
         let (path, ..) = unsafe_refusal(&log);
         assert_eq!(path, refused, "the refusal names what it refused");
 
-        run_printed_commands(&check(&log).unwrap_err().report().to_string());
-
-        assert!(check(&log).is_ok(), "{}: {:?}", log.display(), check(&log));
-        assert_the_daemon_can_append(&log);
+        let said = check(&log).unwrap_err().report().to_string();
+        assert!(
+            said.contains("in a folder of its own that does not exist yet"),
+            "{said}"
+        );
+        assert!(!said.contains("icacls") && !said.contains("mkdir"), "{said}");
     }
-
-    // Folders that are missing, the first in a folder that passes on what lets users change what is made in it.
-    let open = make_folder(&root, "open", "(A;OICIIO;FA;;;BU)");
-    let missing = open.join("missing").join("app");
-    let said = invalid_refusal(&missing.join("app.log"));
-    run_printed_commands(&said);
-    assert!(check(&missing.join("app.log")).is_ok(), "{said}");
-    assert_the_daemon_can_append(&missing.join("app.log"));
 }
 
-/// A folder on the way may be anyone's (a user's profile): the refusal names it and changes nothing in it.
+/// The commands a missing folder's refusal prints, run as printed, make the path pass and leave the daemon able to
+/// append to the log. The first missing folder is in one that passes on what lets users change what is made in it.
 #[skuld::test]
-fn a_folder_on_the_way_is_refused_with_no_command_that_changes_it(#[fixture(temp_dir)] dir: &Path) {
-    let outer = dir.canonicalize().unwrap().join("outer");
-    let sddl = format!(
-        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{})(A;;0x10000;;;BU)",
-        sid_display(&daemon())
+fn the_commands_a_missing_folder_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &Path) {
+    let open = make_folder(&dir.canonicalize().unwrap(), "open", "(A;OICIIO;FA;;;BU)");
+    let log = open.join("missing").join("app").join("app.log");
+
+    let said = invalid_refusal(&log);
+    run_printed_commands(&said);
+
+    assert!(check(&log).is_ok(), "{said}: {:?}", check(&log));
+    assert_the_daemon_can_append(&log);
+}
+
+/// A daemon that runs as SYSTEM or Administrators already holds full control in the command: no grant of its own.
+#[skuld::test]
+fn a_made_folders_command_grants_the_daemon_only_when_it_is_neither_system_nor_administrators() {
+    let folder = Path::new(r"C:\logs\app");
+    let fixed = r#"icacls "C:\logs\app" /L /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F"#;
+
+    assert_eq!(
+        log_folder_command(folder, "S-1-5-19"),
+        format!("{fixed} *S-1-5-19:(OI)(CI)M")
     );
-    Descriptor::from_sddl(&sddl).unwrap().create_dir(&outer).unwrap();
-    let log = make_folder(&outer, "app", "").join("app.log");
-
-    let (path, ..) = unsafe_refusal(&log);
-
-    assert_eq!(path, display_path(&outer));
-    assert_eq!(refused_as(&log), LogRefusal::OnTheWay);
+    for sid in ["S-1-5-18", "S-1-5-32-544"] {
+        assert_eq!(log_folder_command(folder, sid), fixed, "{sid}");
+    }
 }
 
 /// Before its service exists, a virtual account's SID has no name: the refusal names it as the install does.
@@ -485,7 +479,6 @@ fn a_junction_on_the_way_that_another_account_can_retarget_is_refused(#[fixture(
 
         assert_eq!((path, right), (display_path(&link), RETARGET), "{mask}");
         assert_eq!(account, account_name(&users()), "{mask}");
-        assert_eq!(refused_as(&log), LogRefusal::OnTheWay, "{mask}");
     }
 }
 

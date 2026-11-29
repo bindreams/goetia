@@ -19,7 +19,7 @@ use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
 use crate::backend::scm::manager::identity;
 use crate::backend::scm::sid::creator_owner;
-use crate::error::{LogRefusal, log_folder_command};
+use crate::error::LogRefusal;
 use crate::spec::Id;
 
 /// `OBJECT_INHERIT_ACE`: the entry is passed on to the files made in the folder it is on.
@@ -49,7 +49,6 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
         )));
     }
     let daemon_name = identity::account_name_of_sid(daemon).unwrap_or_else(|_| given_name.to_string());
-    let daemon_sid = sid_display(daemon);
 
     let not_a_folder = |object: &Path| {
         refuse(format!(
@@ -58,54 +57,52 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
             display_path(object).display()
         ))
     };
-    let final_folder = match fs::canonicalize(folder) {
-        Ok(final_folder) => final_folder,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match missing(folder)? {
-            // Made since the first look: judged as it is now.
-            None => fs::canonicalize(folder).map_err(|e| Error::os_at("resolve", folder, e))?,
-            Some(missing) => {
-                return Err(match missing {
-                    Missing::Folders(missing) => {
-                        let commands: String = missing
-                            .iter()
-                            .map(|made| {
-                                format!(", then `{}`", log_folder_command(&display_path(made), &[], &daemon_sid))
-                            })
-                            .collect();
-                        refuse(format!(
-                            "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, \
-                         and each missing folder above it, so that only administrators and {daemon_name} can change \
-                         them (a folder made takes what its parent passes on, and each is judged): in an elevated \
-                         prompt run `mkdir \"{}\"`{commands}; or remove `logs:` to use goetia's own log",
-                            log.display(),
-                            display_path(missing[0]).display(),
-                            display_path(folder).display(),
-                        ))
-                    }
-                    Missing::DanglingLink(link) => refuse(format!(
-                        "`logs: {}` is in a folder that does not exist: {} is a link that leads to nothing, and the shim \
-                     makes no folder; remove the link or name another `logs:` path, or remove `logs:` to use goetia's \
-                     own log",
-                        log.display(),
-                        display_path(link).display()
-                    )),
-                    Missing::Root(root) => refuse(format!(
-                        "`logs: {}` is on {}, a drive or share that is not there; name a `logs:` path on one that is, or \
-                     remove `logs:` to use goetia's own log",
-                        log.display(),
-                        display_path(root).display()
-                    )),
-                    Missing::NotAFolder(object) => not_a_folder(object),
-                });
+    let missing_refusal = |missing: Missing| match missing {
+        Missing::Folders(missing) => {
+            let daemon_sid = sid_display(daemon);
+            let commands: String = missing
+                .iter()
+                .map(|made| format!(", then `{}`", log_folder_command(&display_path(made), &daemon_sid)))
+                .collect();
+            refuse(format!(
+                "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, and each \
+                 missing folder above it, so that only administrators and {daemon_name} can change them (a folder \
+                 made takes what its parent passes on, and each is judged): in an elevated prompt run `mkdir \
+                 \"{}\"`{commands}; or remove `logs:` to use goetia's own log",
+                log.display(),
+                display_path(missing[0]).display(),
+                display_path(folder).display(),
+            ))
+        }
+        Missing::DanglingLink(link) => refuse(format!(
+            "`logs: {}` is in a folder that does not exist: {} is a link that leads to nothing, and the shim makes no \
+             folder; remove the link or name another `logs:` path, or remove `logs:` to use goetia's own log",
+            log.display(),
+            display_path(link).display()
+        )),
+        Missing::Root(root) => refuse(format!(
+            "`logs: {}` is on {}, a drive or share that is not there; name a `logs:` path on one that is, or remove \
+             `logs:` to use goetia's own log",
+            log.display(),
+            display_path(root).display()
+        )),
+        Missing::NotAFolder(object) => not_a_folder(object),
+    };
+    // A folder made since the first look is judged as it is now; one gone again is walked again.
+    let final_folder = loop {
+        match fs::canonicalize(folder) {
+            Ok(final_folder) => break final_folder,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Some(missing) = missing(folder)? {
+                    return Err(missing_refusal(missing));
+                }
             }
-        },
-        Err(e) => return Err(Error::os_at("resolve", folder, e)),
+            Err(e) => return Err(Error::os_at("resolve", folder, e)),
+        }
     };
     let shown_folder = display_path(&final_folder);
     let as_log = |refused: LogRefusal| FolderRole::DaemonLog {
-        folder: shown_folder.clone(),
         daemon: daemon_name.clone(),
-        daemon_sid: daemon_sid.clone(),
         refused,
     };
     // The reads refuse a volume that keeps no permissions in the words for the shim's own folders.
@@ -126,20 +123,12 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
         return Err(not_a_folder(&final_folder));
     }
     let made = inherited_file(&own, daemon, shown_folder.join(name));
-    let made_at = made.path.clone();
-    let remove: Vec<String> = untrusted_grantees(&own, daemon)
-        .iter()
-        .map(|sid| sid_display(sid))
-        .collect();
     own.kind = ObjectKind::LogFolder;
     let mut chain = system::read_chain(folder).map_err(on_volume)?;
     chain.insert(0, own);
 
-    let existing = match open_as_itself(&absolute)? {
-        None => {
-            chain.push(made);
-            None
-        }
+    match open_as_itself(&absolute)? {
+        None => chain.push(made),
         Some(file) => {
             let info = standard_info(&file).map_err(|e| Error::os_at("read", &absolute, e))?;
             if is_link(&file).map_err(|e| Error::os_at("read the type of", &absolute, e))? {
@@ -162,33 +151,28 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                     log.display()
                 )));
             }
-            let shown = display_path(&absolute);
-            chain.push(read_object(&file, shown.clone())?);
-            Some(shown)
+            chain.push(read_object(&file, display_path(&absolute))?);
         }
-    };
+    }
 
-    verdict(&chain, Some(daemon)).map_err(|refusal| {
-        let path = refusal.path.clone();
-        let refused = if existing.as_ref() == Some(&path) {
-            if refusal.right == OWN {
-                LogRefusal::Owner { object: path }
-            } else {
-                LogRefusal::LogEntry { log: path, remove }
-            }
-        } else if path == shown_folder && refusal.right == OWN {
-            LogRefusal::Owner { object: path }
-        } else if path == shown_folder || path == made_at {
-            // The log the shim would make holds what its folder passes on: the folder is what to fix.
-            LogRefusal::FolderEntry {
-                object: shown_folder.clone(),
-                remove,
-            }
-        } else {
-            LogRefusal::OnTheWay
-        };
-        refusal.into_error_as(as_log(refused))
-    })
+    verdict(&chain, Some(daemon)).map_err(|refusal| refusal.into_error_as(as_log(LogRefusal::Permissions)))
+}
+
+/// The `icacls` command that leaves only SYSTEM, Administrators and the daemon's account (`daemon_sid`, as
+/// `S-1-5-...`) with rights in `folder`, a folder just made, passed on to what is made in it: its inherited entries
+/// are cut. It acts on a link itself (`/L`). Written with SIDs, which no language of Windows changes.
+fn log_folder_command(folder: &Path, daemon_sid: &str) -> String {
+    const SYSTEM: &str = "S-1-5-18";
+    const ADMINISTRATORS: &str = "S-1-5-32-544";
+    let daemon_grant = if [SYSTEM, ADMINISTRATORS].contains(&daemon_sid) {
+        String::new()
+    } else {
+        format!(" *{daemon_sid}:(OI)(CI)M")
+    };
+    format!(
+        "icacls \"{}\" /L /inheritance:r /grant:r *{SYSTEM}:(OI)(CI)F *{ADMINISTRATORS}:(OI)(CI)F{daemon_grant}",
+        folder.display()
+    )
 }
 
 /// Why a log's folder that does not resolve is not there.

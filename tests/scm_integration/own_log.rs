@@ -63,24 +63,33 @@ fn assert_not_installed(mgr: &Scm, id: &Id, what: &str) {
     );
 }
 
-/// An install whose `logs:` folder is not there is refused, and the shim makes none. Nothing is installed.
+/// An install whose `logs:` folder is not there is refused, and the shim makes none. Nothing is installed. The
+/// commands the refusal prints, run as printed from this elevated process, make a folder that passes: its owner is one
+/// goetia trusts, which the listing shows.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_missing_logs_folder_is_refused_at_install(#[fixture(scm_group)] _group: &Group) {
     let mgr = support::stock_shim_manager();
     for kind in KINDS {
         let guard = TaskGuard::new();
         let missing = support::program_data().join(support::random_test_id());
+        // Registered before the printed commands make the folder.
+        let made = support::cleanup::DirGuard::new(missing.clone());
         let logs = missing.join("app.log");
+        let spec = kind.spec(&guard.id, Protocol::Plain, &logs);
 
-        let refused = mgr
-            .install(&kind.spec(&guard.id, Protocol::Plain, &logs), false)
-            .expect_err("a folder that does not exist");
+        let refused = mgr.install(&spec, false).expect_err("a folder that does not exist");
 
         let said = refused.report().to_string();
         assert!(said.contains("does not exist"), "{kind:?}: {said}");
-        assert!(said.contains("icacls"), "{kind:?}: {said}");
         assert_not_installed(&mgr, &guard.id, &format!("{kind:?}"));
-        assert!(!missing.exists(), "{kind:?}: a folder was made");
+        assert!(!made.path().exists(), "{kind:?}: a folder was made");
+
+        goetia::testing::run_printed_commands(&said);
+        let listing =
+            support::cmd::run("cmd", &["/C", "dir", "/Q", "/A:D", missing.to_str().expect("UTF-8")]).expect_ok();
+        println!("{kind:?}: the owner of a folder made by the printed commands is on the `.` line:\n{listing}");
+        mgr.install(&spec, false)
+            .unwrap_or_else(|e| panic!("{kind:?}: once the printed commands ran: {}", e.report()));
     }
 }
 
@@ -120,7 +129,7 @@ fn a_logs_folder_others_can_add_to_is_refused_at_install_and_at_an_up_to_date_re
             }
             other => panic!("{kind:?}: a folder users can add to must be refused for its permissions: {other:?}"),
         }
-        assert!(said.contains("icacls"), "{kind:?}: {said}");
+        assert!(!said.contains("icacls"), "{kind:?}: {said}");
         mgr.status(&guard.id).expect("the installed daemon is as it was");
 
         // A first install is refused as well, and registers nothing.
@@ -173,10 +182,9 @@ fn a_log_that_is_a_link_or_has_two_names_is_refused_at_install(#[fixture(scm_gro
     }
 }
 
-/// A log that is there and that another account owns is refused, and the command the refusal prints, run as printed,
-/// lets the install through.
+/// A log that is there and that another account owns is refused, with no command to run.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
-fn a_log_another_account_owns_is_refused_until_the_printed_command_is_run(#[fixture(scm_group)] _group: &Group) {
+fn a_log_another_account_owns_is_refused_at_install(#[fixture(scm_group)] _group: &Group) {
     let mgr = support::stock_shim_manager();
     for kind in KINDS {
         let guard = TaskGuard::new();
@@ -196,10 +204,8 @@ fn a_log_another_account_owns_is_refused_until_the_printed_command_is_run(#[fixt
             }
             other => panic!("{kind:?}: a log Users own must be refused for its owner: {other:?}"),
         }
+        assert!(!said.contains("icacls"), "{kind:?}: {said}");
         assert_not_installed(&mgr, &guard.id, &format!("{kind:?}"));
-        goetia::testing::run_printed_commands(&said);
-        mgr.install(&spec, false)
-            .unwrap_or_else(|e| panic!("{kind:?}: once the printed command ran: {}", e.report()));
     }
 }
 

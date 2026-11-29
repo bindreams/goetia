@@ -679,33 +679,6 @@ fn a_link_on_the_way_to_a_daemons_log_refuses_the_rights_that_retarget_it() {
     }
 }
 
-/// What a log's folder command removes: each account its own allow entries are for that `verdict` does not trust,
-/// once, whatever the rights.
-#[skuld::test]
-fn the_untrusted_grantees_of_a_folder_are_its_own_allow_entries_for_untrusted_accounts() {
-    const INHERITED: u8 = 0x10;
-    let folder = log_folder(
-        r"C:\Logs\app",
-        administrators(),
-        vec![
-            allow(system(), FULL, OI_CI),
-            allow(users(), READ_EXECUTE, 0),
-            allow(daemon(), MODIFY, OI_CI),
-            allow(owner_rights(), FULL, OI_CI),
-            allow(authenticated_users(), FILE_WRITE_DATA, OI_CI_IO),
-            allow(users(), FULL, OBJECT_INHERIT),
-            allow(creator_owner(), FULL, OI_CI_IO),
-            allow(application_packages(), FULL, OI_CI | INHERITED),
-            deny(everyone(), FULL, 0),
-        ],
-    );
-
-    assert_eq!(
-        untrusted_grantees(&folder, &daemon()),
-        vec![users(), authenticated_users(), creator_owner()]
-    );
-}
-
 fn refused_by(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> Unsafe {
     verdict(chain, daemon).expect_err("the chain must be refused")
 }

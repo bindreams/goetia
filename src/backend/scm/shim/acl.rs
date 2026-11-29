@@ -103,7 +103,8 @@ impl ObjectKind {
 pub struct Ace {
     pub trustee: Sid,
     pub mask: u32,
-    /// The ACE header's flags, of which only `INHERIT_ONLY_ACE` is read.
+    /// The ACE header's flags, of which `INHERIT_ONLY_ACE` ([`verdict`]) and `OBJECT_INHERIT_ACE` (the file a daemon's
+    /// own log would be made as) are read.
     pub flags: u8,
     pub allow: bool,
     /// A callback entry: a condition follows its SID, which is not read, so [`verdict`] treats it
@@ -123,7 +124,6 @@ pub(crate) struct Unsafe {
 }
 
 const INHERIT_ONLY_ACE: u8 = 0x08;
-const INHERITED_ACE: u8 = 0x10;
 
 const DELETE: u32 = 0x1_0000;
 const WRITE_DAC: u32 = 0x4_0000;
@@ -208,7 +208,7 @@ const FILE_TAMPERING: [(u32, &str); 4] = [
 /// `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for the shim's own folders. An
 /// `OWNER RIGHTS` entry grants the object's owner, so it is trusted where the owner is.
 pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::result::Result<(), Unsafe> {
-    let trusted = |sid: &Sid| trusted_beside(sid, daemon);
+    let trusted = |sid: &Sid| is_trusted(sid) || daemon == Some(sid);
     let folders = chain.iter().filter(|object| object.kind.is_folder());
     let files = chain.iter().filter(|object| !object.kind.is_folder());
     for object in folders.chain(files) {
@@ -229,10 +229,11 @@ pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::re
             ObjectKind::Folder | ObjectKind::Link => &DIRECTORY_TAMPERING,
             ObjectKind::LogFolder => &LOG_FOLDER_TAMPERING,
         };
+        // `OWNER RIGHTS` stands for the object's owner, which is trusted by now.
         let applying = dacl
             .iter()
             .filter(|ace| ace.allow && ace.flags & INHERIT_ONLY_ACE == 0)
-            .filter(|ace| !entry_is_trusted(object, ace, daemon));
+            .filter(|ace| ace.trustee != owner_rights() && !trusted(&ace.trustee));
         for ace in applying {
             let mask = map_generic(ace.mask);
             if let Some((_, right)) = tampering.iter().find(|(bit, _)| mask & bit != 0) {
@@ -241,38 +242,6 @@ pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::re
         }
     }
     Ok(())
-}
-
-/// The accounts other than those [`verdict`] trusts that `object`'s own allow entries are for (any rights, applying
-/// or passed on), each once, in the order of the entries. An inherited entry is not counted, nor a deny.
-pub(crate) fn untrusted_grantees(object: &ObjectSecurity, daemon: &Sid) -> Vec<Sid> {
-    let mut grantees: Vec<Sid> = Vec::new();
-    let own = object
-        .dacl
-        .iter()
-        .flatten()
-        .filter(|ace| ace.allow && ace.flags & INHERITED_ACE == 0);
-    for ace in own {
-        if !entry_is_trusted(object, ace, Some(daemon)) && !grantees.contains(&ace.trustee) {
-            grantees.push(ace.trustee.clone());
-        }
-    }
-    grantees
-}
-
-/// Whether `object`'s entry `ace` is for an account [`verdict`] trusts: `OWNER RIGHTS` stands for the object's owner.
-fn entry_is_trusted(object: &ObjectSecurity, ace: &Ace, daemon: Option<&Sid>) -> bool {
-    let account = if ace.trustee == owner_rights() {
-        &object.owner
-    } else {
-        &ace.trustee
-    };
-    trusted_beside(account, daemon)
-}
-
-/// Whether `sid` is [`is_trusted`], or is `daemon`.
-fn trusted_beside(sid: &Sid, daemon: Option<&Sid>) -> bool {
-    is_trusted(sid) || daemon == Some(sid)
 }
 
 /// Whether `sid` is one of the accounts nobody else can be told from: SYSTEM, Administrators and
