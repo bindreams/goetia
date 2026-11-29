@@ -37,6 +37,9 @@ mod leave;
 #[path = "scm_integration/managed.rs"]
 mod managed;
 #[cfg(windows)]
+#[path = "scm_integration/own_log.rs"]
+mod own_log;
+#[cfg(windows)]
 #[path = "scm_integration/task_accounts.rs"]
 mod task_accounts;
 #[cfg(windows)]

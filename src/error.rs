@@ -20,6 +20,8 @@ pub(crate) use debug_privilege::debug_privilege_also_failed;
 pub(crate) use escape::EscapedStream;
 #[cfg(any(feature = "cli", unix))]
 pub(crate) use escape::escape;
+#[cfg(windows)]
+pub(crate) use escape::is_escaped;
 pub use reason::Reason;
 #[cfg(feature = "cli")]
 pub(crate) use report::Sink;
@@ -274,17 +276,16 @@ pub enum Error {
     DirectoryRefused { path: PathBuf, why: String },
 
     /// A folder goetia keeps what runs as `LocalSystem` or what it reads back in (the shim's folder, a
-    /// task's run records), one of its ancestors, or the shim host file itself, can be modified by an
-    /// account goetia does not trust, so that account could replace what is in it. No OS call failed.
-    #[error(
-        "refusing to use {}: {account} can {right} it, so it could replace what goetia keeps in it; fix its \
-         permissions",
-        path.display()
-    )]
+    /// task's run records), one of its ancestors, or the shim host file itself, or the folder a daemon's own
+    /// `logs:` path is in, one of its ancestors, or the log itself, can be modified by an account goetia does
+    /// not trust, so that account could replace what is in it. No OS call failed.
+    #[error("refusing to use {}: {account} can {right} it, {role}", path.display())]
     FolderUnsafe {
         path: PathBuf,
         account: String,
         right: &'static str,
+        /// Boxed, so that the error stays small: see `clippy::result_large_err`.
+        role: Box<FolderRole>,
     },
 
     /// A folder goetia makes for itself exists and is not as goetia makes it (its owner, whether its
@@ -452,6 +453,11 @@ pub enum Error {
         #[source]
         source: Option<SharedError>,
     },
+
+    /// A Windows daemon's own `logs:` path is in a folder that does not exist, and the shim does not make it.
+    /// Boxed, so that the error stays small: see `clippy::result_large_err`.
+    #[error("{}", Written(self))]
+    LogFolderMissing(Box<MissingLogFolder>),
 
     /// A metadata blob (`blob::decode`) is not usable: malformed base64,
     /// malformed JSON, or a schema this build does not understand.
@@ -947,6 +953,7 @@ impl Error {
             | Error::Interpolate { .. }
             | Error::Yaml(_)
             | Error::Invalid { .. }
+            | Error::LogFolderMissing(_)
             | Error::Blob { .. }
             | Error::NotInstalled { .. }
             | Error::Foreign { .. }
@@ -1109,6 +1116,7 @@ impl Error {
             }
             Error::OutputAlsoFailed { id, shown, .. } => Some(output_also_failed_message(id, shown)),
             Error::RawOs { os } => Some(raw_os_message(os)),
+            Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
             Error::ProcessWaitTimeout {
                 id,
                 pid,
@@ -1321,6 +1329,68 @@ impl Error {
             what: what.into(),
             path: Some(path.into()),
             source: source.into(),
+        }
+    }
+}
+
+/// What [`Error::LogFolderMissing`] knows: `missing` is the first folder of `log`'s that does not exist, and
+/// `statements` make it and each missing folder below it so that only administrators and `account` can change them.
+/// The report prints each statement on a line of its own, indented.
+#[derive(Debug)]
+pub struct MissingLogFolder {
+    pub daemon: String,
+    pub log: PathBuf,
+    pub missing: PathBuf,
+    pub account: String,
+    pub statements: Vec<String>,
+}
+
+/// What an object that [`Error::FolderUnsafe`] refuses is for, which decides what the refusal says follows from
+/// it and what to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderRole {
+    /// What the shim, which runs as `LocalSystem`, is read from, or what goetia reads back.
+    Shim,
+    /// The path of the `logs:` of a daemon that runs as `daemon`, whose shim appends to it.
+    DaemonLog {
+        /// The name of the account the daemon runs as.
+        daemon: String,
+        /// What was refused, which decides what to do instead.
+        refused: LogRefusal,
+    },
+}
+
+/// What of a daemon's own `logs:` path [`Error::FolderUnsafe`] refused, which decides what to do instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogRefusal {
+    /// The owner or an entry of an object on the way to the log, of the log's folder or of the log. A new folder,
+    /// made by the commands install prints for a missing one, passes, except under a refused folder that is there
+    /// above the missing one: no folder made in it passes.
+    Permissions,
+    /// The volume keeps no permissions.
+    Volume,
+}
+
+impl fmt::Display for FolderRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FolderRole::Shim => f.write_str("so it could replace what goetia keeps in it; fix its permissions"),
+            FolderRole::DaemonLog { daemon, refused } => {
+                write!(
+                    f,
+                    "so it could point the log of the daemon, which runs as {daemon}, at any file {daemon} can write; "
+                )?;
+                // No command for what is there: one right for every existing folder would need a model of Windows'
+                // access check. A folder made by the commands for a missing one passes.
+                f.write_str(match refused {
+                    LogRefusal::Permissions => {
+                        "name a `logs:` path in a folder of its own that does not exist yet (install prints the \
+                         commands that make it), in folders that account cannot change; or"
+                    }
+                    LogRefusal::Volume => "put `logs:` on a volume that keeps permissions (NTFS), or",
+                })?;
+                f.write_str(" remove `logs:` to use goetia's own log")
+            }
         }
     }
 }
@@ -1553,6 +1623,42 @@ fn kill_unconfirmed_message(pid: u32, progress: KillProgress) -> String {
 /// [`Error::Both`]'s message: `first; then: then`, each written as any error is.
 fn both_message<'a>(first: &'a Error, then: &'a Error) -> Pieces<'a> {
     Pieces::new().cause(first).text("; then: ").cause(then)
+}
+
+/// How [`Error::LogFolderMissing`] indents each statement it prints, one to a line, after the rest of its message.
+pub(crate) const PRINTED_STATEMENT_INDENT: &str = "    ";
+
+/// [`Error::LogFolderMissing`]'s message: the refusal, then [`statement_lines`].
+fn log_folder_missing_message(
+    MissingLogFolder {
+        daemon,
+        log,
+        missing,
+        account,
+        statements,
+    }: &MissingLogFolder,
+) -> Pieces<'_> {
+    Pieces::new()
+        .text(format!(
+            "daemon `{daemon}`: `logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make \
+             it, and each missing folder above it, so that only administrators and {account} can change them (a folder \
+             made takes what its parent passes on, and each is judged), or remove `logs:` to use goetia's own log. To \
+             make them, run these lines in an elevated Windows PowerShell, then install again:",
+            log.display(),
+            missing.display(),
+        ))
+        .then(statement_lines(statements))
+}
+
+/// `statements`, each on a line of its own after what comes before, indented by [`PRINTED_STATEMENT_INDENT`]: only
+/// the line breaks are layout, so a statement is escaped as any text is.
+pub(crate) fn statement_lines(statements: &[String]) -> Pieces<'_> {
+    statements.iter().fold(Pieces::new(), |lines, statement| {
+        lines
+            .line_break()
+            .text(PRINTED_STATEMENT_INDENT)
+            .text(statement.as_str())
+    })
 }
 
 /// [`Error::StaleJobBootedOut`]'s message.

@@ -323,6 +323,7 @@ fn a_service_create_goes_on_when_goetias_own_chain_is_unsafe_or_not_as_made(#[fi
             path: path.to_path_buf(),
             account: "BUILTIN\\Users".into(),
             right: "modify",
+            role: crate::error::FolderRole::Shim,
         })
     };
     refuse_held_records_in(dir.path(), &id(), unsafe_judge).expect("an unsafe chain holds no records of goetia's");
@@ -2620,6 +2621,26 @@ fn the_three_well_known_accounts_have_their_sids() {
     assert_eq!(well_known_sid("S-1-5-20").unwrap(), sid_from_parts(5, &[20]));
     for other in ["SYSTEM", "S-1-5-21", "S-1-5-18-1", "", "S-1-1-0"] {
         assert!(well_known_sid(other).is_err(), "{other:?}");
+    }
+}
+
+#[skuld::test]
+fn a_tasks_account_is_found_without_any_write() {
+    assert_eq!(
+        *task_account(&TaskAccount::Service("S-1-5-19".to_string()), None)
+            .unwrap()
+            .sid(),
+        sid_from_parts(5, &[19])
+    );
+    assert!(task_account(&TaskAccount::Service("S-1-5-21".to_string()), None).is_err());
+
+    // The token's own SID, written as `user.id`: a user account on a developer host, `SYSTEM` on a service host.
+    let token = process_user_sid();
+    let written = sid_display(&token);
+    let name = account_name_of_sid(&token).expect("the token user has a name");
+    match task_account(&TaskAccount::User(name), Some(Written::Sid(&written))) {
+        Ok(found) => assert_eq!(*found.sid(), token),
+        Err(refused) => assert!(refused.to_string().contains("is not a user account"), "{refused}"),
     }
 }
 

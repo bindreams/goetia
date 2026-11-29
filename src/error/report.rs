@@ -117,6 +117,9 @@ pub(super) type Dyn = dyn std::error::Error + 'static;
 /// One piece of a message that has errors set inside it.
 pub(crate) enum Piece<'a> {
     Text(Cow<'a, str>),
+    /// A line break of the message's own layout: written as it is for a person, where a line feed in a
+    /// [`Text`](Piece::Text) is escaped.
+    LineBreak,
     /// An error the message renders. `cause` is whether it is a cause of the failure the message states,
     /// so that its OS code is the failure's ([`find`]); it is not for an error mentioned in passing, as
     /// the failed attempt to end a process under a timeout that is no OS failure.
@@ -138,6 +141,12 @@ impl<'a> Pieces<'a> {
 
     pub(crate) fn text(mut self, text: impl Into<Cow<'a, str>>) -> Self {
         self.0.push(Piece::Text(text.into()));
+        self
+    }
+
+    /// A line break of the message's own layout.
+    pub(crate) fn line_break(mut self) -> Self {
+        self.0.push(Piece::LineBreak);
         self
     }
 
@@ -163,7 +172,7 @@ impl<'a> Pieces<'a> {
     pub(crate) fn errors(&self) -> impl Iterator<Item = (&'a Dyn, bool)> + '_ {
         self.0.iter().filter_map(|piece| match piece {
             Piece::Error { error, cause } => Some((*error, *cause)),
-            Piece::Text(_) => None,
+            Piece::Text(_) | Piece::LineBreak => None,
         })
     }
 
@@ -172,6 +181,7 @@ impl<'a> Pieces<'a> {
         for piece in &self.0 {
             match piece {
                 Piece::Text(text) => out.write_str(text)?,
+                Piece::LineBreak => out.write_layout("\n")?,
                 Piece::Error { error, .. } => write_chain(*error, out, remedies)?,
             }
         }

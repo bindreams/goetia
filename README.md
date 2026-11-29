@@ -671,8 +671,8 @@ owns it, since `install` is not a start and you may still be preparing it.
   writing, in one handed to it) is left, and named, and so are the directories above it.
 - **An install stopped abruptly** (power loss, `SIGKILL`) may leave a `.goetia-*` directory beside the
   path, holding only the empty directories it was making. Nothing uses it, and `rm -r` removes it.
-- **scm** makes none of these at `install`. The shim makes the missing parent of a user's own `logs:` path
-  when the daemon starts.
+- **scm** makes none of these at `install`, and neither does the shim: a user's own `logs:` directory must already
+  exist (see [the shim's log on Windows](#restarts-on-windows)).
 
 ## Per-backend overrides
 
@@ -1869,6 +1869,49 @@ Remove `logs:` to use the default log, or name a file elsewhere. A manifest that
 `%ProgramData%\Goetia\logs\<id>.log` as its `logs:` must drop it; its output then goes to the same
 file. A service installed with that `logs:` by an earlier goetia keeps writing the default log.
 
+A `logs:` of the daemon's own, anywhere else, is judged at every `install` of a `protocol: plain` service or a
+task, up to date or not, before anything is registered. The shim runs as the daemon's account, often SYSTEM, and
+opens the file without making a folder; an account that could add or replace an entry on the path would make
+that account create or append to any file it names. SYSTEM, Administrators, TrustedInstaller and the account the
+daemon runs as are trusted, and so is an `OWNER RIGHTS` entry on an object whose owner is. `install` refuses the
+path when:
+
+- a directory on the way to the log (links resolved, a junction followed to where it leads) is owned by another
+  account, or another account can change its permissions, take it over, delete or rename it, or delete or
+  rename entries in it;
+- another account can change where a link on the way to the log leads: on a junction or a directory symlink,
+  the right to change its attributes or to add an entry is enough to retarget it or make it an empty directory;
+- another account can add an entry to the directory the log is in, since it could plant a link, a hard link or
+  a junction at the log's name, or change the directory's attributes, which while it is empty is enough to make it
+  a junction;
+- the log is there and is a link, a directory or a file with more than one name, or another account can write
+  it, change its permissions, take it over or delete it; or it is not there and would inherit such a right from
+  its directory;
+- the log's name has a stream in it (`app.log:out`, `app.log::$DATA`);
+- the directory the log is in does not exist, or the path is through a link that leads nowhere, or on a drive or
+  share that is not there.
+
+The error names the object it refused (a directory on the way, the log's directory, or the log), the account and
+the right, and prints no command for a directory or a log that is there.
+
+A log in a directory of its own passes when that directory is made for it by the Windows PowerShell statements
+`install` prints: name a `logs:` path in a directory that does not exist yet, under directories the refused account
+cannot change, and run `install`. It judges the directories that are there first, and refuses one as above, with no
+statements, since no directory made in it passes. Otherwise it refuses the path and prints the statements, one to a
+line: first those that build a security descriptor owned by Administrators, with rights for SYSTEM,
+Administrators and the daemon's account alone, passed on to what is made in the directory; then, for each missing
+directory, outermost first, one that makes it with that descriptor. The accounts are named by SID, so the
+statements work for a virtual account (`NT SERVICE\<id>`) before its service exists. A directory or a link that is
+already at a path is left as it is, and the next `install` judges it. Each path is in single quotes, so nothing in it
+is expanded. Paste the lines into an elevated Windows PowerShell (`powershell`; PowerShell 7 cannot run them), then
+run `install` again. A path that is not valid Unicode cannot be printed as it is, so `install` prints no statements
+for it.
+
+A directory on a volume that keeps no permissions (FAT) never passes. A directory made with a plain `mkdir`
+under `C:\` or `%ProgramData%` does not pass either: it inherits rights for other users. Changes made after
+`install` are not judged, except that the shim refuses a link at the log's name each time it opens the log. To
+use goetia's own log instead, remove `logs:`.
+
 Goetia before this change left `%ProgramData%\Goetia\logs` readable by every
 user, and `goetia daemon install` refuses a folder it did not make this way. To
 upgrade, stop the services an earlier goetia installed, delete
@@ -2651,10 +2694,11 @@ Windows, `SYSTEMD` on Linux, `LAUNCHD` on macOS):
 
 A consented group also needs elevation (root, or an Administrator shell) and fails without it. On a
 machine you care about, in any shell, set the group switches to `0` and run everything else (drop
-`GOETIA_TEST_DEBUG_PRIVILEGE=0` where the token holds `SeDebugPrivilege`; see below):
+`GOETIA_TEST_DEBUG_PRIVILEGE=0` where the token holds `SeDebugPrivilege`, and `GOETIA_TEST_ROOT_DIRS=0` where the
+process is elevated; see below):
 
 ```sh
-GOETIA_TEST_SCM=0 GOETIA_TEST_SYSTEMD=0 GOETIA_TEST_LAUNCHD=0 GOETIA_TEST_DEBUG_PRIVILEGE=0 cargo nextest run
+GOETIA_TEST_SCM=0 GOETIA_TEST_SYSTEMD=0 GOETIA_TEST_LAUNCHD=0 GOETIA_TEST_DEBUG_PRIVILEGE=0 GOETIA_TEST_ROOT_DIRS=0 cargo nextest run
 ```
 
 On Windows, some tests need a token holding `SeDebugPrivilege` (an elevated Administrator's
@@ -2663,9 +2707,10 @@ usually does) but change no system state, so they have a switch and no consent:
 privilege; `0` ignores them.
 
 On Linux and macOS, the tests of the directories `install` makes need root (they make directories root owns
-and give files to other uids) but change nothing outside their own temporary directory under `/tmp`, so
-they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and they **fail**
-when the process is not root; `0` ignores them.
+and give files to other uids), and on Windows the tests of the statements `install` prints for a missing `logs:`
+folder need an elevated token (they make folders Administrators own). They change nothing outside their own
+temporary directory, so they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and
+they **fail** when the process is not elevated; `0` ignores them.
 
 On Linux, a test of a restart systemd has queued needs systemd 254 or later, which first queues one as
 `auto-restart-queued`: `GOETIA_TEST_QUEUED_RESTART` unset or `1` runs it, and it **fails** on an older systemd; `0`
