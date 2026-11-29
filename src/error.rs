@@ -1315,7 +1315,7 @@ impl Error {
 
 /// What [`Error::LogFolderMissing`] knows: `missing` is the first folder of `log`'s that does not exist, and
 /// `statements` make it and each missing folder below it so that only administrators and `account` can change them.
-/// The report prints each statement on a line of its own, indented by [`PRINTED_STATEMENT_INDENT`].
+/// The report prints each statement on a line of its own, indented.
 #[derive(Debug)]
 pub struct MissingLogFolder {
     pub daemon: String,
