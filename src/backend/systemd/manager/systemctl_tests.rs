@@ -1442,9 +1442,10 @@ fn task_state_table() {
 }
 
 /// The one read `uninstall` decides from. `inactive` and `failed` are no run, unless a job is pending for the unit
-/// (a start job queued and not yet running reads `inactive`), which is a run in its start job; `activating` with a
-/// `SubState` that begins with `auto-restart` (`auto-restart`, and `auto-restart-queued` of systemd 254 and later)
-/// is a restart that is waiting; every other `activating`, a sub-state goetia does not know included, is a run in
+/// (a start job queued and not yet running reads `inactive`), which is a run in its start job; `activating` with
+/// `SubState=auto-restart` is a restart waiting on its delay, and with any other `SubState` that begins with
+/// `auto-restart` (`auto-restart-queued` of systemd 254 and later) a restart whose job is queued; every other
+/// `activating`, a sub-state goetia does not know included, is a run in
 /// its start job, the safe side. Every other state, the ones goetia does not know included, is a run. The unit's own
 /// words for the two stop settings and the file it was loaded from come back as they were printed.
 #[skuld::test]
