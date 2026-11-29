@@ -2124,11 +2124,12 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
 - A service that is waiting to be restarted is not restarted, and nothing is sent to it before the reload. The
   reload fails the restart on the missing unit, and `uninstall` waits for that failure and clears it (below), so the
   unit is not left listed. The wait lasts up to the restart delay systemd gives a unit with no file
-  (`DefaultRestartSec=`, 100 ms by default). With `DefaultRestartSec=infinity` the restart never fails, and `uninstall`
-  sends it `systemctl stop`, as below. A restart systemd has already queued as a job (`auto-restart-queued`, systemd 254 and later) is not failed by the
-  reload; `uninstall` sends it `systemctl stop`, which reaches no process, since the unit has none and systemd cannot
-  start it without its file, and the unit is not left listed. If systemd restarted it before the reload, that run began after goetia read the unit: nothing is sent to it and
-  nothing restarts it again; it gets no stand-in, so one that has not finished starting when the manager reloads is
+  (`DefaultRestartSec=`, 100 ms by default). Two restarts never fail: one waiting on `DefaultRestartSec=infinity`,
+  and one systemd has already queued as a job (`auto-restart-queued`, systemd 254 and later). With no process,
+  `uninstall` sends either `systemctl stop`, which reaches no process, since systemd cannot start the unit without
+  its file, and the unit is not left listed. One that shows a process is left listed `not-found activating`, as a
+  run in flight is, until it exits or `systemctl stop <id>`. If systemd restarted it before the reload, that run
+  began after goetia read the unit: nothing is sent to it and nothing restarts it again; it gets no stand-in, so one that has not finished starting when the manager reloads is
   ended by systemd at its start timeout. To cancel the restart instead, uninstall without `--no-stop`.
 - Nothing removes the stand-in while its run has a process. The next `install` or `uninstall` of the id, an id
   nobody installed included, removes it once its run is over, reloads the manager, and clears a failed run of it
@@ -2165,8 +2166,8 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   `degraded`. goetia clears only a unit whose file this call removed. A left run that fails later stays listed as
   `not-found failed`, and the machine reads `degraded`, until `systemctl reset-failed <id>` or a reboot. If
   goetia cannot read a unit or clear it, `uninstall` fails with an error that says what it removed and names the
-  command that clears the unit: `systemctl reset-failed`, or `systemctl stop` for a queued restart. An `install` that removed a stand-in installs the daemon
-  all the same, and prints those words as a warning.
+  command that clears the unit: `systemctl reset-failed`, or `systemctl stop` for a restart that never fails (above).
+  An `install` that removed a stand-in installs the daemon all the same, and prints those words as a warning.
 - An `install` of the same id while the left run lives is not refused: systemd adopts the process under the new
   definition until it exits. The left run is then governed by the new definition, its start timeout included,
   which can end a run that is still starting.

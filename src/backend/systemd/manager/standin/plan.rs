@@ -4,8 +4,9 @@
 //! and carries the plan out in one order. The rules, each written once:
 //!
 //! 1. [`RunInFlight::Leave`] never stops a run: a stop sent after a read of a restart that is waiting could land on
-//!    a process systemd started in between. Rule 8's stop of a queued restart with no file and no process is not of
-//!    a run: systemd cannot start such a unit, so the stop reaches no process.
+//!    a process systemd started in between. Rule 8's stop of a restart that never fails (queued, or waiting on an
+//!    infinite delay) with no file and no process is not of a run: systemd cannot start such a unit, so the stop
+//!    reaches no process.
 //! 2. [`RunInFlight::Stop`] stops when goetia holds a job or a stand-in of its own is there, and never
 //!    otherwise. Nothing is read before the stop for this; the sweep of an absent id reads first for its own
 //!    sake (rule 6).
