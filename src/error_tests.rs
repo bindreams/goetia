@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use std::error::Error as _;
 
-use super::{BoxError, Error, KillProgress, Occupant, PutBackFound, RunReading, SharedError, VersionReading};
+use super::{
+    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, PutBackFound, RunReading, SharedError,
+    VersionReading,
+};
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
 
@@ -206,6 +209,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             path: PathBuf::new(),
             account: String::new(),
             right: OWN,
+            role: Box::new(FolderRole::Shim),
         },
         Error::FolderNotAsMade { path: PathBuf::new() },
         Error::TaskFolderKept {
@@ -1130,12 +1134,50 @@ fn report_of_an_unsafe_folder_names_the_path_the_account_and_the_right() {
         path: PathBuf::from("/p"),
         account: "Users".to_string(),
         right: CHANGE_PERMISSIONS_OF,
+        role: Box::new(FolderRole::Shim),
     };
     assert_eq!(
         e.report().to_string(),
         "refusing to use /p: Users can change permissions of it, so it could replace what goetia keeps in it; fix its permissions"
     );
     assert!(std::error::Error::source(&e).is_none());
+}
+
+/// What a refusal of a daemon's own log prints: the route to a path that passes, or, for a volume, what to do
+/// instead. No command, whatever was refused.
+#[skuld::test]
+fn report_of_an_unsafe_daemon_log_gives_the_route_to_a_path_that_passes() {
+    let unsafe_log = |path: &str, right: &'static str, refused: LogRefusal| {
+        Error::FolderUnsafe {
+            path: PathBuf::from(path),
+            account: "Users".to_string(),
+            right,
+            role: Box::new(FolderRole::DaemonLog {
+                daemon: "Daemon".to_string(),
+                refused,
+            }),
+        }
+        .report()
+        .to_string()
+    };
+    let lead = "so it could point the log of the daemon, which runs as Daemon, at any file Daemon can write;";
+    let tail = "or remove `logs:` to use goetia's own log";
+
+    assert_eq!(
+        unsafe_log(r"C:\logs\app", "add entries to", LogRefusal::Permissions),
+        format!(
+            "refusing to use C:\\logs\\app: Users can add entries to it, {lead} name a `logs:` path in a folder of its own \
+             that does not exist yet (install prints the commands that make it), in folders that account cannot \
+             change; {tail}"
+        )
+    );
+    assert_eq!(
+        unsafe_log(r"E:\", "bypass access control on", LogRefusal::Volume),
+        format!(
+            "refusing to use E:\\: Users can bypass access control on it, {lead} put `logs:` on a volume that keeps \
+             permissions (NTFS), {tail}"
+        )
+    );
 }
 
 #[skuld::test]

@@ -6,7 +6,7 @@
 //! the real Event Log.
 
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead as _, BufReader};
 use std::os::windows::io::OwnedHandle;
 use std::path::PathBuf;
@@ -359,8 +359,8 @@ fn a_task_with_no_logs_leaves_no_log_and_reports_nothing(#[fixture(temp_dir)] di
 // Channels ------------------------------------------------------------------------------------------------------------
 
 #[skuld::test]
-fn append_creates_missing_directories_and_writes_the_line(#[fixture(temp_dir)] dir: &Path) {
-    let path = dir.join("Goetia").join("logs").join("x.log");
+fn append_makes_the_file_in_a_folder_that_is_there_and_writes_the_line(#[fixture(temp_dir)] dir: &Path) {
+    let path = dir.join("x.log");
 
     Real::default().append(&path, "the line", LogKind::Own).expect("append");
 
@@ -689,7 +689,7 @@ fn open_log_fails_with_the_os_reason_when_the_path_cannot_be_opened(#[fixture(te
 }
 
 /// The daemon's default output is opened as the default failure log is: no folder and no file is made
-/// for it. A `logs:` path of the user's own is made, with its folders.
+/// for it.
 #[skuld::test]
 fn open_log_makes_nothing_of_the_default_log(#[fixture(temp_dir)] dir: &Path) {
     let log = dir.join("Goetia").join("logs").join("daemon.log");
@@ -698,10 +698,50 @@ fn open_log_makes_nothing_of_the_default_log(#[fixture(temp_dir)] dir: &Path) {
 
     assert_eq!(refused.kind(), io::ErrorKind::NotFound);
     assert!(!dir.join("Goetia").exists(), "a folder was made");
+}
+
+/// A missing folder fails the open with the OS's own error and nothing is made; the file is made in a folder that is
+/// there.
+#[skuld::test]
+fn open_log_of_an_own_log_makes_no_folder_and_makes_the_file_in_one_that_is_there(#[fixture(temp_dir)] dir: &Path) {
+    let log = dir.join("missing").join("deeper").join("daemon.log");
+
+    let refused = Real::default().open_log(&log, LogKind::Own).expect_err("no folder");
+    let appended = Real::default()
+        .append(&log, "lost", LogKind::Own)
+        .expect_err("no folder");
+
+    for error in [refused, appended] {
+        assert_eq!(error.raw_os_error(), Some(ERROR_PATH_NOT_FOUND as i32), "{error:?}");
+    }
+    assert!(!dir.join("missing").exists(), "a folder was made");
+    let made = dir.join("daemon.log");
     Real::default()
-        .open_log(&log, LogKind::Own)
-        .expect("a user's own `logs` parents are made");
-    assert!(log.is_file());
+        .open_log(&made, LogKind::Own)
+        .expect("a folder that is there");
+    assert!(made.is_file());
+}
+
+/// A link at the name of a `logs:` of the daemon's own is refused as the default log's is, and nothing is written
+/// through it, for the daemon's output and for the shim's own lines.
+#[skuld::test]
+fn an_own_log_that_is_a_link_is_refused_and_nothing_is_written_through_it(#[fixture(temp_dir)] dir: &Path) {
+    let target = dir.join("elsewhere.log");
+    std::fs::write(&target, "kept").expect("the file the link names");
+    let log = dir.join("daemon.log");
+    std::os::windows::fs::symlink_file(&target, &log)
+        .expect("creating a symlink needs Windows Developer Mode or an elevated token");
+
+    let opened = Real::default().open_log(&log, LogKind::Own);
+    let appended = Real::default().append(&log, "the line", LogKind::Own);
+
+    let refused = opened.expect_err("the daemon's output through a link");
+    assert!(refused.to_string().contains(&log.display().to_string()), "{refused}");
+    appended.expect_err("a line through a link");
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("the file the link names"),
+        "kept"
+    );
 }
 
 /// Records each `write` call; fails them all when `fail` is set.

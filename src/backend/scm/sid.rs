@@ -116,6 +116,17 @@ pub(super) fn everyone() -> Sid {
     sid_from_parts(1, &[0])
 }
 
+/// `CREATOR OWNER`: in an entry that is passed on, whoever makes the object.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn creator_owner() -> Sid {
+    sid_from_parts(3, &[0])
+}
+
+/// `OWNER RIGHTS`: in an entry, the owner of the object the entry is on.
+pub(super) fn owner_rights() -> Sid {
+    sid_from_parts(3, &[4])
+}
+
 #[cfg(test)]
 #[path = "sid_tests.rs"]
 mod sid_tests;

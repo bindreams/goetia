@@ -11,19 +11,15 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt as _;
-use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
 
 use windows_service::service::ServiceState;
 use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, STATUS_DELETE_PENDING};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_STANDARD_INFO, FileStandardInfo,
-    GetFileInformationByHandleEx,
-};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, STATUS_DELETE_PENDING};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
 
 use super::folder::logs_folder;
-use super::link::is_link;
+use super::link::{is_link, standard_info};
 use super::runs::dir::{Dir, SHARE_ALL};
 use super::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, ObjectId, index_at};
 use super::sid::{Sid, distinct};
@@ -337,35 +333,41 @@ fn lies_in(path: &Path, folder: ObjectId) -> Result<bool> {
 /// file at the same path. A file that was only moved is not deleted: the handle follows it. `file` must have
 /// been opened for `FILE_READ_ATTRIBUTES`, as [`open_for_append`] does.
 pub(crate) fn is_deleted(file: &File) -> io::Result<bool> {
-    let mut info = FILE_STANDARD_INFO::default();
-    // SAFETY: `info` is `size_of::<FILE_STANDARD_INFO>()` writable bytes; the handle is live.
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle() as HANDLE,
-            FileStandardInfo,
-            (&raw mut info).cast(),
-            size_of::<FILE_STANDARD_INFO>() as u32,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let info = standard_info(file)?;
     Ok(info.DeletePending || info.NumberOfLinks == 0)
 }
 
-/// Opens the default log at `path`, which an install made, for append and nothing else: the rights an
-/// account is granted on it ([`DEFAULT_LOG_ACCESS`]), `OPEN_EXISTING`, and not following a link. A file
-/// that is not there is [`NotFound`](io::ErrorKind::NotFound): the shim makes none. A link, seen on the
-/// handle itself, is refused.
+/// Opens the default log at `path`, which an install made: [`open_appending`], making nothing. A file that is
+/// not there is [`NotFound`](io::ErrorKind::NotFound): the shim makes none.
 pub(crate) fn open_for_append(path: &Path) -> io::Result<File> {
+    match open_appending(path, false)? {
+        AppendOutcome::Opened(file) => Ok(file),
+        AppendOutcome::Link => Err(link_error(path)),
+    }
+}
+
+/// What [`open_appending`] found at the path.
+pub(crate) enum AppendOutcome {
+    Opened(File),
+    /// A link, which was not followed and is not written.
+    Link,
+}
+
+/// Opens the log at `path` for append and nothing else: the rights an account is granted on the default log
+/// ([`DEFAULT_LOG_ACCESS`]), not following a link at `path` (a link on the way to it is followed). `make` makes the
+/// file when it is not there, and no folder; otherwise a missing file is [`NotFound`](io::ErrorKind::NotFound). A
+/// link is seen on the handle itself, so one set after any check is still refused.
+pub(crate) fn open_appending(path: &Path, make: bool) -> io::Result<AppendOutcome> {
     let file = OpenOptions::new()
+        .append(true)
+        .create(make)
         .access_mode(DEFAULT_LOG_ACCESS)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     if is_link(&file)? {
-        return Err(link_error(path));
+        return Ok(AppendOutcome::Link);
     }
-    Ok(file)
+    Ok(AppendOutcome::Opened(file))
 }
 
 /// The refusal of a default log that is a link, which goetia did not make: the install's and the shim's.

@@ -2401,6 +2401,26 @@ fn the_three_well_known_accounts_have_their_sids() {
     }
 }
 
+#[skuld::test]
+fn a_tasks_account_is_found_without_any_write() {
+    assert_eq!(
+        *task_account(&TaskAccount::Service("S-1-5-19".to_string()), None)
+            .unwrap()
+            .sid(),
+        sid_from_parts(5, &[19])
+    );
+    assert!(task_account(&TaskAccount::Service("S-1-5-21".to_string()), None).is_err());
+
+    // The token's own SID, written as `user.id`: a user account on a developer host, `SYSTEM` on a service host.
+    let token = process_user_sid();
+    let written = sid_display(&token);
+    let name = account_name_of_sid(&token).expect("the token user has a name");
+    match task_account(&TaskAccount::User(name), Some(Written::Sid(&written))) {
+        Ok(found) => assert_eq!(*found.sid(), token),
+        Err(refused) => assert!(refused.to_string().contains("is not a user account"), "{refused}"),
+    }
+}
+
 // Enable and disable ==================================================================================================
 
 /// What the installed XML holds beyond what goetia wrote: a hand edit of a value, which `enable` and

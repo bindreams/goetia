@@ -18,7 +18,7 @@ use crate::spec::{
     TaskSpec, User,
 };
 
-pub use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, WRITE_TO};
+pub use crate::backend::scm::shim::acl::{ADD_ENTRIES_TO, CHANGE_PERMISSIONS_OF, WRITE_TO};
 
 /// The machine's time zone as goetia reads it for a task's next run, for a test that turns launchd's
 /// local dates into instants.
@@ -77,6 +77,74 @@ pub fn shown_sid(sid: &[u8]) -> String {
 #[cfg(windows)]
 pub fn sid_for_account_name(account_name: &str) -> Result<Vec<u8>> {
     crate::backend::scm::manager::sid_for_account_name(account_name, None).map(|(sid, _kind)| sid)
+}
+
+/// The statements `text`, a report, prints for a person to run: its lines indented as statements are, without the
+/// indent.
+#[cfg(windows)]
+pub fn printed_statements(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix(crate::error::PRINTED_STATEMENT_INDENT))
+        .collect()
+}
+
+/// Runs the statements `text` prints, one to a line, in order, in one session, as a user who pastes them into an
+/// elevated PowerShell would: Windows PowerShell (`powershell`, on every Windows), handed them encoded so that no
+/// command line rewrites them, with the module path it finds when started on its own (with one inherited from
+/// PowerShell 7, `New-Object` and `Write-Output` load PowerShell 7's `Microsoft.PowerShell.Utility`: measured). The
+/// first statement that fails fails the calling test, named with the exit code and the output; so does a text that
+/// prints none.
+#[cfg(windows)]
+pub fn run_printed_commands(text: &str) {
+    use base64::Engine as _;
+
+    const MARK: &str = "goetia-test-statement ";
+    let statements = printed_statements(text);
+    assert!(!statements.is_empty(), "no statement in: {text}");
+    // A paste goes on past a failed statement; this stops at it, after a mark that names it.
+    let mut script = String::from("$ErrorActionPreference = 'Stop'\n");
+    for (i, statement) in statements.iter().enumerate() {
+        script.push_str(&format!("Write-Output '{MARK}{i}'\n{statement}\n"));
+    }
+    // `-EncodedCommand` takes the script as UTF-16LE, in base64.
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let ran = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
+        .arg(base64::engine::general_purpose::STANDARD.encode(utf16))
+        .env_remove("PSModulePath")
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run the statements of: {text}: {e}"));
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    if !ran.status.success() {
+        let failed = stdout
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(MARK)?.parse::<usize>().ok())
+            .map_or("(none ran)", |i| statements[i]);
+        panic!(
+            "`{failed}` failed ({}):\n{stdout}{}",
+            ran.status,
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}
+
+/// The statements a refusal prints to make `folder`, a folder that is not there, with the entries a daemon's own
+/// log needs, for the account `daemon_sid` (`S-1-5-...`; `None` for none but SYSTEM and Administrators), one to a
+/// line as printed: what [`run_printed_commands`] runs.
+#[cfg(windows)]
+pub fn missing_folder_statements(folder: &str, daemon_sid: Option<&str>) -> String {
+    let statements =
+        crate::backend::scm::shim::acl::missing_folder_statements(&[folder], daemon_sid.unwrap_or("S-1-5-18"));
+    crate::error::statement_lines(&statements).to_string()
+}
+
+/// The SID of the account a service registered as `account` runs as, as `install` finds it for the check of the
+/// daemon's own `logs:`: a built-in's, a virtual account's (`NT SERVICE\<name>`, whether or not the service exists),
+/// or a local account's by its name.
+#[cfg(windows)]
+pub fn service_account_sid(account: &str) -> Result<Vec<u8>> {
+    crate::backend::scm::manager::service_account_sid(Some(account), None)
 }
 
 /// Whether the account `sid` holds the logon right `right` (`"SeBatchLogonRight"`), as the local security
