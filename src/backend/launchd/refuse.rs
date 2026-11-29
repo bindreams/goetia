@@ -10,8 +10,9 @@ use std::io;
 use std::path::Path;
 
 use crate::backend::launchd::generate;
+use crate::backend::launchd::keep_alive::keeps_alive;
 use crate::backend::launchd::state::exit_of;
-use crate::error::{Error, Occupant, Result};
+use crate::error::{Error, Occupant, Result, RunReading};
 use crate::spec::{DaemonKind, Id};
 
 /// Whether writing `desired` over `on_disk` would give the plist other content, which is what a
@@ -74,6 +75,33 @@ pub(crate) fn changed_during_install(id: &Id, path: &Path) -> Error {
         id: id.to_string(),
         path: Some(path.to_path_buf()),
     }
+}
+
+// A run `uninstall --no-stop` cannot leave ============================================================================
+
+/// The refusal of `uninstall --no-stop` for a run of a job launchd keeps alive, in flight or not ruled out as
+/// `run` says: launchd restarts it from memory whatever is removed. The job's plist is `job`, `(path, text)`,
+/// or the error that says it cannot be had; its `KeepAlive` decides, never goetia's metadata. Where the plist
+/// cannot say, a step over the read's own error. Asked only where a run is not ruled out: with none, the
+/// plist is not read.
+pub(crate) fn refuse_kept_alive(id: &Id, job: Result<(&Path, &str)>, run: RunReading) -> Result<()> {
+    let undecided = |source: Error| Error::Step {
+        what: format!(
+            "`--no-stop` was refused and nothing was changed: whether launchd keeps `{id}` alive could not be \
+             read from its job's plist (the `KeepAlive` key)"
+        ),
+        source: Box::new(source),
+    };
+    let (path, text) = job.map_err(undecided)?;
+    let kept = keeps_alive(text)
+        .map_err(|unreadable| undecided(Error::os_at("read the `KeepAlive` key of", path, unreadable)))?;
+    if kept {
+        return Err(Error::KeptAlive {
+            id: id.to_string(),
+            run,
+        });
+    }
+    Ok(())
 }
 
 // A run `begin_run` could not carry through ===========================================================================
@@ -203,4 +231,4 @@ pub(crate) fn run_lost(id: &Id, source: Error) -> Error {
 
 #[cfg(test)]
 #[path = "refuse_tests.rs"]
-mod refuse_tests;
+pub(in crate::backend::launchd) mod refuse_tests;
