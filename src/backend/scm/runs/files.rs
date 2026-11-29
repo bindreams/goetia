@@ -13,8 +13,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FileRenameInformation, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_SHARING_VIOLATION, HANDLE, STATUS_DELETE_PENDING, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
-    STATUS_REPARSE_POINT_NOT_RESOLVED, STATUS_SHARING_VIOLATION,
+    ERROR_SHARING_VIOLATION, HANDLE, NTSTATUS, STATUS_DELETE_PENDING, STATUS_OBJECT_NAME_NOT_FOUND,
+    STATUS_OBJECT_PATH_NOT_FOUND, STATUS_REPARSE_POINT_NOT_RESOLVED, STATUS_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_APPEND_DATA, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ,
@@ -179,9 +179,7 @@ impl DeleteOutcome {
 pub(super) fn delete(dir: &Dir, name: &OsStr) -> DeleteOutcome {
     let file = match dir.open_in(name, DELETE, SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE) {
         Ok(file) => file,
-        Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND | STATUS_DELETE_PENDING) => {
-            return DeleteOutcome::Deleted;
-        }
+        Err(status) if is_gone(status) => return DeleteOutcome::Deleted,
         Err(STATUS_SHARING_VIOLATION) => return DeleteOutcome::Held,
         Err(STATUS_REPARSE_POINT_NOT_RESOLVED) => return DeleteOutcome::Linked,
         Err(status) => return DeleteOutcome::Failed(io_error(status)),
@@ -191,6 +189,16 @@ pub(super) fn delete(dir: &Dir, name: &OsStr) -> DeleteOutcome {
         Err(e) if is_sharing_violation(&e) => DeleteOutcome::Held,
         Err(e) => DeleteOutcome::Failed(e),
     }
+}
+
+/// Whether an open relative to a directory's handle that failed with `status` says the entry is gone: it is not
+/// there, or its delete is pending, so it goes when the last handle on it closes. A Win32 open answers a pending
+/// delete with access denied, as it does a refusal; only the status tells them apart.
+pub(super) fn is_gone(status: NTSTATUS) -> bool {
+    matches!(
+        status,
+        STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND | STATUS_DELETE_PENDING
+    )
 }
 
 /// Whether `error` says another handle has the file or directory open without sharing what was asked.

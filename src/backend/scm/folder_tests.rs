@@ -5,6 +5,7 @@ use std::path::Path;
 use super::*;
 use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, is_as_wanted, read_path};
 use crate::backend::scm::sid::administrators;
+use crate::testing::cleanup;
 use crate::testing::groups::{Group, scm_group};
 
 fn enabled() -> FolderCheck {
@@ -171,6 +172,98 @@ fn the_folders_are_made_owned_by_administrators_goetia_inheriting_and_logs_prote
         4,
         "a second call adopts what it made, judging it"
     );
+}
+
+/// A folder with a DACL that lets nobody but SYSTEM read its owner, even its own owner (an `OWNER RIGHTS` entry
+/// replaces what an owner may do), until it is dropped. The handle that sets it is opened before, and restores a DACL
+/// that gives the owner full control, so the test's directory can be removed.
+struct OwnerUnreadable(fs::File);
+
+impl OwnerUnreadable {
+    fn new(folder: &Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL, WRITE_DAC};
+
+        let handle = fs::OpenOptions::new()
+            .access_mode(WRITE_DAC | READ_CONTROL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(folder)
+            .unwrap();
+        let guard = OwnerUnreadable(handle);
+        Descriptor::from_sddl("D:P(A;;FA;;;SY)(A;;WD;;;OW)")
+            .unwrap()
+            .set_dacl_of(&guard.0)
+            .unwrap();
+        guard
+    }
+}
+
+impl Drop for OwnerUnreadable {
+    fn drop(&mut self) {
+        cleanup::warn_left_behind(cleanup::retrying(|| {
+            match Descriptor::from_sddl("D:P(A;OICI;FA;;;OW)").map(|full| full.set_dacl_of(&self.0)) {
+                Ok(Ok(())) => None,
+                failed => Some(format!("restore the permissions of a test folder: {failed:?}")),
+            }
+        }));
+    }
+}
+
+/// Whose a folder is, read from the folder itself: nothing there is missing; a link (to nowhere too), a file, a
+/// directory the test's own (untrusted) account owns, and one that may not be opened (access denied) are not goetia's.
+#[skuld::test]
+fn the_ownership_of_a_folder_is_read_from_the_folder_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Goetia");
+    assert_eq!(ownership(&folder).unwrap(), FolderOwnership::Missing);
+
+    let target = tempfile::tempdir().unwrap();
+    crate::backend::scm::shim::acl::acl_tests::windows::junction(&folder, target.path());
+    assert_eq!(ownership(&folder).unwrap(), FolderOwnership::Foreign, "a link");
+    drop(target);
+    assert_eq!(
+        ownership(&folder).unwrap(),
+        FolderOwnership::Foreign,
+        "a link to nowhere"
+    );
+    fs::remove_dir(&folder).unwrap();
+
+    fs::write(&folder, "").unwrap();
+    assert_eq!(ownership(&folder).unwrap(), FolderOwnership::Foreign, "a file");
+    fs::remove_file(&folder).unwrap();
+
+    fs::create_dir(&folder).unwrap();
+    assert_eq!(
+        ownership(&folder).unwrap(),
+        FolderOwnership::Foreign,
+        "the test's own account owns it"
+    );
+
+    let unreadable = OwnerUnreadable::new(&folder);
+    assert_eq!(
+        ownership(&folder).unwrap(),
+        FolderOwnership::Foreign,
+        "it may not be opened"
+    );
+    drop(unreadable);
+}
+
+/// A folder made as an install makes `Goetia`, owned by Administrators, is goetia's; made a link in place, keeping
+/// that owner, it is not. Naming Administrators as an owner needs an elevated token.
+#[skuld::test]
+fn a_folder_administrators_own_is_goetias_unless_it_is_a_link(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let goetia = goetia_folder(dir.path());
+    Descriptor::for_goetia()
+        .unwrap()
+        .create_each(std::slice::from_ref(&goetia))
+        .unwrap();
+
+    assert_eq!(ownership(&goetia).unwrap(), FolderOwnership::Goetias);
+
+    let target = tempfile::tempdir().unwrap();
+    crate::backend::scm::test_support::make_mount_point(&goetia, target.path());
+    assert_eq!(ownership(&goetia).unwrap(), FolderOwnership::Foreign);
 }
 
 #[skuld::test]

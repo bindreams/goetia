@@ -1,5 +1,6 @@
 //! `Runs` over a temporary directory. Every test makes its own, removed when the test ends.
 
+use std::cell::Cell;
 use std::fs::{self, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::Path;
@@ -18,7 +19,7 @@ use crate::backend::scm::shim::acl::acl_tests::windows::junction;
 use crate::backend::scm::shim::acl::{Ace, CheckPermissions, ObjectSecurity, is_as_wanted, read_object};
 use crate::backend::scm::sid::{administrators, sid_from_parts, system};
 use crate::backend::scm::test_support::{
-    Undeletable, delete_pending, directory_held_open, directory_with_a_file, make_mount_point,
+    Undeletable, delete_pending, directory_delete_pending, directory_held_open, directory_with_a_file, make_mount_point,
 };
 use crate::elevation::test_support::process_user_sid;
 use crate::testing::groups::{Group, scm_group};
@@ -498,6 +499,11 @@ fn no_note(_: &Path, _: PauseKind) {
     panic!("nothing holds the directory, so there is nothing to wait for");
 }
 
+/// The lock of a `remove_all` whose caller holds none to take.
+fn no_lock() -> Result<()> {
+    Ok(())
+}
+
 /// `remove_all` while `holder` (what a `run` or a stop holds) is alive. A thread drops `holder` when the
 /// note is made, so the wait ends on the real condition and nothing is slept for. Returns the result and,
 /// when a note was made, what the directory held at the first one: a pin that closes can bring a second
@@ -511,10 +517,13 @@ fn remove_all_while_held(runs: &Runs, holder: impl Send) -> (Result<()>, Option<
             let _ = released.recv();
             drop(holder);
         });
-        let result = runs.remove_all(|_, _| {
-            seen.get_or_insert_with(|| names(runs));
-            let _ = release.send(());
-        });
+        let result = runs.remove_all(
+            |_, _| {
+                seen.get_or_insert_with(|| names(runs));
+                let _ = release.send(());
+            },
+            no_lock,
+        );
         drop(release);
         result
     });
@@ -528,10 +537,10 @@ fn remove_all_clears_the_directory_and_its_pins_that_nothing_holds() {
     fs::write(runs.dir.join("pin-stale.pin"), "").unwrap();
     fs::write(runs.dir.join(format!("{}.json.tmp", instance(2).hex())), "").unwrap();
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.dir.exists());
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 }
 
 /// A pin left by a power cut, of an account the writer has no entry for, is told from a live one by its
@@ -545,7 +554,7 @@ fn remove_all_does_not_wait_for_a_stale_pin_it_has_no_entry_on() {
     let system_only = Descriptor::from_sddl("D:P(A;;FA;;;SY)").unwrap();
     crate::backend::scm::test_support::set_dacl(&system_only, &stale).unwrap();
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.dir.exists());
 }
@@ -563,14 +572,14 @@ fn remove_all_with_pins_it_cannot_tell_about_deletes_nothing_and_names_each() {
     let before = names(&runs);
     let refused = Undeletable::new(&runs.dir, &["pin-odd.pin", "pin-odd2.pin"]);
 
-    let failed = runs.remove_all(no_note).unwrap_err();
+    let failed = runs.remove_all(no_note, no_lock).unwrap_err();
 
     let said = failed.report().to_string();
     assert!(said.contains("pin-odd.pin"), "{said}");
     assert!(said.contains("pin-odd2.pin"), "{said}");
     assert_eq!(names(&runs), before, "nothing was deleted");
     drop(refused);
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
     assert!(!runs.dir.exists());
 }
 
@@ -589,10 +598,13 @@ fn remove_all_takes_a_file_whose_delete_is_pending_as_deleted() {
     let mut handles = Some((pending_pin, pending_record, writing));
     let mut noted = Vec::new();
 
-    runs.remove_all(|path, _| {
-        noted.push(path.to_path_buf());
-        drop(handles.take());
-    })
+    runs.remove_all(
+        |path, _| {
+            noted.push(path.to_path_buf());
+            drop(handles.take());
+        },
+        no_lock,
+    )
     .unwrap();
 
     assert_eq!(noted, [temp], "a pending delete is no pause");
@@ -612,12 +624,15 @@ fn remove_all_waits_for_a_temp_file_the_shim_is_writing_and_names_it() {
     let mut noted = Vec::new();
     let mut writing = Some(writing);
 
-    runs.remove_all(|held, _| {
-        noted.push(held.to_path_buf());
-        if held == temp {
-            drop(writing.take());
-        }
-    })
+    runs.remove_all(
+        |held, _| {
+            noted.push(held.to_path_buf());
+            if held == temp {
+                drop(writing.take());
+            }
+        },
+        no_lock,
+    )
     .unwrap();
 
     assert_eq!(noted, [temp], "one pause, named once");
@@ -639,7 +654,7 @@ fn remove_all_deletes_a_pin_whose_name_is_not_unicode() {
     units.extend(".pin".encode_utf16());
     fs::write(runs.dir.join(OsString::from_wide(&units)), "").unwrap();
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.dir.exists());
 }
@@ -649,7 +664,7 @@ fn remove_all_of_a_directory_that_is_gone_is_done_without_waiting() {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 }
 
 /// While a `run` waits, its pin is held and nothing in the directory is deleted: the removal says it
@@ -791,10 +806,13 @@ fn remove_all_refuses_a_new_pin_while_it_waits_on_one() {
     let mut probes = Vec::new();
     let mut pin = Some(pin);
 
-    runs.remove_all(|_, _| {
-        probes.push((runs.marker.exists(), runs.hold().err().map(|e| e.kind())));
-        drop(pin.take());
-    })
+    runs.remove_all(
+        |_, _| {
+            probes.push((runs.marker.exists(), runs.hold().err().map(|e| e.kind())));
+            drop(pin.take());
+        },
+        no_lock,
+    )
     .unwrap();
 
     assert!(!probes.is_empty(), "the removal waited");
@@ -1455,7 +1473,7 @@ fn remove_all_removes_a_provisional_file() {
     pin.write_stopping(&instance(1), 1).unwrap();
     drop(pin);
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.dir.exists());
 }
@@ -1514,9 +1532,145 @@ fn remove_all_is_not_blocked_by_a_marker_a_cut_short_removal_left() {
     runs.write(&record(1, 1), None).unwrap();
     leave_marker(&runs);
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.dir.exists());
+}
+
+/// A removal whose marker is gone at a pass was either taken over (an install cleared it and its directory stands: the
+/// removal stops, removes nothing, and says so) or finished by another uninstall of the id (the directory is gone
+/// too: the removal is done, and was not taken over by anything).
+#[skuld::test]
+fn a_marker_gone_from_a_pass_is_a_takeover_only_while_the_directory_stands() {
+    let (_dir, runs) = fixture();
+    runs.write(&record(1, 1), None).unwrap();
+    let takings = Cell::new(0);
+
+    let taken = runs
+        .remove_all(no_note, || {
+            takings.set(takings.get() + 1);
+            if takings.get() == 2 {
+                runs.reopen().unwrap();
+            }
+            Ok(())
+        })
+        .unwrap_err();
+
+    assert!(matches!(taken, Error::RunRecordsTakenOver { .. }), "{taken:?}");
+    assert!(runs.dir.exists(), "nothing of the install's was removed");
+    assert!(!runs.is_closed().unwrap(), "and no marker was placed again");
+
+    let (_dir, runs) = fixture();
+    runs.write(&record(1, 1), None).unwrap();
+    takings.set(0);
+
+    runs.remove_all(no_note, || {
+        takings.set(takings.get() + 1);
+        if takings.get() == 2 {
+            // Another uninstall of the id ran to its end between the two takings.
+            runs.remove_all(no_note, no_lock).unwrap();
+        }
+        Ok(())
+    })
+    .expect("the records are gone, which is what this removal was for");
+    assert!(!runs.dir.exists() && !runs.is_closed().unwrap());
+}
+
+/// A directory another removal deleted while a handle that shares delete is still open on it keeps its name until
+/// that handle closes, and an open of it is refused (`STATUS_DELETE_PENDING`): it is gone, and no install took it.
+#[skuld::test]
+fn a_marker_gone_from_a_pass_with_the_directory_being_deleted_is_no_takeover() {
+    let (_dir, runs) = fixture();
+    let takings = Cell::new(0);
+    let reader = std::cell::RefCell::new(None);
+
+    runs.remove_all(no_note, || {
+        takings.set(takings.get() + 1);
+        if takings.get() == 2 {
+            runs.reopen().unwrap();
+            *reader.borrow_mut() = Some(directory_delete_pending(&runs.dir));
+        }
+        Ok(())
+    })
+    .expect("a directory whose delete is pending is gone");
+
+    assert!(runs.dir.exists(), "the name stays while the handle is open");
+    drop(reader);
+    assert!(!runs.dir.exists() && !runs.is_closed().unwrap());
+}
+
+/// What a pass says it is held up by is one thing for the wait's note and for the notice of a removal that leaves
+/// what it could not remove: a held path is held, a held marker is the marker, and a directory not yet empty with
+/// nothing known to hold it is emptying, and names the directory.
+#[skuld::test]
+fn a_pass_says_what_it_is_held_up_by_in_the_words_of_a_pause() {
+    let dir = Path::new(r"C:\runs\frpc");
+    let pin = dir.join("a.pin");
+
+    assert_eq!(PassOutcome::Done.pause(dir), None);
+    assert_eq!(
+        PassOutcome::Waiting(pin.clone()).pause(dir),
+        Some((pin, PauseKind::Held))
+    );
+    assert_eq!(
+        PassOutcome::MarkerHeld(dir.with_file_name("frpc~removing")).pause(dir),
+        Some((dir.with_file_name("frpc~removing"), PauseKind::Marker))
+    );
+    assert_eq!(
+        PassOutcome::Retry.pause(dir),
+        Some((dir.to_path_buf(), PauseKind::Emptying))
+    );
+}
+
+/// The removal that waits for nothing: with nothing holding the records they and the marker go; a held pin or a held
+/// record is left with the marker and named, as held.
+#[skuld::test]
+fn remove_unheld_removes_what_nothing_holds_and_leaves_and_names_what_is_held() {
+    let (_dir, runs) = fixture();
+    runs.write(&record(1, 1), None).unwrap();
+    let pin = runs.hold().unwrap();
+    runs.reopen().unwrap();
+
+    let RemoveUnheldOutcome::Left(held, PauseKind::Held) = runs.remove_unheld().unwrap() else {
+        panic!("a pin holds the records");
+    };
+    assert_eq!(held.parent(), Some(runs.dir.as_path()));
+    assert!(runs.is_closed().unwrap() && runs.dir.exists(), "left, with the marker");
+    drop(pin);
+
+    let held_record = runs.dir.join(file_of(&instance(1)));
+    let _open = OpenOptions::new().read(true).share_mode(0).open(&held_record).unwrap();
+    let RemoveUnheldOutcome::Left(held, PauseKind::Held) = runs.remove_unheld().unwrap() else {
+        panic!("a record another program holds is left");
+    };
+    assert_eq!(held, held_record);
+    drop(_open);
+
+    assert!(matches!(runs.remove_unheld().unwrap(), RemoveUnheldOutcome::Done));
+    assert!(!runs.dir.exists() && !runs.is_closed().unwrap());
+}
+
+/// A marker another program holds is all that is left once the records are gone, and is told as the marker.
+#[skuld::test]
+fn remove_unheld_tells_a_held_marker_as_the_marker_with_the_records_gone() {
+    let (_dir, runs) = fixture();
+    runs.write(&record(1, 1), None).unwrap();
+    leave_marker(&runs);
+    let holder = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&runs.marker)
+        .unwrap();
+
+    let RemoveUnheldOutcome::Left(left, PauseKind::Marker) = runs.remove_unheld().unwrap() else {
+        panic!("the marker is held");
+    };
+
+    assert_eq!(left, runs.marker);
+    assert!(!runs.dir.exists(), "the records are gone");
+    drop(holder);
+    assert!(matches!(runs.remove_unheld().unwrap(), RemoveUnheldOutcome::Done));
+    assert!(!runs.is_closed().unwrap());
 }
 
 /// What is not goetia's is removed too: a file of another name, and a directory with files in it.
@@ -1528,7 +1682,7 @@ fn remove_all_removes_files_and_directories_of_names_that_are_not_goetias() {
     // A directory in it: made as an account that may add one.
     crate::backend::scm::test_support::directory_with_a_file(&runs.dir.join("sub"));
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.dir.exists());
 }
@@ -1548,7 +1702,7 @@ fn remove_all_removes_a_directory_or_a_link_whose_name_is_a_pins_a_records_or_a_
     junction(&runs.dir.join("b.pin"), target.path());
     junction(&runs.dir.join(file_of(&instance(4))), target.path());
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.dir.exists());
     assert!(!runs.marker.exists());
@@ -1583,12 +1737,15 @@ fn remove_all_waits_for_a_file_another_program_holds_and_names_it() {
     let mut noted = Vec::new();
     let mut held = Some(held);
 
-    runs.remove_all(|path, _| {
-        noted.push(path.to_path_buf());
-        if path == held_path {
-            drop(held.take());
-        }
-    })
+    runs.remove_all(
+        |path, _| {
+            noted.push(path.to_path_buf());
+            if path == held_path {
+                drop(held.take());
+            }
+        },
+        no_lock,
+    )
     .unwrap();
 
     assert_eq!(noted, [held_path], "one pause, named once");
@@ -1611,14 +1768,17 @@ fn remove_all_names_each_thing_it_waits_for_as_it_changes() {
 
     // Each handle goes when the path it holds is named: a note for anything else (another program's
     // hold on a file of ours) lets neither go early.
-    runs.remove_all(|path, _| {
-        noted.push(path.to_path_buf());
-        if path == temp {
-            drop(writing.take());
-        } else if path == pending {
-            drop(reader.take());
-        }
-    })
+    runs.remove_all(
+        |path, _| {
+            noted.push(path.to_path_buf());
+            if path == temp {
+                drop(writing.take());
+            } else if path == pending {
+                drop(reader.take());
+            }
+        },
+        no_lock,
+    )
     .unwrap();
 
     assert_eq!(noted, [temp, pending], "each path is named once, when it changes");
@@ -1637,14 +1797,14 @@ fn remove_all_fails_at_once_naming_a_directory_of_a_foreign_name_it_cannot_remov
     directory_with_a_file(&sub);
     let holder = directory_held_open(&sub.join("inner"));
 
-    let failed = runs.remove_all(no_note).unwrap_err();
+    let failed = runs.remove_all(no_note, no_lock).unwrap_err();
 
     let text = failed.to_string();
     assert!(text.contains(&sub.display().to_string()), "{text}");
     assert!(!text.contains("inner"), "the top directory is named: {text}");
     assert!(runs.marker.exists());
     drop(holder);
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
     assert!(!runs.dir.exists());
 }
 
@@ -1662,12 +1822,15 @@ fn remove_all_waits_for_a_handle_on_the_directory_that_shares_no_delete_and_name
     let mut holder = Some(holder);
     let mut noted = Vec::new();
 
-    runs.remove_all(|path, _| {
-        noted.push(path.to_path_buf());
-        if path == runs.dir {
-            drop(holder.take());
-        }
-    })
+    runs.remove_all(
+        |path, _| {
+            noted.push(path.to_path_buf());
+            if path == runs.dir {
+                drop(holder.take());
+            }
+        },
+        no_lock,
+    )
     .unwrap();
 
     assert_eq!(noted, std::slice::from_ref(&runs.dir), "one pause, named once");
@@ -1687,7 +1850,7 @@ fn remove_all_removes_a_directory_at_once_while_a_handle_that_shares_delete_is_o
         .open(&runs.dir)
         .unwrap();
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.dir.exists());
     assert!(!runs.marker.exists());
@@ -1741,7 +1904,7 @@ fn a_pause_is_noted_when_it_differs_from_the_last_note_and_a_new_emptying_phase_
         PassOutcome::Waiting(record.clone()),
         PassOutcome::Done,
     ];
-    let mut said = Said::Nothing;
+    let mut said = Said::default();
     let mut notes = Vec::new();
 
     for pass in &passes {
@@ -1767,7 +1930,7 @@ fn a_failed_removal_leaves_its_marker_beside_the_directory() {
     let (_dir, runs) = fixture();
     let _held = directory_held_open(&runs.dir.join(file_of(&instance(1))));
 
-    let failed = runs.remove_all(no_note).unwrap_err();
+    let failed = runs.remove_all(no_note, no_lock).unwrap_err();
 
     assert!(failed.to_string().contains(&file_of(&instance(1))), "{failed}");
     assert!(runs.marker.exists());
@@ -1784,7 +1947,7 @@ fn remove_all_makes_no_note_when_nothing_is_held_or_pending() {
     fs::write(runs.dir.join(format!("{}.json.tmp", instance(2).hex())), "").unwrap();
     leave_marker(&runs);
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.dir.exists());
     assert!(!runs.marker.exists());
@@ -1801,7 +1964,7 @@ fn a_marker_is_never_the_directory_of_another_task() {
     made_for(&other, &process_user_sid());
     other.write(&record(1, 1), None).unwrap();
 
-    removed.remove_all(no_note).unwrap();
+    removed.remove_all(no_note, no_lock).unwrap();
 
     assert!(!removed.dir.exists());
     assert_eq!(instances_kept(&other, &[instance(1)]), [true]);
@@ -1847,7 +2010,7 @@ fn remove_all_of_a_link_removes_the_link_and_leaves_what_it_points_to() {
     let (_dir, runs) = fixture();
     let (_target_dir, target) = linked(&runs);
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(fs::symlink_metadata(&runs.dir).is_err(), "the link is gone");
     assert!(!runs.marker.exists());
@@ -1910,7 +2073,7 @@ fn a_link_whose_target_is_gone_is_records_to_remove_and_is_removed() {
     drop(target_dir);
 
     assert!(runs.is_present());
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(fs::symlink_metadata(&runs.dir).is_err(), "the dangling link is gone");
 }
@@ -2189,7 +2352,7 @@ fn a_task_has_records_to_remove_while_its_directory_is_there() {
     made_for(&runs, &process_user_sid());
     assert!(runs.is_present());
 
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
     assert!(!runs.is_present());
 }
 
@@ -2202,7 +2365,7 @@ fn a_marker_with_no_directory_is_something_to_remove() {
     fs::remove_dir(&runs.dir).unwrap();
 
     assert!(runs.is_present());
-    runs.remove_all(no_note).unwrap();
+    runs.remove_all(no_note, no_lock).unwrap();
 
     assert!(!runs.is_present());
     assert!(!runs.marker.exists());
@@ -2320,4 +2483,119 @@ fn the_folders_are_made_goetia_inheriting_and_runs_as_wanted_and_a_second_call_a
     let wanted = Descriptor::for_folder().unwrap().wanted().unwrap();
     assert!(is_as_wanted(&security_of(&goetia.join("runs")), &wanted));
     runs.ensure_roots(&disabled()).unwrap();
+}
+
+/// The read-only judgement of the folders ([`Runs::judge_roots`]) is the routine `ensure_roots` makes with nothing
+/// made: folders that are not there are reported and none is created.
+#[skuld::test]
+fn judging_the_roots_makes_nothing_and_reports_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+
+    let judged = runs.judge_roots(|_| Ok(())).unwrap();
+
+    assert_eq!(judged, FolderOutcome::Absent);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "nothing was made");
+}
+
+/// A judge that fails the test: the folders it is handed are not to be judged.
+fn no_judge(path: &Path) -> Result<()> {
+    panic!("{} was judged", path.display())
+}
+
+/// The read-only judgement reads whose `Goetia` is from the folder itself, and judges no chain under one that is not
+/// goetia's: one an untrusted account owns (here, the test's own account), a link (one to nowhere too), and a file.
+/// `ensure_roots` refuses the same folder, as the install that would make folders in it must.
+#[skuld::test]
+fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    let goetia = dir.path().join("Goetia");
+    fs::create_dir(&goetia).unwrap();
+
+    assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign);
+    let refused = runs.ensure_roots(&enabled()).unwrap_err();
+    assert!(
+        matches!(&refused, Error::FolderUnsafe { path, .. } if path == &goetia),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
+    fs::remove_dir(&goetia).unwrap();
+
+    let target = tempfile::tempdir().unwrap();
+    junction(&goetia, target.path());
+    assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign, "a link");
+    drop(target);
+    assert_eq!(
+        runs.judge_roots(no_judge).unwrap(),
+        FolderOutcome::Foreign,
+        "a link to nowhere"
+    );
+    fs::remove_dir(&goetia).unwrap();
+
+    fs::write(&goetia, "").unwrap();
+    assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign, "a file");
+}
+
+/// Under goetia's own `Goetia`, `runs` is read the same way before any chain is judged (here, a link), and one that is
+/// goetia's in owner but not as goetia makes it is refused, naming it, as `ensure_roots` refuses it. Making `Goetia`
+/// as an install does names Administrators as its owner, which needs an elevated token.
+#[skuld::test]
+fn judging_the_roots_reads_runs_from_itself_and_refuses_one_not_as_made(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    junction(&runs.root, target.path());
+    assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign, "a link");
+    fs::remove_dir(&runs.root).unwrap();
+
+    // Owned by Administrators, as goetia's is, but inheriting where goetia's is protected.
+    Descriptor::for_goetia()
+        .unwrap()
+        .create_each(std::slice::from_ref(&runs.root))
+        .unwrap();
+    for refused in [
+        runs.judge_roots(|_| Ok(())).unwrap_err(),
+        runs.ensure_roots(&disabled()).unwrap_err(),
+    ] {
+        assert!(
+            matches!(&refused, Error::FolderNotAsMade { path } if path == &runs.root),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(fs::read_dir(&runs.root).unwrap().count(), 0, "nothing was made in it");
+}
+
+/// `logs` holds no records, so the read-only judgement leaves it out: one that is there and is not as made under
+/// goetia's own `Goetia` and `runs` refuses nothing, and is not judged at all, while `Goetia` is. Making `Goetia` and
+/// `runs` owned by Administrators, as an install does, needs an elevated token.
+#[skuld::test]
+fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    let goetia = dir.path().join("Goetia");
+    Descriptor::for_goetia()
+        .unwrap()
+        .create_each(std::slice::from_ref(&goetia))
+        .unwrap();
+    Descriptor::for_folder()
+        .unwrap()
+        .create_each(std::slice::from_ref(&runs.root))
+        .unwrap();
+    let logs = goetia.join("logs");
+    fs::create_dir(&logs).unwrap();
+
+    let judged_paths = std::cell::RefCell::new(Vec::new());
+    let judged = runs
+        .judge_roots(|path| {
+            judged_paths.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(judged, FolderOutcome::Present, "`Goetia` and `runs` are goetia's");
+    let judged_paths = judged_paths.into_inner();
+    assert!(judged_paths.contains(&goetia), "`Goetia` is judged: {judged_paths:?}");
+    assert!(!judged_paths.contains(&logs), "`logs` is not judged: {judged_paths:?}");
 }

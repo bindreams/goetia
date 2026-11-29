@@ -10,7 +10,11 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
-use super::shim::acl::{Descriptor, is_as_wanted, missing_components, read_path, require_acls_under};
+use super::link::reparse_tag;
+use super::shim::acl::{
+    Descriptor, file_owner, is_as_wanted, is_trusted, missing_components, open_unfollowed, read_path,
+    require_acls_under,
+};
 use super::wide::units_until_nul;
 use crate::error::{Error, Result};
 
@@ -43,43 +47,136 @@ pub(crate) fn logs_folder(program_data: &Path) -> PathBuf {
 /// it: one that is there and does not pass, or that appears after it was found missing, is refused,
 /// never repaired or adopted. Call it from every elevated write that registers a shim.
 pub(crate) fn make_goetia_folders(program_data: &Path, judge: impl Fn(&Path) -> Result<()>) -> Result<()> {
+    goetia_folders(program_data, judge, Making::Make).map(drop)
+}
+
+/// Whether a judgement of goetia's folders makes the folders that are missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Making {
+    /// Makes them: the install's.
+    Make,
+    /// Makes nothing: a caller that only reads the records under them judges first. When `Goetia` and `runs` are
+    /// both there and goetia's ([`FolderOwnership::Goetias`]), the verdict is the one `Make` would reach for them;
+    /// otherwise nothing is judged, and a trusted `Goetia` with no `runs` is [`FolderOutcome::Absent`] unjudged: it
+    /// holds no records.
+    Nothing,
+}
+
+/// How a judgement of goetia's folders went. Under [`Making::Make`] it is always `Present`: what was missing was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderOutcome {
+    /// The folders that hold records are there, and each that is there passed.
+    Present,
+    /// A folder that holds records is not there, and nothing was made ([`Making::Nothing`]): nothing is under it.
+    Absent,
+    /// A folder that holds records is not goetia's ([`FolderOwnership::Foreign`]), and nothing under it was judged or
+    /// read ([`Making::Nothing`]).
+    Foreign,
+}
+
+/// Whose a folder that holds records is, as the folder itself says: read before anything is followed through it, so
+/// that what a standard user put there (a link to nowhere, a folder of their own) is not followed or judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderOwnership {
+    /// Nothing is there, so no records are under it.
+    Missing,
+    /// Not goetia's: a link or any other reparse point, something that is no directory, a directory whose owner is
+    /// not SYSTEM, Administrators or TrustedInstaller, or one that may not be opened (access denied). Goetia makes its
+    /// folders owned by Administrators, who may always open them, and never a link. An owner read that fails once
+    /// the folder is open is an error, not this.
+    Foreign,
+    /// A directory a trusted account owns: goetia's, whose chain is judged in full.
+    Goetias,
+}
+
+/// [`FolderOwnership`] of `folder`, which is opened without following a link at it. Its DACL is not read. A folder
+/// whose delete is pending cannot be opened (access denied) and is [`FolderOwnership::Foreign`]: it is going. Any other
+/// failure to read it is an error.
+pub(crate) fn ownership(folder: &Path) -> Result<FolderOwnership> {
+    let file = match open_unfollowed(folder) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(FolderOwnership::Missing),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(FolderOwnership::Foreign),
+        Err(e) => return Err(Error::os_at("read the owner of", folder, e)),
+    };
+    let reparse = reparse_tag(&file).map_err(|e| Error::os_at("read the type of", folder, e))?;
+    let directory = file
+        .metadata()
+        .map_err(|e| Error::os_at("read the type of", folder, e))?
+        .is_dir();
+    if reparse.is_some() || !directory || !is_trusted(&file_owner(&file, folder)?) {
+        return Ok(FolderOwnership::Foreign);
+    }
+    Ok(FolderOwnership::Goetias)
+}
+
+/// [`make_goetia_folders`] with `making` saying what becomes of a missing folder; one that is there is judged and
+/// held to what it would have been made as in either mode, with the same error. Under [`Making::Nothing`], `Goetia`
+/// missing is [`FolderOutcome::Absent`], and `logs`, which holds no records, is not judged.
+pub(crate) fn goetia_folders(
+    program_data: &Path,
+    judge: impl Fn(&Path) -> Result<()>,
+    making: Making,
+) -> Result<FolderOutcome> {
     let goetia = goetia_folder(program_data);
-    judged(&goetia, &judge, || {
+    let found = judged(&goetia, &judge, || {
         let missing = missing_components(&goetia)?;
-        if missing.is_empty() {
-            Ok(())
-        } else {
-            Descriptor::for_goetia()?.create_each(&missing)
+        match (missing.is_empty(), making) {
+            (true, _) => Ok(FolderOutcome::Present),
+            (false, Making::Make) => Descriptor::for_goetia()?
+                .create_each(&missing)
+                .map(|()| FolderOutcome::Present),
+            (false, Making::Nothing) => Ok(FolderOutcome::Absent),
         }
     })?;
+    if found == FolderOutcome::Absent || making == Making::Nothing {
+        return Ok(found);
+    }
     let logs = logs_folder(program_data);
-    judged(&logs, &judge, || ensure_as_made(&logs, &Descriptor::for_logs()?))
+    judged(&logs, &judge, || {
+        ensure_as_made(&logs, &Descriptor::for_logs()?, making)
+    })?;
+    Ok(FolderOutcome::Present)
 }
 
 /// `make` the folder `folder`, which `judge` judges before it is made and after, and which must sit on a
 /// volume that keeps permissions.
-fn judged(folder: &Path, judge: &impl Fn(&Path) -> Result<()>, make: impl FnOnce() -> Result<()>) -> Result<()> {
+fn judged(
+    folder: &Path,
+    judge: &impl Fn(&Path) -> Result<()>,
+    make: impl FnOnce() -> Result<FolderOutcome>,
+) -> Result<FolderOutcome> {
     judge(folder)?;
     require_acls_under(folder)?;
-    make()?;
-    judge(folder)
+    let outcome = make()?;
+    judge(folder)?;
+    Ok(outcome)
 }
 
 /// Makes `folder`, whose parent exists, with `wanted` when it is missing; one that is there must be as
 /// `wanted` makes it (owner, protection and entries) or it is refused ([`Error::FolderNotAsMade`]). A folder
-/// is never repaired or adopted, and one that appears after it was found missing is refused.
-pub(crate) fn ensure_as_made(folder: &Path, wanted: &Descriptor) -> Result<()> {
+/// is never repaired or adopted, and one that appears after it was found missing is refused. Under
+/// [`Making::Nothing`] a folder that is missing is [`FolderOutcome::Absent`] and none is made.
+pub(crate) fn ensure_as_made(folder: &Path, wanted: &Descriptor, making: Making) -> Result<FolderOutcome> {
     let missing = missing_components(folder)?;
     if !missing.is_empty() {
-        return wanted.create_each(&missing);
+        return match making {
+            Making::Make => wanted.create_each(&missing).map(|()| FolderOutcome::Present),
+            Making::Nothing => Ok(FolderOutcome::Absent),
+        };
     }
-    if is_as_wanted(&read_path(folder)?, &wanted.wanted()?) {
-        Ok(())
+    if is_as_made(folder, wanted)? {
+        Ok(FolderOutcome::Present)
     } else {
         Err(Error::FolderNotAsMade {
             path: folder.to_path_buf(),
         })
     }
+}
+
+/// Whether `folder`, which is there, is as `wanted` makes it (owner, protection and entries). Reads only.
+fn is_as_made(folder: &Path, wanted: &Descriptor) -> Result<bool> {
+    Ok(is_as_wanted(&read_path(folder)?, &wanted.wanted()?))
 }
 
 /// The folder `id` names, for the machine. `name` stands for it in an error.
