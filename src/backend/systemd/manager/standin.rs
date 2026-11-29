@@ -16,11 +16,11 @@ use crate::manager::RunInFlight;
 
 use super::discover::{RawState, ReadFailure, classify_and_read};
 use super::systemctl::Held;
-use super::task::Fragment;
-use super::write::{CreateOutcome, ReplaceOutcome, create_unit_in, remove_verified_with, replace_unit_verified_in};
+use super::task::{Fragment, Settled};
+use super::write::{CreateOutcome, ReplaceOutcome, create_unit_in, remove_verified_in, replace_unit_verified_in};
 use super::{Systemd, UnitKind, unit_name, unit_path};
 
-pub(super) use plan::{Call, Known, Seen, Standin, plan};
+pub(super) use plan::{Call, Clearing, Known, Seen, Standin, clearing, plan};
 
 /// Where systemd reads runtime unit files: a tmpfs, so a stand-in is gone at a reboot.
 pub(super) const RUNTIME_UNIT_DIR: &str = "/run/systemd/system";
@@ -53,6 +53,12 @@ pub(super) fn standin_file(id: &str) -> Result<StandinFile> {
         RawState::Regular(_) | RawState::NotOurs => Ok(StandinFile::NotOurs),
         RawState::Absent => Ok(StandinFile::Absent),
     }
+}
+
+/// Removes the stand-in of `id` if it is still the file read as ours (`text`), and returns whether it did. A vanished
+/// or changed one is left, and is no error. The caller reloads the manager.
+pub(super) fn remove_standin(id: &str, text: &str) -> Result<bool> {
+    remove_verified_in(Path::new(RUNTIME_UNIT_DIR), id, UnitKind::Service, text)
 }
 
 /// What a call of [`Systemd::settle`] is about.
@@ -88,7 +94,7 @@ impl Systemd {
         if !known.reads() {
             return Ok(None);
         }
-        let run = self.systemctl.run_of(&unit_name(id, UnitKind::Service))?;
+        let run = self.systemctl.run_of(id, UnitKind::Service)?;
         let path = unit_path(id, UnitKind::Service);
         let held_gone = known.call == Call::Sweep
             && run.loaded_from(&path)
@@ -130,34 +136,25 @@ impl Systemd {
         Ok(())
     }
 
-    /// The stand-in of `id` removed if it is still the file read as ours (`text`), the manager being reloaded by
-    /// the caller. One that has vanished, or is another file now, is not goetia's to remove and not an error: it
-    /// is left as it is. `failed`: the run is cleared with `reset-failed`, sent only once the stand-in has been
-    /// found ours and moved aside; if that fails the stand-in is put back.
-    pub(super) fn remove_standin(&self, id: &str, text: &str, failed: bool, held: &mut Held) -> Result<()> {
-        let dir = Path::new(RUNTIME_UNIT_DIR);
-        remove_verified_with(dir, id, UnitKind::Service, text, || {
-            if failed {
-                self.systemctl.reset_failed(id, UnitKind::Service, held)?;
-            }
-            Ok(())
-        })
-        .map(|_| ())
-    }
-
     /// `install`'s part, `over_job` saying whether the id's job file is installed: a stand-in of ours is then
     /// stale and removed. With no job file it is the unit's definition: removed when its run has no process, and
     /// kept with one, as an install never stops a run. Asks nothing of systemd where there is no stand-in of
     /// ours, or where the job file is installed.
-    pub(super) fn release_standin(&self, id: &str, over_job: bool, held: &mut Held) -> Result<()> {
+    ///
+    /// `Ok(Some(_))`: the stand-in is dealt with, but the failed state of the unit it defined could not be cleared
+    /// (rule 8). That is not what the install was asked for, so it goes on and gives this as a warning.
+    pub(super) fn release_standin(&self, id: &str, over_job: bool, held: &mut Held) -> Result<Option<Error>> {
         let target = if over_job { Target::Update } else { Target::Install };
-        self.settle(id, RunInFlight::Leave, target, held)
+        let Settled { done, cleared } = self.settle(id, RunInFlight::Leave, target, held)?;
+        done?;
+        Ok(cleared.err())
     }
 
     /// `uninstall` of an id nothing is installed at: see rule 6 of [`mod@plan`]. A failed reload is the call's error,
     /// not "not installed".
     pub(super) fn uninstall_leftovers(&self, id: &str, in_flight: RunInFlight, held: &mut Held) -> Result<()> {
         self.settle(id, in_flight, Target::Sweep, held)
+            .and_then(Settled::into_result)
     }
 }
 

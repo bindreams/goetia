@@ -46,6 +46,8 @@ use rand::RngExt as _;
 pub use connect_back::ConnectBack;
 pub use failed_install::assert_failed_on_a_path_under_a_file;
 use goetia::spec::{DaemonSpec, ServiceSpec, StopAction, User};
+#[cfg(target_os = "linux")]
+pub use goetia::testing::groups::queued_restart;
 pub use goetia::testing::groups::{Group, launchd_group, scm_group, systemd_group};
 use goetia::testing::service_fields;
 #[cfg(windows)]

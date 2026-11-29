@@ -25,6 +25,10 @@ pub(crate) const DEBUG_PRIVILEGE: &str = "GOETIA_TEST_DEBUG_PRIVILEGE";
 /// nothing outside their own temporary directory, so there is no consent variable.
 pub(crate) const ROOT_DIRS: &str = "GOETIA_TEST_ROOT_DIRS";
 
+/// The switch of the tests that need systemd 254 or later, which queues a restart as `auto-restart-queued`. They
+/// change system state as the `systemd` group's tests do, and join that group too.
+pub(crate) const QUEUED_RESTART: &str = "GOETIA_TEST_QUEUED_RESTART";
+
 /// A group's variable and what its tests do (for the consent message).
 struct Spec {
     env: &'static str,
@@ -67,14 +71,15 @@ fn read_group(group_var: &str, var: &impl Fn(&str) -> Option<String>) -> Result<
     Ok((switch(group_var, var)?, switch(&format!("{group_var}_CONSENT"), var)?))
 }
 
-/// Every variable of every group goetia knows, and the [`DEBUG_PRIVILEGE`] and [`ROOT_DIRS`] switches, whether or not
-/// this OS has tests that use them. `Err` names the first invalid one.
+/// Every variable of every group goetia knows, and the [`DEBUG_PRIVILEGE`], [`ROOT_DIRS`] and [`QUEUED_RESTART`]
+/// switches, whether or not this OS has tests that use them. `Err` names the first invalid one.
 pub(crate) fn validate_all(var: impl Fn(&str) -> Option<String>) -> Result<(), String> {
     [SCM, SYSTEMD, LAUNCHD]
         .iter()
         .try_for_each(|spec| read_group(spec.env, &var).map(drop))?;
-    switch(DEBUG_PRIVILEGE, &var)?;
-    switch(ROOT_DIRS, &var).map(drop)
+    [DEBUG_PRIVILEGE, ROOT_DIRS, QUEUED_RESTART]
+        .iter()
+        .try_for_each(|name| switch(name, &var).map(drop))
 }
 
 /// [`validate_all`] on this process's environment.
@@ -138,7 +143,7 @@ pub(crate) fn enter(
 /// Setup of a test that needs something the host may lack. Runs unless `switch_var` is `0`; fails
 /// (naming the switch) when `holds` is `Ok(false)` (`missing` says what and how to provide it) or
 /// `Err` (a failed probe, which does not prove the dependency absent). Never skips.
-#[cfg(test)]
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn need(
     switch_var: &str,
     var: impl Fn(&str) -> Option<String>,
@@ -166,15 +171,16 @@ pub(crate) fn process_var(name: &str) -> Option<String> {
 }
 
 /// Declares the fixture `$fixture` behind the switch `$switch`: `$enabled` ignores its tests when the
-/// switch is `0`, and `$setup` is the fixture's body. `labels` are the labels of the tests that take it.
+/// switch is `0`, and `$setup` is the fixture's body. `requires` names further `requires` functions (those of a group
+/// the fixture enters), and `labels` are the labels of the tests that take it.
 macro_rules! switched {
-    ($(#[$meta:meta])* $fixture:ident, $enabled:ident, $switch:expr $(, labels = [$($label:ident),+])?; $output:ty = $setup:expr) => {
+    ($(#[$meta:meta])* $fixture:ident, $enabled:ident, $switch:expr $(, requires = [$($also:ident),+])? $(, labels = [$($label:ident),+])?; $output:ty = $setup:expr) => {
         fn $enabled() -> Result<(), String> {
             require_enabled($switch, process_var)
         }
 
         $(#[$meta])*
-        #[skuld::fixture(requires = [$enabled] $(, labels = [$($label),+])?)]
+        #[skuld::fixture(requires = [$enabled $($(, $also)+)?] $(, labels = [$($label),+])?)]
         pub fn $fixture() -> Result<$output, String> {
             $setup
         }
@@ -229,6 +235,48 @@ switched!(
         || Ok(cosca::elevation::is_elevated()),
     )
 );
+
+#[cfg(target_os = "linux")]
+switched!(
+    /// Fixture of the tests that need systemd 254 or later, which queues a restart as `auto-restart-queued`, behind
+    /// the switch `GOETIA_TEST_QUEUED_RESTART`. They change system state, so the fixture enters the `systemd` group
+    /// first, and its witness is the group's.
+    queued_restart,
+    queued_restart_enabled,
+    QUEUED_RESTART,
+    requires = [systemd_enabled],
+    labels = [ELEVATED];
+    Group = enter(SYSTEMD.env, SYSTEMD.what, process_var, cosca::elevation::is_elevated).and_then(|group| {
+        need(
+            QUEUED_RESTART,
+            process_var,
+            "the running systemd is older than 254, the first to queue a restart as `auto-restart-queued`",
+            queues_restarts,
+        )
+        .map(|()| group)
+    })
+);
+
+/// Whether the running manager is systemd 254 or later, its `Version` read as the version gate reads it.
+#[cfg(target_os = "linux")]
+fn queues_restarts() -> Result<bool, String> {
+    use crate::backend::systemd::manager::systemctl::{Source, major};
+    const SHOW: &str = "systemctl show --property=Version --value";
+    let shown = crate::backend::bounded::command("systemctl", &["show", "--property=Version", "--value"])
+        .and_then(|mut command| command.output())
+        .map_err(|e| format!("cannot run `{SHOW}`: {e}"))?;
+    if !shown.status.success() {
+        return Err(format!(
+            "`{SHOW}` failed ({}): {}",
+            shown.status,
+            String::from_utf8_lossy(&shown.stderr).trim()
+        ));
+    }
+    let reported = String::from_utf8_lossy(&shown.stdout);
+    major(Source::Manager, reported.trim())
+        .map(|version| version >= 254)
+        .ok_or_else(|| format!("`{SHOW}` answered {reported:?}, which names no systemd version"))
+}
 
 #[cfg(test)]
 #[path = "groups_tests.rs"]
