@@ -377,7 +377,8 @@ impl Systemd {
     /// Rule 8's clearing is returned apart from the rest ([`Settled`]): an `uninstall` fails on it, and an
     /// `install`, which was not asked for it, goes on. An `Err` is a step that ended the call where it failed. A
     /// reload that fails, or a removal that ends the call, after a file was removed names what clears each removed
-    /// unit by hand: a re-run finds nothing to remove and clears nothing.
+    /// unit by hand: a re-run clears only the units whose files it removes itself. A removal of the job that ends the
+    /// call after the timer's says the job is still installed, which a re-run removes.
     pub(super) fn settle(
         &self,
         id: &str,
@@ -465,8 +466,13 @@ impl Systemd {
                 gone.push(UnitKind::Timer);
             }
             if let Some(job) = snapshot.service_text() {
-                remove_verified(Path::new(UNIT_DIR), id, UnitKind::Service, job)
-                    .map_err(|e| unreloaded(&format!("the file of `{id}.timer` is removed"), id, &gone, e))?;
+                remove_verified(Path::new(UNIT_DIR), id, UnitKind::Service, job).map_err(|e| {
+                    let done = format!(
+                        "the file of `{id}.timer` is removed and that of `{id}.service` is not, so `{id}` is still \
+                         installed and a re-run of the uninstall removes it"
+                    );
+                    unreloaded(&done, id, &gone, e)
+                })?;
                 gone.push(UnitKind::Service);
             }
             removed = remove_dir_if_present(&dropin_dir(id, UnitKind::Service));
@@ -539,16 +545,27 @@ impl Systemd {
                 .map_err(|e| failed_state_unread(done, &unit, kind, e))?;
             match standin::clearing(kind, &run, stopped) {
                 Clearing::Stop => {
+                    // The restart's timer may have failed the unit before the stop was refused.
                     self.systemctl
                         .stop_impl(id, Budget::Unbounded, Budget::Unbounded.start(), held)
-                        .map_err(|e| left_listed(done, &unit, "activating", "stop", e))?;
+                        .map_err(|e| left_listed(done, &unit, "listed", &clearing_by_hand(&unit, kind), e))?;
                     stopped = true;
                 }
                 Clearing::ResetFailed => {
-                    return self
-                        .systemctl
-                        .reset_failed(id, kind, held)
-                        .map_err(|e| left_listed(done, &unit, "failed", "reset-failed", e));
+                    return self.systemctl.reset_failed(id, kind, held).map_err(|e| {
+                        let remedy = format!("run `systemctl reset-failed {unit}` to clear it");
+                        left_listed(done, &unit, "listed as failed", &remedy, e)
+                    });
+                }
+                Clearing::StillWaiting => {
+                    let shown =
+                        format!("systemd still lists `{unit}` as activating, its restart waiting, after the stop");
+                    let source = Error::StopUnconfirmed {
+                        id: id.to_string(),
+                        shown,
+                    };
+                    let remedy = format!("run `systemctl stop {unit}` to clear it");
+                    return Err(left_listed(done, &unit, "listed as activating", &remedy, source));
                 }
                 Clearing::Nothing => return Ok(()),
             }
@@ -586,16 +603,16 @@ fn done_of(id: &str, call: Call, whole: bool) -> String {
     }
 }
 
-/// The error for a unit read `state` that `systemctl verb` could not clear, after `done`. A re-run would remove
-/// nothing, so the remedy is the one command. A request in doubt may have cleared the unit, and stays in doubt.
-fn left_listed(done: &str, unit: &str, state: &str, verb: &str, source: Error) -> Error {
-    let remedy = format!("run `systemctl {verb} {unit}` to clear it");
+/// The error for a unit the clearing could not unlist, after `done`: `listed` is how systemd lists it (`listed as
+/// failed`), and `remedy` what clears it by hand. A re-run would remove nothing, so the remedy is the commands. A
+/// request in doubt may have cleared the unit, and stays in doubt.
+fn left_listed(done: &str, unit: &str, listed: &str, remedy: &str, source: Error) -> Error {
     match source {
         e @ Error::RequestInDoubt { .. } => {
-            e.in_doubt_context(format!("{done}, but `{unit}` may still be listed as {state}: {remedy}"))
+            e.in_doubt_context(format!("{done}, but `{unit}` may still be {listed}: {remedy}"))
         }
         source => Error::Step {
-            what: format!("{done}, but `{unit}` stays listed as {state}: {remedy}"),
+            what: format!("{done}, but `{unit}` stays {listed}: {remedy}"),
             source: Box::new(source),
         },
     }

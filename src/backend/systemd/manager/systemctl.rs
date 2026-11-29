@@ -516,7 +516,7 @@ impl Systemctl {
 
 /// Whose version [`Systemctl::supported`] judges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Source {
+pub(crate) enum Source {
     /// The running manager's `Version` property. PID 1 is what parses `Type=exec` and answers
     /// `--show-transaction`'s `EnqueueUnitJob`.
     Manager,
@@ -563,7 +563,7 @@ impl Systemctl {
 /// The major version in what `source` reported: the `Version` property (`257.13-1~deb13u1`,
 /// `252-78.el9`, `258~rc1`), or `systemctl --version`'s first line (`systemd 257 (...)`). `None` for
 /// anything else — escapes included, which a colour goetia failed to switch off would add.
-fn major(source: Source, reported: &str) -> Option<u32> {
+pub(crate) fn major(source: Source, reported: &str) -> Option<u32> {
     if reported.chars().any(char::is_control) {
         return None;
     }

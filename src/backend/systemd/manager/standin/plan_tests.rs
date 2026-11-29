@@ -449,19 +449,20 @@ fn a_file_that_is_not_ours_refuses_leave_on_a_held_job_and_nothing_else() {
 // Rule 8 after the reload =============================================================================================
 
 /// What rule 8 sends a removed unit after the reload, before and after its stop: a service's waiting restart with no
-/// file and no process is stopped, once; a unit that read `failed` is sent `reset-failed`; the rest nothing.
+/// file and no process is stopped, once, and one still waiting after the stop is the call's error; a unit that read
+/// `failed` is sent `reset-failed`; the rest nothing.
 #[skuld::test]
 fn clearing_stops_a_removed_waiting_restart_with_no_process_once_and_resets_a_failed_unit() {
     use crate::backend::systemd::manager::UnitKind::{Service, Timer};
-    use Clearing::{Nothing, ResetFailed, Stop};
+    use Clearing::{Nothing, ResetFailed, StillWaiting, Stop};
     const GONE: &str = "not-found";
     const PID: Option<u32> = Some(412);
     // (kind, run, LoadState, MainPID, after the stop, what is sent)
     let rows = [
         (Service, Pending, GONE, None, false, Stop),
         (Service, Queued, GONE, None, false, Stop),
-        (Service, Pending, GONE, None, true, Nothing),
-        (Service, Queued, GONE, None, true, Nothing),
+        (Service, Pending, GONE, None, true, StillWaiting),
+        (Service, Queued, GONE, None, true, StillWaiting),
         (Service, Pending, GONE, PID, false, Nothing),
         (Service, Queued, GONE, PID, false, Nothing),
         (Service, Pending, "loaded", None, false, Nothing),

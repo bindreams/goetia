@@ -2128,8 +2128,8 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   (below). One that shows a process is left listed `not-found activating`, as a run in flight is, until it exits or
   `systemctl stop <id>`. If systemd restarted it before the reload, that run began after goetia read the unit:
   nothing is sent to it and nothing restarts it again; it gets no stand-in, so one that has not finished starting
-  when the manager reloads is ended by systemd at its start timeout. To cancel the restart instead, uninstall
-  without `--no-stop`.
+  when the manager reloads is ended by systemd at its start timeout. Without `--no-stop`, `uninstall` stops the
+  unit before it removes the file, so no such run begins.
 - Nothing removes the stand-in while its run has a process. The next `install` or `uninstall` of the id, an id
   nobody installed included, removes it once its run is over, reloads the manager, and clears a failed run of it
   with `systemctl reset-failed`. `uninstall --no-stop` of an id whose run has a process leaves the stand-in and
@@ -2167,8 +2167,12 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   goetia cannot read or clear a unit, or cannot reload the manager after removing a file, `uninstall` fails with an
   error that says what it removed and names the commands that clear each unit by hand: `systemctl daemon-reload`
   where the reload did not happen, then `systemctl reset-failed`, or `systemctl stop` for a restart left waiting
-  (above).
-  An `install` that removed a stand-in installs the daemon all the same, and prints those words as a warning.
+  (above). A re-run of the `uninstall` clears only the units whose files it removes itself. If it removed the
+  timer's file and could not remove the job's, the error also says the id is still installed: a re-run removes
+  the job.
+  An `install` that removed a stand-in and then cannot read or clear the unit installs the daemon all the same,
+  and prints those words as a warning. One whose reload after the removal fails ends with that error and writes no
+  unit.
 - An `install` of the same id while the left run lives is not refused: systemd adopts the process under the new
   definition until it exits. The left run is then governed by the new definition, its start timeout included,
   which can end a run that is still starting.
@@ -2614,6 +2618,10 @@ On Linux and macOS, the tests of the directories `install` makes need root (they
 and give files to other uids) but change nothing outside their own temporary directory under `/tmp`, so
 they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and they **fail**
 when the process is not root; `0` ignores them.
+
+On Linux, a test of a restart systemd has queued needs systemd 254 or later, which first queues one as
+`auto-restart-queued`: `GOETIA_TEST_QUEUED_RESTART` unset or `1` runs it, and it **fails** on an older systemd; `0`
+ignores it. It is in the `SYSTEMD` group too.
 
 ## License
 

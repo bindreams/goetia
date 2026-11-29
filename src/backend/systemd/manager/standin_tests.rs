@@ -1734,7 +1734,8 @@ fn a_failed_reset_failed_is_the_calls_error_and_the_daemon_is_uninstalled(#[fixt
 }
 
 /// A stop of a waiting restart left with no file that fails is reported as a failed clearing is: the daemon is
-/// uninstalled, and the error names the command that unlists the unit.
+/// uninstalled, and the error names what clears the unit by hand, `reset-failed` too, since the restart's timer may
+/// have failed it before the stop.
 #[skuld::test]
 fn a_refused_stop_of_a_waiting_restart_is_the_calls_error_and_the_daemon_is_uninstalled(
     #[fixture(systemd_group)] _group: &Group,
@@ -1763,14 +1764,59 @@ fn a_refused_stop_of_a_waiting_restart_is_the_calls_error_and_the_daemon_is_unin
         };
         assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
         assert!(what.contains(&format!("`systemctl stop {id}.service`")), "{what}");
+        assert!(
+            what.contains(&format!("`systemctl reset-failed {id}.service`")),
+            "{what}"
+        );
         assert!(matches!(**source, Error::Command { .. }), "{e:?}");
         assert_eq!(calls_of(&fake).last(), Some(&stop_call(&id)), "{sub}");
         assert!(!unit_path(&id, UnitKind::Service).exists(), "{sub}: uninstalled");
     }
 }
 
+/// A waiting restart that the read after its stop still shows waiting, with no file and no process, is the call's
+/// error: the daemon is uninstalled, the unit stays listed, and the error names the command that unlists it. The
+/// stop is sent once.
+#[skuld::test]
+fn a_stop_of_a_waiting_restart_that_did_not_take_is_the_calls_error(#[fixture(systemd_group)] _group: &Group) {
+    for sub in ["auto-restart", "auto-restart-queued"] {
+        let id = fresh_id("systemd");
+        let _left = Leftovers::new(&id);
+        seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
+        let fake = gate_then([
+            state(&id, "activating", sub),
+            disabled(),
+            reload(),
+            restarting(sub, 0),
+            enqueued("stop", 7),
+            restarting(sub, 0),
+        ]);
+        let mgr = over(&fake);
+        let snapshot = marked(&mgr, &id);
+
+        let e = mgr
+            .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
+            .expect_err("the restart still waits");
+
+        let Error::Step { what, source } = &e else {
+            panic!("{sub}: a step that could not finish: {e:?}");
+        };
+        assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
+        assert!(what.contains("stays listed as activating"), "{what}");
+        assert!(what.contains(&format!("`systemctl stop {id}.service`")), "{what}");
+        assert!(matches!(**source, Error::StopUnconfirmed { .. }), "{e:?}");
+        assert_eq!(
+            calls_of(&fake)[3..],
+            [read_call(&id), stop_call(&id), read_call(&id)],
+            "{sub}: one stop"
+        );
+        assert!(!unit_path(&id, UnitKind::Service).exists(), "{sub}: uninstalled");
+    }
+}
+
 /// A `reset-failed` or a stop of the clearing whose `systemctl` was lost may have reached the manager: the error
-/// stays in doubt (exit 4), and says the unit may still be listed, never that it is.
+/// stays in doubt (exit 4), and says the unit may still be listed, never that it is. After a stop, the restart's
+/// timer may have failed the unit first, so `reset-failed` is named too.
 #[skuld::test]
 fn a_clearing_in_doubt_says_the_unit_may_still_be_listed(#[fixture(systemd_group)] _group: &Group) {
     for verb in ["reset-failed", "stop"] {
@@ -1802,6 +1848,10 @@ fn a_clearing_in_doubt_says_the_unit_may_still_be_listed(#[fixture(systemd_group
         assert!(
             message.contains(&format!("`systemctl {verb} {id}.service`")),
             "{message}"
+        );
+        assert!(
+            message.contains(&format!("`systemctl reset-failed {id}.service`")),
+            "{verb}: {message}"
         );
         assert!(!message.contains("stays listed"), "{message}");
     }
@@ -1931,7 +1981,8 @@ fn a_failed_reload_names_what_clears_each_removed_unit_and_nothing_is_cleared_af
 }
 
 /// A removal of the job that fails after the timer's file was removed ends the call there, with no reload: the
-/// error says the timer's file is gone and names the commands that clear it by hand.
+/// error says the timer's file is gone and the job's is not, so the id is still installed and a re-run removes it,
+/// and names the commands that clear the timer by hand, which the re-run does not.
 #[skuld::test]
 fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fixture(systemd_group)] _group: &Group) {
     let id = fresh_id("systemd");
@@ -1957,7 +2008,10 @@ fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fi
         "{e:?}"
     );
     let message = e.report().to_string();
-    assert!(message.contains(&format!("`{id}.timer`")), "{message}");
+    assert!(message.contains(&format!("`{id}.timer` is removed")), "{message}");
+    assert!(message.contains(&format!("that of `{id}.service` is not")), "{message}");
+    assert!(message.contains(&format!("`{id}` is still installed")), "{message}");
+    assert!(message.contains("a re-run of the uninstall removes it"), "{message}");
     assert!(message.contains("`systemctl daemon-reload`"), "{message}");
     assert!(
         message.contains(&format!("`systemctl reset-failed {id}.timer`")),

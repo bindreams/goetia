@@ -17,7 +17,9 @@ use crate::linux::{show_properties, unit_of};
 #[cfg(feature = "cli")]
 use crate::support::tasks::SelfUninstalling;
 use crate::support::tasks::{Held, id_of, sh};
-use crate::support::{self, Group, SYSTEMD_RUNTIME_UNIT_DIR, SYSTEMD_UNIT_DIR, ServiceGuard, cmd, systemd_group, wait};
+use crate::support::{
+    self, Group, SYSTEMD_RUNTIME_UNIT_DIR, SYSTEMD_UNIT_DIR, ServiceGuard, cmd, queued_restart, systemd_group, wait,
+};
 
 /// A daily schedule that does not come due while a test runs.
 const DAILY: &str = "0 3 * * *";
@@ -284,24 +286,14 @@ fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_nothi
     assert!(!standin(&id).exists(), "a restart that is waiting gets no stand-in");
 }
 
-/// The major version of the systemd this test runs under.
-fn systemd_major() -> u32 {
-    let run = cmd::run("systemctl", &["show", "--property=Version", "--value"]).expect_ok();
-    let digits: String = run.stdout.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().unwrap_or_else(|_| panic!("a systemd version: {run}"))
-}
-
 /// A service whose restart systemd has queued as a job (`auto-restart-queued`, held behind a oneshot it is ordered
 /// after) is uninstalled with `--no-stop`: the reload fails the job and leaves the unit `activating` with no file,
 /// and the uninstall stops it, which starts nothing, so nothing of the id is listed once it returns.
 #[skuld::test]
 fn no_stop_on_a_service_whose_restart_is_queued_starts_nothing_and_leaves_nothing_listed(
     #[fixture(systemd_group)] _group: &Group,
+    #[fixture(queued_restart)] _queued: &(),
 ) {
-    assert!(
-        systemd_major() >= 254,
-        "this test needs systemd 254 or later, which queues a restart as `auto-restart-queued`"
-    );
     let id = support::random_test_id();
     let _guard = ServiceGuard::new(&id);
     let blocker = support::random_test_id();

@@ -36,8 +36,9 @@
 //!    restart is waiting, for its delay or as a queued job, with no file and no process is sent `stop`: the reload
 //!    leaves it `activating`, where a delay's timer fails it only up to `DefaultRestartSec=` later and a queued job
 //!    never does. The stop starts nothing, since systemd cannot start a unit with no file, and unlists the unit; it
-//!    is read once more, since the timer may have failed it first. A unit that read `failed` is sent `reset-failed`
-//!    (systemd refuses it for a unit that is not in memory, so only a failed one is asked). The failure a stop leaves
+//!    is read once more, since the timer may have failed it first, and one that read still waiting is the call's
+//!    error. A unit that read `failed` is sent `reset-failed` (systemd refuses it for a unit that is not in memory,
+//!    so only a failed one is asked). The failure a stop leaves
 //!    (a program that died of the stop's signal), one the unit had before, and a restart's are all cleared this way,
 //!    under either choice. A unit whose file the call did not remove (a stand-in that vanished or changed, a timer
 //!    alone's job unit, a definition loaded from elsewhere) is not read, and a unit that still has a process is not
@@ -175,6 +176,9 @@ pub(in crate::backend::systemd::manager) enum Clearing {
     Stop,
     /// `systemctl reset-failed`.
     ResetFailed,
+    /// Nothing more: the read after the stop still shows the restart waiting with no file and no process, and the
+    /// call fails naming `systemctl stop`.
+    StillWaiting,
     Nothing,
 }
 
@@ -182,7 +186,10 @@ pub(in crate::backend::systemd::manager) enum Clearing {
 /// stop, which is sent once.
 pub(in crate::backend::systemd::manager) fn clearing(kind: UnitKind, run: &UnitRun, stopped: bool) -> Clearing {
     let restart = matches!(run.phase, RunPhase::PendingRestart | RunPhase::QueuedRestart);
-    if !stopped && kind == UnitKind::Service && restart && run.load_state == "not-found" && run.main_pid.is_none() {
+    let waiting = kind == UnitKind::Service && restart && run.load_state == "not-found" && run.main_pid.is_none();
+    if waiting && stopped {
+        Clearing::StillWaiting
+    } else if waiting {
         Clearing::Stop
     } else if run.failed {
         Clearing::ResetFailed
