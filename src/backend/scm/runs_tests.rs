@@ -2568,8 +2568,8 @@ fn judging_the_roots_reads_runs_from_itself_and_refuses_one_not_as_made(#[fixtur
 }
 
 /// `logs` holds no records, so the read-only judgement leaves it out: one that is there and is not as made under
-/// goetia's own `Goetia` refuses nothing, and is not judged at all. Making `Goetia` owned by Administrators, as an
-/// install does, needs an elevated token.
+/// goetia's own `Goetia` and `runs` refuses nothing, and is not judged at all, while `Goetia` is. Making `Goetia` and
+/// `runs` owned by Administrators, as an install does, needs an elevated token.
 #[skuld::test]
 fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
@@ -2579,15 +2579,23 @@ fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made(#[fixture(scm
         .unwrap()
         .create_each(std::slice::from_ref(&goetia))
         .unwrap();
+    Descriptor::for_folder()
+        .unwrap()
+        .create_each(std::slice::from_ref(&runs.root))
+        .unwrap();
     let logs = goetia.join("logs");
     fs::create_dir(&logs).unwrap();
 
+    let judged_paths = std::cell::RefCell::new(Vec::new());
     let judged = runs
         .judge_roots(|path| {
-            assert_ne!(path, logs, "`logs` is not judged");
+            judged_paths.borrow_mut().push(path.to_path_buf());
             Ok(())
         })
         .unwrap();
 
-    assert_eq!(judged, FolderOutcome::Absent, "`runs` is not there");
+    assert_eq!(judged, FolderOutcome::Present, "`Goetia` and `runs` are goetia's");
+    let judged_paths = judged_paths.into_inner();
+    assert!(judged_paths.contains(&goetia), "`Goetia` is judged: {judged_paths:?}");
+    assert!(!judged_paths.contains(&logs), "`logs` is not judged: {judged_paths:?}");
 }

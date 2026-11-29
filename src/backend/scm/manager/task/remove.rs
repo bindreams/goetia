@@ -23,7 +23,7 @@ use super::api::Registered;
 use super::verbs::{Processes, StopPin, System, gone, pin_records};
 use super::{TaskPath, TaskSnapshot};
 use crate::backend::InstalledService;
-use crate::backend::scm::folder::{Ownership, program_data};
+use crate::backend::scm::folder::{FolderOwnership, program_data};
 use crate::backend::scm::kill::HoldOutcome;
 use crate::backend::scm::manager::{Scm, Uninstalled, shim_exe};
 use crate::backend::scm::runs::{MarkerCheck, PauseKind, RemoveUnheldOutcome, Runs};
@@ -46,7 +46,7 @@ enum Left {
     /// outside goetia) are not all removed: some may be gone.
     LeftoverRecords,
     /// [`Left::LeftoverRecords`], and the sweep of shim files nothing uses, which needs the lock that failed, was
-    /// not tried.
+    /// not tried. Only for a manager with a shim provider: one without has no sweep.
     LeftoverRecordsUnswept,
 }
 
@@ -186,8 +186,8 @@ impl Scm {
     ///
     /// Whose `Goetia` and `runs` are is read first, from each folder itself ([`Runs::ownership`]): records under one
     /// that is missing or not goetia's (a link a standard user made, say) are no task's of goetia's, and nothing is
-    /// placed, removed or followed through it. The sweep runs all the same. A failure to read whose they are is the
-    /// call's own error, and nothing is tried.
+    /// placed, removed or followed through it. The sweep runs all the same. A failure to read whose they are removes
+    /// no records and is kept with the sweep's, its own first, as a failure of the records' removal is.
     pub(in crate::backend::scm) fn task_uninstall_absent(&self, id: &Id, in_flight: RunInFlight) -> Result<()> {
         self.uninstall_absent_with(
             id,
@@ -209,9 +209,10 @@ impl Scm {
         lock: impl FnMut() -> Result<L>,
         sweep: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        match runs.ownership()? {
-            Ownership::Goetias => self.uninstall_left_records_with(id, runs, in_flight, lock, sweep),
-            Ownership::Missing | Ownership::Foreign => sweep(),
+        match runs.ownership() {
+            Ok(FolderOwnership::Goetias) => self.uninstall_left_records_with(id, runs, in_flight, lock, sweep),
+            Ok(FolderOwnership::Missing | FolderOwnership::Foreign) => sweep(),
+            Err(read) => Error::both_all(std::iter::once(read).chain(sweep().err())).map_or(Ok(()), Err),
         }
     }
 
@@ -221,8 +222,8 @@ impl Scm {
     /// installed and that records left for it could not be removed; some may be gone by then, unless an install took
     /// the id over meanwhile ([`Error::RunRecordsTakenOver`], told as it is). A `lock` that cannot be taken the first
     /// time is the call's own error; one that fails a later time (the marker is placed by then) is a failure of the
-    /// removal like any other, and its error says the sweep was not tried. Either way the sweep, which takes the same
-    /// lock, is not tried.
+    /// removal like any other, and its error says the sweep was not tried when there is one (a shim provider is
+    /// configured). Either way the sweep, which takes the same lock, is not tried.
     ///
     /// `sweep` runs whether or not the records were removed, after the lock is released, unless taking it failed. If
     /// both fail, both errors are kept, the records' first. It is no stop and runs under either choice.
@@ -249,8 +250,9 @@ impl Scm {
                 match failed_taking.get() {
                     Some(1) => e,
                     _ if matches!(e, Error::RunRecordsTakenOver { .. }) => e,
-                    Some(_) => uninstall_failed(id, Left::LeftoverRecordsUnswept, in_flight, e),
-                    None => uninstall_failed(id, Left::LeftoverRecords, in_flight, e),
+                    // Without a provider there is no sweep to have skipped.
+                    Some(_) if self.shim.is_some() => uninstall_failed(id, Left::LeftoverRecordsUnswept, in_flight, e),
+                    Some(_) | None => uninstall_failed(id, Left::LeftoverRecords, in_flight, e),
                 }
             })
         } else {

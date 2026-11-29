@@ -5,6 +5,7 @@ use std::path::Path;
 use super::*;
 use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, is_as_wanted, read_path};
 use crate::backend::scm::sid::administrators;
+use crate::testing::cleanup;
 use crate::testing::groups::{Group, scm_group};
 
 fn enabled() -> FolderCheck {
@@ -199,44 +200,50 @@ impl OwnerUnreadable {
 
 impl Drop for OwnerUnreadable {
     fn drop(&mut self) {
-        let restored = Descriptor::from_sddl("D:P(A;OICI;FA;;;OW)").map(|full| full.set_dacl_of(&self.0));
-        if !matches!(restored, Ok(Ok(()))) {
-            eprintln!("warning: could not restore the permissions of a test folder: {restored:?}");
-        }
+        cleanup::warn_left_behind(cleanup::retrying(|| {
+            match Descriptor::from_sddl("D:P(A;OICI;FA;;;OW)").map(|full| full.set_dacl_of(&self.0)) {
+                Ok(Ok(())) => None,
+                failed => Some(format!("restore the permissions of a test folder: {failed:?}")),
+            }
+        }));
     }
 }
 
 /// Whose a folder is, read from the folder itself: nothing there is missing; a link (to nowhere too), a file, a
-/// directory the test's own (untrusted) account owns, and one whose owner may not be read are not goetia's.
+/// directory the test's own (untrusted) account owns, and one that may not be opened (access denied) are not goetia's.
 #[skuld::test]
 fn the_ownership_of_a_folder_is_read_from_the_folder_itself() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("Goetia");
-    assert_eq!(ownership(&folder).unwrap(), Ownership::Missing);
+    assert_eq!(ownership(&folder).unwrap(), FolderOwnership::Missing);
 
     let target = tempfile::tempdir().unwrap();
     crate::backend::scm::shim::acl::acl_tests::windows::junction(&folder, target.path());
-    assert_eq!(ownership(&folder).unwrap(), Ownership::Foreign, "a link");
+    assert_eq!(ownership(&folder).unwrap(), FolderOwnership::Foreign, "a link");
     drop(target);
-    assert_eq!(ownership(&folder).unwrap(), Ownership::Foreign, "a link to nowhere");
+    assert_eq!(
+        ownership(&folder).unwrap(),
+        FolderOwnership::Foreign,
+        "a link to nowhere"
+    );
     fs::remove_dir(&folder).unwrap();
 
     fs::write(&folder, "").unwrap();
-    assert_eq!(ownership(&folder).unwrap(), Ownership::Foreign, "a file");
+    assert_eq!(ownership(&folder).unwrap(), FolderOwnership::Foreign, "a file");
     fs::remove_file(&folder).unwrap();
 
     fs::create_dir(&folder).unwrap();
     assert_eq!(
         ownership(&folder).unwrap(),
-        Ownership::Foreign,
+        FolderOwnership::Foreign,
         "the test's own account owns it"
     );
 
     let unreadable = OwnerUnreadable::new(&folder);
     assert_eq!(
         ownership(&folder).unwrap(),
-        Ownership::Foreign,
-        "its owner may not be read"
+        FolderOwnership::Foreign,
+        "it may not be opened"
     );
     drop(unreadable);
 }
@@ -252,11 +259,11 @@ fn a_folder_administrators_own_is_goetias_unless_it_is_a_link(#[fixture(scm_grou
         .create_each(std::slice::from_ref(&goetia))
         .unwrap();
 
-    assert_eq!(ownership(&goetia).unwrap(), Ownership::Goetias);
+    assert_eq!(ownership(&goetia).unwrap(), FolderOwnership::Goetias);
 
     let target = tempfile::tempdir().unwrap();
     crate::backend::scm::test_support::make_mount_point(&goetia, target.path());
-    assert_eq!(ownership(&goetia).unwrap(), Ownership::Foreign);
+    assert_eq!(ownership(&goetia).unwrap(), FolderOwnership::Foreign);
 }
 
 #[skuld::test]

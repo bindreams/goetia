@@ -67,7 +67,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
 use self::dir::{Dir, SHARE_ALL};
 use self::files::DeleteOutcome;
-use super::folder::{FolderOutcome, Making, Ownership, ensure_as_made, goetia_folder, goetia_folders, ownership};
+use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
 use super::shim::acl::{Descriptor, FolderCheck};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};
@@ -428,24 +428,26 @@ impl Runs {
 
     /// Whose the folders that hold the records are, `Goetia` and then `runs`, each read from the folder itself
     /// ([`ownership`]), never through a link: the first that is missing or is not goetia's, else
-    /// [`Ownership::Goetias`].
-    pub(crate) fn ownership(&self) -> Result<Ownership> {
+    /// [`FolderOwnership::Goetias`].
+    pub(crate) fn ownership(&self) -> Result<FolderOwnership> {
         for folder in [goetia_folder(self.program_data()), self.root.clone()] {
             match ownership(&folder)? {
-                Ownership::Goetias => {}
+                FolderOwnership::Goetias => {}
                 other => return Ok(other),
             }
         }
-        Ok(Ownership::Goetias)
+        Ok(FolderOwnership::Goetias)
     }
 
-    /// The one judgement of the folders above the directory, which `making` says makes what is missing or not.
+    /// The one judgement of the folders above the directory, which `making` says makes what is missing or not. Under
+    /// [`Making::Nothing`] whose they are is read first, and a missing or foreign `Goetia` or `runs` is judged not at
+    /// all: a trusted `Goetia` with no `runs` is `Absent` without `Goetia` being judged.
     fn roots(&self, judge: impl Fn(&Path) -> Result<()>, making: Making) -> Result<FolderOutcome> {
         if making == Making::Nothing {
             match self.ownership()? {
-                Ownership::Missing => return Ok(FolderOutcome::Absent),
-                Ownership::Foreign => return Ok(FolderOutcome::Foreign),
-                Ownership::Goetias => {}
+                FolderOwnership::Missing => return Ok(FolderOutcome::Absent),
+                FolderOwnership::Foreign => return Ok(FolderOutcome::Foreign),
+                FolderOwnership::Goetias => {}
             }
         }
         if goetia_folders(self.program_data(), judge, making)? == FolderOutcome::Absent {

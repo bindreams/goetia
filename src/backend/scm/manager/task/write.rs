@@ -455,7 +455,9 @@ fn whose(accounts: &[Sid]) -> &'static str {
 /// create judges them but making nothing ([`Runs::judge_roots`]). Records under a `Goetia` or `runs` folder that is
 /// not goetia's (a link, no directory, or not owned by a trusted account) are no left run's of goetia's and are
 /// neither read nor deleted, and the install goes on: what a standard user puts at those paths does not block an
-/// administrator's install. Under goetia's own folders, any failure of the judgement fails the install.
+/// administrator's install. So do goetia's own folders judged unsafe ([`Error::FolderUnsafe`]) or not as made
+/// ([`Error::FolderNotAsMade`]): records under them cannot be trusted, and the service uses none of them. Any other
+/// failure of the judgement fails the install.
 pub(in crate::backend::scm) fn refuse_held_records_at(id: &Id) -> Result<()> {
     let folders = FolderCheck::new(CheckPermissions::Enable);
     refuse_held_records_in(&program_data()?, id, |path| folders.check(path))
@@ -466,7 +468,8 @@ fn refuse_held_records_in(program_data: &Path, id: &Id, judge: impl Fn(&Path) ->
     let runs = Runs::of(program_data, id);
     match runs.judge_roots(judge) {
         Ok(FolderOutcome::Present) => refuse_held_records(id, &runs),
-        Ok(FolderOutcome::Absent | FolderOutcome::Foreign) => Ok(()),
+        Ok(FolderOutcome::Absent | FolderOutcome::Foreign)
+        | Err(Error::FolderUnsafe { .. } | Error::FolderNotAsMade { .. }) => Ok(()),
         Err(e) => Err(e),
     }
 }

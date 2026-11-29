@@ -2230,7 +2230,10 @@ own exit and shows in no listing.
   nothing: the records and the marker stay as they were. Once no pin holds them, a task's install hands the
   records to its account and takes the marker away, and a service's leaves `runs\<id>` and the marker where they
   are until an `uninstall` of the id after the service's own. A task, and a service that runs under the shim host
-  (`protocol: plain`), has made the Goetia folders and swept the shim files by the time it is refused.
+  (`protocol: plain`), has made the Goetia folders and swept the shim files by the time it is refused. A
+  `protocol: native` service uses none of these folders, and its install reads the records only under Goetia folders
+  that are goetia's and pass goetia's folder checks; under any other, it holds no records goetia trusts, and the
+  install goes on.
 - `uninstall` needs elevation whatever account the task runs as. The flag was measured with a task that runs as
   SYSTEM only; the other accounts were not measured.
 

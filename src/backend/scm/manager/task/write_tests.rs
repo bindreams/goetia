@@ -307,6 +307,40 @@ fn a_service_create_fails_when_goetias_own_chain_fails_to_be_judged(#[fixture(sc
     drop(pin);
 }
 
+/// Goetia's own chain judged unsafe (an administrator granted Users Modify on `Goetia`) or not as made holds no records
+/// goetia can trust, and a native service uses none of these folders: its install goes on, and nothing under the
+/// chain is read or deleted. Making the folders as an install does needs an elevated token.
+#[skuld::test]
+fn a_service_create_goes_on_when_goetias_own_chain_is_unsafe_or_not_as_made(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    runs.ensure_roots(&FolderCheck::new(CheckPermissions::Disable)).unwrap();
+    runs.ensure(&[system()]).unwrap();
+    let pin = runs.hold().unwrap();
+
+    let unsafe_judge = |path: &Path| {
+        Err(Error::FolderUnsafe {
+            path: path.to_path_buf(),
+            account: "BUILTIN\\Users".into(),
+            right: "modify",
+        })
+    };
+    refuse_held_records_in(dir.path(), &id(), unsafe_judge).expect("an unsafe chain holds no records of goetia's");
+    let not_as_made = |path: &Path| {
+        Err(Error::FolderNotAsMade {
+            path: path.to_path_buf(),
+        })
+    };
+    refuse_held_records_in(dir.path(), &id(), not_as_made).expect("a chain not as made holds no records of goetia's");
+
+    assert_eq!(
+        std::fs::read_dir(records_dir(&dir)).unwrap().count(),
+        1,
+        "the pin in it is still there"
+    );
+    drop(pin);
+}
+
 /// Folders made as an install makes them are judged and read: a held pin in them refuses the service's install.
 /// Making them needs an elevated token (the `scm` group). The folder check is switched off, as in the neighbouring
 /// tests that make folders under a temporary directory: it would refuse the directory itself, which the test's own

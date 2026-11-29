@@ -969,6 +969,54 @@ fn an_absent_id_uninstall_removes_the_records_under_goetias_own_folders(#[fixtur
     assert!(!runs.dir().exists() && !runs.is_closed().unwrap(), "nothing is left");
 }
 
+/// Whose the folders are that cannot be read (here, a `%ProgramData%` whose name Windows refuses) removes no records,
+/// and the sweep, which does not depend on them, runs all the same; a sweep that fails too keeps both errors, the
+/// folders' first.
+#[skuld::test]
+fn an_absent_id_uninstall_sweeps_even_when_whose_the_folders_are_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(&dir.path().join("not<a>name"), &id());
+    let swept = Cell::new(false);
+
+    let failed = scm(&Fake::new())
+        .uninstall_absent_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            || -> Result<()> { panic!("no records were found to guard") },
+            || {
+                swept.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+
+    assert!(swept.get(), "the sweep ran after the folders could not be read");
+    assert!(failed.to_string().contains("read the owner of"), "{failed}");
+
+    swept.set(false);
+    let both = scm(&Fake::new())
+        .uninstall_absent_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            || -> Result<()> { panic!("no records were found to guard") },
+            || {
+                swept.set(true);
+                Err(Error::os("sweep the shim files", io::Error::other("denied")))
+            },
+        )
+        .unwrap_err();
+
+    assert!(swept.get());
+    let said = both.report().to_string();
+    let (folders, sweep) = (said.find("read the owner of"), said.find("sweep the shim files"));
+    assert!(
+        folders.is_some() && sweep.is_some() && folders < sweep,
+        "both errors are kept, the folders' first: {said}"
+    );
+}
+
 /// The sweep takes the install lock itself, so it runs after the records' removal has let the lock go.
 #[skuld::test]
 fn the_sweep_of_an_absent_id_runs_after_the_install_lock_is_released() {
@@ -1344,48 +1392,58 @@ fn a_waiting_uninstall_whose_id_is_taken_over_removes_nothing_of_the_new_install
 /// Only a failed FIRST taking of the lock is "nothing changed". One that fails after the marker was placed leaves the
 /// marker (so `run`, `enable` and `disable` of the id refuse) and perhaps some records: it is the removal's own
 /// failure, with the retry that finishes it. The sweep, which takes the same lock, is not tried, so the lock's failure
-/// is told once.
+/// is told once. Only a manager with a shim provider has a sweep to speak of.
 #[skuld::test]
 fn a_lock_that_fails_after_the_marker_was_placed_is_wrapped_with_the_retry() {
     let (_dir, records_dir, runs) = records();
-    let takings = Cell::new(0);
-    let swept = Cell::new(false);
-
-    let failed = scm(&Fake::new())
-        .uninstall_left_records_with(
-            &id(),
-            &runs,
-            RunInFlight::Stop,
-            || -> Result<()> {
-                takings.set(takings.get() + 1);
-                if takings.get() == 2 {
-                    return Err(Error::ElevationRequired {
-                        what: "take the install lock".into(),
-                    });
-                }
-                Ok(())
-            },
-            || {
-                swept.set(true);
-                Ok(())
-            },
-        )
-        .unwrap_err();
-
-    let text = failed.to_string();
-    assert!(
-        text.contains("run records left for it could not be removed")
-            && text.contains("Re-run `goetia daemon uninstall nightly`"),
-        "{text}"
+    let fails_the_second_time = |takings: &Cell<u32>| {
+        takings.set(takings.get() + 1);
+        if takings.get() == 2 {
+            return Err(Error::ElevationRequired {
+                what: "take the install lock".into(),
+            });
+        }
+        Ok(())
+    };
+    let (provider, _) = crate::testing::FakeProvider::new(
+        crate::testing::command(r"C:\app\app.exe"),
+        crate::testing::command(r"C:\app\app.exe"),
     );
-    assert!(
-        text.contains("the sweep of shim files nothing uses was not tried"),
-        "the retry does what the sweep would have: {text}"
-    );
-    assert!(matches!(failed, Error::Step { .. }), "one failure, not two: {failed:?}");
-    assert!(matches!(failed.cause(), Error::ElevationRequired { .. }), "{failed:?}");
-    assert!(!swept.get(), "the sweep needs the same lock");
-    assert!(records_dir.exists() && runs.is_closed().unwrap(), "the marker stands");
+    let with_shim = Scm::with_shim(provider, crate::backend::scm::shim::acl::CheckPermissions::Disable)
+        .with_tasks(Box::new(Fake::new()));
+
+    for (scm, sweeps) in [(scm(&Fake::new()), false), (with_shim, true)] {
+        let (takings, swept) = (Cell::new(0), Cell::new(false));
+        let failed = scm
+            .uninstall_left_records_with(
+                &id(),
+                &runs,
+                RunInFlight::Stop,
+                || fails_the_second_time(&takings),
+                || {
+                    swept.set(true);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+
+        let text = failed.to_string();
+        assert!(
+            text.contains("run records left for it could not be removed")
+                && text.contains("Re-run `goetia daemon uninstall nightly`"),
+            "{text}"
+        );
+        assert_eq!(
+            text.contains("the sweep of shim files nothing uses was not tried"),
+            sweeps,
+            "the retry does what the sweep would have, when there is one: {text}"
+        );
+        assert_eq!(text.contains("sweep"), sweeps, "{text}");
+        assert!(matches!(failed, Error::Step { .. }), "one failure, not two: {failed:?}");
+        assert!(matches!(failed.cause(), Error::ElevationRequired { .. }), "{failed:?}");
+        assert!(!swept.get(), "the sweep needs the same lock");
+        assert!(records_dir.exists() && runs.is_closed().unwrap(), "the marker stands");
+    }
 }
 
 /// What a `--no-stop` uninstall says when it leaves run records: what was left, by whom, and what removes it, in the

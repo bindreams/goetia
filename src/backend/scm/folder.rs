@@ -55,8 +55,10 @@ pub(crate) fn make_goetia_folders(program_data: &Path, judge: impl Fn(&Path) -> 
 pub(crate) enum Making {
     /// Makes them: the install's.
     Make,
-    /// Makes nothing: a caller that only reads the records under them judges first, with the verdict `Make` would
-    /// reach for the folders above the records that are there.
+    /// Makes nothing: a caller that only reads the records under them judges first. When `Goetia` and `runs` are
+    /// both there and goetia's ([`FolderOwnership::Goetias`]), the verdict is the one `Make` would reach for them;
+    /// otherwise nothing is judged, and a trusted `Goetia` with no `runs` is [`FolderOutcome::Absent`] unjudged: it
+    /// holds no records.
     Nothing,
 }
 
@@ -67,33 +69,34 @@ pub(crate) enum FolderOutcome {
     Present,
     /// A folder that holds records is not there, and nothing was made ([`Making::Nothing`]): nothing is under it.
     Absent,
-    /// A folder that holds records is not goetia's ([`Ownership::Foreign`]), and nothing under it was judged or read
-    /// ([`Making::Nothing`]).
+    /// A folder that holds records is not goetia's ([`FolderOwnership::Foreign`]), and nothing under it was judged or
+    /// read ([`Making::Nothing`]).
     Foreign,
 }
 
 /// Whose a folder that holds records is, as the folder itself says: read before anything is followed through it, so
 /// that what a standard user put there (a link to nowhere, a folder of their own) is not followed or judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ownership {
+pub(crate) enum FolderOwnership {
     /// Nothing is there, so no records are under it.
     Missing,
     /// Not goetia's: a link or any other reparse point, something that is no directory, a directory whose owner is
-    /// not SYSTEM, Administrators or TrustedInstaller, or one whose owner may not be read. Goetia makes its folders
-    /// owned by Administrators, who may always read them, and never a link.
+    /// not SYSTEM, Administrators or TrustedInstaller, or one that may not be opened (access denied). Goetia makes its
+    /// folders owned by Administrators, who may always open them, and never a link. An owner read that fails once
+    /// the folder is open is an error, not this.
     Foreign,
     /// A directory a trusted account owns: goetia's, whose chain is judged in full.
     Goetias,
 }
 
-/// [`Ownership`] of `folder`, which is opened without following a link at it. Its DACL is not read. A folder whose
-/// delete is pending cannot be opened (access denied) and is [`Ownership::Foreign`]: it is going. Any other failure to
-/// read it is an error.
-pub(crate) fn ownership(folder: &Path) -> Result<Ownership> {
+/// [`FolderOwnership`] of `folder`, which is opened without following a link at it. Its DACL is not read. A folder
+/// whose delete is pending cannot be opened (access denied) and is [`FolderOwnership::Foreign`]: it is going. Any other
+/// failure to read it is an error.
+pub(crate) fn ownership(folder: &Path) -> Result<FolderOwnership> {
     let file = match open_unfollowed(folder) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Ownership::Missing),
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(Ownership::Foreign),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(FolderOwnership::Missing),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(FolderOwnership::Foreign),
         Err(e) => return Err(Error::os_at("read the owner of", folder, e)),
     };
     let reparse = reparse_tag(&file).map_err(|e| Error::os_at("read the type of", folder, e))?;
@@ -102,9 +105,9 @@ pub(crate) fn ownership(folder: &Path) -> Result<Ownership> {
         .map_err(|e| Error::os_at("read the type of", folder, e))?
         .is_dir();
     if reparse.is_some() || !directory || !is_trusted(&file_owner(&file, folder)?) {
-        return Ok(Ownership::Foreign);
+        return Ok(FolderOwnership::Foreign);
     }
-    Ok(Ownership::Goetias)
+    Ok(FolderOwnership::Goetias)
 }
 
 /// [`make_goetia_folders`] with `making` saying what becomes of a missing folder; one that is there is judged and
