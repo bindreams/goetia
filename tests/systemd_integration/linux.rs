@@ -2137,9 +2137,9 @@ fn an_up_to_date_install_reloads_a_manager_that_holds_the_old_unit(#[fixture(sys
 }
 
 /// A manager that holds a record of a running unit whose file was removed and reloaded, and whose file is
-/// then written again with no reload, cannot run the unit (`LoadState` is `not-found` on systemd 243 and
-/// `error` on 249 and 255). The install that follows finds the files up to date, and reloads: the manager
-/// runs the unit as its file says.
+/// then written again with no reload, cannot start the unit (`LoadState` is `not-found` on systemd 243 and
+/// `error` on 249 and 255; `show` may already print the new `ExecStart`). The install that follows finds
+/// the files up to date, and reloads: a restart runs the unit as its file says.
 #[skuld::test]
 fn an_up_to_date_install_reloads_a_manager_that_holds_a_record_of_the_unit_without_a_file(
     #[fixture(systemd_group)] _group: &Group,
@@ -2172,10 +2172,14 @@ fn an_up_to_date_install_reloads_a_manager_that_holds_a_record_of_the_unit_witho
     let outcome = mgr.install(&newer, false).expect("install the new definition again");
 
     assert!(matches!(outcome, Outcome::UpToDate), "{outcome:?}");
-    let [exec] = show_properties(&unit_of(guard.id()), ["ExecStart"]);
-    assert!(
-        exec.contains("1000000"),
-        "the manager runs the unit as its file says: {exec}"
+    // `Type=exec`: the restart returns once the new process has exec'd.
+    cmd::run("systemctl", &["restart", &unit_of(guard.id())]).expect_ok();
+    let pid = main_pid(guard.id());
+    let argv = fs::read(format!("/proc/{pid}/cmdline")).expect("read the daemon's argv");
+    assert_eq!(
+        argv,
+        b"/bin/sleep\x001000000\x00",
+        "the manager runs the unit as its file says"
     );
 }
 
