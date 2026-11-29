@@ -142,7 +142,7 @@ pub struct LogDir(support::cleanup::DirGuard);
 impl LogDir {
     /// For daemons that run as SYSTEM.
     pub fn new() -> Self {
-        Self(support::protected_dir(&[]))
+        Self(support::protected_dir(None))
     }
 
     /// For daemons that run as `account`, written as a `user.name` is (a built-in's name, `NT SERVICE\<id>` for a
@@ -150,7 +150,7 @@ impl LogDir {
     pub fn for_account(account: &str) -> Self {
         let sid = goetia::testing::service_account_sid(account)
             .unwrap_or_else(|e| panic!("the SID of `{account}`: {}", e.report()));
-        Self(support::protected_dir(&[goetia::testing::shown_sid(&sid)]))
+        Self(support::protected_dir(Some(&goetia::testing::shown_sid(&sid))))
     }
 
     pub fn path(&self) -> &Path {

@@ -32,7 +32,7 @@ mod log;
 mod protected;
 
 #[cfg(windows)]
-pub(crate) use log::check_log;
+pub(crate) use log::{PRINTED_STATEMENT_INDENT, check_log, printed_statements};
 
 use std::path::PathBuf;
 
@@ -386,11 +386,16 @@ mod system {
     pub(super) fn read_chain(folder: &Path) -> Result<Vec<ObjectSecurity>> {
         let given = std::path::absolute(folder).map_err(|e| Error::os_at("resolve", folder, e))?;
         let start = first_existing(&given)?;
-
-        let mut walk = Walk::default();
-        walk.add(&start)?;
         let final_path = std::fs::canonicalize(&start).map_err(|e| Error::os_at("resolve", &start, e))?;
-        walk.add(&final_path)?;
+        read_chain_through(&start, &final_path)
+    }
+
+    /// [`read_chain`] of `given`, a folder that exists, judged at `final_path`, the final path a walk resolved it
+    /// to: what is judged is the folder that walk found, whatever `given` leads to now.
+    pub(super) fn read_chain_through(given: &Path, final_path: &Path) -> Result<Vec<ObjectSecurity>> {
+        let mut walk = Walk::default();
+        walk.add(given)?;
+        walk.add(final_path)?;
         Ok(walk.chain)
     }
 

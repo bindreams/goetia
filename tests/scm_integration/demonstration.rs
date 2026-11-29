@@ -96,7 +96,7 @@ fn the_demonstration_runs_through_the_binary(#[fixture(scm_group)] _group: &Grou
     let mut manifest = Manifest::new(id, runs_until_released(&listener), &daily);
     // The folder of the task's own log: protected, as an install requires of one. Declared before the guard, so
     // the task is removed before the directory its log is in.
-    let log_dir = support::protected_dir(&[]);
+    let log_dir = support::protected_dir(None);
     let _guard = ServiceGuard::new(id);
 
     // 1. Installed, the task is idle and disarmed.

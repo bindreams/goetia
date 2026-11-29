@@ -75,12 +75,13 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
         other => other,
     };
     let missing_refusal = |missing: Missing| match missing {
-        Missing::Folders(missing) => {
-            // The commands make the path pass only where what they make it in passes.
-            let above = missing[0]
-                .parent()
-                .expect("a missing folder has a parent: a root is `Missing::Root`");
-            match system::read_chain(above).map_err(on_volume) {
+        Missing::Folders {
+            missing,
+            above,
+            above_final,
+        } => {
+            // The statements make the path pass only where what they make it in passes.
+            match system::read_chain_through(above, &above_final).map_err(on_volume) {
                 Err(e) => return e,
                 Ok(chain) => {
                     if let Err(refusal) = verdict(&chain, Some(daemon)) {
@@ -88,20 +89,26 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                     }
                 }
             }
-            let daemon_sid = sid_display(daemon);
-            let commands: String = missing
-                .iter()
-                .flat_map(|made| log_folder_commands(&display_path(made), &daemon_sid))
-                .map(|command| format!(", then `{command}`"))
-                .collect();
+            let shown: Vec<PathBuf> = missing.iter().map(|made| display_path(made)).collect();
+            // A statement names a folder as text, in which a path that is not Unicode would name another.
+            let Some(folders) = shown.iter().map(|made| made.to_str()).collect::<Option<Vec<&str>>>() else {
+                return refuse(format!(
+                    "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; its path is not \
+                     valid Unicode, so no statement can be printed to make it: name a `logs:` path that is, or remove \
+                     `logs:` to use goetia's own log",
+                    log.display(),
+                    shown[0].display(),
+                ));
+            };
+            let statements = printed_statements(&folders, &sid_display(daemon));
             refuse(format!(
                 "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, and each \
                  missing folder above it, so that only administrators and {daemon_name} can change them (a folder \
-                 made takes what its parent passes on, and each is judged): in an elevated PowerShell run `mkdir \
-                 {}`{commands}; or remove `logs:` to use goetia's own log",
+                 made takes what its parent passes on, and each is judged), or remove `logs:` to use goetia's own \
+                 log. To make them, run these lines in an elevated Windows PowerShell, then install again:\n\
+                 {statements}",
                 log.display(),
-                display_path(missing[0]).display(),
-                powershell_quoted(&display_path(folder)),
+                shown[0].display(),
             ))
         }
         Missing::DanglingLink(link) => refuse(format!(
@@ -130,15 +137,11 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
     }
     let made = inherited_file(&own, daemon, shown_folder.join(name));
     own.kind = ObjectKind::LogFolder;
-    let mut chain = system::read_chain(folder).map_err(on_volume)?;
+    let mut chain = system::read_chain_through(folder, &final_folder).map_err(on_volume)?;
     chain.insert(0, own);
 
-    // Whether the shim would make the log afresh in a way that passes, were it deleted: `None` while it is not there.
-    let made_again_passes = match open_as_itself(&absolute)? {
-        None => {
-            chain.push(made);
-            None
-        }
+    match open_as_itself(&absolute)? {
+        None => chain.push(made),
         Some(file) => {
             let info = standard_info(&file).map_err(|e| Error::os_at("read", &absolute, e))?;
             if is_link(&file).map_err(|e| Error::os_at("read the type of", &absolute, e))? {
@@ -162,47 +165,69 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                 )));
             }
             chain.push(read_object(&file, display_path(&absolute))?);
-            Some(verdict(std::slice::from_ref(&made), Some(daemon)).is_ok())
         }
-    };
+    }
 
-    verdict(&chain, Some(daemon)).map_err(|refusal| {
-        // The folders are judged first, so a refusal of the log is one of a log in a folder that passed.
-        let refused = if made_again_passes == Some(true) && refusal.path == display_path(&absolute) {
-            LogRefusal::ExistingLog
-        } else {
-            LogRefusal::Permissions
-        };
-        unsafe_as_log(refusal, refused)
-    })
+    verdict(&chain, Some(daemon)).map_err(|refusal| unsafe_as_log(refusal, LogRefusal::Permissions))
 }
 
-/// The PowerShell commands, in order, that leave only SYSTEM, Administrators and the daemon's account (`daemon_sid`,
-/// as `S-1-5-...`) with rights in `folder`, a folder just made, passed on to what is made in it, and make
-/// Administrators its owner: its inherited entries are cut. They act on a link itself (`/L`). Written with SIDs, which
-/// no language of Windows changes. `icacls` takes no `/setowner` beside `/grant` (measured: "Invalid parameter").
-fn log_folder_commands(folder: &Path, daemon_sid: &str) -> [String; 2] {
+/// How [`check_log`] indents each statement it prints, one to a line, after the rest of the refusal.
+pub(crate) const PRINTED_STATEMENT_INDENT: &str = "    ";
+
+/// The Windows PowerShell statements, one to a line, that make `folders` (missing, the outermost first), each owned by
+/// Administrators and with rights for SYSTEM, Administrators and the daemon's account (`daemon_sid`, as `S-1-5-...`)
+/// alone, passed on to what is made in it. Written with SIDs, which no language of Windows changes and which need no
+/// name: a virtual account's has none before its service exists, and `icacls` refuses to grant it (measured: "No
+/// mapping between account names and security IDs", exit 1332).
+///
+/// Each folder is made with its security at once (`Directory.CreateDirectory` with a `DirectorySecurity`, which only
+/// .NET Framework has: not PowerShell 7), and no statement acts on a path after it: a folder or a junction put there in
+/// between, or before, is left as it is (measured), so nothing it leads to is changed, and the next install judges it.
+/// Setting Administrators as the owner needs an elevated token; without one nothing is made (measured: "This security
+/// ID may not be assigned as the owner of this object").
+fn missing_folder_statements(folders: &[&str], daemon_sid: &str) -> Vec<String> {
     const SYSTEM: &str = "S-1-5-18";
     const ADMINISTRATORS: &str = "S-1-5-32-544";
-    let daemon_grant = if [SYSTEM, ADMINISTRATORS].contains(&daemon_sid) {
-        String::new()
-    } else {
-        format!(" '*{daemon_sid}:(OI)(CI)M'")
-    };
-    let folder = powershell_quoted(folder);
-    [
+    let rule = |sid: &str, rights: &str| {
         format!(
-            "icacls {folder} /L /inheritance:r /grant:r '*{SYSTEM}:(OI)(CI)F' '*{ADMINISTRATORS}:(OI)(CI)F'{daemon_grant}"
-        ),
-        format!("icacls {folder} /setowner '*{ADMINISTRATORS}' /L"),
-    ]
+            "$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(\
+             [System.Security.Principal.SecurityIdentifier]'{sid}', '{rights}', 'ContainerInherit, ObjectInherit', \
+             'None', 'Allow')))"
+        )
+    };
+    let mut statements = vec![
+        "$acl = New-Object System.Security.AccessControl.DirectorySecurity".to_string(),
+        format!("$acl.SetOwner([System.Security.Principal.SecurityIdentifier]'{ADMINISTRATORS}')"),
+        "$acl.SetAccessRuleProtection($true, $false)".to_string(),
+        rule(SYSTEM, "FullControl"),
+        rule(ADMINISTRATORS, "FullControl"),
+    ];
+    if ![SYSTEM, ADMINISTRATORS].contains(&daemon_sid) {
+        statements.push(rule(daemon_sid, "Modify"));
+    }
+    statements.extend(folders.iter().map(|folder| {
+        format!(
+            "[System.IO.Directory]::CreateDirectory({}, $acl)",
+            powershell_quoted(folder)
+        )
+    }));
+    statements
+}
+
+/// [`missing_folder_statements`] as [`check_log`] prints them: each on a line of its own, indented.
+pub(crate) fn printed_statements(folders: &[&str], daemon_sid: &str) -> String {
+    missing_folder_statements(folders, daemon_sid)
+        .iter()
+        .map(|statement| format!("{PRINTED_STATEMENT_INDENT}{statement}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `path` as a PowerShell string that holds it as it is: in single quotes, in which nothing is expanded, with each
 /// character PowerShell reads as a single quote (`'` and the typographic `‘’‚‛`) doubled.
-fn powershell_quoted(path: &Path) -> String {
+fn powershell_quoted(path: &str) -> String {
     let mut quoted = String::from("'");
-    for c in path.to_string_lossy().chars() {
+    for c in path.chars() {
         if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
             quoted.push(c);
         }
@@ -215,7 +240,13 @@ fn powershell_quoted(path: &Path) -> String {
 /// Why a log's folder that does not resolve is not there.
 enum Missing<'a> {
     /// These folders are not there, the first to make first; at least one.
-    Folders(Vec<&'a Path>),
+    Folders {
+        missing: Vec<&'a Path>,
+        /// The folder the first is to be made in, as given.
+        above: &'a Path,
+        /// Its final path, as the walk resolved it.
+        above_final: PathBuf,
+    },
     /// A link on the way leads to nothing.
     DanglingLink(&'a Path),
     /// The drive or share the path is on is not there.
@@ -235,7 +266,8 @@ enum LocateOutcome<'a> {
 /// Resolves `folder`, or says why it is not there: it and its ancestors, walked up to the first that is there.
 fn locate(folder: &Path) -> Result<LocateOutcome<'_>> {
     let mut missing = Vec::new();
-    for ancestor in folder.ancestors() {
+    let mut ancestor = folder;
+    loop {
         match fs::canonicalize(ancestor) {
             Ok(resolved) => {
                 let is_dir = fs::metadata(&resolved)
@@ -247,22 +279,26 @@ fn locate(folder: &Path) -> Result<LocateOutcome<'_>> {
                 if missing.is_empty() {
                     return Ok(LocateOutcome::Found(resolved));
                 }
-                break;
+                missing.reverse();
+                return Ok(LocateOutcome::Missing(Missing::Folders {
+                    missing,
+                    above: ancestor,
+                    above_final: resolved,
+                }));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::os_at("resolve", ancestor, e)),
         }
-        if ancestor.parent().is_none() {
+        let Some(parent) = ancestor.parent() else {
             return Ok(LocateOutcome::Missing(Missing::Root(ancestor)));
-        }
+        };
         // An entry that is there but does not resolve is a link to what is not.
         if open_as_itself(ancestor)?.is_some() {
             return Ok(LocateOutcome::Missing(Missing::DanglingLink(ancestor)));
         }
         missing.push(ancestor);
+        ancestor = parent;
     }
-    missing.reverse();
-    Ok(LocateOutcome::Missing(Missing::Folders(missing)))
 }
 
 /// The file at `path`, opened as itself (a link is not followed) for its permissions and attributes alone, or

@@ -1892,17 +1892,20 @@ path when:
   share that is not there.
 
 The error names the object it refused (a directory on the way, the log's directory, or the log), the account and
-the right, and prints no command for a directory or a log that is there. When the log itself is refused and the
-file the shim would make in its place passes, the error also says to delete the log, after keeping what is in it:
-the shim makes it again from what its directory passes on.
+the right, and prints no command for a directory or a log that is there.
 
-A log in a directory of its own passes when that directory is made for it by the commands `install` prints: name a
-`logs:` path in a directory that does not exist yet, under directories the refused account cannot change, and run
-`install`. It judges the directories that are there first, and refuses one as above. Otherwise it refuses the path
-and prints a `mkdir` for the missing directories, then, for each directory it makes, outermost first, an `icacls`
-command that leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it and passes those
-on, and one that makes Administrators its owner. Each path is in single quotes, so nothing in it is expanded. Run
-them in an elevated PowerShell, then run `install` again.
+A log in a directory of its own passes when that directory is made for it by the Windows PowerShell statements
+`install` prints: name a `logs:` path in a directory that does not exist yet, under directories the refused account
+cannot change, and run `install`. It judges the directories that are there first, and refuses one as above, with no
+statements, since no directory made in it passes. Otherwise it refuses the path and prints the statements, one to a
+line: first those that build a security descriptor owned by Administrators, with rights for SYSTEM,
+Administrators and the daemon's account alone, passed on to what is made in the directory; then, for each missing
+directory, outermost first, one that makes it with that descriptor. The accounts are named by SID, so the
+statements work for a virtual account (`NT SERVICE\<id>`) before its service exists. A directory or a link that is
+already at a path is left as it is, and the next `install` judges it. Each path is in single quotes, so nothing in it
+is expanded. Paste the lines into an elevated Windows PowerShell (`powershell`; PowerShell 7 cannot run them), then
+run `install` again. A path that is not valid Unicode cannot be printed as it is, so `install` prints no statements
+for it.
 
 A directory on a volume that keeps no permissions (FAT) never passes. A directory made with a plain `mkdir`
 under `C:\` or `%ProgramData%` does not pass either: it inherits rights for other users. Changes made after
@@ -2641,10 +2644,11 @@ Windows, `SYSTEMD` on Linux, `LAUNCHD` on macOS):
 
 A consented group also needs elevation (root, or an Administrator shell) and fails without it. On a
 machine you care about, in any shell, set the group switches to `0` and run everything else (drop
-`GOETIA_TEST_DEBUG_PRIVILEGE=0` where the token holds `SeDebugPrivilege`; see below):
+`GOETIA_TEST_DEBUG_PRIVILEGE=0` where the token holds `SeDebugPrivilege`, and `GOETIA_TEST_ROOT_DIRS=0` where the
+process is elevated; see below):
 
 ```sh
-GOETIA_TEST_SCM=0 GOETIA_TEST_SYSTEMD=0 GOETIA_TEST_LAUNCHD=0 GOETIA_TEST_DEBUG_PRIVILEGE=0 cargo nextest run
+GOETIA_TEST_SCM=0 GOETIA_TEST_SYSTEMD=0 GOETIA_TEST_LAUNCHD=0 GOETIA_TEST_DEBUG_PRIVILEGE=0 GOETIA_TEST_ROOT_DIRS=0 cargo nextest run
 ```
 
 On Windows, some tests need a token holding `SeDebugPrivilege` (an elevated Administrator's
@@ -2653,9 +2657,10 @@ usually does) but change no system state, so they have a switch and no consent:
 privilege; `0` ignores them.
 
 On Linux and macOS, the tests of the directories `install` makes need root (they make directories root owns
-and give files to other uids) but change nothing outside their own temporary directory under `/tmp`, so
-they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and they **fail**
-when the process is not root; `0` ignores them.
+and give files to other uids), and on Windows the tests of the statements `install` prints for a missing `logs:`
+folder need an elevated token (they make folders Administrators own). They change nothing outside their own
+temporary directory, so they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and
+they **fail** when the process is not elevated; `0` ignores them.
 
 ## License
 

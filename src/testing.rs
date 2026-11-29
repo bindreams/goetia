@@ -79,36 +79,57 @@ pub fn sid_for_account_name(account_name: &str) -> Result<Vec<u8>> {
     crate::backend::scm::manager::sid_for_account_name(account_name, None).map(|(sid, _kind)| sid)
 }
 
-/// Runs each `mkdir` and `icacls` command `text` prints between backticks, in order, as a user who pastes it into an
-/// elevated PowerShell would: Windows PowerShell (`powershell`, on every Windows) runs each as it is printed, handed
-/// over encoded so that no command line rewrites it. A command that fails fails the calling test, and so does a text
-/// that prints none.
+/// Runs the statements `text` prints, one to a line, in order, in one session, as a user who pastes them into an
+/// elevated PowerShell would: Windows PowerShell (`powershell`, on every Windows), handed them encoded so that no
+/// command line rewrites them, with the module path it finds when started on its own (one inherited from PowerShell 7
+/// loads that version's `Get-Acl`, which Windows PowerShell cannot). The first statement that fails fails the calling
+/// test, named with the exit code and the output; so does a text that prints none.
 #[cfg(windows)]
 pub fn run_printed_commands(text: &str) {
     use base64::Engine as _;
 
-    let commands: Vec<&str> = text
-        .split('`')
-        .skip(1)
-        .step_by(2)
-        .filter(|quoted| quoted.starts_with("icacls ") || quoted.starts_with("mkdir "))
+    use crate::backend::scm::shim::acl::PRINTED_STATEMENT_INDENT;
+
+    const MARK: &str = "goetia-test-statement ";
+    let statements: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix(PRINTED_STATEMENT_INDENT))
         .collect();
-    assert!(!commands.is_empty(), "no command in: {text}");
-    for command in commands {
-        // `-EncodedCommand` takes the command as UTF-16LE, in base64.
-        let utf16: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let ran = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
-            .arg(base64::engine::general_purpose::STANDARD.encode(utf16))
-            .output()
-            .unwrap_or_else(|e| panic!("cannot run `{command}`: {e}"));
-        assert!(
-            ran.status.success(),
-            "{command}: {}{}",
-            String::from_utf8_lossy(&ran.stdout),
+    assert!(!statements.is_empty(), "no statement in: {text}");
+    // A paste goes on past a failed statement; this stops at it, after a mark that names it.
+    let mut script = String::from("$ErrorActionPreference = 'Stop'\n");
+    for (i, statement) in statements.iter().enumerate() {
+        script.push_str(&format!("Write-Output '{MARK}{i}'\n{statement}\n"));
+    }
+    // `-EncodedCommand` takes the script as UTF-16LE, in base64.
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let ran = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
+        .arg(base64::engine::general_purpose::STANDARD.encode(utf16))
+        .env_remove("PSModulePath")
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run the statements of: {text}: {e}"));
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    if !ran.status.success() {
+        let failed = stdout
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(MARK)?.parse::<usize>().ok())
+            .map_or("(none ran)", |i| statements[i]);
+        panic!(
+            "`{failed}` failed ({}):\n{stdout}{}",
+            ran.status,
             String::from_utf8_lossy(&ran.stderr)
         );
     }
+}
+
+/// The statements a refusal prints to make `folder`, a folder that is not there, with the entries a daemon's own
+/// log needs, for the account `daemon_sid` (`S-1-5-...`; `None` for none but SYSTEM and Administrators), one to a
+/// line as printed: what [`run_printed_commands`] runs.
+#[cfg(windows)]
+pub fn missing_folder_statements(folder: &str, daemon_sid: Option<&str>) -> String {
+    crate::backend::scm::shim::acl::printed_statements(&[folder], daemon_sid.unwrap_or("S-1-5-18"))
 }
 
 /// The SID of the account a service registered as `account` runs as, as `install` finds it for the check of the

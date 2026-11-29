@@ -103,7 +103,7 @@ fn a_logs_folder_others_can_add_to_is_refused_at_install_and_at_an_up_to_date_re
     let mgr = support::stock_shim_manager();
     for kind in KINDS {
         let guard = TaskGuard::new();
-        let folder = support::protected_dir(&[]);
+        let folder = support::protected_dir(None);
         let logs = folder.path().join("app.log");
         let spec = kind.spec(&guard.id, Protocol::Plain, &logs);
 
@@ -129,7 +129,7 @@ fn a_logs_folder_others_can_add_to_is_refused_at_install_and_at_an_up_to_date_re
             }
             other => panic!("{kind:?}: a folder users can add to must be refused for its permissions: {other:?}"),
         }
-        assert!(!said.contains("icacls"), "{kind:?}: {said}");
+        assert!(!said.contains("Set-Acl"), "{kind:?}: {said}");
         mgr.status(&guard.id).expect("the installed daemon is as it was");
 
         // A first install is refused as well, and registers nothing.
@@ -151,7 +151,7 @@ fn a_log_that_is_a_link_or_has_two_names_is_refused_at_install(#[fixture(scm_gro
     let mgr = support::stock_shim_manager();
     for kind in KINDS {
         let guard = TaskGuard::new();
-        let folder = support::protected_dir(&[]);
+        let folder = support::protected_dir(None);
         let logs = folder.path().join("app.log");
         let spec = kind.spec(&guard.id, Protocol::Plain, &logs);
 
@@ -182,14 +182,14 @@ fn a_log_that_is_a_link_or_has_two_names_is_refused_at_install(#[fixture(scm_gro
     }
 }
 
-/// A log that is there and that another account owns is refused, with no command to run: in a folder that passes,
-/// deleting it is the way out.
+/// A log that is there and that another account owns is refused, with no command to run and no advice to delete it:
+/// the daemon may not be able to make it again.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_log_another_account_owns_is_refused_at_install(#[fixture(scm_group)] _group: &Group) {
     let mgr = support::stock_shim_manager();
     for kind in KINDS {
         let guard = TaskGuard::new();
-        let folder = support::protected_dir(&[]);
+        let folder = support::protected_dir(None);
         let logs = folder.path().join("app.log");
         std::fs::write(&logs, "").expect("a log");
         support::cmd::run("icacls", &[logs.to_str().expect("UTF-8"), "/setowner", "*S-1-5-32-545"]).expect_ok();
@@ -205,8 +205,8 @@ fn a_log_another_account_owns_is_refused_at_install(#[fixture(scm_group)] _group
             }
             other => panic!("{kind:?}: a log Users own must be refused for its owner: {other:?}"),
         }
-        assert!(!said.contains("icacls"), "{kind:?}: {said}");
-        assert!(said.contains("delete the log"), "{kind:?}: {said}");
+        assert!(!said.contains("Set-Acl"), "{kind:?}: {said}");
+        assert!(!said.contains("delete the log"), "{kind:?}: {said}");
         assert_not_installed(&mgr, &guard.id, &format!("{kind:?}"));
     }
 }
