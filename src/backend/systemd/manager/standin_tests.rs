@@ -1775,8 +1775,8 @@ fn a_refused_stop_of_a_waiting_restart_is_the_calls_error_and_the_daemon_is_unin
 }
 
 /// A waiting restart that the read after its stop still shows waiting, with no file and no process, is the call's
-/// error: the daemon is uninstalled, the unit stays listed, and the error names the command that unlists it. The
-/// stop is sent once.
+/// error: the daemon is uninstalled, the unit stays listed, and the error names the commands that unlist it, the
+/// restart's timer having perhaps failed it meanwhile. The stop is sent once.
 #[skuld::test]
 fn a_stop_of_a_waiting_restart_that_did_not_take_is_the_calls_error(#[fixture(systemd_group)] _group: &Group) {
     for sub in ["auto-restart", "auto-restart-queued"] {
@@ -1804,6 +1804,10 @@ fn a_stop_of_a_waiting_restart_that_did_not_take_is_the_calls_error(#[fixture(sy
         assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
         assert!(what.contains("stays listed as activating"), "{what}");
         assert!(what.contains(&format!("`systemctl stop {id}.service`")), "{what}");
+        assert!(
+            what.contains(&format!("`systemctl reset-failed {id}.service`")),
+            "{sub}: {what}"
+        );
         assert!(matches!(**source, Error::StopUnconfirmed { .. }), "{e:?}");
         assert_eq!(
             calls_of(&fake)[3..],
@@ -1981,48 +1985,61 @@ fn a_failed_reload_names_what_clears_each_removed_unit_and_nothing_is_cleared_af
 }
 
 /// A removal of the job that fails after the timer's file was removed ends the call there, with no reload: the
-/// error says the timer's file is gone and the job's is not, so the id is still installed and a re-run removes it,
-/// and names the commands that clear the timer by hand, which the re-run does not.
+/// error says the timer's file is gone and names the commands that clear the timer by hand, which a re-run does not.
+/// Only where a unit file of goetia's is at the job's path does it say the id is still installed and a re-run
+/// removes it: a stranger's file there, or none, is no installed id.
 #[skuld::test]
 fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fixture(systemd_group)] _group: &Group) {
-    let id = fresh_id("systemd");
-    let _left = Leftovers::new(&id);
-    installed(&id, SCHEDULE);
-    let job = unit_path(&id, UnitKind::Service);
-    let replaced = job.clone();
-    let fake = gate_then([
-        disabled(),
-        enqueued("stop", 3).then(move || {
-            std::fs::write(&replaced, seed_foreign()).expect("replace the job with another file");
-        }),
-    ]);
-    let mgr = over(&fake);
-    let snapshot = marked(&mgr, &id);
+    for (case, still_installed) in [("ours", true), ("foreign", false), ("vanished", false)] {
+        let id = fresh_id("systemd");
+        let _left = Leftovers::new(&id);
+        installed(&id, SCHEDULE);
+        let job = unit_path(&id, UnitKind::Service);
+        let replaced = job.clone();
+        let other = units_of(&service_spec(&id)).service;
+        let fake = gate_then([
+            disabled(),
+            enqueued("stop", 3).then(move || match case {
+                "ours" => std::fs::write(&replaced, other).expect("replace the job with another of goetia's"),
+                "foreign" => std::fs::write(&replaced, seed_foreign()).expect("replace the job with a stranger's"),
+                _ => std::fs::remove_file(&replaced).expect("remove the job"),
+            }),
+        ]);
+        let mgr = over(&fake);
+        let snapshot = marked(&mgr, &id);
 
-    let e = mgr
-        .uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
-        .expect_err("the job changed");
+        let e = mgr
+            .uninstall_units(snapshot, RunInFlight::Stop, &mut held(&mgr))
+            .expect_err("the job changed");
 
-    assert!(
-        matches!(e.cause(), Error::ConcurrentChange { path: Some(path), .. } if *path == job),
-        "{e:?}"
-    );
-    let message = e.report().to_string();
-    assert!(message.contains(&format!("`{id}.timer` is removed")), "{message}");
-    assert!(message.contains(&format!("that of `{id}.service` is not")), "{message}");
-    assert!(message.contains(&format!("`{id}` is still installed")), "{message}");
-    assert!(message.contains("a re-run of the uninstall removes it"), "{message}");
-    assert!(message.contains("`systemctl daemon-reload`"), "{message}");
-    assert!(
-        message.contains(&format!("`systemctl reset-failed {id}.timer`")),
-        "{message}"
-    );
-    assert!(
-        !message.contains(&format!("reset-failed {id}.service")),
-        "only the timer was removed: {message}"
-    );
-    assert!(!unit_path(&id, UnitKind::Timer).exists(), "the timer's file is gone");
-    assert_eq!(calls_of(&fake).last(), Some(&stop_call(&id)), "no reload");
+        assert!(
+            matches!(e.cause(), Error::ConcurrentChange { path: Some(path), .. } if *path == job),
+            "{case}: {e:?}"
+        );
+        let message = e.report().to_string();
+        assert!(message.contains(&format!("`{id}.timer` is removed")), "{case}: {message}");
+        assert_eq!(
+            message.contains(&format!("`{id}` is still installed")),
+            still_installed,
+            "{case}: {message}"
+        );
+        assert_eq!(
+            message.contains("a re-run of the uninstall removes it"),
+            still_installed,
+            "{case}: {message}"
+        );
+        assert!(message.contains("`systemctl daemon-reload`"), "{case}: {message}");
+        assert!(
+            message.contains(&format!("`systemctl reset-failed {id}.timer`")),
+            "{case}: {message}"
+        );
+        assert!(
+            !message.contains(&format!("reset-failed {id}.service")),
+            "{case}: only the timer was removed: {message}"
+        );
+        assert!(!unit_path(&id, UnitKind::Timer).exists(), "{case}: the timer's file is gone");
+        assert_eq!(calls_of(&fake).last(), Some(&stop_call(&id)), "{case}: no reload");
+    }
 }
 
 /// A stand-in removed by an `install` or the sweep of an absent id is no uninstalled daemon: the words say what
