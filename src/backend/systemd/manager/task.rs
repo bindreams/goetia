@@ -608,10 +608,18 @@ fn left_listed(done: &str, unit: &str, listed: &str, remedy: &str, source: Error
         e @ Error::RequestInDoubt { .. } => {
             e.in_doubt_context(format!("{done}, but `{unit}` may still be {listed}: {remedy}"))
         }
-        source => Error::Step {
-            what: format!("{done}, but `{unit}` stays {listed}: {remedy}"),
-            source: Box::new(source),
-        },
+        source => {
+            // An indeterminate source (a stop accepted that has not yet unlisted the unit) knows no outcome.
+            let state = if source.is_indeterminate() {
+                "may still be"
+            } else {
+                "stays"
+            };
+            Error::Step {
+                what: format!("{done}, but `{unit}` {state} {listed}: {remedy}"),
+                source: Box::new(source),
+            }
+        }
     }
 }
 

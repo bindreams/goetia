@@ -1802,7 +1802,7 @@ fn a_stop_of_a_waiting_restart_that_did_not_take_is_the_calls_error(#[fixture(sy
             panic!("{sub}: a step that could not finish: {e:?}");
         };
         assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
-        assert!(what.contains("stays listed as activating"), "{what}");
+        assert!(what.contains("may still be listed as activating"), "{what}");
         assert!(what.contains(&format!("`systemctl stop {id}.service`")), "{what}");
         assert!(
             what.contains(&format!("`systemctl reset-failed {id}.service`")),
