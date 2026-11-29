@@ -85,6 +85,9 @@ pub(crate) enum ObjectKind {
     /// account may also add an entry, since it could plant a link, hard link or junction at the log's name, or
     /// change its attributes, since while it is empty that makes it a junction.
     LogFolder,
+    /// A directory that is a link (a junction, a directory symlink), read as itself on the way to a folder: a
+    /// [`Folder`](ObjectKind::Folder) that, on the way to a daemon's own log, no untrusted account may retarget.
+    Link,
 }
 
 impl ObjectKind {
@@ -152,6 +155,7 @@ const DELETE_OR_RENAME_ENTRIES_IN: &str = "delete or rename entries in";
 pub const WRITE_TO: &str = "write to";
 pub const ADD_ENTRIES_TO: &str = "add entries to";
 const MAKE_A_JUNCTION_OF: &str = "make a junction of";
+const RETARGET: &str = "retarget";
 
 /// The rights that let an account replace what is in a folder, in the order they are reported.
 const DIRECTORY_TAMPERING: [(u32, &str); 4] = [
@@ -173,6 +177,17 @@ const LOG_FOLDER_TAMPERING: [(u32, &str); 6] = [
     (FILE_WRITE_ATTRIBUTES, MAKE_A_JUNCTION_OF),
 ];
 
+/// [`DIRECTORY_TAMPERING`], then the rights any one of which, on a handle to a link that is there, lets
+/// `FSCTL_SET_REPARSE_POINT` retarget it and `FSCTL_DELETE_REPARSE_POINT` make it an empty folder (measured on a
+/// junction and a directory symlink): what is refused of a link on the way to a daemon's own log.
+const LINK_TAMPERING: [(u32, &str); 5] = [
+    DIRECTORY_TAMPERING[0],
+    DIRECTORY_TAMPERING[1],
+    DIRECTORY_TAMPERING[2],
+    DIRECTORY_TAMPERING[3],
+    (FILE_WRITE_ATTRIBUTES | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY, RETARGET),
+];
+
 /// The rights that let an account change a file's contents, or take it away or hand it over, in the
 /// order they are reported.
 const FILE_TAMPERING: [(u32, &str); 4] = [
@@ -186,7 +201,8 @@ const FILE_TAMPERING: [(u32, &str); 4] = [
 
 /// Judges `chain` (the target first, then outward to the volume root) by the rules in the module
 /// documentation. Each object is judged by its own kind: a file by [`FILE_TAMPERING`], a folder by
-/// [`DIRECTORY_TAMPERING`], the log's own folder by [`LOG_FOLDER_TAMPERING`]. The folders are judged before any
+/// [`DIRECTORY_TAMPERING`], the log's own folder by [`LOG_FOLDER_TAMPERING`], a link by [`LINK_TAMPERING`] on the
+/// way to a daemon's log and as a folder on the way to the shim's own. The folders are judged before any
 /// file, since a file inherits what its folder grants and the folder is what to fix; each kind in the order of
 /// `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for the shim's own folders. An
 /// `OWNER RIGHTS` entry grants the object's owner, so it is trusted where the owner is.
@@ -209,7 +225,8 @@ pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::re
         };
         let tampering: &[(u32, &str)] = match object.kind {
             ObjectKind::File => &FILE_TAMPERING,
-            ObjectKind::Folder => &DIRECTORY_TAMPERING,
+            ObjectKind::Link if daemon.is_some() => &LINK_TAMPERING,
+            ObjectKind::Folder | ObjectKind::Link => &DIRECTORY_TAMPERING,
             ObjectKind::LogFolder => &LOG_FOLDER_TAMPERING,
         };
         let applying = dacl
@@ -230,6 +247,31 @@ pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::re
         }
     }
     Ok(())
+}
+
+/// The rights `object`'s entries grant `sid` itself, after generic rights are mapped, read in order as Windows reads
+/// them: a right denied before it is granted is not granted. A NULL DACL grants every right. `OWNER RIGHTS` counts
+/// where `sid` is the owner. Not counted: an entry for a group `sid` is in, a conditional allow (its condition is not
+/// read), and an owner's implicit rights.
+pub(crate) fn granted_to(object: &ObjectSecurity, sid: &Sid) -> u32 {
+    let Some(dacl) = &object.dacl else {
+        return FILE_ALL_ACCESS;
+    };
+    let owner_rights = owner_rights();
+    let (mut granted, mut denied) = (0, 0);
+    let applying = dacl.iter().filter(|ace| {
+        ace.flags & INHERIT_ONLY_ACE == 0
+            && (ace.trustee == *sid || (ace.trustee == owner_rights && object.owner == *sid))
+    });
+    for ace in applying {
+        let mask = map_generic(ace.mask);
+        if !ace.allow {
+            denied |= mask & !granted;
+        } else if !ace.conditional {
+            granted |= mask & !denied;
+        }
+    }
+    granted
 }
 
 /// Whether `sid` is one of the accounts nobody else can be told from: SYSTEM, Administrators and
@@ -461,12 +503,16 @@ mod system {
                     continue;
                 }
                 self.seen.push(id);
-                self.chain.push(read_object(&file, shown)?);
+                let mut object = read_object(&file, shown)?;
                 let is_link = file
                     .metadata()
                     .map_err(|e| Error::os_at("read the type of", component, e))?
                     .file_type()
                     .is_symlink();
+                if is_link && object.kind == ObjectKind::Folder {
+                    object.kind = ObjectKind::Link;
+                }
+                self.chain.push(object);
                 if is_link {
                     let target = link_target(component)?;
                     self.add(&target)?;

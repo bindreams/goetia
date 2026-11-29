@@ -1317,15 +1317,37 @@ pub enum LogRefusal {
     /// An entry of the log's folder `object`, for itself or for the log it would pass the entry on to, grants
     /// `account_sid` the right.
     FolderEntry { object: PathBuf, account_sid: String },
-    /// An entry of the log, which is there, grants the right: its own, or one it inherited. `passed_on` is the SID of
-    /// an account an entry the log's folder passes on to files lets tamper with the log, which the folder is fixed
-    /// for first; `None` when the folder passes on nothing refused.
-    LogEntry { log: PathBuf, passed_on: Option<String> },
+    /// An entry of the log, which is there, grants the right: its own, or one it inherited. The log is reset to what
+    /// its folder passes on, after `folder_first`.
+    LogEntry { log: PathBuf, folder_first: FolderFirst },
     /// A folder on the way to the log's folder (its owner or an entry), which may be anyone's and is not goetia's to
     /// change.
     OnTheWay,
     /// The volume keeps no permissions, which no command changes.
     Volume,
+}
+
+/// What is changed of a daemon's log folder before the log is reset to what the folder passes on to files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderFirst {
+    /// Nothing: the folder passes on what lets the daemon append and no untrusted account tamper.
+    Nothing,
+    /// The folder is given the daemon's entry: it passes on nothing that lets the daemon append.
+    Grant,
+    /// The folder loses `account_sid`'s entries and is given the daemon's: it passes on what lets that account
+    /// tamper with the log.
+    Remove { account_sid: String },
+}
+
+impl FolderFirst {
+    /// The command that changes the log's `folder` for the daemon `daemon_sid`, if any.
+    fn command(&self, folder: &Path, daemon_sid: &str) -> Option<String> {
+        match self {
+            FolderFirst::Nothing => None,
+            FolderFirst::Grant => Some(log_folder_command(folder, None, daemon_sid)),
+            FolderFirst::Remove { account_sid } => Some(log_folder_command(folder, Some(account_sid), daemon_sid)),
+        }
+    }
 }
 
 impl fmt::Display for FolderRole {
@@ -1354,18 +1376,13 @@ impl fmt::Display for FolderRole {
                         "{elevated} `{}`",
                         log_folder_command(object, Some(account_sid), daemon_sid)
                     )?,
-                    LogRefusal::LogEntry { log, passed_on: None } => {
-                        write!(f, "{elevated} `icacls \"{}\" /L /reset`", log.display())?
+                    LogRefusal::LogEntry { log, folder_first } => {
+                        write!(f, "{elevated} ")?;
+                        if let Some(command) = folder_first.command(folder, daemon_sid) {
+                            write!(f, "`{command}`, then ")?;
+                        }
+                        write!(f, "`icacls \"{}\" /L /reset`", log.display())?
                     }
-                    LogRefusal::LogEntry {
-                        log,
-                        passed_on: Some(account_sid),
-                    } => write!(
-                        f,
-                        "{elevated} `{}`, then `icacls \"{}\" /L /reset`",
-                        log_folder_command(folder, Some(account_sid), daemon_sid),
-                        log.display()
-                    )?,
                     LogRefusal::OnTheWay => {
                         f.write_str("choose a `logs:` path in folders that account cannot change")?
                     }

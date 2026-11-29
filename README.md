@@ -1861,6 +1861,8 @@ path when:
 - a directory on the way to the log (links resolved, a junction followed to where it leads) is owned by another
   account, or another account can change its permissions, take it over, delete or rename it, or delete or
   rename entries in it;
+- another account can change where a link on the way to the log leads: on a junction or a directory symlink,
+  the right to change its attributes or to add an entry is enough to retarget it or make it an empty directory;
 - another account can add an entry to the directory the log is in, since it could plant a link, a hard link or
   a junction at the log's name, or change the directory's attributes, which while it is empty is enough to make it
   a junction;
@@ -1868,7 +1870,8 @@ path when:
   it, change its permissions, take it over or delete it; or it is not there and would inherit such a right from
   its directory;
 - the log's name has a stream in it (`app.log:out`, `app.log::$DATA`);
-- the directory the log is in does not exist.
+- the directory the log is in does not exist, or the path is through a link that leads nowhere, or on a drive or
+  share that is not there.
 
 The error names the object it refused (a directory on the way, the log's directory, or the log), the account and
 the right, and, for what goetia may change, the commands to run in an elevated prompt that fix that refusal:
@@ -1877,9 +1880,10 @@ the right, and, for what goetia may change, the commands to run in an elevated p
 | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The owner of the log's directory or of the log                                  | `icacls "<object>" /L /setowner *S-1-5-32-544`, which makes Administrators the owner                                                                                                                                                                                  |
 | An entry of the log's directory, or one the log would inherit from it           | `icacls "<directory>" /L /inheritance:r /remove:g *<account's SID> /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *<daemon's SID>:(OI)(CI)M`, which leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it, and passes those on |
-| An entry of the log that is there, when its directory passes on nothing refused | `icacls "<log>" /L /reset`, which drops the log's own entries for those it inherits                                                                                                                                                                                   |
-| An entry of the log that is there, which its directory passes on                | the command for an entry of the log's directory, then `icacls "<log>" /L /reset`                                                                                                                                                                                      |
-| A directory on the way to the log's directory                                   | none: it may be another user's, such as a profile, and the commands above would change everything in it. Choose a `logs:` path in directories that account cannot change                                                                                              |
+| An entry of the log that is there, when its directory passes on nothing refused and what lets the daemon append | `icacls "<log>" /L /reset`, which drops the log's own entries for those it inherits |
+| An entry of the log that is there, which its directory passes on | the command for an entry of the log's directory, then `icacls "<log>" /L /reset` |
+| An entry of the log that is there, when its directory passes on nothing that lets the daemon append | the command for an entry of the log's directory, without `/remove:g`, then `icacls "<log>" /L /reset` |
+| A directory or link on the way to the log's directory | none: it may be another user's, such as a profile, and the commands above would change everything in it. Choose a `logs:` path in directories that account cannot change |
 | A missing directory                                                             | `mkdir "<directory>"`, then the command for an entry of the log's directory, without `/remove:g`, on each directory it made, outermost first: each takes what its parent passes on, and each is judged                                                                |
 
 A directory on a volume that keeps no permissions (FAT) never passes. A directory made with a plain `mkdir`

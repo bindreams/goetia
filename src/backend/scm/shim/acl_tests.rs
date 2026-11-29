@@ -636,10 +636,6 @@ fn a_log_folder_refuses_the_right_to_change_its_attributes_and_no_other_folder_d
     );
 }
 
-fn owner_rights() -> Sid {
-    sid_from_parts(3, &[4])
-}
-
 /// `OWNER RIGHTS` stands for the owner of the object its entry is on, whoever that is: trusted where the owner is.
 #[skuld::test]
 fn an_owner_rights_entry_is_trusted_where_the_objects_owner_is() {
@@ -657,6 +653,72 @@ fn an_owner_rights_entry_is_trusted_where_the_objects_owner_is() {
     chain[0].owner = users();
     let refusal = refused_by(&chain, Some(&daemon()));
     assert_eq!((refusal.right, refusal.account), (OWN, users()));
+}
+
+/// A link on the way to a daemon's log is refused for each right that retargets it; on the way to the shim's own
+/// folders it is judged as any folder.
+#[skuld::test]
+fn a_link_on_the_way_to_a_daemons_log_refuses_the_rights_that_retarget_it() {
+    for mask in [FILE_WRITE_ATTRIBUTES, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY] {
+        let mut chain = log_chain();
+        let mut link = object(
+            r"C:\Logs",
+            administrators(),
+            vec![allow(system(), FULL, 0), allow(users(), mask, 0)],
+        );
+        link.kind = ObjectKind::Link;
+        chain.insert(1, link);
+
+        assert!(verdict(&chain[1..], None).is_ok(), "{mask:#x}");
+        let refusal = refused_by(&chain, Some(&daemon()));
+        assert_eq!(
+            (refusal.right, refusal.account, refusal.path),
+            (RETARGET, users(), PathBuf::from(r"C:\Logs")),
+            "{mask:#x}"
+        );
+    }
+}
+
+#[skuld::test]
+fn the_rights_granted_to_an_account_are_read_in_order_and_for_it_alone() {
+    let granted = |owner: Sid, dacl: Vec<Ace>| granted_to(&file(r"C:\Logs\app\app.log", owner, dacl), &daemon());
+
+    assert_eq!(
+        granted(
+            administrators(),
+            vec![deny(daemon(), FILE_APPEND_DATA, 0), allow(daemon(), MODIFY, 0)]
+        ),
+        MODIFY & !FILE_APPEND_DATA,
+        "a right denied first is not granted"
+    );
+    assert_eq!(
+        granted(
+            administrators(),
+            vec![allow(daemon(), MODIFY, 0), deny(daemon(), FILE_APPEND_DATA, 0)]
+        ),
+        MODIFY,
+        "a right granted first stays"
+    );
+    assert_eq!(
+        granted(
+            administrators(),
+            vec![
+                allow(users(), FULL, 0),
+                allow(daemon(), FULL, INHERIT_ONLY),
+                allow(owner_rights(), FULL, 0)
+            ]
+        ),
+        0,
+        "a group, an inherit-only entry and another's OWNER RIGHTS grant nothing"
+    );
+    assert_eq!(
+        granted(daemon(), vec![allow(owner_rights(), GENERIC_WRITE, 0)]),
+        FILE_GENERIC_WRITE,
+        "OWNER RIGHTS is the owner's, mapped"
+    );
+    let mut null = file(r"C:\Logs\app\app.log", administrators(), vec![]);
+    null.dacl = None;
+    assert_eq!(granted_to(&null, &daemon()), FILE_ALL_ACCESS);
 }
 
 fn refused_by(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> Unsafe {

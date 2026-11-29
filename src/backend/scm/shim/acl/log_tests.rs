@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use skuld::temp_dir;
 
 use super::*;
+use crate::backend::scm::default_log::{AppendOutcome, open_appending};
 use crate::backend::scm::shim::acl::acl_tests::windows::junction;
 use crate::backend::scm::shim::acl::acl_tests::{FULL, OBJECT_INHERIT, allow, users};
-use crate::backend::scm::sid::{administrators, sid_display, sid_from_parts, system};
+use crate::backend::scm::sid::{administrators, owner_rights, sid_display, sid_from_parts, system};
+use crate::backend::scm::test_support::set_dacl;
 use crate::elevation::test_support::process_user_sid;
 use crate::testing::run_printed_commands;
 
@@ -191,10 +193,6 @@ fn an_account_that_can_change_the_logs_folders_attributes_is_refused(#[fixture(t
     assert_eq!(account, account_name(&users()));
 }
 
-fn owner_rights() -> Sid {
-    sid_from_parts(3, &[4])
-}
-
 /// Folders whose `OWNER RIGHTS` entry gives the owner modify, passed on to files, as an administrator may set it:
 /// for files alone, and for the folder too.
 fn owner_rights_folders(dir: &Path) -> [PathBuf; 2] {
@@ -231,7 +229,34 @@ fn a_log_that_inherited_an_owner_rights_entry_passes(#[fixture(temp_dir)] dir: &
     }
 }
 
-/// Each refusal names what it refused, and the commands it prints, run as printed, make the path pass.
+/// That the daemon can open `log` as the shim does, for append, making it when it is not there: judged from the
+/// permissions as they are ([`granted_to`] the daemon's SID alone), then by the shim's own open, which this process,
+/// the daemon of these tests, makes.
+fn assert_the_daemon_can_append(log: &Path) {
+    let folder = read_path(log.parent().unwrap()).unwrap();
+    let file = match open_as_itself(log).unwrap() {
+        Some(file) => read_object(&file, log.to_path_buf()).unwrap(),
+        None => {
+            assert_ne!(
+                granted_to(&folder, &daemon()) & FILE_ADD_FILE,
+                0,
+                "the daemon can make {}: {folder:?}",
+                log.display()
+            );
+            inherited_file(&folder, &daemon(), log.to_path_buf())
+        }
+    };
+    assert_eq!(
+        granted_to(&file, &daemon()) & DEFAULT_LOG_ACCESS,
+        DEFAULT_LOG_ACCESS,
+        "the daemon can append to {}: {file:?}",
+        log.display()
+    );
+    assert!(matches!(open_appending(log, true), Ok(AppendOutcome::Opened(_))));
+}
+
+/// Each refusal names what it refused, and the commands it prints, run as printed, make the path pass and leave the
+/// daemon able to append to the log.
 #[skuld::test]
 fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &Path) {
     let root = dir.canonicalize().unwrap();
@@ -245,12 +270,25 @@ fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &P
     make_file_with(&own_entry.join("app.log"), "(A;;FA;;;BU)");
     let inherited = make_folder(&root, "inherited", "(A;OIIO;FA;;;BU)");
     fs::write(inherited.join("app.log"), "x").unwrap();
+    // A log whose own entries alone give the daemon its rights, in a folder that passes on only SYSTEM's and
+    // Administrators' (the daemon's entry is for the folder itself): reset, it would give the daemon nothing.
+    let own_grant = root.join("own-grant");
+    let only_trusted = format!(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FA;;;{})",
+        sid_display(&daemon())
+    );
+    Descriptor::from_sddl(&only_trusted)
+        .unwrap()
+        .create_dir(&own_grant)
+        .unwrap();
+    make_file_with(&own_grant.join("app.log"), "(A;;FA;;;BU)");
 
     for (folder, refused) in [
         (&explicit, display_path(&explicit)),
         (&passes_on, display_path(&passes_on.join("app.log"))),
         (&own_entry, display_path(&own_entry.join("app.log"))),
         (&inherited, display_path(&inherited.join("app.log"))),
+        (&own_grant, display_path(&own_grant.join("app.log"))),
     ] {
         let log = folder.join("app.log");
         let (path, ..) = unsafe_refusal(&log);
@@ -259,6 +297,7 @@ fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &P
         run_printed_commands(&check(&log).unwrap_err().report().to_string());
 
         assert!(check(&log).is_ok(), "{}: {:?}", log.display(), check(&log));
+        assert_the_daemon_can_append(&log);
     }
 
     // Folders that are missing, the first in a folder that passes on what lets users change what is made in it.
@@ -267,6 +306,7 @@ fn the_commands_a_refusal_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &P
     let said = invalid_refusal(&missing.join("app.log"));
     run_printed_commands(&said);
     assert!(check(&missing.join("app.log")).is_ok(), "{said}");
+    assert_the_daemon_can_append(&missing.join("app.log"));
 }
 
 /// A folder on the way may be anyone's (a user's profile): the refusal names it and changes nothing in it.
@@ -286,8 +326,8 @@ fn a_folder_on_the_way_is_refused_with_no_command_that_changes_it(#[fixture(temp
     assert_eq!(refused_as(&log), LogRefusal::OnTheWay);
 }
 
-/// The log's own entry is fixed on the log alone where its folder passes on nothing that is refused, and by the
-/// folder first where it does.
+/// The log's own entry is fixed on the log alone where its folder passes on what lets the daemon append and nothing
+/// that is refused, and by the folder first where it passes on what is refused, or nothing for the daemon.
 #[skuld::test]
 fn a_log_that_is_there_is_fixed_by_its_folder_only_where_the_folder_passes_on_what_is_refused(
     #[fixture(temp_dir)] dir: &Path,
@@ -297,14 +337,30 @@ fn a_log_that_is_there_is_fixed_by_its_folder_only_where_the_folder_passes_on_wh
     make_file_with(&own_entry.join("app.log"), "(A;;FA;;;BU)");
     let inherited = make_folder(&root, "inherited", "(A;OIIO;FA;;;BU)");
     fs::write(inherited.join("app.log"), "x").unwrap();
+    let own_grant = root.join("own-grant");
+    let only_trusted = format!(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FA;;;{})",
+        sid_display(&daemon())
+    );
+    Descriptor::from_sddl(&only_trusted)
+        .unwrap()
+        .create_dir(&own_grant)
+        .unwrap();
+    make_file_with(&own_grant.join("app.log"), "(A;;FA;;;BU)");
 
-    let passed_on = |folder: &Path| match refused_as(&folder.join("app.log")) {
-        LogRefusal::LogEntry { passed_on, .. } => passed_on,
+    let folder_first = |folder: &Path| match refused_as(&folder.join("app.log")) {
+        LogRefusal::LogEntry { folder_first, .. } => folder_first,
         other => panic!("the log's entry is refused: {other:?}"),
     };
 
-    assert_eq!(passed_on(&own_entry), None);
-    assert_eq!(passed_on(&inherited), Some(sid_display(&users())));
+    assert_eq!(folder_first(&own_entry), FolderFirst::Nothing);
+    assert_eq!(
+        folder_first(&inherited),
+        FolderFirst::Remove {
+            account_sid: sid_display(&users())
+        }
+    );
+    assert_eq!(folder_first(&own_grant), FolderFirst::Grant);
 }
 
 /// Before its service exists, a virtual account's SID has no name: the refusal names it as the install does.
@@ -436,6 +492,51 @@ fn a_junction_on_the_way_is_judged_through_to_the_final_folder(#[fixture(temp_di
     assert_eq!((path, right), (display_path(&open), ADD_ENTRIES_TO));
 }
 
+/// A link on the way is retargeted, or made a plain folder, through a handle with any one of the rights to change
+/// its attributes, add a file or add a folder (measured: `FSCTL_SET_REPARSE_POINT` and `FSCTL_DELETE_REPARSE_POINT`
+/// on a junction and on a directory symlink).
+#[skuld::test]
+fn a_junction_on_the_way_that_another_account_can_retarget_is_refused(#[fixture(temp_dir)] dir: &Path) {
+    let root = dir.canonicalize().unwrap();
+    let safe = make_folder(&root, "safe", "");
+    for mask in ["0x100", "0x2", "0x4"] {
+        let link = root.join(format!("to-safe-{mask}"));
+        junction(&link, &safe);
+        let sddl = format!(
+            "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})(A;;{mask};;;BU)",
+            sid_display(&daemon())
+        );
+        set_dacl(&Descriptor::from_sddl(&sddl).unwrap(), &link).unwrap();
+        let log = link.join("app.log");
+
+        let (path, right, account) = unsafe_refusal(&log);
+
+        assert_eq!((path, right), (display_path(&link), RETARGET), "{mask}");
+        assert_eq!(account, account_name(&users()), "{mask}");
+        assert_eq!(refused_as(&log), LogRefusal::OnTheWay, "{mask}");
+    }
+}
+
+/// A link on the way whose target is gone is no folder to make: the refusal names the link and makes nothing.
+#[skuld::test]
+fn a_dangling_junction_on_the_way_is_refused_with_no_folder_to_make(#[fixture(temp_dir)] dir: &Path) {
+    let root = dir.canonicalize().unwrap();
+    let gone = make_folder(&root, "gone", "");
+    let link = root.join("to-gone");
+    junction(&link, &gone);
+    fs::remove_dir(&gone).unwrap();
+
+    for log in [link.join("app.log"), link.join("app").join("app.log")] {
+        let said = invalid_refusal(&log);
+
+        assert!(
+            said.contains(&format!("{} is a link", display_path(&link).display())),
+            "{said}"
+        );
+        assert!(!said.contains("mkdir") && !said.contains("icacls"), "{said}");
+    }
+}
+
 /// A folder as the entries `acl` read from it, whose entries are passed on to what is made in it.
 fn folder_with(dacl: Vec<Ace>) -> ObjectSecurity {
     ObjectSecurity {
@@ -458,7 +559,7 @@ fn judged(dacl: Vec<Ace>) -> std::result::Result<(), Unsafe> {
 
 #[skuld::test]
 fn the_made_file_is_the_daemons_and_holds_what_its_folder_passes_to_files() {
-    let owner = sid_from_parts(3, &[0]);
+    let owner = creator_owner();
     let file = inherited_file(
         &folder_with(vec![
             allow(system(), FULL, OBJECT_INHERIT),
@@ -484,14 +585,12 @@ fn the_made_file_is_the_daemons_and_holds_what_its_folder_passes_to_files() {
 
 #[skuld::test]
 fn a_creator_owner_entry_is_the_daemon_and_passes() {
-    let creator_owner = sid_from_parts(3, &[0]);
-    assert!(judged(vec![allow(creator_owner, FULL, OBJECT_INHERIT_ONLY)]).is_ok());
+    assert!(judged(vec![allow(creator_owner(), FULL, OBJECT_INHERIT_ONLY)]).is_ok());
 }
 
 #[skuld::test]
 fn an_owner_rights_entry_is_the_daemon_and_passes() {
-    let owner_rights = sid_from_parts(3, &[4]);
-    assert!(judged(vec![allow(owner_rights, FULL, OBJECT_INHERIT_ONLY)]).is_ok());
+    assert!(judged(vec![allow(owner_rights(), FULL, OBJECT_INHERIT_ONLY)]).is_ok());
 }
 
 #[skuld::test]

@@ -5,7 +5,8 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, PutBackFound, SharedError, VersionReading,
+    BoxError, Error, FolderFirst, FolderRole, KillProgress, LogRefusal, Occupant, PutBackFound, SharedError,
+    VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
@@ -1157,12 +1158,17 @@ fn report_of_an_unsafe_daemon_log_gives_the_commands_that_fix_what_was_refused()
             folder_line(r"C:\logs\app")
         )
     );
-    let log_entry = |passed_on: Option<&str>| LogRefusal::LogEntry {
+    let log_entry = |folder_first: FolderFirst| LogRefusal::LogEntry {
         log: PathBuf::from(r"C:\logs\app\app.log"),
-        passed_on: passed_on.map(str::to_string),
+        folder_first,
     };
     assert_eq!(
-        unsafe_log(r"C:\logs\app\app.log", "write to", "S-1-5-19", log_entry(None)),
+        unsafe_log(
+            r"C:\logs\app\app.log",
+            "write to",
+            "S-1-5-19",
+            log_entry(FolderFirst::Nothing)
+        ),
         format!(
             r#"refusing to use C:\logs\app\app.log: Users can write to it, {lead} `icacls "C:\logs\app\app.log" /L /reset`{tail}"#
         ),
@@ -1173,12 +1179,27 @@ fn report_of_an_unsafe_daemon_log_gives_the_commands_that_fix_what_was_refused()
             r"C:\logs\app\app.log",
             "write to",
             "S-1-5-19",
-            log_entry(Some("S-1-5-32-545"))
+            log_entry(FolderFirst::Remove {
+                account_sid: "S-1-5-32-545".to_string()
+            })
         ),
         format!(
             r#"refusing to use C:\logs\app\app.log: Users can write to it, {lead} `{}`, then `icacls "C:\logs\app\app.log" /L /reset`{tail}"#,
             folder_line(r"C:\logs\app")
         )
+    );
+    assert_eq!(
+        unsafe_log(
+            r"C:\logs\app\app.log",
+            "write to",
+            "S-1-5-19",
+            log_entry(FolderFirst::Grant)
+        ),
+        format!(
+            r#"refusing to use C:\logs\app\app.log: Users can write to it, {lead} `{}`, then `icacls "C:\logs\app\app.log" /L /reset`{tail}"#,
+            folder_line(r"C:\logs\app").replace(" /remove:g *S-1-5-32-545", "")
+        ),
+        "what the folder passes on gives the daemon nothing: it is given the daemon's entry, and loses none"
     );
     assert_eq!(
         unsafe_log(

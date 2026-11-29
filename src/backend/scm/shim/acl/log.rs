@@ -1,6 +1,7 @@
 //! Judges a daemon's own `logs:` path at install; the shim opens it as the daemon's account and refuses a link at
 //! its name. The log's folder is the one the name is looked up in after links are followed; it is judged strictly
-//! ([`ObjectKind::LogFolder`]), every folder above it as any folder. A log that exists is judged by its own
+//! ([`ObjectKind::LogFolder`]), every folder above it as any folder and every link on the way as one that nobody else
+//! may retarget ([`ObjectKind::Link`]). A log that exists is judged by its own
 //! permissions and refused if it is a link or has more than one name; one that does not is judged by what it would
 //! inherit ([`inherited_file`]). A missing folder is refused, and so is a name with a stream in it.
 
@@ -18,7 +19,7 @@ use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
 use crate::backend::scm::manager::identity;
 use crate::backend::scm::sid::creator_owner;
-use crate::error::{LogRefusal, log_folder_command};
+use crate::error::{FolderFirst, LogRefusal, log_folder_command};
 use crate::spec::Id;
 
 /// `OBJECT_INHERIT_ACE`: the entry is passed on to the files made in the folder it is on.
@@ -50,28 +51,52 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
     let daemon_name = identity::account_name_of_sid(daemon).unwrap_or_else(|_| given_name.to_string());
     let daemon_sid = sid_display(daemon);
 
+    let not_a_folder = |object: &Path| {
+        refuse(format!(
+            "`logs: {}` is in {}, which is not a folder",
+            log.display(),
+            display_path(object).display()
+        ))
+    };
     let final_folder = match fs::canonicalize(folder) {
         Ok(final_folder) => final_folder,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let missing = missing_folders(folder)?;
-            let commands: String = missing
-                .iter()
-                .map(|made| {
-                    format!(
-                        ", then `{}`",
-                        log_folder_command(&display_path(made), None, &daemon_sid)
-                    )
-                })
-                .collect();
-            return Err(refuse(format!(
-                "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, and each \
-                 missing folder above it, so that only administrators and {daemon_name} can change them (a folder made \
-                 takes what its parent passes on, and each is judged): in an elevated prompt run `mkdir \"{}\"`\
-                 {commands}; or remove `logs:` to use goetia's own log",
-                log.display(),
-                display_path(missing[0]).display(),
-                display_path(folder).display(),
-            )));
+            return Err(match missing(folder)? {
+                Missing::Folders(missing) => {
+                    let commands: String = missing
+                        .iter()
+                        .map(|made| {
+                            format!(
+                                ", then `{}`",
+                                log_folder_command(&display_path(made), None, &daemon_sid)
+                            )
+                        })
+                        .collect();
+                    refuse(format!(
+                        "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, \
+                         and each missing folder above it, so that only administrators and {daemon_name} can change \
+                         them (a folder made takes what its parent passes on, and each is judged): in an elevated \
+                         prompt run `mkdir \"{}\"`{commands}; or remove `logs:` to use goetia's own log",
+                        log.display(),
+                        display_path(missing[0]).display(),
+                        display_path(folder).display(),
+                    ))
+                }
+                Missing::DanglingLink(link) => refuse(format!(
+                    "`logs: {}` is in a folder that does not exist: {} is a link that leads to nothing, and the shim \
+                     makes no folder; remove the link or name another `logs:` path, or remove `logs:` to use goetia's \
+                     own log",
+                    log.display(),
+                    display_path(link).display()
+                )),
+                Missing::Root(root) => refuse(format!(
+                    "`logs: {}` is on {}, a drive or share that is not there; name a `logs:` path on one that is, or \
+                     remove `logs:` to use goetia's own log",
+                    log.display(),
+                    display_path(root).display()
+                )),
+                Missing::NotAFolder(object) => not_a_folder(object),
+            });
         }
         Err(e) => return Err(Error::os_at("resolve", folder, e)),
     };
@@ -97,16 +122,12 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
 
     let mut own = read_path(&final_folder).map_err(on_volume)?;
     if own.kind != ObjectKind::Folder {
-        return Err(refuse(format!(
-            "`logs: {}` is in {}, which is not a folder",
-            log.display(),
-            shown_folder.display()
-        )));
+        return Err(not_a_folder(&final_folder));
     }
     let made = inherited_file(&own, daemon, shown_folder.join(name));
     let made_at = made.path.clone();
-    // What a log that is there holds once `/reset` gives it what its folder passes on.
-    let reset = made.clone();
+    // What a log that is there holds once `/reset` gives it what its folder passes on; its owner stays.
+    let mut reset = made.clone();
     own.kind = ObjectKind::LogFolder;
     let mut chain = system::read_chain(folder).map_err(on_volume)?;
     chain.insert(0, own);
@@ -139,7 +160,9 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                 )));
             }
             let shown = display_path(&absolute);
-            chain.push(read_object(&file, shown.clone())?);
+            let held = read_object(&file, shown.clone())?;
+            reset.owner = held.owner.clone();
+            chain.push(held);
             Some(shown)
         }
     };
@@ -153,9 +176,15 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
             } else {
                 LogRefusal::LogEntry {
                     log: path,
-                    passed_on: verdict(&[reset], Some(daemon))
-                        .err()
-                        .map(|passed| sid_display(&passed.account)),
+                    folder_first: match verdict(std::slice::from_ref(&reset), Some(daemon)) {
+                        Err(passed) => FolderFirst::Remove {
+                            account_sid: sid_display(&passed.account),
+                        },
+                        Ok(()) if granted_to(&reset, daemon) & DEFAULT_LOG_ACCESS != DEFAULT_LOG_ACCESS => {
+                            FolderFirst::Grant
+                        }
+                        Ok(()) => FolderFirst::Nothing,
+                    },
                 }
             }
         } else if path == shown_folder && refusal.right == OWN {
@@ -173,18 +202,39 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
     })
 }
 
-/// `folder`, which is not there, and the folders above it that are not there either, the first to make first.
-fn missing_folders(folder: &Path) -> Result<Vec<&Path>> {
-    let mut missing = vec![folder];
-    for ancestor in folder.ancestors().skip(1) {
+/// Why a log's folder that does not resolve is not there.
+enum Missing<'a> {
+    /// These folders are not there, the first to make first.
+    Folders(Vec<&'a Path>),
+    /// A link on the way leads to nothing.
+    DanglingLink(&'a Path),
+    /// The drive or share the path is on is not there.
+    Root(&'a Path),
+    /// A file on the way, where a folder would be made.
+    NotAFolder(&'a Path),
+}
+
+/// Why `folder`, which does not resolve, is not there: it and its ancestors, walked up to the first that is there.
+fn missing(folder: &Path) -> Result<Missing<'_>> {
+    let mut missing = Vec::new();
+    for ancestor in folder.ancestors() {
         match fs::canonicalize(ancestor) {
-            Ok(_) => break,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(ancestor),
+            Ok(resolved) if resolved.is_dir() => break,
+            Ok(_) => return Ok(Missing::NotAFolder(ancestor)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::os_at("resolve", ancestor, e)),
         }
+        if ancestor.parent().is_none() {
+            return Ok(Missing::Root(ancestor));
+        }
+        // An entry that is there but does not resolve is a link to what is not.
+        if open_as_itself(ancestor)?.is_some() {
+            return Ok(Missing::DanglingLink(ancestor));
+        }
+        missing.push(ancestor);
     }
     missing.reverse();
-    Ok(missing)
+    Ok(Missing::Folders(missing))
 }
 
 /// The file at `path`, opened as itself (a link is not followed) for its permissions and attributes alone, or
