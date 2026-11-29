@@ -524,6 +524,7 @@ pub(in crate::backend::systemd::manager) fn unit_state(
     shown(active, sub, "", load, fragment, kill, timeout)
 }
 
+/// The read of a unit's run, with no main process and the default restart delay.
 pub(in crate::backend::systemd::manager) fn shown(
     active: &str,
     sub: &str,
@@ -539,7 +540,7 @@ pub(in crate::backend::systemd::manager) fn shown(
             0,
             &format!(
                 "ActiveState={active}\nSubState={sub}\nJob={job}\nKillSignal={kill}\nTimeoutStopUSec={timeout}\n\
-                 LoadState={load}\nFragmentPath={fragment}\n"
+                 LoadState={load}\nFragmentPath={fragment}\nMainPID=0\nRestartUSec=100ms\n"
             ),
             "",
         ),

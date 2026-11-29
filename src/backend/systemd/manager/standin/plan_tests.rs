@@ -18,7 +18,10 @@ enum Run {
     Unread,
     Idle,
     Failed,
+    /// A restart waiting for its delay.
     Pending,
+    /// A restart whose start job is queued.
+    Queued,
     Start,
     Running,
 }
@@ -26,11 +29,12 @@ enum Run {
 const CHOICES: [RunInFlight; 2] = [RunInFlight::Stop, RunInFlight::Leave];
 const CALLS: [Call; 5] = [Call::Job, Call::TimerAlone, Call::Sweep, Call::Install, Call::Update];
 const FILES: [File; 3] = [File::Absent, File::Ours, File::Foreign];
-const RUNS: [Run; 6] = [
+const RUNS: [Run; 7] = [
     Run::Unread,
     Run::Idle,
     Run::Failed,
     Run::Pending,
+    Run::Queued,
     Run::Start,
     Run::Running,
 ];
@@ -106,6 +110,7 @@ fn unit_run(run: Run) -> UnitRun {
         phase: match run {
             Run::Unread | Run::Idle | Run::Failed => RunPhase::None,
             Run::Pending => RunPhase::PendingRestart,
+            Run::Queued => RunPhase::QueuedRestart,
             Run::Start => RunPhase::InStartJob,
             Run::Running => RunPhase::Running,
         },
@@ -173,14 +178,14 @@ fn written() -> Standin {
 
 use Call::{Install, Job, Sweep, TimerAlone, Update};
 use File::{Absent, Foreign, Ours};
-use Run::{Failed, Idle, Pending, Running, Start, Unread};
+use Run::{Failed, Idle, Pending, Queued, Running, Start, Unread};
 
 const STOP: &[RunInFlight] = &[RunInFlight::Stop];
 const LEAVE: &[RunInFlight] = &[RunInFlight::Leave];
 const NOT_HELD: &[bool] = &[false];
 const HELD: &[bool] = &[true];
 const EITHER: &[bool] = &[false, true];
-const READ: &[Run] = &[Idle, Failed, Pending, Start, Running];
+const READ: &[Run] = &[Idle, Failed, Pending, Queued, Start, Running];
 
 const ROWS: &[Row] = &[
     // Stop ------------------------------------------------------------------------------------------------------------
@@ -262,7 +267,7 @@ const ROWS: &[Row] = &[
         in_flight: LEAVE,
         call: &[Job],
         file: &[Absent],
-        run: &[Idle, Failed, Pending, Running],
+        run: &[Idle, Failed, Pending, Queued, Running],
         held_gone: NOT_HELD,
         plan: || plan_with(false, Standin::Nothing, true),
     },
@@ -280,7 +285,7 @@ const ROWS: &[Row] = &[
         in_flight: LEAVE,
         call: &[Job],
         file: &[Ours],
-        run: &[Idle, Failed, Pending, Running],
+        run: &[Idle, Failed, Pending, Queued, Running],
         held_gone: NOT_HELD,
         plan: || plan_with(false, Standin::Remove, true),
     },
@@ -289,7 +294,7 @@ const ROWS: &[Row] = &[
         in_flight: LEAVE,
         call: &[TimerAlone],
         file: &[Ours],
-        run: &[Idle, Failed, Pending],
+        run: &[Idle, Failed, Pending, Queued],
         held_gone: NOT_HELD,
         plan: || plan_with(false, Standin::Remove, true),
     },
@@ -325,7 +330,7 @@ const ROWS: &[Row] = &[
         in_flight: LEAVE,
         call: &[Sweep],
         file: &[Ours],
-        run: &[Idle, Failed, Pending],
+        run: &[Idle, Failed, Pending, Queued],
         held_gone: EITHER,
         plan: || plan_with(false, Standin::Remove, true),
     },
@@ -371,7 +376,7 @@ const ROWS: &[Row] = &[
         in_flight: LEAVE,
         call: &[Install],
         file: &[Ours],
-        run: &[Idle, Failed, Pending],
+        run: &[Idle, Failed, Pending, Queued],
         held_gone: NOT_HELD,
         plan: || plan_with(false, Standin::Remove, true),
     },
@@ -387,7 +392,7 @@ const ROWS: &[Row] = &[
 ];
 
 /// How many cells the generator reaches today; a dimension or a predicate that loses cells fails here, not silently.
-const REACHABLE_CELLS: usize = 101;
+const REACHABLE_CELLS: usize = 119;
 
 /// Every cell a call can be in has exactly one row, and the plan is the row's.
 #[skuld::test]

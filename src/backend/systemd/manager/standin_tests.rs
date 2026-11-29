@@ -329,44 +329,72 @@ fn leaving_a_task_whose_start_job_is_queued_writes_the_standin_and_one_with_no_j
     }
 }
 
+/// The read after the reload of a removed service whose restart is waiting under `sub`, with `pid` as its `MainPID`
+/// and `delay` as its `RestartUSec`.
+fn restarting(sub: &str, pid: u32, delay: &str) -> Entry {
+    reply(
+        &["show"],
+        exited(
+            0,
+            &format!(
+                "ActiveState=activating\nSubState={sub}\nJob=\nKillSignal=15\nTimeoutStopUSec=1min 30s\n\
+                 LoadState=not-found\nFragmentPath=\nMainPID={pid}\nRestartUSec={delay}\n"
+            ),
+            "",
+        ),
+    )
+}
+
 /// A service whose restart is waiting is no run goetia can end without a race, and gets no stand-in either: it
 /// is sent no stop and nothing before the reload. A restart waiting on its delay fails on the missing unit when its
 /// timer fires, which can be after the reload returns: the read after it is repeated while the unit reads
 /// `auto-restart` and `not-found`, and the failure it then finds is cleared, so the unit is not listed `not-found
-/// failed` afterwards. Read once and left alone: a unit in its start job, one defined again by a file elsewhere (its
-/// restart runs, at that file's delay), and a restart whose job was queued, which the reload ends with no failure.
+/// failed` afterwards. A restart whose job was queued is not failed by the reload, which leaves it `activating` with
+/// no file: with no process it is sent a stop, which ends nothing and unlists it. Read once and left alone: a unit
+/// in its start job, one defined again by a file elsewhere (its restart runs, at that file's delay), a restart
+/// whose delay is infinite (its timer never fires), and a queued restart that shows a process.
 #[skuld::test]
 fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_and_clears_its_failure_after_it(
     #[fixture(systemd_group)] _group: &Group,
 ) {
     for sub in ["auto-restart", "auto-restart-queued"] {
         let waiting = |load: &str, fragment: &str| unit_state("activating", sub, load, fragment, "15", "1min 30s");
-        let in_start_job = unit_state("activating", "start", "not-found", "", "15", "1min 30s");
-        let still_waiting = match sub {
-            "auto-restart" => (
+        let cases: &[&str] = match sub {
+            "auto-restart" => &[
+                "failed at the first read",
                 "still waiting at the first read",
-                std::iter::once(waiting("not-found", ""))
-                    .chain(read_after_reload(true))
-                    .collect(),
-                2,
-                true,
-            ),
-            _ => ("still queued at the read", vec![waiting("not-found", "")], 1, false),
+                "infinite delay",
+            ],
+            _ => &["queued with no process", "queued with a process"],
         };
-        for (case, after, reads, reset) in [
-            ("failed at the first read", read_after_reload(true), 1, true),
-            still_waiting,
-            ("in its start job", vec![in_start_job], 1, false),
-            (
-                "defined again",
-                vec![waiting("loaded", "/usr/lib/systemd/system/x.service")],
-                1,
-                false,
-            ),
-        ] {
+        for case in cases.iter().chain(&["in its start job", "defined again"]) {
             let id = fresh_id("systemd");
             let _left = Leftovers::new(&id);
             seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
+            // The answers after the reload, and the calls they draw.
+            let (after, calls_after): (Vec<Entry>, Vec<Vec<String>>) = match *case {
+                "failed at the first read" => (read_after_reload(true), cleared_job(&id, true)),
+                "still waiting at the first read" => (
+                    std::iter::once(waiting("not-found", ""))
+                        .chain(read_after_reload(true))
+                        .collect(),
+                    [vec![read_call(&id)], cleared_job(&id, true)].concat(),
+                ),
+                "infinite delay" => (vec![restarting(sub, 0, "infinity")], vec![read_call(&id)]),
+                "queued with no process" => (
+                    vec![restarting(sub, 0, "100ms"), enqueued("stop", 7)],
+                    vec![read_call(&id), stop_call(&id)],
+                ),
+                "queued with a process" => (vec![restarting(sub, 412, "100ms")], vec![read_call(&id)]),
+                "in its start job" => (
+                    vec![unit_state("activating", "start", "not-found", "", "15", "1min 30s")],
+                    vec![read_call(&id)],
+                ),
+                _ => (
+                    vec![waiting("loaded", "/usr/lib/systemd/system/x.service")],
+                    vec![read_call(&id)],
+                ),
+            };
             let fake = gate_then(
                 [state(&id, "activating", sub), disabled(), reload()]
                     .into_iter()
@@ -378,10 +406,8 @@ fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_an
             mgr.uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
                 .expect("uninstall");
 
-            let mut expected = vec![read_call(&id), disable_call(&id), reload_call()];
-            expected.extend(std::iter::repeat_n(read_call(&id), reads - 1));
-            expected.extend(cleared_job(&id, reset));
-            assert_eq!(calls_of(&fake), expected, "{sub}, {case}: no stop");
+            let expected = [vec![read_call(&id), disable_call(&id), reload_call()], calls_after].concat();
+            assert_eq!(calls_of(&fake), expected, "{sub}, {case}: no stop before the reload");
             assert_eq!(standin_text(&id), None, "{sub}: no stand-in");
             assert!(!unit_path(&id, UnitKind::Service).exists(), "{sub}");
         }
@@ -1708,6 +1734,40 @@ fn a_failed_reset_failed_is_the_calls_error_and_the_daemon_is_uninstalled(#[fixt
         assert_eq!(calls_of(&fake).last(), Some(&reset_call(&id)), "{in_flight:?}");
         assert!(paths(&id).iter().all(|p| !p.exists()), "{in_flight:?}: uninstalled");
     }
+}
+
+/// A stop of a queued restart left with no file that fails is reported as a failed clearing is: the daemon is
+/// uninstalled, and the error names the command that unlists the unit.
+#[skuld::test]
+fn a_refused_stop_of_a_queued_restart_is_the_calls_error_and_the_daemon_is_uninstalled(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    let id = fresh_id("systemd");
+    let _left = Leftovers::new(&id);
+    seed(&id, UnitKind::Service, &units_of(&service_spec(&id)).service);
+    let refused = reply(&["stop"], exited(1, "", "Failed to stop x.service: Access denied"));
+    let fake = gate_then([
+        state(&id, "activating", "auto-restart-queued"),
+        disabled(),
+        reload(),
+        restarting("auto-restart-queued", 0, "100ms"),
+        refused,
+    ]);
+    let mgr = over(&fake);
+    let snapshot = marked(&mgr, &id);
+
+    let e = mgr
+        .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
+        .expect_err("the stop failed");
+
+    let Error::Step { what, source } = &e else {
+        panic!("a step that could not finish: {e:?}");
+    };
+    assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
+    assert!(what.contains(&format!("`systemctl stop {id}.service`")), "{what}");
+    assert!(matches!(**source, Error::Command { .. }), "{e:?}");
+    assert_eq!(calls_of(&fake).last(), Some(&stop_call(&id)));
+    assert!(!unit_path(&id, UnitKind::Service).exists(), "uninstalled");
 }
 
 /// A read that fails after the reload is the same error: goetia cannot tell whether the unit is failed. The unit
