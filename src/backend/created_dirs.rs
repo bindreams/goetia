@@ -608,7 +608,7 @@ impl CreatedDirs {
     }
 
     /// Give every directory marked for an owner to it. The first that cannot be given is
-    /// the error: the install fails, and the guard removes what is made.
+    /// the error: the install fails, and [`make`](Self::make) removes what it made.
     fn hand_over(&mut self) -> Result<()> {
         for index in 0..self.made.len() {
             let made = &self.made[index];

@@ -2493,8 +2493,10 @@ sources are not interchangeable, and the remedies do not transfer:
   are not reading the same directory — goetia's own mount namespace, say —
   which no goetia verb changes. A unit the manager does hold a record of (it
   is running or failed, or an armed timer holds it) whose file was written
-  again can read `not-found` (systemd 243) or `error` (249 and 255) until a
-  reload, and the reload fixes it. Run `install` again: it reads each
+  again does not start until a reload, and the reload fixes it. On systemd
+  243 it reads `not-found` and is reported `unusable`; on 249 and 255 it
+  reads `error`, and is reported by its `ActiveState`, not as `unusable`.
+  Run `install` again: it reads each
   installed unit's `LoadState` and `NeedDaemonReload` and runs
   `systemctl daemon-reload` when one reads `NeedDaemonReload=yes`,
   `not-found` or `error`, also when it finds the definition up to date and

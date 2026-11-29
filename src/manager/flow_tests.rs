@@ -273,8 +273,8 @@ fn what_an_up_to_date_install_makes_beside_the_definition_is_kept() {
     );
 }
 
-/// What the hook made before it failed is kept as well, and its error is the install's: the scope settles
-/// whatever the hook returned, and the error comes back after.
+/// What a step of the hook finished making before a later step failed (the directories, then the reload)
+/// is kept, and the hook's error is the install's.
 #[skuld::test]
 fn a_failed_hook_keeps_what_it_made_and_its_error_is_the_installs() {
     let fake = Fake::new();
