@@ -1055,7 +1055,8 @@ impl Systemctl {
                 "inactive" | "failed" if job_pending => RunPhase::InStartJob,
                 "inactive" | "failed" => RunPhase::None,
                 // Positive evidence: no process is not, since a start job has none before its first fork.
-                "activating" if props["SubState"].starts_with("auto-restart") => RunPhase::PendingRestart,
+                "activating" if props["SubState"] == "auto-restart" => RunPhase::PendingRestart,
+                "activating" if props["SubState"].starts_with("auto-restart") => RunPhase::QueuedRestart,
                 "activating" => RunPhase::InStartJob,
                 // Every other state systemd reports, the ones goetia does not know included.
                 _ => RunPhase::Running,
@@ -1099,9 +1100,12 @@ pub(super) struct TaskJob {
 pub(super) enum RunPhase {
     /// `inactive` or `failed`, with no job pending.
     None,
-    /// `activating` with a `SubState` that begins with `auto-restart` (`auto-restart`, `auto-restart-queued` from
-    /// systemd 254): a restart waiting for its delay. See rule 3 of the stand-in plan.
+    /// `activating`/`auto-restart`: a restart waiting for its delay. See rule 3 of the stand-in plan.
     PendingRestart,
+    /// `activating` with any other `SubState` that begins with `auto-restart` (`auto-restart-queued`, systemd 254
+    /// and later): a restart whose start job is queued. A reload that drops its unit file fails that job and leaves
+    /// the unit in this state, not `failed`. As [`RunPhase::PendingRestart`] for rule 3.
+    QueuedRestart,
     /// Any other `activating`, the unknown sub-states included, the safe side; or `inactive` or `failed` with a job
     /// pending, a start job queued and not yet running. A reload that drops its unit file ends it at the start
     /// timeout.

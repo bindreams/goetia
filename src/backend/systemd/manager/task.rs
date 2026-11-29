@@ -509,13 +509,16 @@ impl Systemd {
     }
 
     /// Rule 8 of the plan: each unit in `gone` is read, and one that read `failed` is sent `reset-failed`. A unit
-    /// whose restart is waiting ([`RunPhase::PendingRestart`]) is read again until it is not; any other is read once.
-    /// Every unit is tried, and every failure is reported, each as what `call` says is done (`whole`: every removal
-    /// succeeded) and the command that clears the unit by hand.
+    /// whose restart waits for its delay ([`RunPhase::PendingRestart`]) with no file (`LoadState=not-found`) is read
+    /// again until it is not; any other is read once. Every unit is tried, and every failure is reported, each as
+    /// what `call` says is done (`whole`: every removal succeeded) and the command that clears the unit by hand.
     ///
-    /// systemd replies to the reload before it dispatches the restart timer the reload re-armed (`manager.c`
-    /// `manager_dispatch_dbus_queue`, then `service_coldplug`'s timer in `service.c`), so a read after the reload
-    /// can precede the restart's failure on the missing unit. That timer is already due, so the wait ends.
+    /// The reload re-arms the restart timer (`service_coldplug` in `service.c`), and systemd replies to the reload
+    /// before it dispatches that timer (`manager_dispatch_dbus_queue` in `manager.c`), so a read after the reload can
+    /// precede the restart's failure on the missing unit. The timer fires `DefaultRestartSec=` (system.conf, 100 ms
+    /// by default) after the unit began waiting, which bounds the wait. Read once: a unit defined again by a file
+    /// elsewhere, which restarts at that file's delay, and a restart whose job is queued
+    /// ([`RunPhase::QueuedRestart`]), which the reload leaves `activating` with no job and never fails.
     fn clear_failed(&self, id: &str, call: Call, whole: bool, gone: &[UnitKind], held: &mut Held) -> Result<()> {
         // Between reads of a waiting restart: a pace, not a bound.
         const PACE: Duration = Duration::from_millis(20);
@@ -525,7 +528,9 @@ impl Systemd {
             let unit = unit_name(id, kind);
             let read = loop {
                 match self.systemctl.run_of(id, kind) {
-                    Ok(run) if run.phase == RunPhase::PendingRestart => thread::sleep(PACE),
+                    Ok(run) if run.phase == RunPhase::PendingRestart && run.load_state == "not-found" => {
+                        thread::sleep(PACE);
+                    }
                     read => break read,
                 }
             };
@@ -565,7 +570,9 @@ impl Settled {
 fn done_of(id: &str, call: Call, whole: bool) -> String {
     match call {
         Call::Job | Call::TimerAlone if whole => format!("`{id}` is uninstalled"),
-        Call::Job | Call::TimerAlone => format!("`{id}` is partly uninstalled (its unit files are removed)"),
+        Call::Job | Call::TimerAlone => {
+            format!("`{id}` is partly uninstalled (a drop-in directory or a stale stand-in unit is left)")
+        }
         Call::Sweep | Call::Install | Call::Update => {
             format!("the stand-in unit that `uninstall --no-stop` left for `{id}` is removed")
         }

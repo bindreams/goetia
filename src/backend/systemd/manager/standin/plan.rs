@@ -9,8 +9,9 @@
 //!    otherwise. Nothing is read before the stop for this; the sweep of an absent id reads first for its own
 //!    sake (rule 6).
 //! 3. A stand-in is written (or one of ours replaced) only for `Leave`, a job goetia removes, and a run still
-//!    in its start job: with the two values the read printed. A restart that is waiting
-//!    ([`RunPhase::PendingRestart`]) is not such a run, and is left to systemd. Never for a timer alone or an
+//!    in its start job: with the two values the read printed. A restart that is waiting, for its delay
+//!    ([`RunPhase::PendingRestart`]) or as a queued job ([`RunPhase::QueuedRestart`]), is not such a run, and is
+//!    left to systemd. Never for a timer alone or an
 //!    id nothing is installed at, whose unit may be somebody else's. Where an installed job file is there (an
 //!    `uninstall` of a held job, an `install` over one) it outranks a stand-in of ours, which is stale: it is
 //!    rewritten when this call writes one, and otherwise removed, in every state of the run and under both
@@ -30,8 +31,10 @@
 //! 8. After the reload, the call clears the failed state of every unit whose file it removed, as its last step.
 //!    Those are the job and the timer of an installed id that the call removed, and a stand-in of ours that it
 //!    removed where the stand-in is the unit's definition (rule 4); a stand-in removed under an installed job file
-//!    (rule 3) leaves the unit defined, and is no such unit. Each is read once, or until it is not a restart that
-//!    is waiting, which fails on the missing unit when its timer fires, after the reload. A unit that read `failed`
+//!    (rule 3) leaves the unit defined, and is no such unit. Each is read once, or, while it reads `not-found` with
+//!    a restart waiting for its delay, until it does not: that restart fails on the missing unit when its timer
+//!    fires, which can be after the reload, up to `DefaultRestartSec=` after the unit began waiting. A restart whose
+//!    job is queued is read once: the reload fails the job and leaves the unit `activating`. A unit that read `failed`
 //!    is sent `reset-failed` (systemd refuses it for a unit that is not in memory, so only a failed one is asked).
 //!    The failure a stop leaves (a program that died of the stop's signal), one the unit had before, and a waiting
 //!    restart's are all cleared this way, under either choice. A unit whose file the call did not remove

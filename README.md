@@ -2122,7 +2122,9 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   task whose job is gone and whose timer alone is installed gets none either: the unit under its name may be
   somebody else's.
 - A service that is waiting to be restarted is not restarted, and nothing is sent to it. The reload fails the
-  restart on the missing unit, and `uninstall` clears that failure (below), so the unit is not left listed. If
+  restart on the missing unit, and `uninstall` clears that failure (below), so the unit is not left listed; a
+  restart systemd has already queued as a job (`auto-restart-queued`, systemd 254 and later) is not failed, and stays
+  listed as `not-found activating` until `systemctl stop <id>` or a reboot. If
   systemd restarted it before the reload, that run began after goetia read the unit: nothing is sent to it and
   nothing restarts it again; it gets no stand-in, so one that has not finished starting when the manager reloads is
   ended by systemd at its start timeout. To cancel the restart instead, uninstall without `--no-stop`.
