@@ -850,8 +850,8 @@ impl Drop for CreatedDirs {
     }
 }
 
-/// A warning on stderr. A failed write is ignored: `eprintln!` would panic on one.
-fn report(message: std::fmt::Arguments<'_>) {
+/// An install's warning on stderr. A failed write is ignored: `eprintln!` would panic on one.
+pub(crate) fn report(message: std::fmt::Arguments<'_>) {
     let _ = writeln!(io::stderr(), "{}", warning_line(message));
 }
 
