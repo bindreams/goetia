@@ -915,40 +915,40 @@ fn a_made_directory_in_a_setgid_parent_is_accepted_and_given_0755(#[fixture(root
 }
 
 /// A directory made as another uid, which is what a root-squashing file system hands back, is
-/// refused; it was recorded when it was made, so it is removed with the rest, whoever can write the
-/// parent.
+/// refused; it was recorded when it was made, so it is removed with the rest.
 #[cfg(target_os = "linux")]
 #[skuld::test(labels = [ELEVATED])]
 fn a_made_directory_that_is_not_roots_is_refused_and_removed_with_the_rest(#[fixture(root_dirs)] _root: &()) {
-    for parent_after in [0o777, 0o755] {
-        let layout = Layout::new();
-        let parent = layout.system().join("open");
-        fs::create_dir(&parent).unwrap();
-        fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
-        let mut dirs = layout.dirs();
+    let layout = Layout::new();
+    let parent = layout.system().join("open");
+    fs::create_dir(&parent).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
+    let mut dirs = layout.dirs();
 
-        let result = {
-            let _fs = Fsuid::set(STRANGER);
-            dirs.create(&parent.join("new"), None)
-        };
+    let result = {
+        let _fs = Fsuid::set(STRANGER);
+        dirs.create(&parent.join("new"), None)
+    };
 
-        let err = result.expect_err("the directory belongs to another uid");
-        assert!(refusal(&err).contains(&format!("uid {STRANGER}")), "{err:?}");
-        assert_eq!(leftovers(&parent).len(), 1, "it was made, under a temporary name");
-        // It names the path the spec wrote, and says where the directory was while it was judged.
-        let Error::DirectoryRefused { path, why } = &err else {
-            unreachable!("`refusal` read it")
-        };
-        assert_eq!(path, &parent.join("new"));
-        let temporary = parent.join(&leftovers(&parent)[0]);
-        assert!(
-            why.ends_with(&format!("(while it was being made at {})", temporary.display())),
-            "{why}"
-        );
-        fs::set_permissions(&parent, fs::Permissions::from_mode(parent_after)).unwrap();
-        drop(dirs);
-        assert_eq!(leftovers(&parent), Vec::<String>::new(), "{parent_after:o}: left");
-    }
+    let err = result.expect_err("the directory belongs to another uid");
+    assert!(refusal(&err).contains(&format!("uid {STRANGER}")), "{err:?}");
+    // It names the path the spec wrote, and says where the directory was while it was judged.
+    let Error::DirectoryRefused { path, why } = &err else {
+        unreachable!("`refusal` read it")
+    };
+    assert_eq!(path, &parent.join("new"));
+    assert!(
+        why.contains(&format!(
+            "(while it was being made at {}",
+            parent.join(".goetia-").display()
+        )),
+        "{why}"
+    );
+    assert_eq!(
+        leftovers(&parent),
+        Vec::<String>::new(),
+        "the make removed it before it returned"
+    );
 }
 
 /// Where the first directory of a tree is made, the name of the OS error is the spec's path, and the
@@ -1107,19 +1107,10 @@ fn a_directory_an_earlier_plan_made_without_an_owner_is_never_handed_over_by_a_l
         why.contains(&format!("uid {STRANGER}")) && why.contains("another"),
         "{why}"
     );
-    let temporary = leftovers(&layout.system());
-    assert_eq!(temporary.len(), 1, "{temporary:?}");
-    assert_eq!(
-        owner_of(&layout.system().join(&temporary[0])).0,
-        0,
-        "nothing was handed over"
-    );
+    assert_eq!(leftovers(&layout.system()), Vec::<String>::new());
     assert!(!layout.system().join("a").exists());
     drop(dirs);
-    assert!(
-        !layout.system().join("a").exists(),
-        "and the guard took back what was made"
-    );
+    assert!(!layout.system().join("a").exists(), "the make took back what was made");
 }
 
 /// The same directory named twice by plans that hand it to the same owner is the owner's, as the first
@@ -1312,10 +1303,8 @@ fn a_make_whose_hand_over_fails_is_an_error_and_the_guard_removes_every_director
     let err = result.expect_err("root without the right to give a directory away cannot hand one over");
     assert!(err.to_string().contains("hand over"), "{err}");
     let said = err.report().to_string();
-    let temporary = leftovers(&layout.system());
     assert!(
-        temporary.iter().any(|name| said.contains(name.as_str()))
-            && said.contains(layout.system().join("a/b").to_str().unwrap()),
+        said.contains(".goetia-") && said.contains(layout.system().join("a/b").to_str().unwrap()),
         "the error names the path the spec wrote and where the directory is: {said}"
     );
     for made in ["logs", "a"] {
@@ -1325,15 +1314,69 @@ fn a_make_whose_hand_over_fails_is_an_error_and_the_guard_removes_every_director
         );
     }
     assert_eq!(
-        leftovers(&layout.system()).len(),
-        2,
-        "what was made is beside, under temporary names"
-    );
-    drop(dirs);
-    assert_eq!(
         leftovers(&layout.system()),
         Vec::<String>::new(),
-        "the guard took them back"
+        "the make took back what it made before it returned"
+    );
+    drop(dirs);
+    assert_eq!(leftovers(&layout.system()), Vec::<String>::new());
+}
+
+/// A `make` that fails after it put a tree in place takes that tree back too, so that what a scope holds
+/// is only what a complete `make` made, however the scope is then settled: here the second tree's name
+/// is taken after the plan, and the first was already at its name.
+#[skuld::test(labels = [ELEVATED])]
+fn a_make_that_fails_after_placing_a_tree_takes_the_placed_tree_back_whatever_the_scope_settles(
+    #[fixture(root_dirs)] _root: &(),
+) {
+    let layout = Layout::new();
+    let mut dirs = layout.dirs();
+    let first = dirs.plan(&layout.system().join("a/x")).unwrap();
+    let second = dirs.plan(&layout.system().join("b/y")).unwrap();
+    let taken = layout.system().join("b");
+    fs::create_dir(&taken).unwrap();
+
+    let err = dirs
+        .make(vec![(first, None), (second, None)])
+        .expect_err("the second name is taken");
+
+    assert!(refusal(&err).contains("appeared while the install ran"), "{err:?}");
+    assert!(
+        !layout.system().join("a").exists(),
+        "the first tree was placed, and is taken back by the make"
+    );
+    assert_eq!(leftovers(&layout.system()), Vec::<String>::new());
+    dirs.settle(|| Standing::Yes);
+    drop(dirs);
+    assert!(
+        !layout.system().join("a").exists(),
+        "a settled scope holds nothing of it"
+    );
+    assert!(
+        taken.is_dir() && fs::read_dir(&taken).unwrap().count() == 0,
+        "what was there is as found"
+    );
+}
+
+/// A `make` takes back only what it made: a directory an earlier `make` of the same guard put in place stays.
+#[skuld::test(labels = [ELEVATED])]
+fn a_make_that_fails_takes_back_only_what_it_made(#[fixture(root_dirs)] _root: &()) {
+    let layout = Layout::new();
+    let mut dirs = layout.dirs();
+    dirs.create(&layout.system().join("earlier"), None).unwrap();
+    let plan = dirs.plan(&layout.system().join("b/y")).unwrap();
+    fs::create_dir(layout.system().join("b")).unwrap();
+
+    dirs.make(vec![(plan, None)]).expect_err("the name is taken");
+
+    assert!(
+        layout.system().join("earlier").is_dir(),
+        "an earlier make's directory stays in the guard"
+    );
+    drop(dirs);
+    assert!(
+        !layout.system().join("earlier").exists(),
+        "and is the guard's to take back"
     );
 }
 
