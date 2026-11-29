@@ -2177,8 +2177,7 @@ fn an_up_to_date_install_reloads_a_manager_that_holds_a_record_of_the_unit_witho
     let pid = main_pid(guard.id());
     let argv = fs::read(format!("/proc/{pid}/cmdline")).expect("read the daemon's argv");
     assert_eq!(
-        argv,
-        b"/bin/sleep\x001000000\x00",
+        argv, b"/bin/sleep\x001000000\x00",
         "the manager runs the unit as its file says"
     );
 }
