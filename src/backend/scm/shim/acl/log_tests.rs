@@ -418,6 +418,24 @@ fn a_folder_that_is_a_file_is_refused(#[fixture(temp_dir)] dir: &Path) {
     assert!(said.contains("not a folder"), "{said}");
 }
 
+/// A file on the way, where a missing folder would be made, is no folder to make.
+#[skuld::test]
+fn a_file_on_the_way_to_a_missing_folder_is_refused_with_no_folder_to_make(#[fixture(temp_dir)] dir: &Path) {
+    let root = dir.canonicalize().unwrap();
+    fs::write(root.join("app"), "x").unwrap();
+
+    let said = invalid_refusal(&root.join("app").join("logs").join("app.log"));
+
+    assert!(
+        said.contains(&format!(
+            "{}, which is not a folder",
+            display_path(&root.join("app")).display()
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("mkdir") && !said.contains("icacls"), "{said}");
+}
+
 #[skuld::test]
 fn a_link_at_the_logs_name_is_refused(#[fixture(temp_dir)] dir: &Path) {
     let folder = make_folder(&dir.canonicalize().unwrap(), "app", "");
