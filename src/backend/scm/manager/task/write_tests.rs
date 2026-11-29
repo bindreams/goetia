@@ -323,7 +323,7 @@ fn a_service_create_goes_on_when_goetias_own_chain_is_unsafe_or_not_as_made(#[fi
             path: path.to_path_buf(),
             account: "BUILTIN\\Users".into(),
             right: "modify",
-            role: crate::error::FolderRole::Shim,
+            role: Box::new(crate::error::FolderRole::Shim),
         })
     };
     refuse_held_records_in(dir.path(), &id(), unsafe_judge).expect("an unsafe chain holds no records of goetia's");
