@@ -17,7 +17,9 @@ use crate::linux::{show_properties, unit_of};
 #[cfg(feature = "cli")]
 use crate::support::tasks::SelfUninstalling;
 use crate::support::tasks::{Held, id_of, sh};
-use crate::support::{self, Group, SYSTEMD_RUNTIME_UNIT_DIR, SYSTEMD_UNIT_DIR, ServiceGuard, cmd, systemd_group, wait};
+use crate::support::{
+    self, Group, SYSTEMD_RUNTIME_UNIT_DIR, SYSTEMD_UNIT_DIR, ServiceGuard, cmd, queued_restart, systemd_group, wait,
+};
 
 /// A daily schedule that does not come due while a test runs.
 const DAILY: &str = "0 3 * * *";
@@ -56,7 +58,7 @@ fn wait_for_exit(id: &str, pid: &str) {
 }
 
 /// What `systemctl list-units --all` lists of `id`'s service and timer.
-fn list_units(id: &str) -> cmd::Run {
+pub(crate) fn list_units(id: &str) -> cmd::Run {
     cmd::run(
         "systemctl",
         &[
@@ -238,10 +240,11 @@ fn a_service_that_uninstalls_itself_with_no_stop_keeps_running_and_is_not_restar
 }
 
 /// A service whose process has exited and whose restart is waiting (a long delay holds it there) is uninstalled
-/// with `--no-stop`: nothing is sent and nothing is started. The reload fails the restart on the missing unit,
-/// so systemd lists the unit `not-found failed` until `systemctl reset-failed` clears it.
+/// with `--no-stop`: nothing is sent to a process and nothing is started. After the reload the uninstall stops the
+/// restart, or clears it where the restart failed on the missing unit first, so the unit is not listed once it
+/// returns.
 #[skuld::test]
-fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_it_failed_until_reset(
+fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_nothing_listed(
     #[fixture(systemd_group)] _group: &Group,
 ) {
     let id = support::random_test_id();
@@ -264,14 +267,12 @@ fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_it_fa
 
     mgr.uninstall(&id_of(&id), RunInFlight::Leave).expect("uninstall");
 
-    // The reload ends the waiting restart on its own: the unit is `activating` until systemd has.
-    wait::until_paced(Duration::from_millis(20), || {
-        let [state] = show_properties(&unit_of(&id), ["ActiveState"]);
-        state != "activating"
-    });
+    // Read at once, with nothing waited for.
+    let listed = list_units(&id);
+    assert!(!listed.stdout.contains(&id), "nothing is listed: {listed}");
     assert_not_installed(&mgr, &id);
     let [state, load, main_pid] = show_properties(&unit_of(&id), ["ActiveState", "LoadState", "MainPID"]);
-    assert_eq!((state.as_str(), load.as_str()), ("failed", "not-found"));
+    assert_eq!((state.as_str(), load.as_str()), ("inactive", "not-found"));
     assert_eq!(main_pid, "0", "no process exists");
     assert_eq!(
         fs::read_to_string(&starts).expect("the run began").lines().count(),
@@ -283,13 +284,65 @@ fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_it_fa
         "no signal was sent"
     );
     assert!(!standin(&id).exists(), "a restart that is waiting gets no stand-in");
-    let listed = list_units(&id);
-    assert!(listed.stdout.contains("not-found failed"), "listed as failed: {listed}");
+}
 
-    cmd::run("systemctl", &["reset-failed", &unit_of(&id)]).expect_ok();
+/// A service whose restart systemd has queued as a job (`auto-restart-queued`, held behind a oneshot it is ordered
+/// after) is uninstalled with `--no-stop`: the reload fails the job and leaves the unit `activating` with no file,
+/// and the uninstall stops it, which starts nothing, so nothing of the id is listed once it returns.
+#[skuld::test]
+fn no_stop_on_a_service_whose_restart_is_queued_starts_nothing_and_leaves_nothing_listed(
+    #[fixture(queued_restart)] _group: &Group,
+) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let blocker = support::random_test_id();
+    let _blocker_guard = ServiceGuard::new(&blocker);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let starts = dir.path().join("starts");
+    let command = sh(&format!("echo $$ >> \"{}\"; exec sleep infinity", starts.display()));
+    let spec = restarting_service(&id, command, Some(Duration::from_secs(1)));
+    let mgr = Systemd::new();
+    mgr.install(&spec, false).expect("install");
+    // A oneshot whose start job never ends, which the service's restart job waits behind.
+    fs::write(
+        Path::new(SYSTEMD_UNIT_DIR).join(unit_of(&blocker)),
+        "[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\nTimeoutStartSec=infinity\n",
+    )
+    .expect("write the blocker");
+    let dropin = Path::new(SYSTEMD_UNIT_DIR).join(format!("{}.d", unit_of(&id)));
+    fs::create_dir_all(&dropin).expect("the drop-in directory");
+    fs::write(
+        dropin.join("after.conf"),
+        format!("[Unit]\nAfter={}\n", unit_of(&blocker)),
+    )
+    .expect("write the drop-in");
+    cmd::run("systemctl", &["daemon-reload"]).expect_ok();
+    mgr.start(&id_of(&id), Budget::DEFAULT).expect("start");
+    wait::until_paced(Duration::from_millis(20), || {
+        fs::read_to_string(&starts).is_ok_and(|s| s.lines().count() == 1)
+    });
+    cmd::run("systemctl", &["start", "--no-block", &unit_of(&blocker)]).expect_ok();
+    cmd::run("systemctl", &["kill", "--signal=KILL", &unit_of(&id)]).expect_ok();
+    wait::until_paced(Duration::from_millis(20), || {
+        let [state, sub] = show_properties(&unit_of(&id), ["ActiveState", "SubState"]);
+        state == "activating" && sub == "auto-restart-queued"
+    });
 
-    let listed = list_units(&id);
-    assert!(!listed.stdout.contains(&id), "reset-failed clears it: {listed}");
+    mgr.uninstall(&id_of(&id), RunInFlight::Leave).expect("uninstall");
+
+    crate::tasks::assert_nothing_listed_of(&id, "the queued restart was stopped");
+    assert_not_installed(&mgr, &id);
+    let [state, main_pid] = show_properties(&unit_of(&id), ["ActiveState", "MainPID"]);
+    assert_eq!(
+        (state.as_str(), main_pid.as_str()),
+        ("inactive", "0"),
+        "nothing was started"
+    );
+    assert_eq!(
+        fs::read_to_string(&starts).expect("the run began").lines().count(),
+        1,
+        "one start, before the uninstall"
+    );
 }
 
 // A definition whose file is gone =====================================================================================
