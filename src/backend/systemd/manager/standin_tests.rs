@@ -350,9 +350,9 @@ fn restarting(sub: &str, pid: u32, delay: &str) -> Entry {
 /// timer fires, which can be after the reload returns: the read after it is repeated while the unit reads
 /// `auto-restart` and `not-found`, and the failure it then finds is cleared, so the unit is not listed `not-found
 /// failed` afterwards. A restart whose job was queued is not failed by the reload, which leaves it `activating` with
-/// no file: with no process it is sent a stop, which ends nothing and unlists it. Read once and left alone: a unit
-/// in its start job, one defined again by a file elsewhere (its restart runs, at that file's delay), a restart
-/// whose delay is infinite (its timer never fires), and a queued restart that shows a process.
+/// no file: with no process it is sent a stop, which ends nothing and unlists it, as is a restart whose delay is
+/// infinite (its timer never fires). Read once and left alone: a unit in its start job, one defined again by a file
+/// elsewhere (its restart runs, at that file's delay), and a queued restart that shows a process.
 #[skuld::test]
 fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_and_clears_its_failure_after_it(
     #[fixture(systemd_group)] _group: &Group,
@@ -380,7 +380,10 @@ fn leaving_a_service_whose_restart_is_waiting_sends_nothing_before_the_reload_an
                         .collect(),
                     [vec![read_call(&id)], cleared_job(&id, true)].concat(),
                 ),
-                "infinite delay" => (vec![restarting(sub, 0, "infinity")], vec![read_call(&id)]),
+                "infinite delay" => (
+                    vec![restarting(sub, 0, "infinity"), enqueued("stop", 7)],
+                    vec![read_call(&id), stop_call(&id)],
+                ),
                 "queued with no process" => (
                     vec![restarting(sub, 0, "100ms"), enqueued("stop", 7)],
                     vec![read_call(&id), stop_call(&id)],

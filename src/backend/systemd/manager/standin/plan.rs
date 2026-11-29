@@ -35,9 +35,9 @@
 //!    (rule 3) leaves the unit defined, and is no such unit. Each is read once, or, while it reads `not-found` with
 //!    a restart waiting for a finite delay, until it does not: that restart fails on the missing unit when its timer
 //!    fires, which can be after the reload, up to `DefaultRestartSec=` after the unit began waiting. With an infinite
-//!    delay the timer never fires: the unit is read once, nothing is sent, and it stays listed `activating`. A
-//!    restart whose job is queued is read once: the reload fails the job and leaves the unit `activating`, and one
-//!    with no file and no process is sent `stop`, which unlists it. A unit that read `failed`
+//!    delay the timer never fires: the unit is read once. A restart whose job is queued is read once: the reload
+//!    fails the job and leaves the unit `activating`. Either, with no file and no process, is sent `stop`, which
+//!    unlists it. A unit that read `failed`
 //!    is sent `reset-failed` (systemd refuses it for a unit that is not in memory, so only a failed one is asked).
 //!    The failure a stop leaves (a program that died of the stop's signal), one the unit had before, and a waiting
 //!    restart's are all cleared this way, under either choice. A unit whose file the call did not remove

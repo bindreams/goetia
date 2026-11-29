@@ -511,7 +511,7 @@ impl Systemd {
     /// Rule 8 of the plan: each unit in `gone` is read, and one that read `failed` is sent `reset-failed`. A unit
     /// whose restart waits for a finite delay ([`RunPhase::PendingRestart`]) with no file (`LoadState=not-found`) is
     /// read again until it is not; any other is read once. A service whose restart is queued
-    /// ([`RunPhase::QueuedRestart`]) with no file and no process is sent `stop`. Every unit is tried, and every
+    /// ([`RunPhase::QueuedRestart`]) or waits on an infinite delay, with no file and no process, is sent `stop`. Every unit is tried, and every
     /// failure is reported, each as what `call` says is done (`whole`: every removal succeeded) and the command that
     /// clears the unit by hand.
     ///
@@ -520,7 +520,7 @@ impl Systemd {
     /// precede the restart's failure on the missing unit. The timer fires the unit's `RestartUSec` after the unit
     /// began waiting, which bounds the wait: a unit with no file takes `DefaultRestartSec=` (system.conf, 100 ms by
     /// default), and the wait lasts up to that value, however large. With `infinity` the timer never fires: the unit
-    /// is read once, nothing is sent, and it stays listed `activating`. Also read once: a unit defined again by a file
+    /// is read once and, with no process, sent the stop a queued restart is. Also read once: a unit defined again by a file
     /// elsewhere, which restarts at that file's delay, and a queued restart, which the reload leaves `activating` with
     /// no job and never fails. A queued restart with no file and no process cannot be started and has no run to end,
     /// so the stop ends nothing and unlists it.
@@ -550,11 +550,10 @@ impl Systemd {
                     continue;
                 }
             };
-            if kind == UnitKind::Service
-                && run.phase == RunPhase::QueuedRestart
-                && run.load_state == "not-found"
-                && run.main_pid.is_none()
-            {
+            // A restart that never comes to an end on its own: queued, or waiting on an infinite delay.
+            let stuck = run.phase == RunPhase::QueuedRestart
+                || (run.phase == RunPhase::PendingRestart && run.infinite_restart_delay);
+            if kind == UnitKind::Service && stuck && run.load_state == "not-found" && run.main_pid.is_none() {
                 if let Err(e) = self
                     .systemctl
                     .stop_impl(id, Budget::Unbounded, Budget::Unbounded.start(), held)
