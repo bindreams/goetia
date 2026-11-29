@@ -616,9 +616,8 @@ fn reload_ok() -> Entry {
 }
 
 /// The manager holds a unit goetia found on disk as it was loaded (`NeedDaemonReload=yes`), or has no
-/// unit for a file that is there: an install that
-/// finds the definition up to date reloads, once, and reads nothing after it. A unit it loads as it is
-/// on disk, or that the user masked, is left.
+/// unit for a file that is there: an install that finds the definition up to date reloads, once, and reads
+/// nothing after it. A unit it loads as it is on disk, or that the user masked, is left.
 #[skuld::test]
 fn an_up_to_date_install_reloads_for_a_unit_the_manager_cannot_run_as_written_and_for_no_other() {
     let spec = service_spec("x");

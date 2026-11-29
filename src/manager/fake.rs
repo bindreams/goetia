@@ -877,7 +877,9 @@ impl crate::backend::Settle for FakeScope {
 impl Drop for FakeScope {
     fn drop(&mut self) {
         // A poisoned lock means a thread panicked under it: the count is not worth a second panic.
-        if let (true, Ok(mut state)) = (self.made, self.state.lock()) {
+        if self.made
+            && let Ok(mut state) = self.state.lock()
+        {
             state.taken_back += 1;
         }
     }
