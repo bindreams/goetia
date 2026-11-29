@@ -18,7 +18,10 @@ enum Run {
     Unread,
     Idle,
     Failed,
+    /// A restart waiting for its delay.
     Pending,
+    /// A restart whose start job is queued.
+    Queued,
     Start,
     Running,
 }
@@ -26,11 +29,12 @@ enum Run {
 const CHOICES: [RunInFlight; 2] = [RunInFlight::Stop, RunInFlight::Leave];
 const CALLS: [Call; 5] = [Call::Job, Call::TimerAlone, Call::Sweep, Call::Install, Call::Update];
 const FILES: [File; 3] = [File::Absent, File::Ours, File::Foreign];
-const RUNS: [Run; 6] = [
+const RUNS: [Run; 7] = [
     Run::Unread,
     Run::Idle,
     Run::Failed,
     Run::Pending,
+    Run::Queued,
     Run::Start,
     Run::Running,
 ];
@@ -106,6 +110,7 @@ fn unit_run(run: Run) -> UnitRun {
         phase: match run {
             Run::Unread | Run::Idle | Run::Failed => RunPhase::None,
             Run::Pending => RunPhase::PendingRestart,
+            Run::Queued => RunPhase::QueuedRestart,
             Run::Start => RunPhase::InStartJob,
             Run::Running => RunPhase::Running,
         },
@@ -114,6 +119,7 @@ fn unit_run(run: Run) -> UnitRun {
         stop_timeout: "45s".to_string(),
         load_state: "loaded".to_string(),
         fragment_path: String::new(),
+        main_pid: None,
     }
 }
 
@@ -156,20 +162,12 @@ impl Row {
 }
 
 fn plan_with(stop: bool, standin: Standin, reload: bool) -> Plan {
-    Plan {
-        stop,
-        standin,
-        reload,
-        clears_after_stop: false,
-    }
+    Plan { stop, standin, reload }
 }
 
-/// A stop with a stand-in of ours to remove, and whether the stop is followed by the read and the clearing.
-fn stop_removing(clears_after_stop: bool) -> Plan {
-    Plan {
-        clears_after_stop,
-        ..plan_with(true, Standin::Remove { reset_failed: false }, true)
-    }
+/// A stop with a stand-in of ours to remove, and the reload.
+fn stop_removing() -> Plan {
+    plan_with(true, Standin::Remove, true)
 }
 
 fn written() -> Standin {
@@ -181,14 +179,14 @@ fn written() -> Standin {
 
 use Call::{Install, Job, Sweep, TimerAlone, Update};
 use File::{Absent, Foreign, Ours};
-use Run::{Failed, Idle, Pending, Running, Start, Unread};
+use Run::{Failed, Idle, Pending, Queued, Running, Start, Unread};
 
 const STOP: &[RunInFlight] = &[RunInFlight::Stop];
 const LEAVE: &[RunInFlight] = &[RunInFlight::Leave];
 const NOT_HELD: &[bool] = &[false];
 const HELD: &[bool] = &[true];
 const EITHER: &[bool] = &[false, true];
-const READ: &[Run] = &[Idle, Failed, Pending, Start, Running];
+const READ: &[Run] = &[Idle, Failed, Pending, Queued, Start, Running];
 
 const ROWS: &[Row] = &[
     // Stop ------------------------------------------------------------------------------------------------------------
@@ -211,31 +209,31 @@ const ROWS: &[Row] = &[
         plan: || plan_with(false, Standin::Nothing, true),
     },
     Row {
-        rule: "2, 3: Stop of a held job with a stand-in of ours: the installed file outranks it, so the stand-in is stale and goes with the job; nothing is read, nothing is cleared",
+        rule: "2, 3: Stop of a held job with a stand-in of ours: the installed file outranks it, so the stand-in is stale and goes with the job",
         in_flight: STOP,
         call: &[Job],
         file: &[Ours],
         run: &[Unread],
         held_gone: NOT_HELD,
-        plan: || stop_removing(false),
+        plan: stop_removing,
     },
     Row {
-        rule: "2, 4: Stop of a timer alone with a stand-in of ours (the unit's definition) stops, reads nothing before the stop, reads what it left after it and clears that, then removes the stand-in and reloads",
+        rule: "2, 4: Stop of a timer alone with a stand-in of ours (the unit's definition) stops, removes the stand-in and reloads",
         in_flight: STOP,
         call: &[TimerAlone],
         file: &[Ours],
         run: &[Unread],
         held_gone: NOT_HELD,
-        plan: || stop_removing(true),
+        plan: stop_removing,
     },
     Row {
-        rule: "2, 4, 6: the sweep of an absent id reads for its own sake, and then stops the run of a stand-in of ours, clears what it left, removes it and reloads",
+        rule: "2, 4, 6: the sweep of an absent id reads for its own sake, and then stops the run of a stand-in of ours, removes it and reloads",
         in_flight: STOP,
         call: &[Sweep],
         file: &[Ours],
         run: READ,
         held_gone: EITHER,
-        plan: || stop_removing(true),
+        plan: stop_removing,
     },
     Row {
         rule: "6, 2: Stop of an id nothing is installed at, with no stand-in of ours, stops and changes nothing",
@@ -270,7 +268,7 @@ const ROWS: &[Row] = &[
         in_flight: LEAVE,
         call: &[Job],
         file: &[Absent],
-        run: &[Idle, Failed, Pending, Running],
+        run: &[Idle, Failed, Pending, Queued, Running],
         held_gone: NOT_HELD,
         plan: || plan_with(false, Standin::Nothing, true),
     },
@@ -284,31 +282,22 @@ const ROWS: &[Row] = &[
         plan: || plan_with(false, Standin::Nothing, true),
     },
     Row {
-        rule: "3: Leave of a held job with a stand-in of ours, past its start job: the installed file outranks the stand-in, so it is stale and removed whatever the run is doing, with no clearing of its own",
+        rule: "3: Leave of a held job with a stand-in of ours, past its start job: the installed file outranks the stand-in, so it is stale and removed whatever the run is doing",
         in_flight: LEAVE,
         call: &[Job],
         file: &[Ours],
-        run: &[Idle, Failed, Pending, Running],
+        run: &[Idle, Failed, Pending, Queued, Running],
         held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
-        rule: "4: Leave of a timer alone removes a stand-in of ours (the unit's definition) whose run has no process, a restart that is waiting included",
+        rule: "4: Leave of a timer alone removes a stand-in of ours (the unit's definition) whose run has no process, a failed run and a restart that is waiting included",
         in_flight: LEAVE,
         call: &[TimerAlone],
         file: &[Ours],
-        run: &[Idle, Pending],
+        run: &[Idle, Failed, Pending, Queued],
         held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
-    },
-    Row {
-        rule: "4: and one whose run failed, after reset-failed",
-        in_flight: LEAVE,
-        call: &[TimerAlone],
-        file: &[Ours],
-        run: &[Failed],
-        held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: true }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
         rule: "3, 4: a timer alone gets no stand-in, and one of ours at its id stays while the run has a process",
@@ -338,22 +327,13 @@ const ROWS: &[Row] = &[
         plan: || plan_with(false, Standin::Nothing, true),
     },
     Row {
-        rule: "4, 6: Leave removes a stand-in of ours with no process, and reloads",
+        rule: "4, 6: Leave removes a stand-in of ours with no process, a failed run included, and reloads",
         in_flight: LEAVE,
         call: &[Sweep],
         file: &[Ours],
-        run: &[Idle, Pending],
+        run: &[Idle, Failed, Pending, Queued],
         held_gone: EITHER,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
-    },
-    Row {
-        rule: "4, 6: and one whose run failed, after reset-failed",
-        in_flight: LEAVE,
-        call: &[Sweep],
-        file: &[Ours],
-        run: &[Failed],
-        held_gone: EITHER,
-        plan: || plan_with(false, Standin::Remove { reset_failed: true }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
         rule: "4, 6: the stand-in and its run stay; the reload only for a held definition",
@@ -384,31 +364,22 @@ const ROWS: &[Row] = &[
         plan: || plan_with(false, Standin::Nothing, false),
     },
     Row {
-        rule: "7, 3: an install over a job file finds a stand-in of ours stale: removed with nothing read and nothing cleared",
+        rule: "7, 3: an install over a job file finds a stand-in of ours stale: removed with nothing read",
         in_flight: LEAVE,
         call: &[Update],
         file: &[Ours],
         run: &[Unread],
         held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
-        rule: "7, 4: an install removes a stand-in of ours with no process, and reloads",
+        rule: "7, 4: an install removes a stand-in of ours with no process, a failed run included, and reloads",
         in_flight: LEAVE,
         call: &[Install],
         file: &[Ours],
-        run: &[Idle, Pending],
+        run: &[Idle, Failed, Pending, Queued],
         held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: false }, true),
-    },
-    Row {
-        rule: "7, 4: and one whose run failed, after reset-failed",
-        in_flight: LEAVE,
-        call: &[Install],
-        file: &[Ours],
-        run: &[Failed],
-        held_gone: NOT_HELD,
-        plan: || plan_with(false, Standin::Remove { reset_failed: true }, true),
+        plan: || plan_with(false, Standin::Remove, true),
     },
     Row {
         rule: "7, 4: an install leaves a stand-in whose run has a process, and never stops it",
@@ -422,7 +393,7 @@ const ROWS: &[Row] = &[
 ];
 
 /// How many cells the generator reaches today; a dimension or a predicate that loses cells fails here, not silently.
-const REACHABLE_CELLS: usize = 101;
+const REACHABLE_CELLS: usize = 119;
 
 /// Every cell a call can be in has exactly one row, and the plan is the row's.
 #[skuld::test]
@@ -472,6 +443,52 @@ fn a_file_that_is_not_ours_refuses_leave_on_a_held_job_and_nothing_else() {
             file: &file,
         };
         assert_eq!(known.blocked(), cell.refused(), "{cell:?}");
+    }
+}
+
+// Rule 8 after the reload =============================================================================================
+
+/// What rule 8 sends a removed unit after the reload, before and after its stop: a service's waiting restart with no
+/// file and no process is stopped, once, and one still waiting after the stop is the call's error; a unit that read
+/// `failed` is sent `reset-failed`; the rest nothing.
+#[skuld::test]
+fn clearing_stops_a_removed_waiting_restart_with_no_process_once_and_resets_a_failed_unit() {
+    use crate::backend::systemd::manager::UnitKind::{Service, Timer};
+    use Clearing::{Nothing, ResetFailed, StillWaiting, Stop};
+    const GONE: &str = "not-found";
+    const PID: Option<u32> = Some(412);
+    // (kind, run, LoadState, MainPID, after the stop, what is sent)
+    let rows = [
+        (Service, Pending, GONE, None, false, Stop),
+        (Service, Queued, GONE, None, false, Stop),
+        (Service, Pending, GONE, None, true, StillWaiting),
+        (Service, Queued, GONE, None, true, StillWaiting),
+        (Service, Pending, GONE, PID, false, Nothing),
+        (Service, Queued, GONE, PID, false, Nothing),
+        (Service, Pending, "loaded", None, false, Nothing),
+        (Service, Queued, "loaded", None, false, Nothing),
+        (Timer, Pending, GONE, None, false, Nothing),
+        (Service, Failed, GONE, None, false, ResetFailed),
+        (Service, Failed, GONE, None, true, ResetFailed),
+        (Timer, Failed, GONE, None, false, ResetFailed),
+        (Service, Failed, "loaded", None, false, ResetFailed),
+        (Service, Idle, GONE, None, false, Nothing),
+        (Service, Idle, GONE, None, true, Nothing),
+        (Service, Start, GONE, None, false, Nothing),
+        (Service, Start, GONE, PID, false, Nothing),
+        (Service, Running, GONE, PID, false, Nothing),
+        (Timer, Running, "loaded", None, false, Nothing),
+    ];
+    for (kind, run, load, pid, stopped, sent) in rows {
+        let mut read = unit_run(run);
+        read.load_state = load.to_string();
+        read.main_pid = pid;
+
+        assert_eq!(
+            clearing(kind, &read, stopped),
+            sent,
+            "{kind:?} {run:?} {load} {pid:?}, after the stop: {stopped}"
+        );
     }
 }
 
