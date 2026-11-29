@@ -509,16 +509,21 @@ impl Systemd {
     }
 
     /// Rule 8 of the plan: each unit in `gone` is read, and one that read `failed` is sent `reset-failed`. A unit
-    /// whose restart waits for its delay ([`RunPhase::PendingRestart`]) with no file (`LoadState=not-found`) is read
-    /// again until it is not; any other is read once. Every unit is tried, and every failure is reported, each as
-    /// what `call` says is done (`whole`: every removal succeeded) and the command that clears the unit by hand.
+    /// whose restart waits for a finite delay ([`RunPhase::PendingRestart`]) with no file (`LoadState=not-found`) is
+    /// read again until it is not; any other is read once. A service whose restart is queued
+    /// ([`RunPhase::QueuedRestart`]) with no file and no process is sent `stop`. Every unit is tried, and every
+    /// failure is reported, each as what `call` says is done (`whole`: every removal succeeded) and the command that
+    /// clears the unit by hand.
     ///
     /// The reload re-arms the restart timer (`service_coldplug` in `service.c`), and systemd replies to the reload
     /// before it dispatches that timer (`manager_dispatch_dbus_queue` in `manager.c`), so a read after the reload can
-    /// precede the restart's failure on the missing unit. The timer fires `DefaultRestartSec=` (system.conf, 100 ms
-    /// by default) after the unit began waiting, which bounds the wait. Read once: a unit defined again by a file
-    /// elsewhere, which restarts at that file's delay, and a restart whose job is queued
-    /// ([`RunPhase::QueuedRestart`]), which the reload leaves `activating` with no job and never fails.
+    /// precede the restart's failure on the missing unit. The timer fires the unit's `RestartUSec` after the unit
+    /// began waiting, which bounds the wait: a unit with no file takes `DefaultRestartSec=` (system.conf, 100 ms by
+    /// default), and the wait lasts up to that value, however large. With `infinity` the timer never fires: the unit
+    /// is read once, nothing is sent, and it stays listed `activating`. Also read once: a unit defined again by a file
+    /// elsewhere, which restarts at that file's delay, and a queued restart, which the reload leaves `activating` with
+    /// no job and never fails. A queued restart with no file and no process cannot be started and has no run to end,
+    /// so the stop ends nothing and unlists it.
     fn clear_failed(&self, id: &str, call: Call, whole: bool, gone: &[UnitKind], held: &mut Held) -> Result<()> {
         // Between reads of a waiting restart: a pace, not a bound.
         const PACE: Duration = Duration::from_millis(20);
@@ -528,21 +533,38 @@ impl Systemd {
             let unit = unit_name(id, kind);
             let read = loop {
                 match self.systemctl.run_of(id, kind) {
-                    Ok(run) if run.phase == RunPhase::PendingRestart && run.load_state == "not-found" => {
+                    Ok(run)
+                        if run.phase == RunPhase::PendingRestart
+                            && run.load_state == "not-found"
+                            && !run.infinite_restart_delay =>
+                    {
                         thread::sleep(PACE);
                     }
                     read => break read,
                 }
             };
-            let failed = match read {
-                Ok(run) => run.failed,
+            let run = match read {
+                Ok(run) => run,
                 Err(e) => {
                     cleared = both(cleared, Err(failed_state_unread(&done, &unit, e)));
                     continue;
                 }
             };
-            if failed && let Err(e) = self.systemctl.reset_failed(id, kind, held) {
-                cleared = both(cleared, Err(failed_state_left(&done, &unit, e)));
+            if kind == UnitKind::Service
+                && run.phase == RunPhase::QueuedRestart
+                && run.load_state == "not-found"
+                && run.main_pid.is_none()
+            {
+                if let Err(e) = self
+                    .systemctl
+                    .stop_impl(id, Budget::Unbounded, Budget::Unbounded.start(), held)
+                {
+                    cleared = both(cleared, Err(left_listed(&done, &unit, "activating", "stop", e)));
+                }
+            } else if run.failed
+                && let Err(e) = self.systemctl.reset_failed(id, kind, held)
+            {
+                cleared = both(cleared, Err(left_listed(&done, &unit, "failed", "reset-failed", e)));
             }
         }
         cleared
@@ -565,13 +587,13 @@ impl Settled {
 }
 
 /// What the call has done by the time it clears a failed unit: the daemon's uninstall (`whole`: every removal
-/// succeeded, else a drop-in directory or a stale stand-in is left), or the removal of the stand-in an earlier
+/// succeeded, else a drop-in directory or goetia's stand-in unit is left), or the removal of the stand-in an earlier
 /// `uninstall --no-stop` left (the sweep of an absent id, an `install`).
 fn done_of(id: &str, call: Call, whole: bool) -> String {
     match call {
         Call::Job | Call::TimerAlone if whole => format!("`{id}` is uninstalled"),
         Call::Job | Call::TimerAlone => {
-            format!("`{id}` is partly uninstalled (a drop-in directory or a stale stand-in unit is left)")
+            format!("`{id}` is partly uninstalled (a drop-in directory or goetia's stand-in unit is left)")
         }
         Call::Sweep | Call::Install | Call::Update => {
             format!("the stand-in unit that `uninstall --no-stop` left for `{id}` is removed")
@@ -579,11 +601,11 @@ fn done_of(id: &str, call: Call, whole: bool) -> String {
     }
 }
 
-/// The error for a unit read `failed` that `reset-failed` could not clear, after `done`. The work is done and a
+/// The error for a unit read `state` that `systemctl verb` could not clear, after `done`. The work is done and a
 /// re-run of it would remove nothing, so the remedy is the one command.
-fn failed_state_left(done: &str, unit: &str, source: Error) -> Error {
+fn left_listed(done: &str, unit: &str, state: &str, verb: &str, source: Error) -> Error {
     Error::Step {
-        what: format!("{done}, but `{unit}` stays listed as failed: run `systemctl reset-failed {unit}` to clear it"),
+        what: format!("{done}, but `{unit}` stays listed as {state}: run `systemctl {verb} {unit}` to clear it"),
         source: Box::new(source),
     }
 }

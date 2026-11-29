@@ -505,7 +505,7 @@ pub(in crate::backend::systemd::manager) fn call(args: &[&str]) -> Vec<String> {
 }
 
 /// The one read of a unit's run: these properties, in this order.
-const READ: &str = "ActiveState,SubState,Job,KillSignal,TimeoutStopUSec,LoadState,FragmentPath";
+const READ: &str = "ActiveState,SubState,Job,KillSignal,TimeoutStopUSec,LoadState,FragmentPath,MainPID,RestartUSec";
 
 /// The call that reads `unit`'s run.
 pub(in crate::backend::systemd::manager) fn show_call(unit: &str) -> Vec<String> {

@@ -119,6 +119,8 @@ fn unit_run(run: Run) -> UnitRun {
         stop_timeout: "45s".to_string(),
         load_state: "loaded".to_string(),
         fragment_path: String::new(),
+        main_pid: None,
+        infinite_restart_delay: false,
     }
 }
 

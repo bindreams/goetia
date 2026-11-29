@@ -146,11 +146,9 @@ impl Systemd {
     /// (rule 8). That is not what the install was asked for, so it goes on and gives this as a warning.
     pub(super) fn release_standin(&self, id: &str, over_job: bool, held: &mut Held) -> Result<Option<Error>> {
         let target = if over_job { Target::Update } else { Target::Install };
-        let settled = self.settle(id, RunInFlight::Leave, target, held)?;
-        if settled.done.is_err() {
-            return settled.into_result().map(|()| None);
-        }
-        Ok(settled.cleared.err())
+        let Settled { done, cleared } = self.settle(id, RunInFlight::Leave, target, held)?;
+        done?;
+        Ok(cleared.err())
     }
 
     /// `uninstall` of an id nothing is installed at: see rule 6 of [`mod@plan`]. A failed reload is the call's error,

@@ -3,8 +3,9 @@
 //! [`plan`] takes everything known and returns everything to do; `Systemd::settle` reads the facts, calls it
 //! and carries the plan out in one order. The rules, each written once:
 //!
-//! 1. [`RunInFlight::Leave`] never stops: a stop sent after a read of a restart that is waiting could land on a
-//!    process systemd started in between.
+//! 1. [`RunInFlight::Leave`] never stops a run: a stop sent after a read of a restart that is waiting could land on
+//!    a process systemd started in between. Rule 8's stop of a queued restart with no file and no process is not of
+//!    a run: systemd cannot start such a unit, so the stop reaches no process.
 //! 2. [`RunInFlight::Stop`] stops when goetia holds a job or a stand-in of its own is there, and never
 //!    otherwise. Nothing is read before the stop for this; the sweep of an absent id reads first for its own
 //!    sake (rule 6).
@@ -32,9 +33,11 @@
 //!    Those are the job and the timer of an installed id that the call removed, and a stand-in of ours that it
 //!    removed where the stand-in is the unit's definition (rule 4); a stand-in removed under an installed job file
 //!    (rule 3) leaves the unit defined, and is no such unit. Each is read once, or, while it reads `not-found` with
-//!    a restart waiting for its delay, until it does not: that restart fails on the missing unit when its timer
-//!    fires, which can be after the reload, up to `DefaultRestartSec=` after the unit began waiting. A restart whose
-//!    job is queued is read once: the reload fails the job and leaves the unit `activating`. A unit that read `failed`
+//!    a restart waiting for a finite delay, until it does not: that restart fails on the missing unit when its timer
+//!    fires, which can be after the reload, up to `DefaultRestartSec=` after the unit began waiting. With an infinite
+//!    delay the timer never fires: the unit is read once, nothing is sent, and it stays listed `activating`. A
+//!    restart whose job is queued is read once: the reload fails the job and leaves the unit `activating`, and one
+//!    with no file and no process is sent `stop`, which unlists it. A unit that read `failed`
 //!    is sent `reset-failed` (systemd refuses it for a unit that is not in memory, so only a failed one is asked).
 //!    The failure a stop leaves (a program that died of the stop's signal), one the unit had before, and a waiting
 //!    restart's are all cleared this way, under either choice. A unit whose file the call did not remove

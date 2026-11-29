@@ -1475,7 +1475,8 @@ fn run_of_table() {
     ] {
         let answer = format!(
             "ActiveState={active}\nSubState={sub}\nJob={job}\nKillSignal=12\n\
-             TimeoutStopUSec=1min 30s\nLoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\n"
+             TimeoutStopUSec=1min 30s\nLoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\n\
+             MainPID=0\nRestartUSec=100ms\n"
         );
         assert_eq!(
             showing(&answer).run_of("x", UnitKind::Service).expect(active),
@@ -1486,8 +1487,33 @@ fn run_of_table() {
                 stop_timeout: "1min 30s".to_string(),
                 load_state: "loaded".to_string(),
                 fragment_path: "/etc/systemd/system/x.service".to_string(),
+                main_pid: None,
+                infinite_restart_delay: false,
             },
             "{active:?} {sub:?} job {job:?}"
+        );
+    }
+}
+
+/// `MainPID` is the main process when it names one, and `RestartUSec` is infinite only as `infinity`: a delay of any
+/// length is finite.
+#[skuld::test]
+fn run_of_reads_the_main_process_and_whether_the_restart_delay_is_infinite() {
+    for (pid, delay, main_pid, infinite) in [
+        ("0", "100ms", None, false),
+        ("412", "100ms", Some(412), false),
+        ("0", "infinity", None, true),
+        ("0", "1month 2w", None, false),
+    ] {
+        let answer = format!(
+            "ActiveState=activating\nSubState=auto-restart\nJob=\nKillSignal=15\nTimeoutStopUSec=1min 30s\n\
+             LoadState=not-found\nFragmentPath=\nMainPID={pid}\nRestartUSec={delay}\n"
+        );
+        let run = showing(&answer).run_of("x", UnitKind::Service).expect("a read");
+        assert_eq!(
+            (run.main_pid, run.infinite_restart_delay),
+            (main_pid, infinite),
+            "{pid} {delay}"
         );
     }
 }
@@ -1505,7 +1531,7 @@ fn run_of_reads_a_missing_job_line_as_no_job_pending() {
     ] {
         let answer = format!(
             "ActiveState={active}\nSubState=dead\n{spelling}KillSignal=15\nTimeoutStopUSec=1min 30s\n\
-             LoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\n"
+             LoadState=loaded\nFragmentPath=/etc/systemd/system/x.service\nMainPID=0\nRestartUSec=100ms\n"
         );
         assert_eq!(
             showing(&answer).run_of("x", UnitKind::Service).expect(active).phase,
@@ -1525,7 +1551,7 @@ fn run_of_reads_a_missing_job_line_as_no_job_pending() {
 #[skuld::test]
 fn run_of_a_unit_systemd_has_not_loaded_is_a_read_not_an_error() {
     let answer = "ActiveState=inactive\nSubState=dead\nJob=\nKillSignal=15\n\
-                  TimeoutStopUSec=1min 30s\nLoadState=not-found\nFragmentPath=\n";
+                  TimeoutStopUSec=1min 30s\nLoadState=not-found\nFragmentPath=\nMainPID=0\nRestartUSec=100ms\n";
 
     let run = showing(answer).run_of("x", UnitKind::Service).expect("a read");
 
@@ -1533,8 +1559,8 @@ fn run_of_a_unit_systemd_has_not_loaded_is_a_read_not_an_error() {
     assert!(!run.loaded_from(std::path::Path::new("/etc/systemd/system/x.service")));
 }
 
-/// A timer has no kill or stop settings, and systemd leaves them out of its answer: that is a read, whose settings
-/// are empty. A service's answer without them is still no answer.
+/// A timer has no kill, stop, process or restart settings, and systemd leaves them out of its answer: that is a
+/// read, whose settings are empty. A service's answer without them is still no answer.
 #[skuld::test]
 fn run_of_a_timer_reads_without_the_stop_settings_that_only_a_service_has() {
     let answer = "ActiveState=failed\nSubState=failed\nJob=\nLoadState=not-found\nFragmentPath=\n";
@@ -1543,6 +1569,7 @@ fn run_of_a_timer_reads_without_the_stop_settings_that_only_a_service_has() {
 
     assert!(run.failed);
     assert_eq!((run.kill_signal.as_str(), run.stop_timeout.as_str()), ("", ""));
+    assert_eq!((run.main_pid, run.infinite_restart_delay), (None, false));
     let e = showing(answer)
         .run_of("x", UnitKind::Service)
         .expect_err("a service answers them");
@@ -1555,7 +1582,7 @@ fn a_run_is_loaded_from_a_path_only_when_systemd_says_loaded_from_it() {
     let read = |load: &str, fragment: &str| {
         let answer = format!(
             "ActiveState=active\nSubState=running\nJob=\nKillSignal=15\n\
-             TimeoutStopUSec=infinity\nLoadState={load}\nFragmentPath={fragment}\n"
+             TimeoutStopUSec=infinity\nLoadState={load}\nFragmentPath={fragment}\nMainPID=7\nRestartUSec=100ms\n"
         );
         showing(&answer).run_of("x", UnitKind::Service).expect("a read")
     };

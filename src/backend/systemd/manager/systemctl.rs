@@ -1038,11 +1038,12 @@ impl Systemctl {
 
     /// `id`'s `kind` unit's run as `uninstall` has to treat it, in one `systemctl show`: see [`UnitRun`]. Any
     /// unit is answered, one systemd has no file for included, so nothing here is an error for an absent unit.
-    /// A timer has no kill or stop settings, and `show` leaves them out: they are empty in its [`UnitRun`].
+    /// A timer has no kill, stop, process or restart settings, and `show` leaves them out: they are empty in its
+    /// [`UnitRun`].
     pub(super) fn run_of(&self, id: &str, kind: UnitKind) -> Result<UnitRun> {
         let optional: &[&str] = match kind {
             UnitKind::Service => &["Job"],
-            UnitKind::Timer => &["Job", "KillSignal", "TimeoutStopUSec"],
+            UnitKind::Timer => &["Job", "KillSignal", "TimeoutStopUSec", "MainPID", "RestartUSec"],
         };
         let props = self.show_with_optional(&unit_name(id, kind), &UnitRun::PROPERTIES, optional)?;
         let active = props["ActiveState"].as_str();
@@ -1056,7 +1057,7 @@ impl Systemctl {
                 "inactive" | "failed" => RunPhase::None,
                 // Positive evidence: no process is not, since a start job has none before its first fork.
                 "activating" if props["SubState"] == "auto-restart" => RunPhase::PendingRestart,
-                "activating" if props["SubState"].starts_with("auto-restart") => RunPhase::QueuedRestart,
+                "activating" if props["SubState"] == "auto-restart-queued" => RunPhase::QueuedRestart,
                 "activating" => RunPhase::InStartJob,
                 // Every other state systemd reports, the ones goetia does not know included.
                 _ => RunPhase::Running,
@@ -1066,6 +1067,8 @@ impl Systemctl {
             stop_timeout: props.get("TimeoutStopUSec").cloned().unwrap_or_default(),
             load_state: props["LoadState"].clone(),
             fragment_path: props["FragmentPath"].clone(),
+            main_pid: main_pid(&props),
+            infinite_restart_delay: props.get("RestartUSec").is_some_and(|delay| delay == "infinity"),
         })
     }
 
@@ -1102,9 +1105,9 @@ pub(super) enum RunPhase {
     None,
     /// `activating`/`auto-restart`: a restart waiting for its delay. See rule 3 of the stand-in plan.
     PendingRestart,
-    /// `activating` with any other `SubState` that begins with `auto-restart` (`auto-restart-queued`, systemd 254
-    /// and later): a restart whose start job is queued. A reload that drops its unit file fails that job and leaves
-    /// the unit in this state, not `failed`. As [`RunPhase::PendingRestart`] for rule 3.
+    /// `activating`/`auto-restart-queued` (systemd 254 and later): a restart whose start job is queued. A reload that
+    /// drops its unit file fails that job and leaves the unit in this state, not `failed`, until a stop. As
+    /// [`RunPhase::PendingRestart`] for rule 3.
     QueuedRestart,
     /// Any other `activating`, the unknown sub-states included, the safe side; or `inactive` or `failed` with a job
     /// pending, a start job queued and not yet running. A reload that drops its unit file ends it at the start
@@ -1129,11 +1132,15 @@ pub(super) struct UnitRun {
     pub load_state: String,
     /// The file systemd loaded the unit from, empty if none.
     pub fragment_path: String,
+    /// `MainPID`, when it names a process.
+    pub main_pid: Option<u32>,
+    /// `RestartUSec` is `infinity`: a restart waiting for its delay never starts.
+    pub infinite_restart_delay: bool,
 }
 
 impl UnitRun {
     /// What the read asks, in this order.
-    const PROPERTIES: [&'static str; 7] = [
+    const PROPERTIES: [&'static str; 9] = [
         "ActiveState",
         "SubState",
         "Job",
@@ -1141,6 +1148,8 @@ impl UnitRun {
         "TimeoutStopUSec",
         "LoadState",
         "FragmentPath",
+        "MainPID",
+        "RestartUSec",
     ];
 
     /// Whether systemd still holds a definition loaded from `path`: `uninstall` of the unit's file left no
