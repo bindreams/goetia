@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
 };
@@ -223,71 +223,76 @@ fn held_records_are_refused_and_free_or_missing_ones_are_not() {
     refuse_held_records(&id(), &none).expect("no records, nothing held");
 }
 
-/// A native service's install makes no Goetia folders and judges none, so the check it makes for a left run reads
-/// nothing under a chain nobody judged: a missing one has no records, and one that fails the folder check (here, a
-/// folder an untrusted account owns and can write) is not read either, so a pin in it is neither named nor deleted.
+/// A judge of the chain that fails (here with a sharing violation, which passes), for a test that shows whether the
+/// chain was judged at all.
+fn failing_judge(path: &Path) -> Result<()> {
+    Err(Error::os_at(
+        "read the permissions of",
+        path,
+        std::io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32),
+    ))
+}
+
+/// A native service's install makes no Goetia folders. Whether the folders are goetia's is read from each folder
+/// itself, before any chain is judged: a missing `Goetia` has no records, and one an untrusted account owns (here,
+/// the test's own account) is not goetia's, so the chain is not judged, and a pin under it is neither named nor
+/// deleted.
 #[skuld::test]
-fn a_service_create_reads_nothing_under_folders_nobody_judged() {
+fn a_service_create_judges_nothing_under_a_goetia_folder_an_untrusted_account_owns() {
+    let missing = tempfile::tempdir().unwrap();
+    refuse_held_records_in(missing.path(), &id(), failing_judge).expect("no `Goetia` folder, no records");
+
+    let (dir, runs) = made_records();
+    let pin = runs.hold().unwrap();
+    refuse_held_records_in(dir.path(), &id(), failing_judge)
+        .expect("a folder this test made is not goetia's, so nothing is judged or read");
+    assert_eq!(
+        std::fs::read_dir(records_dir(&dir)).unwrap().count(),
+        1,
+        "the pin in it is still there"
+    );
+    drop(pin);
+}
+
+/// A standard user can make `%ProgramData%\Goetia` a junction to nowhere. It is read as itself, a link, which is not
+/// goetia's: the install goes on, under the folder check the install makes, where following the link would fail it.
+#[skuld::test]
+fn a_service_create_goes_on_over_a_dangling_junction_at_goetia() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = tempfile::tempdir().unwrap();
+    junction(&dir.path().join("Goetia"), gone.path());
+    drop(gone);
     let folders = FolderCheck::new(CheckPermissions::Enable);
 
-    let missing = tempfile::tempdir().unwrap();
-    refuse_held_records_in(missing.path(), &id(), |path| folders.check(path)).expect("no `Goetia` folder, no records");
-
-    let (dir, runs) = made_records();
-    let pin = runs.hold().unwrap();
-    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path))
-        .expect("a chain this test made is not goetia's, so it is not read");
-    assert_eq!(
-        std::fs::read_dir(records_dir(&dir)).unwrap().count(),
-        1,
-        "the pin in it is still there"
-    );
-    drop(pin);
+    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path)).expect("a link at `Goetia` is not goetia's");
 }
 
-/// A chain whose read is refused (a folder whose security descriptor the caller may not read, which a standard user
-/// can arrange for a folder they made) is no left run's for this caller, which neither makes nor uses those folders:
-/// the install goes on, and nothing under the chain is read or deleted.
+/// `runs` that is a link under goetia's own `Goetia` is not goetia's either: the install goes on and the chain is not
+/// judged. Making `Goetia` as an install does names Administrators as its owner, which needs an elevated token.
 #[skuld::test]
-fn a_service_create_goes_on_over_a_chain_whose_read_is_refused() {
-    let (dir, runs) = made_records();
-    let pin = runs.hold().unwrap();
-    let judged = std::cell::Cell::new(0);
+fn a_service_create_goes_on_over_a_runs_folder_that_is_a_link(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    let gone = tempfile::tempdir().unwrap();
+    junction(&dir.path().join("Goetia").join("runs"), gone.path());
+    drop(gone);
 
-    refuse_held_records_in(dir.path(), &id(), |path| {
-        judged.set(judged.get() + 1);
-        Err(Error::os_at(
-            "read the permissions of",
-            path,
-            std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32),
-        ))
-    })
-    .expect("a chain goetia may not read holds no records of goetia's");
-
-    assert!(judged.get() > 0, "the chain was judged");
-    assert_eq!(
-        std::fs::read_dir(records_dir(&dir)).unwrap().count(),
-        1,
-        "the pin in it is still there"
-    );
-    drop(pin);
+    refuse_held_records_in(dir.path(), &id(), failing_judge).expect("a link at `runs` is not goetia's");
 }
 
-/// Any other failure to judge the chain (here a sharing violation, which passes) says nothing of whose the chain is:
-/// the install fails with it, and nothing under the chain is read or deleted.
+/// Under goetia's own folders every failure to judge the chain (here a sharing violation) is an error: the install
+/// fails with it, and nothing under the chain is read or deleted. Making the folders as an install does names
+/// Administrators as their owner, which needs an elevated token.
 #[skuld::test]
-fn a_service_create_fails_on_a_chain_that_fails_to_be_judged_for_another_reason() {
-    let (dir, runs) = made_records();
+fn a_service_create_fails_when_goetias_own_chain_fails_to_be_judged(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    runs.ensure_roots(&FolderCheck::new(CheckPermissions::Disable)).unwrap();
+    runs.ensure(&[system()]).unwrap();
     let pin = runs.hold().unwrap();
 
-    let failed = refuse_held_records_in(dir.path(), &id(), |path| {
-        Err(Error::os_at(
-            "read the permissions of",
-            path,
-            std::io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32),
-        ))
-    })
-    .expect_err("a judgement that failed is no verdict");
+    let failed =
+        refuse_held_records_in(dir.path(), &id(), failing_judge).expect_err("a judgement that failed is no verdict");
 
     assert_eq!(
         failed.raw_os_error(),

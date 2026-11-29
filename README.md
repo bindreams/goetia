@@ -2210,8 +2210,8 @@ own exit and shows in no listing.
   shim file it is using until an `uninstall` or an `install` of that id after the run has ended.
 - `uninstall` of the id without the flag waits, with no time limit, for the records to be released and says on stderr
   what it waits for; it then removes the records and the marker. The wait holds no lock, so no other install or
-  uninstall waits for it. An install of a task at the id is refused while something holds the records (see the
-  bullet on `install` below). One that comes once nothing holds them takes over the run records (whether or not its
+  uninstall waits for it. An install of a task at the id is refused while a run's pin holds the records (see the
+  bullet on `install` below). One that comes once no pin holds them takes over the run records (whether or not its
   install finishes), and the uninstall ends with an error ("an install of `<id>` took over its run records while
   this uninstall waited for them") and removes nothing of the install's. A service installed at the id meanwhile (of
   either protocol) takes over nothing: the marker and the old records stay as they were, so the uninstall removes
@@ -2221,8 +2221,8 @@ own exit and shows in no listing.
   left like any run; if not, it finds the marker and starts no program. The uninstall does not tell the two apart,
   which would mean waiting, so records that a starting run's pin holds at that moment are left the same way, for
   the next `install` or `uninstall` of the id.
-- An `install` of the id while something holds the records is refused, for a task and for a service, and registers
-  nothing: the records and the marker stay as they were. Once nothing holds them, a task's install hands the
+- An `install` of the id while a run's pin holds the records is refused, for a task and for a service, and registers
+  nothing: the records and the marker stay as they were. Once no pin holds them, a task's install hands the
   records to its account and takes the marker away, and a service's leaves `runs\<id>` and the marker where they
   are until an `uninstall` of the id after the service's own. A task, and a service that runs under the shim host
   (`protocol: plain`), has made the Goetia folders and swept the shim files by the time it is refused.

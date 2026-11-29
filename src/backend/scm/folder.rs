@@ -10,7 +10,11 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
-use super::shim::acl::{Descriptor, is_as_wanted, missing_components, read_path, require_acls_under};
+use super::link::reparse_tag;
+use super::shim::acl::{
+    Descriptor, file_owner, is_as_wanted, is_trusted, missing_components, open_unfollowed, read_path,
+    require_acls_under,
+};
 use super::wide::units_until_nul;
 use crate::error::{Error, Result};
 
@@ -63,6 +67,44 @@ pub(crate) enum FolderOutcome {
     Present,
     /// A folder that holds records is not there, and nothing was made ([`Making::Nothing`]): nothing is under it.
     Absent,
+    /// A folder that holds records is not goetia's ([`Ownership::Foreign`]), and nothing under it was judged or read
+    /// ([`Making::Nothing`]).
+    Foreign,
+}
+
+/// Whose a folder that holds records is, as the folder itself says: read before anything is followed through it, so
+/// that what a standard user put there (a link to nowhere, a folder of their own) is not followed or judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    /// Nothing is there, so no records are under it.
+    Missing,
+    /// Not goetia's: a link or any other reparse point, something that is no directory, a directory whose owner is
+    /// not SYSTEM, Administrators or TrustedInstaller, or one whose owner may not be read. Goetia makes its folders
+    /// owned by Administrators, who may always read them, and never a link.
+    Foreign,
+    /// A directory a trusted account owns: goetia's, whose chain is judged in full.
+    Goetias,
+}
+
+/// [`Ownership`] of `folder`, which is opened without following a link at it. Its DACL is not read. A folder whose
+/// delete is pending cannot be opened (access denied) and is [`Ownership::Foreign`]: it is going. Any other failure to
+/// read it is an error.
+pub(crate) fn ownership(folder: &Path) -> Result<Ownership> {
+    let file = match open_unfollowed(folder) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Ownership::Missing),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(Ownership::Foreign),
+        Err(e) => return Err(Error::os_at("read the owner of", folder, e)),
+    };
+    let reparse = reparse_tag(&file).map_err(|e| Error::os_at("read the type of", folder, e))?;
+    let directory = file
+        .metadata()
+        .map_err(|e| Error::os_at("read the type of", folder, e))?
+        .is_dir();
+    if reparse.is_some() || !directory || !is_trusted(&file_owner(&file, folder)?) {
+        return Ok(Ownership::Foreign);
+    }
+    Ok(Ownership::Goetias)
 }
 
 /// [`make_goetia_folders`] with `making` saying what becomes of a missing folder; one that is there is judged and

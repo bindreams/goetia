@@ -67,7 +67,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
 use self::dir::{Dir, SHARE_ALL};
 use self::files::DeleteOutcome;
-use super::folder::{FolderOutcome, Making, ensure_as_made, goetia_folder, goetia_folders};
+use super::folder::{FolderOutcome, Making, Ownership, ensure_as_made, goetia_folder, goetia_folders, ownership};
 use super::shim::acl::{Descriptor, FolderCheck};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};
@@ -384,6 +384,8 @@ pub(crate) enum PauseKind {
     /// The directory is not empty and nothing is known to hold what keeps it so: a file went between the
     /// delete that found it there and the listing that was to name it.
     Emptying,
+    /// The records are gone, and another program has the removal's marker, the path, open without sharing delete.
+    Marker,
 }
 
 impl Runs {
@@ -414,17 +416,38 @@ impl Runs {
     }
 
     /// [`Runs::ensure_roots`] making nothing, for a caller that only reads records and must not read them under
-    /// folders that are not goetia's: records under a chain that is not goetia's can be no left run's of goetia's,
-    /// and an elevated read of them would follow what a standard user put there. The verdict for `Goetia` and `runs`,
-    /// when they are there, is the one `ensure_roots` reaches, with the same error (`judge` judges each folder);
-    /// `logs`, which holds no records, is not judged. A missing folder is [`FolderOutcome::Absent`]: there are no
-    /// records under it.
+    /// folders that are not goetia's: records under them can be no left run's of goetia's, and an elevated read of
+    /// them would follow what a standard user put there. Whose `Goetia` and `runs` are is read first, from each
+    /// folder itself ([`Runs::ownership`]): a missing one is [`FolderOutcome::Absent`] and one that is not goetia's
+    /// is [`FolderOutcome::Foreign`], and nothing is judged. When both are goetia's, the verdict is the one
+    /// `ensure_roots` reaches, with the same error (`judge` judges each folder), and every error is returned: the
+    /// chain is goetia's own. `logs`, which holds no records, is not judged.
     pub(crate) fn judge_roots(&self, judge: impl Fn(&Path) -> Result<()>) -> Result<FolderOutcome> {
         self.roots(judge, Making::Nothing)
     }
 
+    /// Whose the folders that hold the records are, `Goetia` and then `runs`, each read from the folder itself
+    /// ([`ownership`]), never through a link: the first that is missing or is not goetia's, else
+    /// [`Ownership::Goetias`].
+    pub(crate) fn ownership(&self) -> Result<Ownership> {
+        for folder in [goetia_folder(self.program_data()), self.root.clone()] {
+            match ownership(&folder)? {
+                Ownership::Goetias => {}
+                other => return Ok(other),
+            }
+        }
+        Ok(Ownership::Goetias)
+    }
+
     /// The one judgement of the folders above the directory, which `making` says makes what is missing or not.
     fn roots(&self, judge: impl Fn(&Path) -> Result<()>, making: Making) -> Result<FolderOutcome> {
+        if making == Making::Nothing {
+            match self.ownership()? {
+                Ownership::Missing => return Ok(FolderOutcome::Absent),
+                Ownership::Foreign => return Ok(FolderOutcome::Foreign),
+                Ownership::Goetias => {}
+            }
+        }
         if goetia_folders(self.program_data(), judge, making)? == FolderOutcome::Absent {
             return Ok(FolderOutcome::Absent);
         }
@@ -699,7 +722,7 @@ impl Runs {
         if { lock().and_then(|_held| self.close())? } == Closed::NoRecords {
             return Ok(());
         }
-        let mut said = Said::Nothing;
+        let mut said = Said::default();
         loop {
             let pass = lock().and_then(|_held| {
                 if self
@@ -725,19 +748,15 @@ impl Runs {
     /// ([`Runs::remove_pass`]). What the pass could not remove (a record or the directory another program holds)
     /// is left with the marker, and so is everything when a pin is held (the pass looks at the pins before it deletes
     /// anything): the path of what is left, and why, is returned. A marker another program holds once the directory is
-    /// gone is returned as the marker ([`Leftover::Marker`]). The caller makes this one call under one taking of
+    /// gone is returned as the marker ([`PauseKind::Marker`]). The caller makes this one call under one taking of
     /// the install lock; there is no wait and no re-check to make.
     pub(crate) fn remove_unheld(&self) -> Result<RemoveUnheldOutcome> {
         if self.close()? == Closed::NoRecords {
             return Ok(RemoveUnheldOutcome::Done);
         }
-        let pass = self.remove_pass()?;
-        if let PassOutcome::MarkerHeld(marker) = pass {
-            return Ok(RemoveUnheldOutcome::Left(Leftover::Marker(marker)));
-        }
-        Ok(match pass.pause(&self.dir) {
+        Ok(match self.remove_pass()?.pause(&self.dir) {
             None => RemoveUnheldOutcome::Done,
-            Some((path, kind)) => RemoveUnheldOutcome::Left(Leftover::Records(path, kind)),
+            Some((path, kind)) => RemoveUnheldOutcome::Left(path, kind),
         })
     }
 
@@ -1068,18 +1087,9 @@ fn entries(dir: &Dir) -> io::Result<Vec<Entry>> {
 pub(crate) enum RemoveUnheldOutcome {
     /// The directory and the marker are gone.
     Done,
-    /// Something held the removal back, and is left.
-    Left(Leftover),
-}
-
-/// What a [`Runs::remove_unheld`] that was held back left.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Leftover {
-    /// This path held the removal back, in the way [`PauseKind`] says, and what is under it and the marker are left.
-    Records(PathBuf, PauseKind),
-    /// The records are gone, and the marker, at this path, is left: another program has it open without sharing
-    /// delete.
-    Marker(PathBuf),
+    /// This path held the removal back, in the way [`PauseKind`] says, and is left with the marker (with what is
+    /// under it, unless it is the marker itself).
+    Left(PathBuf, PauseKind),
 }
 
 /// How one pass of [`Runs::remove_all`] went.
@@ -1102,40 +1112,32 @@ impl PassOutcome {
     fn pause(&self, dir: &Path) -> Option<(PathBuf, PauseKind)> {
         match self {
             PassOutcome::Done => None,
-            PassOutcome::Waiting(path) | PassOutcome::MarkerHeld(path) => Some((path.clone(), PauseKind::Held)),
+            PassOutcome::Waiting(path) => Some((path.clone(), PauseKind::Held)),
+            PassOutcome::MarkerHeld(path) => Some((path.clone(), PauseKind::Marker)),
             PassOutcome::Retry => Some((dir.to_path_buf(), PauseKind::Emptying)),
         }
     }
 }
 
-/// What the removal last told its caller about the wait, so that each pause is told once and a pause that
-/// is not what was last told is told again. One note replaces the one before: a hold that comes back after
-/// an emptying phase, or a second emptying phase after a hold, is a new thing to say.
-#[derive(PartialEq)]
-enum Said {
-    Nothing,
-    Held(PathBuf),
-    Emptying,
-}
+/// What the removal last told its caller about the wait ([`PassOutcome::pause`]), so that each pause is told once
+/// and a pause that is not what was last told is told again. One note replaces the one before: a hold that comes back
+/// after an emptying phase, or a second emptying phase after a hold, is a new thing to say. An emptying phase always
+/// names the directory, so it is one pause however long it lasts.
+#[derive(Default)]
+struct Said(Option<(PathBuf, PauseKind)>);
 
 impl Said {
     /// Calls `waiting` for the pause `pass` is, unless it is what was said last. `dir` is the directory
     /// being removed, which an emptying phase names.
     fn note(&mut self, dir: &Path, pass: &PassOutcome, waiting: &mut impl FnMut(&Path, PauseKind)) {
-        let now = match pass.pause(dir) {
-            None => return,
-            Some((_, PauseKind::Emptying)) => Said::Emptying,
-            Some((path, PauseKind::Held)) => Said::Held(path),
+        let Some(now) = pass.pause(dir) else {
+            return;
         };
-        if *self == now {
+        if self.0.as_ref() == Some(&now) {
             return;
         }
-        match &now {
-            Said::Nothing => {}
-            Said::Held(path) => waiting(path, PauseKind::Held),
-            Said::Emptying => waiting(dir, PauseKind::Emptying),
-        }
-        *self = now;
+        waiting(&now.0, now.1);
+        self.0 = Some(now);
     }
 }
 

@@ -1600,8 +1600,8 @@ fn a_marker_gone_from_a_pass_with_the_directory_being_deleted_is_no_takeover() {
 }
 
 /// What a pass says it is held up by is one thing for the wait's note and for the notice of a removal that leaves
-/// what it could not remove: a held path is held, and a directory not yet empty with nothing known to hold it is
-/// emptying, and names the directory.
+/// what it could not remove: a held path is held, a held marker is the marker, and a directory not yet empty with
+/// nothing known to hold it is emptying, and names the directory.
 #[skuld::test]
 fn a_pass_says_what_it_is_held_up_by_in_the_words_of_a_pause() {
     let dir = Path::new(r"C:\runs\frpc");
@@ -1611,6 +1611,10 @@ fn a_pass_says_what_it_is_held_up_by_in_the_words_of_a_pause() {
     assert_eq!(
         PassOutcome::Waiting(pin.clone()).pause(dir),
         Some((pin, PauseKind::Held))
+    );
+    assert_eq!(
+        PassOutcome::MarkerHeld(dir.with_file_name("frpc~removing")).pause(dir),
+        Some((dir.with_file_name("frpc~removing"), PauseKind::Marker))
     );
     assert_eq!(
         PassOutcome::Retry.pause(dir),
@@ -1627,7 +1631,7 @@ fn remove_unheld_removes_what_nothing_holds_and_leaves_and_names_what_is_held() 
     let pin = runs.hold().unwrap();
     runs.reopen().unwrap();
 
-    let RemoveUnheldOutcome::Left(Leftover::Records(held, PauseKind::Held)) = runs.remove_unheld().unwrap() else {
+    let RemoveUnheldOutcome::Left(held, PauseKind::Held) = runs.remove_unheld().unwrap() else {
         panic!("a pin holds the records");
     };
     assert_eq!(held.parent(), Some(runs.dir.as_path()));
@@ -1636,7 +1640,7 @@ fn remove_unheld_removes_what_nothing_holds_and_leaves_and_names_what_is_held() 
 
     let held_record = runs.dir.join(file_of(&instance(1)));
     let _open = OpenOptions::new().read(true).share_mode(0).open(&held_record).unwrap();
-    let RemoveUnheldOutcome::Left(Leftover::Records(held, PauseKind::Held)) = runs.remove_unheld().unwrap() else {
+    let RemoveUnheldOutcome::Left(held, PauseKind::Held) = runs.remove_unheld().unwrap() else {
         panic!("a record another program holds is left");
     };
     assert_eq!(held, held_record);
@@ -1658,7 +1662,7 @@ fn remove_unheld_tells_a_held_marker_as_the_marker_with_the_records_gone() {
         .open(&runs.marker)
         .unwrap();
 
-    let RemoveUnheldOutcome::Left(Leftover::Marker(left)) = runs.remove_unheld().unwrap() else {
+    let RemoveUnheldOutcome::Left(left, PauseKind::Marker) = runs.remove_unheld().unwrap() else {
         panic!("the marker is held");
     };
 
@@ -1900,7 +1904,7 @@ fn a_pause_is_noted_when_it_differs_from_the_last_note_and_a_new_emptying_phase_
         PassOutcome::Waiting(record.clone()),
         PassOutcome::Done,
     ];
-    let mut said = Said::Nothing;
+    let mut said = Said::default();
     let mut notes = Vec::new();
 
     for pass in &passes {
@@ -2494,46 +2498,89 @@ fn judging_the_roots_makes_nothing_and_reports_what_is_missing() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "nothing was made");
 }
 
-/// For folders that are there, the read-only judgement gives the verdict `ensure_roots` gives, with the same error:
-/// `Goetia` that an untrusted account owns, and `runs` that is not as goetia makes it.
+/// A judge that fails the test: the folders it is handed are not to be judged.
+fn no_judge(path: &Path) -> Result<()> {
+    panic!("{} was judged", path.display())
+}
+
+/// The read-only judgement reads whose `Goetia` is from the folder itself, and judges no chain under one that is not
+/// goetia's: one an untrusted account owns (here, the test's own account), a link (one to nowhere too), and a file.
+/// `ensure_roots` refuses the same folder, as the install that would make folders in it must.
 #[skuld::test]
-fn judging_the_roots_refuses_what_ensure_roots_refuses_with_the_same_error() {
+fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let goetia = dir.path().join("Goetia");
     fs::create_dir(&goetia).unwrap();
 
-    let (making, judging) = (
-        runs.ensure_roots(&enabled()).unwrap_err(),
-        runs.judge_roots(|path| enabled().check(path)).unwrap_err(),
+    assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign);
+    let refused = runs.ensure_roots(&enabled()).unwrap_err();
+    assert!(
+        matches!(&refused, Error::FolderUnsafe { path, .. } if path == &goetia),
+        "{refused:?}"
     );
-    for refused in [&making, &judging] {
+    assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
+    fs::remove_dir(&goetia).unwrap();
+
+    let target = tempfile::tempdir().unwrap();
+    junction(&goetia, target.path());
+    assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign, "a link");
+    drop(target);
+    assert_eq!(
+        runs.judge_roots(no_judge).unwrap(),
+        FolderOutcome::Foreign,
+        "a link to nowhere"
+    );
+    fs::remove_dir(&goetia).unwrap();
+
+    fs::write(&goetia, "").unwrap();
+    assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign, "a file");
+}
+
+/// Under goetia's own `Goetia`, `runs` is read the same way before any chain is judged (here, a link), and one that is
+/// goetia's in owner but not as goetia makes it is refused, naming it, as `ensure_roots` refuses it. Making `Goetia`
+/// as an install does names Administrators as its owner, which needs an elevated token.
+#[skuld::test]
+fn judging_the_roots_reads_runs_from_itself_and_refuses_one_not_as_made(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    junction(&runs.root, target.path());
+    assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign, "a link");
+    fs::remove_dir(&runs.root).unwrap();
+
+    // Owned by Administrators, as goetia's is, but inheriting where goetia's is protected.
+    Descriptor::for_goetia()
+        .unwrap()
+        .create_each(std::slice::from_ref(&runs.root))
+        .unwrap();
+    for refused in [
+        runs.judge_roots(|_| Ok(())).unwrap_err(),
+        runs.ensure_roots(&disabled()).unwrap_err(),
+    ] {
         assert!(
-            matches!(refused, Error::FolderUnsafe { path, .. } if path == &goetia),
+            matches!(&refused, Error::FolderNotAsMade { path } if path == &runs.root),
             "{refused:?}"
         );
     }
-    assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
-
-    // `Goetia` passes, as an elevated install's does, and `logs`, which holds no records, is not judged, so `runs`,
-    // which is there and is not as goetia makes it, is what is refused.
-    fs::create_dir(&runs.root).unwrap();
-    let refused = runs.judge_roots(|_| Ok(())).unwrap_err();
-    assert!(
-        matches!(&refused, Error::FolderNotAsMade { path } if path == &runs.root),
-        "{refused:?}"
-    );
     assert_eq!(fs::read_dir(&runs.root).unwrap().count(), 0, "nothing was made in it");
 }
 
-/// `logs` holds no records, so the read-only judgement leaves it out: one that is there and is not as made refuses
-/// nothing, and is not judged at all.
+/// `logs` holds no records, so the read-only judgement leaves it out: one that is there and is not as made under
+/// goetia's own `Goetia` refuses nothing, and is not judged at all. Making `Goetia` owned by Administrators, as an
+/// install does, needs an elevated token.
 #[skuld::test]
-fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made() {
+fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
-    let logs = dir.path().join("Goetia").join("logs");
-    fs::create_dir_all(&logs).unwrap();
+    let goetia = dir.path().join("Goetia");
+    Descriptor::for_goetia()
+        .unwrap()
+        .create_each(std::slice::from_ref(&goetia))
+        .unwrap();
+    let logs = goetia.join("logs");
+    fs::create_dir(&logs).unwrap();
 
     let judged = runs
         .judge_roots(|path| {

@@ -36,8 +36,8 @@ pub(crate) use protected::{DEFAULT_LOG_ACCESS, Descriptor, is_as_wanted, missing
 pub use system::{Dacl, kernel_object_dacl};
 #[cfg(windows)]
 pub(crate) use system::{
-    ObjectId, display_path, file_id, index_at, is_unreadable, kernel_object_owner, normalise as lexical, read_object,
-    read_path, require_acls_under,
+    ObjectId, display_path, file_id, file_owner, index_at, is_unreadable, kernel_object_owner, normalise as lexical,
+    open as open_unfollowed, read_object, read_path, require_acls_under,
 };
 
 #[cfg(windows)]
@@ -534,7 +534,7 @@ mod system {
     }
 
     /// Opens `path` for its security alone. A link is opened as itself, not followed.
-    fn open(path: &Path) -> io::Result<File> {
+    pub(crate) fn open(path: &Path) -> io::Result<File> {
         OpenOptions::new()
             .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -640,13 +640,18 @@ mod system {
     /// `READ_CONTROL`. The DACL is not read, so what is unreadable in it cannot fail this. `name`
     /// stands for the object in an error.
     pub(crate) fn kernel_object_owner(handle: HANDLE, name: &Path) -> Result<Sid> {
-        let info = security_info(
-            handle,
-            SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            "read the owner of",
-            name,
-        )?;
+        owner_of(handle, SE_KERNEL_OBJECT, name)
+    }
+
+    /// The owner of the file or directory `file` is open on, which must be open with `READ_CONTROL` ([`open`]). The
+    /// DACL is not read, so what is unreadable in it cannot fail this. `path` stands for it in an error.
+    pub(crate) fn file_owner(file: &File, path: &Path) -> Result<Sid> {
+        owner_of(file.as_raw_handle() as HANDLE, SE_FILE_OBJECT, path)
+    }
+
+    /// The owner of `handle`, an open object of `kind` with `READ_CONTROL`. `name` stands for it in an error.
+    fn owner_of(handle: HANDLE, kind: SE_OBJECT_TYPE, name: &Path) -> Result<Sid> {
+        let info = security_info(handle, kind, OWNER_SECURITY_INFORMATION, "read the owner of", name)?;
         // SAFETY: `owner` points into `descriptor`, which `info` keeps live.
         unsafe { copy_sid(info.owner, "read the owner of", name) }
     }

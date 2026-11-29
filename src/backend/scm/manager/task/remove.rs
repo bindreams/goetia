@@ -23,10 +23,10 @@ use super::api::Registered;
 use super::verbs::{Processes, StopPin, System, gone, pin_records};
 use super::{TaskPath, TaskSnapshot};
 use crate::backend::InstalledService;
-use crate::backend::scm::folder::program_data;
+use crate::backend::scm::folder::{Ownership, program_data};
 use crate::backend::scm::kill::HoldOutcome;
 use crate::backend::scm::manager::{Scm, Uninstalled, shim_exe};
-use crate::backend::scm::runs::{Leftover, MarkerCheck, PauseKind, RemoveUnheldOutcome, Runs};
+use crate::backend::scm::runs::{MarkerCheck, PauseKind, RemoveUnheldOutcome, Runs};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::task_xml::TaskXml;
 use crate::error::{Error, RECORD_HOLDERS, Result};
@@ -45,6 +45,9 @@ enum Left {
     /// There was no task; run records left for it (by a failed install, an uninstall, or a task deleted
     /// outside goetia) are not all removed: some may be gone.
     LeftoverRecords,
+    /// [`Left::LeftoverRecords`], and the sweep of shim files nothing uses, which needs the lock that failed, was
+    /// not tried.
+    LeftoverRecordsUnswept,
 }
 
 /// An `uninstall` of `id` that failed with `cause`, led by what it left and the retry that finishes it. The retry
@@ -69,6 +72,10 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
             "`{id}` is not installed, and run records left for it could not be removed. Re-run `{command}` to remove \
              them"
         ),
+        Left::LeftoverRecordsUnswept => format!(
+            "`{id}` is not installed, and run records left for it could not be removed; the sweep of shim files \
+             nothing uses was not tried. Re-run `{command}` to remove them and sweep"
+        ),
     };
     Error::Step {
         what,
@@ -77,40 +84,47 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
 }
 
 /// What an uninstall says on stderr when its removal of the run records has to wait, each time the path it
-/// waits for changes: the manager has no channel for a notice, so it is said as its warnings are. A
-/// directory that is not empty with nothing known to hold what is in it is said as that, and claims no
-/// holder.
+/// waits for changes: the manager has no channel for a notice, so it is said as its warnings are.
 fn waiting_for_records(waits_for: &Path, kind: PauseKind) {
+    eprintln!("{}", wait_note(waits_for, kind));
+}
+
+/// The text of [`waiting_for_records`]. A directory that is not empty with nothing known to hold what is in it is
+/// said as that, and claims no holder; a held marker names no run, as runs hold only the records.
+fn wait_note(waits_for: &Path, kind: PauseKind) -> String {
+    let at = waits_for.display();
     match kind {
-        PauseKind::Held => eprintln!("waiting for {} to be released by {RECORD_HOLDERS}", waits_for.display()),
-        PauseKind::Emptying => eprintln!("waiting for {} to empty", waits_for.display()),
+        PauseKind::Held => format!("waiting for {at} to be released by {RECORD_HOLDERS}"),
+        PauseKind::Emptying => format!("waiting for {at} to empty"),
+        PauseKind::Marker => {
+            format!("waiting for the removal's marker {at} to be closed by the program that has it open")
+        }
     }
 }
 
 /// What a `--no-stop` uninstall says on stderr when it leaves run records, in the style of
-/// [`waiting_for_records`] and for the same two kinds of hold, or the marker alone: what was left, what holds it, and
-/// what removes it.
-fn left_records(id: &Id, left: &Leftover) {
-    eprintln!("{}", left_notice(id, left));
+/// [`waiting_for_records`] and for the same kinds of hold: what was left, what holds it, and what removes it.
+fn left_records(id: &Id, left: &Path, kind: PauseKind) {
+    eprintln!("{}", left_notice(id, left, kind));
 }
 
 /// The text of [`left_records`].
-fn left_notice(id: &Id, left: &Leftover) -> String {
+fn left_notice(id: &Id, left: &Path, kind: PauseKind) -> String {
     let command = format!("`goetia daemon uninstall {id}` removes them");
-    match left {
-        Leftover::Marker(at) => format!(
-            "the run records of `{id}` were removed, but the removal's marker {} was left: another program has it \
-             open; `goetia daemon uninstall {id}` removes it once it is closed",
-            at.display()
+    let at = left.display();
+    match kind {
+        PauseKind::Marker => format!(
+            "the run records of `{id}` were removed, but the removal's marker {at} was left: another program has it \
+             open; `goetia daemon uninstall {id}` removes it once it is closed"
         ),
-        Leftover::Records(at, PauseKind::Held) => format!(
-            "the run records of `{id}` were left: {} is held by {RECORD_HOLDERS}; {command} once it is released",
-            at.display()
-        ),
-        Leftover::Records(at, PauseKind::Emptying) => format!(
-            "the run records of `{id}` were left: {} was not yet empty, and nothing is known to hold what is in it; \
-             {command}",
-            at.display()
+        PauseKind::Held => {
+            format!(
+                "the run records of `{id}` were left: {at} is held by {RECORD_HOLDERS}; {command} once it is released"
+            )
+        }
+        PauseKind::Emptying => format!(
+            "the run records of `{id}` were left: {at} was not yet empty, and nothing is known to hold what is in it; \
+             {command}"
         ),
     }
 }
@@ -129,13 +143,13 @@ fn remove_records<G>(
     runs: &Runs,
     in_flight: RunInFlight,
     mut lock: impl FnMut() -> Result<G>,
-    left: impl FnOnce(&Leftover),
+    left: impl FnOnce(&Path, PauseKind),
 ) -> Result<()> {
     match in_flight {
         RunInFlight::Stop => runs.remove_all(waiting_for_records, lock),
         RunInFlight::Leave => {
-            if let RemoveUnheldOutcome::Left(leftover) = lock().and_then(|_held| runs.remove_unheld())? {
-                left(&leftover);
+            if let RemoveUnheldOutcome::Left(path, kind) = lock().and_then(|_held| runs.remove_unheld())? {
+                left(&path, kind);
             }
             Ok(())
         }
@@ -169,6 +183,11 @@ impl Scm {
 
     /// What `uninstall` of an id that is absent does for a task: the run records an `uninstall` that
     /// deleted the task could not remove, and the sweep a service's does.
+    ///
+    /// Whose `Goetia` and `runs` are is read first, from each folder itself ([`Runs::ownership`]): records under one
+    /// that is missing or not goetia's (a link a standard user made, say) are no task's of goetia's, and nothing is
+    /// placed, removed or followed through it. The sweep runs all the same. A failure to read whose they are is the
+    /// call's own error, and nothing is tried.
     pub(in crate::backend::scm) fn task_uninstall_absent(&self, id: &Id, in_flight: RunInFlight) -> Result<()> {
         self.uninstall_absent_with(
             id,
@@ -179,17 +198,35 @@ impl Scm {
         )
     }
 
-    /// [`Self::task_uninstall_absent`] over the record directory `runs` of `id`, and `lock`, which takes the
+    /// [`Self::task_uninstall_absent`] over the record directory `runs` of `id`: whose its folders are is read
+    /// ([`Runs::ownership`]), and when they are goetia's the records are removed
+    /// ([`Self::uninstall_left_records_with`]); else only `sweep` runs.
+    pub(super) fn uninstall_absent_with<L>(
+        &self,
+        id: &Id,
+        runs: &Runs,
+        in_flight: RunInFlight,
+        lock: impl FnMut() -> Result<L>,
+        sweep: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        match runs.ownership()? {
+            Ownership::Goetias => self.uninstall_left_records_with(id, runs, in_flight, lock, sweep),
+            Ownership::Missing | Ownership::Foreign => sweep(),
+        }
+    }
+
+    /// [`Self::uninstall_absent_with`] under folders that are goetia's, and `lock`, which takes the
     /// install lock for each step of the removal and is not held while it waits for a pin ([`remove_records`]),
     /// so that no install or uninstall waits for a run that lives on. A removal that fails says that the id is not
     /// installed and that records left for it could not be removed; some may be gone by then, unless an install took
     /// the id over meanwhile ([`Error::RunRecordsTakenOver`], told as it is). A `lock` that cannot be taken the first
     /// time is the call's own error; one that fails a later time (the marker is placed by then) is a failure of the
-    /// removal like any other. Either way the sweep, which takes the same lock, is not tried.
+    /// removal like any other, and its error says the sweep was not tried. Either way the sweep, which takes the same
+    /// lock, is not tried.
     ///
     /// `sweep` runs whether or not the records were removed, after the lock is released, unless taking it failed. If
     /// both fail, both errors are kept, the records' first. It is no stop and runs under either choice.
-    pub(super) fn uninstall_absent_with<L>(
+    pub(super) fn uninstall_left_records_with<L>(
         &self,
         id: &Id,
         runs: &Runs,
@@ -206,13 +243,14 @@ impl Scm {
                 takings.set(takings.get() + 1);
                 lock().inspect_err(|_| failed_taking.set(Some(takings.get())))
             };
-            remove_records(runs, in_flight, lock, |leftover| left_records(id, leftover)).map_err(|e| {
+            remove_records(runs, in_flight, lock, |path, kind| left_records(id, path, kind)).map_err(|e| {
                 // Neither says "`id` is not installed": the first changed nothing, and in the second an install has
                 // just taken the id, so the retry the wrapper names would remove what that install made.
-                if failed_taking.get() == Some(1) || matches!(e, Error::RunRecordsTakenOver { .. }) {
-                    e
-                } else {
-                    uninstall_failed(id, Left::LeftoverRecords, in_flight, e)
+                match failed_taking.get() {
+                    Some(1) => e,
+                    _ if matches!(e, Error::RunRecordsTakenOver { .. }) => e,
+                    Some(_) => uninstall_failed(id, Left::LeftoverRecordsUnswept, in_flight, e),
+                    None => uninstall_failed(id, Left::LeftoverRecords, in_flight, e),
                 }
             })
         } else {
@@ -295,7 +333,7 @@ impl Scm {
             Err(e @ Error::TaskFolderKept { .. }) => eprintln!("warning: {}", e.report()),
             Err(e) => return Err(uninstall_failed(id, left, in_flight, e)),
         }
-        remove_records(runs, in_flight, || Ok(()), |leftover| left_records(id, leftover))
+        remove_records(runs, in_flight, || Ok(()), |path, kind| left_records(id, path, kind))
             .map_err(|e| uninstall_failed(id, Left::Records, in_flight, e))
     }
 }
