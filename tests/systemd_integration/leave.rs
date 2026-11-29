@@ -291,8 +291,7 @@ fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_nothi
 /// and the uninstall stops it, which starts nothing, so nothing of the id is listed once it returns.
 #[skuld::test]
 fn no_stop_on_a_service_whose_restart_is_queued_starts_nothing_and_leaves_nothing_listed(
-    #[fixture(systemd_group)] _group: &Group,
-    #[fixture(queued_restart)] _queued: &(),
+    #[fixture(queued_restart)] _group: &Group,
 ) {
     let id = support::random_test_id();
     let _guard = ServiceGuard::new(&id);

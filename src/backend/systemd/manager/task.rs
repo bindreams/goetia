@@ -378,7 +378,8 @@ impl Systemd {
     /// `install`, which was not asked for it, goes on. An `Err` is a step that ended the call where it failed. A
     /// reload that fails, or a removal that ends the call, after a file was removed names what clears each removed
     /// unit by hand: a re-run clears only the units whose files it removes itself. A removal of the job that ends the
-    /// call after the timer's says the job is still installed, which a re-run removes.
+    /// call after the timer's says the timer's file is removed, and the id still installed only as
+    /// [`job_unremoved`] reads it.
     pub(super) fn settle(
         &self,
         id: &str,
@@ -466,13 +467,8 @@ impl Systemd {
                 gone.push(UnitKind::Timer);
             }
             if let Some(job) = snapshot.service_text() {
-                remove_verified(Path::new(UNIT_DIR), id, UnitKind::Service, job).map_err(|e| {
-                    let done = format!(
-                        "the file of `{id}.timer` is removed and that of `{id}.service` is not, so `{id}` is still \
-                         installed and a re-run of the uninstall removes it"
-                    );
-                    unreloaded(&done, id, &gone, e)
-                })?;
+                remove_verified(Path::new(UNIT_DIR), id, UnitKind::Service, job)
+                    .map_err(|e| unreloaded(&job_unremoved(id, &e), id, &gone, e))?;
                 gone.push(UnitKind::Service);
             }
             removed = remove_dir_if_present(&dropin_dir(id, UnitKind::Service));
@@ -564,7 +560,8 @@ impl Systemd {
                         id: id.to_string(),
                         shown,
                     };
-                    let remedy = format!("run `systemctl stop {unit}` to clear it");
+                    // The restart's timer may fail the unit before a stop by hand reaches it.
+                    let remedy = clearing_by_hand(&unit, kind);
                     return Err(left_listed(done, &unit, "listed as activating", &remedy, source));
                 }
                 Clearing::Nothing => return Ok(()),
@@ -626,6 +623,22 @@ fn failed_state_unread(done: &str, unit: &str, kind: UnitKind, source: Error) ->
             clearing_by_hand(unit, kind)
         ),
         source: Box::new(source),
+    }
+}
+
+/// What an uninstall has done when the removal of `id`'s job, `removing` its error, ends it after the timer's file
+/// was removed. The id is said to be still installed, which a re-run removes, only where the job changed since `read`
+/// ([`Error::ConcurrentChange`]) and a unit file of goetia's is at its path now (read once): no file there, or a
+/// stranger's, is no installed id, and what another failure left is its own error's to say.
+fn job_unremoved(id: &str, removing: &Error) -> String {
+    let timer = format!("the file of `{id}.timer` is removed");
+    if matches!(removing, Error::ConcurrentChange { .. }) && discover::holds_ours(id, UnitKind::Service) {
+        format!(
+            "{timer} and `{id}.service` still holds a unit file of goetia's, so `{id}` is still installed and a \
+             re-run of the uninstall removes it"
+        )
+    } else {
+        timer
     }
 }
 

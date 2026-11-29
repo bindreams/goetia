@@ -2017,7 +2017,10 @@ fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fi
             "{case}: {e:?}"
         );
         let message = e.report().to_string();
-        assert!(message.contains(&format!("`{id}.timer` is removed")), "{case}: {message}");
+        assert!(
+            message.contains(&format!("`{id}.timer` is removed")),
+            "{case}: {message}"
+        );
         assert_eq!(
             message.contains(&format!("`{id}` is still installed")),
             still_installed,
@@ -2037,7 +2040,10 @@ fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fi
             !message.contains(&format!("reset-failed {id}.service")),
             "{case}: only the timer was removed: {message}"
         );
-        assert!(!unit_path(&id, UnitKind::Timer).exists(), "{case}: the timer's file is gone");
+        assert!(
+            !unit_path(&id, UnitKind::Timer).exists(),
+            "{case}: the timer's file is gone"
+        );
         assert_eq!(calls_of(&fake).last(), Some(&stop_call(&id)), "{case}: no reload");
     }
 }

@@ -405,6 +405,15 @@ pub(super) fn timer_is_foreign(id: &str) -> Result<bool> {
         .map_err(|failure| failure.undetermined(id))
 }
 
+/// Whether a unit file of goetia's (marked, whether or not its blob decodes) is at `id`'s `kind` path now: `false`
+/// for nothing, a stranger's file, or a read that failed.
+pub(super) fn holds_ours(id: &str, kind: UnitKind) -> bool {
+    matches!(
+        classify_and_read(&unit_path(id, kind)).map(artifact),
+        Ok(Artifact::Marked { .. })
+    )
+}
+
 /// What `Backend::read` answers for `id`.
 pub(super) fn read(id: &Id) -> Result<ReadOutcome<Fragment>> {
     let id_str = id.as_str();

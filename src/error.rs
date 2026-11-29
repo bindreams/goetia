@@ -161,8 +161,9 @@ pub enum Error {
     /// (a state goetia does not know, no `state` line), or could not read it whole: that no process
     /// remains is not established, so the stop is not reported as done. A SIGTERM an earlier pass sent
     /// stands. A task's start requested right after an unwaited stop (`restart --timeout 0`) reads its job
-    /// first, and a read that failed is this too: no start is sent. On systemd, an `uninstall` whose stop of a
-    /// removed unit's waiting restart succeeded and whose read after it still shows the restart waiting.
+    /// first, and a read that failed is this too: no start is sent. On systemd, a call that removed a unit's file
+    /// (an `uninstall`, or an `install` that removed a stand-in, where it is a warning) whose stop of the unit's
+    /// waiting restart succeeded and whose read after it still shows the restart waiting.
     /// Indeterminate, like [`StartUnconfirmed`](Error::StartUnconfirmed). `shown` is what the manager showed,
     /// as the rest of the sentence.
     #[error("`{id}` may not have stopped: {shown}")]
