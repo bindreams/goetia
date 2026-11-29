@@ -19,7 +19,7 @@ use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
 use crate::backend::scm::manager::identity;
 use crate::backend::scm::sid::creator_owner;
-use crate::error::{LogRefusal, is_escaped};
+use crate::error::{LogRefusal, MissingLogFolder, is_escaped};
 use crate::spec::Id;
 
 /// `OBJECT_INHERIT_ACE`: the entry is passed on to the files made in the folder it is on.
@@ -111,13 +111,13 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                     shown[0].display(),
                 ));
             }
-            Error::LogFolderMissing {
+            Error::LogFolderMissing(Box::new(MissingLogFolder {
                 daemon: id.to_string(),
                 log: log.to_path_buf(),
                 missing: shown[0].clone(),
                 account: daemon_name.clone(),
                 statements: missing_folder_statements(&folders, &sid_display(daemon)),
-            }
+            }))
         }
         Missing::DanglingLink(link) => refuse(format!(
             "`logs: {}` is in a folder that does not exist: {} is a link that leads to nothing, and the shim makes no \

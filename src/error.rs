@@ -454,18 +454,10 @@ pub enum Error {
         source: Option<SharedError>,
     },
 
-    /// A Windows daemon's own `logs:` path is in a folder that does not exist, `missing` the first such, and the shim
-    /// does not make it. `statements` make it and each missing folder below it so that only administrators and
-    /// `account` can change them; the report prints each on a line of its own, indented by
-    /// [`PRINTED_STATEMENT_INDENT`].
+    /// A Windows daemon's own `logs:` path is in a folder that does not exist, and the shim does not make it.
+    /// Boxed, so that the error stays small: see `clippy::result_large_err`.
     #[error("{}", Written(self))]
-    LogFolderMissing {
-        daemon: String,
-        log: PathBuf,
-        missing: PathBuf,
-        account: String,
-        statements: Vec<String>,
-    },
+    LogFolderMissing(Box<MissingLogFolder>),
 
     /// A metadata blob (`blob::decode`) is not usable: malformed base64,
     /// malformed JSON, or a schema this build does not understand.
@@ -945,7 +937,7 @@ impl Error {
             | Error::Interpolate { .. }
             | Error::Yaml(_)
             | Error::Invalid { .. }
-            | Error::LogFolderMissing { .. }
+            | Error::LogFolderMissing(_)
             | Error::Blob { .. }
             | Error::NotInstalled { .. }
             | Error::Foreign { .. }
@@ -1106,13 +1098,7 @@ impl Error {
             }
             Error::OutputAlsoFailed { id, shown, .. } => Some(output_also_failed_message(id, shown)),
             Error::RawOs { os } => Some(raw_os_message(os)),
-            Error::LogFolderMissing {
-                daemon,
-                log,
-                missing,
-                account,
-                statements,
-            } => Some(log_folder_missing_message(daemon, log, missing, account, statements)),
+            Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
             Error::ProcessWaitTimeout {
                 id,
                 pid,
@@ -1325,6 +1311,18 @@ impl Error {
             source: source.into(),
         }
     }
+}
+
+/// What [`Error::LogFolderMissing`] knows: `missing` is the first folder of `log`'s that does not exist, and
+/// `statements` make it and each missing folder below it so that only administrators and `account` can change them.
+/// The report prints each statement on a line of its own, indented by [`PRINTED_STATEMENT_INDENT`].
+#[derive(Debug)]
+pub struct MissingLogFolder {
+    pub daemon: String,
+    pub log: PathBuf,
+    pub missing: PathBuf,
+    pub account: String,
+    pub statements: Vec<String>,
 }
 
 /// What an object that [`Error::FolderUnsafe`] refuses is for, which decides what the refusal says follows from
@@ -1611,13 +1609,15 @@ fn both_message<'a>(first: &'a Error, then: &'a Error) -> Pieces<'a> {
 pub(crate) const PRINTED_STATEMENT_INDENT: &str = "    ";
 
 /// [`Error::LogFolderMissing`]'s message: the refusal, then [`statement_lines`].
-fn log_folder_missing_message<'a>(
-    daemon: &str,
-    log: &Path,
-    missing: &Path,
-    account: &str,
-    statements: &'a [String],
-) -> Pieces<'a> {
+fn log_folder_missing_message(
+    MissingLogFolder {
+        daemon,
+        log,
+        missing,
+        account,
+        statements,
+    }: &MissingLogFolder,
+) -> Pieces<'_> {
     Pieces::new()
         .text(format!(
             "daemon `{daemon}`: `logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make \

@@ -95,17 +95,14 @@ fn invalid_refusal(log: &Path) -> String {
 /// The refusal of `log` for a folder that does not exist, as the report the CLI prints writes it.
 fn missing_refusal(log: &Path) -> String {
     match check(log) {
-        Err(e @ (Error::LogFolderMissing { .. } | Error::Invalid { .. })) => e.report().to_string(),
+        Err(e @ (Error::LogFolderMissing(_) | Error::Invalid { .. })) => e.report().to_string(),
         other => panic!("{} must be refused for a missing folder: {other:?}", log.display()),
     }
 }
 
 /// That `said` prints no statement to run.
 fn assert_no_statement(said: &str) {
-    assert!(
-        printed_statements(said).is_empty(),
-        "{said}"
-    );
+    assert!(printed_statements(said).is_empty(), "{said}");
 }
 
 #[skuld::test]

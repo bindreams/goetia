@@ -129,7 +129,10 @@ fn a_logs_folder_others_can_add_to_is_refused_at_install_and_at_an_up_to_date_re
             }
             other => panic!("{kind:?}: a folder users can add to must be refused for its permissions: {other:?}"),
         }
-        assert!(goetia::testing::printed_statements(&said).is_empty(), "{kind:?}: {said}");
+        assert!(
+            goetia::testing::printed_statements(&said).is_empty(),
+            "{kind:?}: {said}"
+        );
         mgr.status(&guard.id).expect("the installed daemon is as it was");
 
         // A first install is refused as well, and registers nothing.
@@ -205,7 +208,10 @@ fn a_log_another_account_owns_is_refused_at_install(#[fixture(scm_group)] _group
             }
             other => panic!("{kind:?}: a log Users own must be refused for its owner: {other:?}"),
         }
-        assert!(goetia::testing::printed_statements(&said).is_empty(), "{kind:?}: {said}");
+        assert!(
+            goetia::testing::printed_statements(&said).is_empty(),
+            "{kind:?}: {said}"
+        );
         assert!(!said.contains("delete the log"), "{kind:?}: {said}");
         assert_not_installed(&mgr, &guard.id, &format!("{kind:?}"));
     }
