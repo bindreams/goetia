@@ -91,6 +91,13 @@ pub trait ServiceManager {
     /// stand-in's path is refused with [`Error::StandinBlocked`] whenever the job goetia removes is there. Other
     /// states: README "Uninstalling a daemon".
     ///
+    /// **launchd**: a run can be left only by leaving its label loaded. A run of a job launchd keeps alive (its
+    /// plist's `KeepAlive`) would be restarted from memory whatever is removed, so `Leave` is refused with
+    /// [`Error::KeptAlive`], with nothing changed, for a run in flight and for one not ruled out (a state not
+    /// shown idle, a read of the job launchd answered with an error); a plist whose `KeepAlive` cannot be read is
+    /// that read's own error. Where a run is ruled out, `Leave` never reads the plist. The job is read before
+    /// anything changes, and a task's again once its timer is out, so a run the timer started meanwhile is left.
+    ///
     /// On Windows a `protocol: plain` service leaves shim files behind (see
     /// `EmbeddedStockShim`), and this removes the ones no other
     /// service or process uses once its own host has exited. If that cleanup fails the service is
