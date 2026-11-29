@@ -130,9 +130,10 @@ pub fn program_data() -> PathBuf {
     goetia::testing::program_data()
 }
 
-/// A new folder under `%ProgramData%` that the check of a daemon's own `logs:` passes: owned by Administrators
-/// (this process is elevated), and only SYSTEM, Administrators and the accounts `modify` (SIDs as `S-1-5-...`)
-/// hold rights in it, inherited by what is made in it. The folder is removed when the guard drops; the guard is
+/// A new folder under `%ProgramData%` that the check of a daemon's own `logs:` passes: owned by Administrators,
+/// which an elevated process may set (a folder it makes may be its own account's, which the check refuses), and only
+/// SYSTEM, Administrators and the accounts `modify` (SIDs as `S-1-5-...`) hold rights in it, inherited by what is
+/// made in it. The folder is removed when the guard drops; the guard is
 /// made before the folder, so a failed creation still leaves nothing. A temporary directory of the user's cannot
 /// serve: the user's profile is a folder that user can change, which the check refuses on the way to the log.
 #[cfg(windows)]
@@ -148,6 +149,7 @@ pub fn protected_dir(modify: &[String]) -> cleanup::DirGuard {
     let mut args = vec![path_str, "/inheritance:r", "/grant:r"];
     args.extend(grants.iter().map(String::as_str));
     cmd::run("icacls", &args).expect_ok();
+    cmd::run("icacls", &[path_str, "/setowner", "*S-1-5-32-544"]).expect_ok();
     guard
 }
 

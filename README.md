@@ -1887,12 +1887,17 @@ path when:
   share that is not there.
 
 The error names the object it refused (a directory on the way, the log's directory, or the log), the account and
-the right, and prints no command for a directory or a log that is there. A log in a directory of its own passes when
-that directory is made for it by the commands `install` prints: name a `logs:` path in a directory that does not
-exist yet, under directories the refused account cannot change, and run `install`. It refuses the path and prints
-a `mkdir` for the missing directories, then, for each directory it makes, outermost first, an `icacls` command
-that leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it and passes those on.
-Run them in an elevated prompt, then run `install` again.
+the right, and prints no command for a directory or a log that is there. When the log itself is refused and the
+file the shim would make in its place passes, the error also says to delete the log, after keeping what is in it:
+the shim makes it again from what its directory passes on.
+
+A log in a directory of its own passes when that directory is made for it by the commands `install` prints: name a
+`logs:` path in a directory that does not exist yet, under directories the refused account cannot change, and run
+`install`. It judges the directories that are there first, and refuses one as above. Otherwise it refuses the path
+and prints a `mkdir` for the missing directories, then, for each directory it makes, outermost first, an `icacls`
+command that leaves SYSTEM, Administrators and the daemon's account the only ones with rights in it and passes those
+on, and one that makes Administrators its owner. Each path is in single quotes, so nothing in it is expanded. Run
+them in an elevated PowerShell, then run `install` again.
 
 A directory on a volume that keeps no permissions (FAT) never passes. A directory made with a plain `mkdir`
 under `C:\` or `%ProgramData%` does not pass either: it inherits rights for other users. Changes made after

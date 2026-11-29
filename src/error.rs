@@ -1323,6 +1323,9 @@ pub enum LogRefusal {
     /// The owner or an entry of an object on the way to the log, of the log's folder or of the log. A new folder,
     /// made by the commands install prints for a missing one, passes.
     Permissions,
+    /// The owner or an entry of the log, which is there, in a folder that passes, and that passes what the shim
+    /// would make the log with were it not there.
+    ExistingLog,
     /// The volume keeps no permissions.
     Volume,
 }
@@ -1338,8 +1341,14 @@ impl fmt::Display for FolderRole {
                 )?;
                 // No command for what is there: one right for every existing folder would need a model of Windows'
                 // access check. A folder made by the commands for a missing one passes.
+                if *refused == LogRefusal::ExistingLog {
+                    f.write_str(
+                        "delete the log, after keeping what is in it: the shim makes it again from what its folder \
+                         passes on, which passes; or ",
+                    )?;
+                }
                 f.write_str(match refused {
-                    LogRefusal::Permissions => {
+                    LogRefusal::Permissions | LogRefusal::ExistingLog => {
                         "name a `logs:` path in a folder of its own that does not exist yet (install prints the \
                          commands that make it), in folders that account cannot change; or"
                     }

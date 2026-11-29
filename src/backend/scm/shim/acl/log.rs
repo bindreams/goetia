@@ -57,21 +57,51 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
             display_path(object).display()
         ))
     };
+    let as_log = |refused: LogRefusal| FolderRole::DaemonLog {
+        daemon: daemon_name.clone(),
+        refused,
+    };
+    let unsafe_as_log = |refusal: Unsafe, refused: LogRefusal| refusal.into_error_as(as_log(refused));
+    // The reads refuse a volume that keeps no permissions in the words for the shim's own folders.
+    let on_volume = |e: Error| match e {
+        Error::FolderUnsafe {
+            path, account, right, ..
+        } if right == BYPASS_ACCESS_CONTROL_ON => Error::FolderUnsafe {
+            path,
+            account,
+            right,
+            role: Box::new(as_log(LogRefusal::Volume)),
+        },
+        other => other,
+    };
     let missing_refusal = |missing: Missing| match missing {
         Missing::Folders(missing) => {
+            // The commands make the path pass only where what they make it in passes.
+            let above = missing[0]
+                .parent()
+                .expect("a missing folder has a parent: a root is `Missing::Root`");
+            match system::read_chain(above).map_err(on_volume) {
+                Err(e) => return e,
+                Ok(chain) => {
+                    if let Err(refusal) = verdict(&chain, Some(daemon)) {
+                        return unsafe_as_log(refusal, LogRefusal::Permissions);
+                    }
+                }
+            }
             let daemon_sid = sid_display(daemon);
             let commands: String = missing
                 .iter()
-                .map(|made| format!(", then `{}`", log_folder_command(&display_path(made), &daemon_sid)))
+                .flat_map(|made| log_folder_commands(&display_path(made), &daemon_sid))
+                .map(|command| format!(", then `{command}`"))
                 .collect();
             refuse(format!(
                 "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make it, and each \
                  missing folder above it, so that only administrators and {daemon_name} can change them (a folder \
-                 made takes what its parent passes on, and each is judged): in an elevated prompt run `mkdir \
-                 \"{}\"`{commands}; or remove `logs:` to use goetia's own log",
+                 made takes what its parent passes on, and each is judged): in an elevated PowerShell run `mkdir \
+                 {}`{commands}; or remove `logs:` to use goetia's own log",
                 log.display(),
                 display_path(missing[0]).display(),
-                display_path(folder).display(),
+                powershell_quoted(&display_path(folder)),
             ))
         }
         Missing::DanglingLink(link) => refuse(format!(
@@ -88,35 +118,11 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
         )),
         Missing::NotAFolder(object) => not_a_folder(object),
     };
-    // A folder made since the first look is judged as it is now; one gone again is walked again.
-    let final_folder = loop {
-        match fs::canonicalize(folder) {
-            Ok(final_folder) => break final_folder,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if let Some(missing) = missing(folder)? {
-                    return Err(missing_refusal(missing));
-                }
-            }
-            Err(e) => return Err(Error::os_at("resolve", folder, e)),
-        }
+    let final_folder = match locate(folder)? {
+        LocateOutcome::Found(final_folder) => final_folder,
+        LocateOutcome::Missing(missing) => return Err(missing_refusal(missing)),
     };
     let shown_folder = display_path(&final_folder);
-    let as_log = |refused: LogRefusal| FolderRole::DaemonLog {
-        daemon: daemon_name.clone(),
-        refused,
-    };
-    // The reads refuse a volume that keeps no permissions in the words for the shim's own folders.
-    let on_volume = |e: Error| match e {
-        Error::FolderUnsafe {
-            path, account, right, ..
-        } if right == BYPASS_ACCESS_CONTROL_ON => Error::FolderUnsafe {
-            path,
-            account,
-            right,
-            role: Box::new(as_log(LogRefusal::Volume)),
-        },
-        other => other,
-    };
 
     let mut own = read_path(&final_folder).map_err(on_volume)?;
     if own.kind != ObjectKind::Folder {
@@ -127,8 +133,12 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
     let mut chain = system::read_chain(folder).map_err(on_volume)?;
     chain.insert(0, own);
 
-    match open_as_itself(&absolute)? {
-        None => chain.push(made),
+    // Whether the shim would make the log afresh in a way that passes, were it deleted: `None` while it is not there.
+    let made_again_passes = match open_as_itself(&absolute)? {
+        None => {
+            chain.push(made);
+            None
+        }
         Some(file) => {
             let info = standard_info(&file).map_err(|e| Error::os_at("read", &absolute, e))?;
             if is_link(&file).map_err(|e| Error::os_at("read the type of", &absolute, e))? {
@@ -152,27 +162,54 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                 )));
             }
             chain.push(read_object(&file, display_path(&absolute))?);
+            Some(verdict(std::slice::from_ref(&made), Some(daemon)).is_ok())
         }
-    }
+    };
 
-    verdict(&chain, Some(daemon)).map_err(|refusal| refusal.into_error_as(as_log(LogRefusal::Permissions)))
+    verdict(&chain, Some(daemon)).map_err(|refusal| {
+        // The folders are judged first, so a refusal of the log is one of a log in a folder that passed.
+        let refused = if made_again_passes == Some(true) && refusal.path == display_path(&absolute) {
+            LogRefusal::ExistingLog
+        } else {
+            LogRefusal::Permissions
+        };
+        unsafe_as_log(refusal, refused)
+    })
 }
 
-/// The `icacls` command that leaves only SYSTEM, Administrators and the daemon's account (`daemon_sid`, as
-/// `S-1-5-...`) with rights in `folder`, a folder just made, passed on to what is made in it: its inherited entries
-/// are cut. It acts on a link itself (`/L`). Written with SIDs, which no language of Windows changes.
-fn log_folder_command(folder: &Path, daemon_sid: &str) -> String {
+/// The PowerShell commands, in order, that leave only SYSTEM, Administrators and the daemon's account (`daemon_sid`,
+/// as `S-1-5-...`) with rights in `folder`, a folder just made, passed on to what is made in it, and make
+/// Administrators its owner: its inherited entries are cut. They act on a link itself (`/L`). Written with SIDs, which
+/// no language of Windows changes. `icacls` takes no `/setowner` beside `/grant` (measured: "Invalid parameter").
+fn log_folder_commands(folder: &Path, daemon_sid: &str) -> [String; 2] {
     const SYSTEM: &str = "S-1-5-18";
     const ADMINISTRATORS: &str = "S-1-5-32-544";
     let daemon_grant = if [SYSTEM, ADMINISTRATORS].contains(&daemon_sid) {
         String::new()
     } else {
-        format!(" *{daemon_sid}:(OI)(CI)M")
+        format!(" '*{daemon_sid}:(OI)(CI)M'")
     };
-    format!(
-        "icacls \"{}\" /L /inheritance:r /grant:r *{SYSTEM}:(OI)(CI)F *{ADMINISTRATORS}:(OI)(CI)F{daemon_grant}",
-        folder.display()
-    )
+    let folder = powershell_quoted(folder);
+    [
+        format!(
+            "icacls {folder} /L /inheritance:r /grant:r '*{SYSTEM}:(OI)(CI)F' '*{ADMINISTRATORS}:(OI)(CI)F'{daemon_grant}"
+        ),
+        format!("icacls {folder} /setowner '*{ADMINISTRATORS}' /L"),
+    ]
+}
+
+/// `path` as a PowerShell string that holds it as it is: in single quotes, in which nothing is expanded, with each
+/// character PowerShell reads as a single quote (`'` and the typographic `‘’‚‛`) doubled.
+fn powershell_quoted(path: &Path) -> String {
+    let mut quoted = String::from("'");
+    for c in path.to_string_lossy().chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// Why a log's folder that does not resolve is not there.
@@ -187,9 +224,16 @@ enum Missing<'a> {
     NotAFolder(&'a Path),
 }
 
-/// Why `folder`, which did not resolve, is not there: it and its ancestors, walked up to the first that is there.
-/// `None` when `folder` is there now.
-fn missing(folder: &Path) -> Result<Option<Missing<'_>>> {
+/// What [`locate`] found of a log's folder.
+enum LocateOutcome<'a> {
+    /// The folder is there, at this final path (links resolved).
+    Found(PathBuf),
+    /// It is not, for this reason.
+    Missing(Missing<'a>),
+}
+
+/// Resolves `folder`, or says why it is not there: it and its ancestors, walked up to the first that is there.
+fn locate(folder: &Path) -> Result<LocateOutcome<'_>> {
     let mut missing = Vec::new();
     for ancestor in folder.ancestors() {
         match fs::canonicalize(ancestor) {
@@ -198,10 +242,10 @@ fn missing(folder: &Path) -> Result<Option<Missing<'_>>> {
                     .map_err(|e| Error::os_at("read the type of", &resolved, e))?
                     .is_dir();
                 if !is_dir {
-                    return Ok(Some(Missing::NotAFolder(ancestor)));
+                    return Ok(LocateOutcome::Missing(Missing::NotAFolder(ancestor)));
                 }
                 if missing.is_empty() {
-                    return Ok(None);
+                    return Ok(LocateOutcome::Found(resolved));
                 }
                 break;
             }
@@ -209,16 +253,16 @@ fn missing(folder: &Path) -> Result<Option<Missing<'_>>> {
             Err(e) => return Err(Error::os_at("resolve", ancestor, e)),
         }
         if ancestor.parent().is_none() {
-            return Ok(Some(Missing::Root(ancestor)));
+            return Ok(LocateOutcome::Missing(Missing::Root(ancestor)));
         }
         // An entry that is there but does not resolve is a link to what is not.
         if open_as_itself(ancestor)?.is_some() {
-            return Ok(Some(Missing::DanglingLink(ancestor)));
+            return Ok(LocateOutcome::Missing(Missing::DanglingLink(ancestor)));
         }
         missing.push(ancestor);
     }
     missing.reverse();
-    Ok(Some(Missing::Folders(missing)))
+    Ok(LocateOutcome::Missing(Missing::Folders(missing)))
 }
 
 /// The file at `path`, opened as itself (a link is not followed) for its permissions and attributes alone, or

@@ -14,6 +14,7 @@ use crate::backend::scm::shim::acl::acl_tests::{FULL, OBJECT_INHERIT, allow, use
 use crate::backend::scm::sid::{administrators, owner_rights, sid_display, sid_from_parts, system};
 use crate::backend::scm::test_support::set_dacl;
 use crate::elevation::test_support::process_user_sid;
+use crate::testing::groups::{Group, scm_group};
 use crate::testing::run_printed_commands;
 
 const CONTAINER_INHERIT_ONLY: u8 = 0x02 | 0x08;
@@ -230,7 +231,8 @@ fn assert_the_daemon_can_append(log: &Path) {
 }
 
 /// A refusal of a path that is there names what it refused and prints no command: it points to a new folder, whose
-/// commands install prints, whatever was refused.
+/// commands install prints, whatever was refused. A log that is there, in a folder that passes what it would make,
+/// is also said to be made again once deleted; no other refusal says so.
 #[skuld::test]
 fn a_refusal_of_what_is_there_names_it_and_prints_no_command(#[fixture(temp_dir)] dir: &Path) {
     let root = dir.canonicalize().unwrap();
@@ -261,13 +263,13 @@ fn a_refusal_of_what_is_there_names_it_and_prints_no_command(#[fixture(temp_dir)
     );
     set_dacl(&Descriptor::from_sddl(&sddl).unwrap(), &link).unwrap();
 
-    for (folder, refused) in [
-        (&explicit, display_path(&explicit)),
-        (&passes_on, display_path(&passes_on.join("app.log"))),
-        (&own_entry, display_path(&own_entry.join("app.log"))),
-        (&inherited, display_path(&inherited.join("app.log"))),
-        (&below_outer, display_path(&outer)),
-        (&link, display_path(&link)),
+    for (folder, refused, made_again) in [
+        (&explicit, display_path(&explicit), false),
+        (&passes_on, display_path(&passes_on.join("app.log")), false),
+        (&own_entry, display_path(&own_entry.join("app.log")), true),
+        (&inherited, display_path(&inherited.join("app.log")), false),
+        (&below_outer, display_path(&outer), false),
+        (&link, display_path(&link), false),
     ] {
         let log = folder.join("app.log");
         let (path, ..) = unsafe_refusal(&log);
@@ -279,35 +281,82 @@ fn a_refusal_of_what_is_there_names_it_and_prints_no_command(#[fixture(temp_dir)
             "{said}"
         );
         assert!(!said.contains("icacls") && !said.contains("mkdir"), "{said}");
+        assert_eq!(said.contains("delete the log"), made_again, "{said}");
     }
+}
+
+/// Runs the commands the refusal of `log`, whose folders from `first_missing` down are missing, prints, and asserts
+/// that they made each of those folders, owned by Administrators, and that the path then passes and the daemon can
+/// append to the log.
+fn assert_the_printed_commands_make_the_path_pass(log: &Path, first_missing: &Path) {
+    let said = invalid_refusal(log);
+    run_printed_commands(&said);
+
+    let made: Vec<&Path> = log
+        .parent()
+        .unwrap()
+        .ancestors()
+        .take_while(|folder| folder.starts_with(first_missing))
+        .collect();
+    let security: Vec<_> = made.iter().map(|folder| read_path(folder)).collect();
+    for (folder, security) in made.iter().zip(&security) {
+        let owner = security.as_ref().map(|security| &security.owner);
+        assert_eq!(
+            owner.ok(),
+            Some(&administrators()),
+            "the owner of {}: {said}",
+            folder.display()
+        );
+    }
+    assert!(check(log).is_ok(), "{said}: {:?}; made: {security:?}", check(log));
+    assert_the_daemon_can_append(log);
 }
 
 /// The commands a missing folder's refusal prints, run as printed, make the path pass and leave the daemon able to
 /// append to the log. The first missing folder is in one that passes on what lets users change what is made in it.
+/// Setting an owner of Administrators needs an elevated token, which the group's tests have.
 #[skuld::test]
-fn the_commands_a_missing_folder_prints_make_the_path_pass(#[fixture(temp_dir)] dir: &Path) {
+fn the_commands_a_missing_folder_prints_make_the_path_pass(
+    #[fixture(scm_group)] _group: &Group,
+    #[fixture(temp_dir)] dir: &Path,
+) {
     let open = make_folder(&dir.canonicalize().unwrap(), "open", "(A;OICIIO;FA;;;BU)");
-    let log = open.join("missing").join("app").join("app.log");
+    let first_missing = open.join("missing");
 
-    let said = invalid_refusal(&log);
-    run_printed_commands(&said);
+    assert_the_printed_commands_make_the_path_pass(&first_missing.join("app").join("app.log"), &first_missing);
+}
 
-    assert!(check(&log).is_ok(), "{said}: {:?}", check(&log));
-    assert_the_daemon_can_append(&log);
+/// What a shell would expand or end a quoted path at is in the names of the folders the commands make, as it is:
+/// cmd's `%NAME%`, PowerShell's `$name`, its quotes (`'` and `’`), a wildcard's `[`, and two spaces.
+#[skuld::test]
+fn the_commands_make_folders_named_with_what_a_shell_expands_as_they_are_named(
+    #[fixture(scm_group)] _group: &Group,
+    #[fixture(temp_dir)] dir: &Path,
+) {
+    let open = make_folder(&dir.canonicalize().unwrap(), "open", "");
+    let first_missing = open.join("%TEMP%");
+    let log = first_missing.join("$x [1] it's  q’z").join("app.log");
+
+    assert_the_printed_commands_make_the_path_pass(&log, &first_missing);
 }
 
 /// A daemon that runs as SYSTEM or Administrators already holds full control in the command: no grant of its own.
 #[skuld::test]
 fn a_made_folders_command_grants_the_daemon_only_when_it_is_neither_system_nor_administrators() {
     let folder = Path::new(r"C:\logs\app");
-    let fixed = r#"icacls "C:\logs\app" /L /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F"#;
+    let fixed = r"icacls 'C:\logs\app' /L /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'";
+    let owner = r"icacls 'C:\logs\app' /setowner '*S-1-5-32-544' /L";
 
     assert_eq!(
-        log_folder_command(folder, "S-1-5-19"),
-        format!("{fixed} *S-1-5-19:(OI)(CI)M")
+        log_folder_commands(folder, "S-1-5-19"),
+        [format!("{fixed} '*S-1-5-19:(OI)(CI)M'"), owner.to_string()]
     );
     for sid in ["S-1-5-18", "S-1-5-32-544"] {
-        assert_eq!(log_folder_command(folder, sid), fixed, "{sid}");
+        assert_eq!(
+            log_folder_commands(folder, sid),
+            [fixed.to_string(), owner.to_string()],
+            "{sid}"
+        );
     }
 }
 
@@ -354,6 +403,44 @@ fn a_missing_folder_is_refused_naming_the_first_that_is_missing(#[fixture(temp_d
     );
     assert!(said.contains("icacls"), "{said}");
     assert!(!root.join("a").exists(), "the check made a folder");
+}
+
+/// The folders above the first missing one are judged as they are, and their links: a refusal of one names it and
+/// prints no command, since no command for the missing folders would make the path pass.
+#[skuld::test]
+fn a_missing_folder_in_one_another_account_can_change_is_refused_for_that_folder(#[fixture(temp_dir)] dir: &Path) {
+    let root = dir.canonicalize().unwrap();
+    let loose = root.join("loose");
+    let sddl = format!(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{})(A;;0x40000;;;BU)",
+        sid_display(&daemon())
+    );
+    Descriptor::from_sddl(&sddl).unwrap().create_dir(&loose).unwrap();
+    let link = root.join("to-safe");
+    junction(&link, &make_folder(&root, "safe", ""));
+    let sddl = format!(
+        "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})(A;;0x100;;;BU)",
+        sid_display(&daemon())
+    );
+    set_dacl(&Descriptor::from_sddl(&sddl).unwrap(), &link).unwrap();
+
+    for (log, refused) in [
+        (
+            loose.join("new").join("app.log"),
+            (display_path(&loose), CHANGE_PERMISSIONS_OF),
+        ),
+        (
+            link.join("new").join("app").join("app.log"),
+            (display_path(&link), RETARGET),
+        ),
+    ] {
+        let (path, right, account) = unsafe_refusal(&log);
+
+        assert_eq!((path, right), refused);
+        assert_eq!(account, account_name(&users()));
+        let said = check(&log).unwrap_err().report().to_string();
+        assert!(!said.contains("mkdir") && !said.contains("icacls"), "{said}");
+    }
 }
 
 #[skuld::test]
@@ -525,13 +612,20 @@ fn a_log_on_a_drive_that_is_not_there_is_refused_with_no_folder_to_make() {
     assert!(!said.contains("mkdir") && !said.contains("icacls"), "{said}");
 }
 
-/// The log's folder can be made between the check's first look and its walk up: the walk then finds no folder
-/// missing, and names none.
+/// A folder that is there is found at the final path its walk resolved it to, which the check then judges.
 #[skuld::test]
-fn a_folder_that_is_there_when_walked_is_no_missing_folder(#[fixture(temp_dir)] dir: &Path) {
-    let folder = make_folder(&dir.canonicalize().unwrap(), "app", "");
+fn a_folder_that_is_there_is_found_at_its_final_path(#[fixture(temp_dir)] dir: &Path) {
+    let root = dir.canonicalize().unwrap();
+    let folder = make_folder(&root, "app", "");
+    let link = root.join("to-app");
+    junction(&link, &folder);
 
-    assert!(missing(&folder).unwrap().is_none());
+    for given in [&folder, &link] {
+        match locate(given).unwrap() {
+            LocateOutcome::Found(resolved) => assert_eq!(resolved, folder, "{}", given.display()),
+            LocateOutcome::Missing(_) => panic!("{} is there", given.display()),
+        }
+    }
 }
 
 /// A link on the way whose target is gone is no folder to make: the refusal names the link and makes nothing.

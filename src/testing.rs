@@ -79,12 +79,13 @@ pub fn sid_for_account_name(account_name: &str) -> Result<Vec<u8>> {
     crate::backend::scm::manager::sid_for_account_name(account_name, None).map(|(sid, _kind)| sid)
 }
 
-/// Runs each `mkdir` and `icacls` command `text` prints between backticks, in order, as a user who copies it into an
-/// elevated prompt would: a `mkdir` through `cmd`, as typed. A command that fails fails the calling test, and so
-/// does a text that prints none.
+/// Runs each `mkdir` and `icacls` command `text` prints between backticks, in order, as a user who pastes it into an
+/// elevated PowerShell would: Windows PowerShell (`powershell`, on every Windows) runs each as it is printed, handed
+/// over encoded so that no command line rewrites it. A command that fails fails the calling test, and so does a text
+/// that prints none.
 #[cfg(windows)]
 pub fn run_printed_commands(text: &str) {
-    use std::os::windows::process::CommandExt as _;
+    use base64::Engine as _;
 
     let commands: Vec<&str> = text
         .split('`')
@@ -94,14 +95,13 @@ pub fn run_printed_commands(text: &str) {
         .collect();
     assert!(!commands.is_empty(), "no command in: {text}");
     for command in commands {
-        let ran = if command.starts_with("mkdir ") {
-            std::process::Command::new("cmd").arg("/C").raw_arg(command).output()
-        } else {
-            std::process::Command::new("icacls")
-                .args(icacls_arguments(command))
-                .output()
-        }
-        .unwrap_or_else(|e| panic!("cannot run `{command}`: {e}"));
+        // `-EncodedCommand` takes the command as UTF-16LE, in base64.
+        let utf16: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let ran = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
+            .arg(base64::engine::general_purpose::STANDARD.encode(utf16))
+            .output()
+            .unwrap_or_else(|e| panic!("cannot run `{command}`: {e}"));
         assert!(
             ran.status.success(),
             "{command}: {}{}",
@@ -109,23 +109,6 @@ pub fn run_printed_commands(text: &str) {
             String::from_utf8_lossy(&ran.stderr)
         );
     }
-}
-
-/// The arguments of the `icacls` command line `command`, split as a prompt splits it: on spaces, a quoted
-/// argument whole.
-#[cfg(windows)]
-fn icacls_arguments(command: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut rest = command.trim_start_matches("icacls ").trim();
-    while !rest.is_empty() {
-        let (arg, after) = match rest.strip_prefix('"') {
-            Some(quoted) => quoted.split_once('"').expect("a closing quote"),
-            None => rest.split_once(' ').unwrap_or((rest, "")),
-        };
-        args.push(arg.to_string());
-        rest = after.trim_start();
-    }
-    args
 }
 
 /// The SID of the account a service registered as `account` runs as, as `install` finds it for the check of the

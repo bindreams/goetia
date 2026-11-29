@@ -182,7 +182,8 @@ fn a_log_that_is_a_link_or_has_two_names_is_refused_at_install(#[fixture(scm_gro
     }
 }
 
-/// A log that is there and that another account owns is refused, with no command to run.
+/// A log that is there and that another account owns is refused, with no command to run: in a folder that passes,
+/// deleting it is the way out.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_log_another_account_owns_is_refused_at_install(#[fixture(scm_group)] _group: &Group) {
     let mgr = support::stock_shim_manager();
@@ -205,6 +206,7 @@ fn a_log_another_account_owns_is_refused_at_install(#[fixture(scm_group)] _group
             other => panic!("{kind:?}: a log Users own must be refused for its owner: {other:?}"),
         }
         assert!(!said.contains("icacls"), "{kind:?}: {said}");
+        assert!(said.contains("delete the log"), "{kind:?}: {said}");
         assert_not_installed(&mgr, &guard.id, &format!("{kind:?}"));
     }
 }

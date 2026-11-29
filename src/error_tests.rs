@@ -1172,6 +1172,15 @@ fn report_of_an_unsafe_daemon_log_gives_the_route_to_a_path_that_passes() {
         )
     );
     assert_eq!(
+        unsafe_log(r"C:\logs\app\app.log", "write to", LogRefusal::ExistingLog),
+        format!(
+            "refusing to use C:\\logs\\app\\app.log: Users can write to it, {lead} delete the log, after keeping what \
+             is in it: the shim makes it again from what its folder passes on, which passes; or name a `logs:` path \
+             in a folder of its own that does not exist yet (install prints the commands that make it), in folders \
+             that account cannot change; {tail}"
+        )
+    );
+    assert_eq!(
         unsafe_log(r"E:\", "bypass access control on", LogRefusal::Volume),
         format!(
             "refusing to use E:\\: Users can bypass access control on it, {lead} put `logs:` on a volume that keeps \
