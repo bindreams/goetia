@@ -20,8 +20,9 @@ pub struct Group(());
 /// The switch of the tests that need `SeDebugPrivilege`, which an unelevated Windows host lacks.
 pub(crate) const DEBUG_PRIVILEGE: &str = "GOETIA_TEST_DEBUG_PRIVILEGE";
 
-/// The switch of the tests that make directories root owns and give files to other uids, which need
-/// root. They change nothing outside their own temporary directory, so there is no consent variable.
+/// The switch of the tests that make directories root owns and give files to other uids, or folders
+/// Administrators own, which need an elevated token (root, or an Administrator shell). They change
+/// nothing outside their own temporary directory, so there is no consent variable.
 pub(crate) const ROOT_DIRS: &str = "GOETIA_TEST_ROOT_DIRS";
 
 /// The switch of the tests that need systemd 254 or later, which queues a restart as `auto-restart-queued`. They
@@ -219,17 +220,18 @@ switched!(
     )
 );
 
-#[cfg(all(unix, test))]
+#[cfg(test)]
 switched!(
-    /// Fixture of the tests that make directories root owns: they need root, and change nothing outside
-    /// their own temporary directory.
+    /// Fixture of the tests that make directories root owns, or folders Administrators own: they need an
+    /// elevated token, and change nothing outside their own temporary directory.
     root_dirs,
     root_dirs_enabled,
     ROOT_DIRS;
     () = need(
         ROOT_DIRS,
         process_var,
-        "this process is not root; run the elevated tests as root (in a container, a VM or CI)",
+        "this process is not elevated; run these tests as root (in a container, a VM or CI) or from an \
+         Administrator shell",
         || Ok(cosca::elevation::is_elevated()),
     )
 );

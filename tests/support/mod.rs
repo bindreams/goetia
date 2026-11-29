@@ -132,6 +132,22 @@ pub fn program_data() -> PathBuf {
     goetia::testing::program_data()
 }
 
+/// A new folder under `%ProgramData%` that the check of a daemon's own `logs:` passes, made by the statements a
+/// refusal of a missing one prints, for the daemon's account `daemon` (a SID as `S-1-5-...`, or `None` for SYSTEM).
+/// The folder is removed when the guard drops; the guard is made before the folder, so a failed creation still leaves
+/// nothing. A temporary directory of the user's cannot serve: the user's profile is a folder that user can change,
+/// which the check refuses on the way to the log.
+#[cfg(windows)]
+pub fn protected_dir(daemon: Option<&str>) -> cleanup::DirGuard {
+    let path = program_data().join(random_test_id());
+    let guard = cleanup::DirGuard::new(path.clone());
+    let shown = path
+        .to_str()
+        .unwrap_or_else(|| panic!("{} is not UTF-8", path.display()));
+    goetia::testing::run_printed_commands(&goetia::testing::missing_folder_statements(shown, daemon));
+    guard
+}
+
 /// Where the shim of task `id` writes its run records: `<program_data>\Goetia\runs\<id>`.
 #[cfg(windows)]
 pub fn task_records(id: &str) -> PathBuf {

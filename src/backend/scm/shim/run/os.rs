@@ -3,7 +3,7 @@
 //! [`Real`] implements them; tests use `fake::Fake`.
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -15,7 +15,7 @@ use cosca::Containment;
 use cosca::containment::TreeDrain;
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
-use crate::backend::scm::default_log;
+use crate::backend::scm::default_log::{self, AppendOutcome};
 use crate::backend::unreaped::release_unreaped;
 use crate::error::os_error_in;
 
@@ -39,8 +39,8 @@ pub(crate) trait Os: Send + Sync {
 /// Which log a file is, which decides how the shim opens it. The default log,
 /// `%ProgramData%\Goetia\logs\<id>.log`, is an elevated install's: it made the folder and the file, and
 /// judged them, so the shim makes nothing there and opens the file for appending alone
-/// ([`LogKind::Default`]). A `logs:` path of the daemon's own is the user's to name, so its folders and the
-/// file are made ([`LogKind::Own`]).
+/// ([`LogKind::Default`]). A `logs:` path of the daemon's own is the user's to name: `install` judged its folders,
+/// which must be there, and the shim makes the file ([`LogKind::Own`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LogKind {
     Own,
@@ -212,11 +212,16 @@ pub(crate) fn spawn_error_code(e: &cosca::error::Error) -> Option<i32> {
     })
 }
 
+/// Opens a `logs:` path of the daemon's own for appending, making the file but no folder, and refusing a link at its
+/// name, as the default log is opened ([`default_log::open_appending`]): `install` judged the path as it was.
 fn open_own(path: &Path) -> io::Result<File> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    match default_log::open_appending(path, true)? {
+        AppendOutcome::Opened(file) => Ok(file),
+        AppendOutcome::Link => Err(io::Error::other(format!(
+            "{} is a link, which the daemon's log does not follow; remove it and start the daemon again",
+            path.display()
+        ))),
     }
-    OpenOptions::new().create(true).append(true).open(path)
 }
 
 /// One `write` call, so another handle's appends cannot split the line.

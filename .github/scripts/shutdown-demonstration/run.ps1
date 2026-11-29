@@ -11,7 +11,9 @@
 #   - the first program's marker is there and its shim log has the lines of an asked stop, and
 #   - the second was ended by the shim at its `timeout` (the shim's own warning in its log), not earlier by Windows,
 #     which cuts a service whose checkpoint stays put at about 45 s.
-# The logs and markers are in a directory mounted into the container, so they outlive it.
+# The logs and markers are in directories mounted into the container, so they outlive it. The logs' directory is one
+# that `install` accepts for a daemon's own `logs:`: owned by Administrators, and only SYSTEM and Administrators can
+# change it.
 param(
     [Parameter(Mandatory)][string]$Release,
     [Parameter(Mandatory)][string]$Work
@@ -23,6 +25,7 @@ $Image = 'mcr.microsoft.com/windows/servercore:ltsc2025'
 $Here = $PSScriptRoot
 $Bin = Join-Path $Work 'bin'
 $Out = Join-Path $Work 'out'
+$Logs = Join-Path $Work 'logs'
 
 # Run a native command; a failing exit code is an error.
 function Invoke-Native {
@@ -59,7 +62,7 @@ function Write-Manifest {
 id: $Name
 command: $Command
 protocol: plain
-logs: 'C:\out\$Name.log'
+logs: 'C:\logs\$Name.log'
 stop-action: $StopAction
 "@
 }
@@ -72,9 +75,13 @@ foreach ($program in 'idle', 'daemon') {
     Invoke-Native "compile $program.cs" { & $csc -nologo -platform:x64 "-out:$Bin\$program.exe" (Join-Path $Here "$program.cs") }
 }
 Copy-Item (Join-Path $Release 'goetia.exe'), (Join-Path $Release 'goetia-shim.exe') $Bin
-# The container's accounts read the programs and write the logs and markers.
+# The container's accounts read the programs and write the markers.
 Invoke-Native 'grant access to the programs' { icacls $Bin /grant '*S-1-1-0:(OI)(CI)RX' }
 Invoke-Native 'grant access to the output' { icacls $Out /grant '*S-1-1-0:(OI)(CI)F' }
+# The shims, as SYSTEM, write the logs.
+New-Item -ItemType Directory -Force $Logs | Out-Null
+Invoke-Native 'protect the logs' { icacls $Logs /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' }
+Invoke-Native 'make Administrators own the logs' { icacls $Logs /setowner '*S-1-5-32-544' }
 
 Write-Manifest 'demo-asked' "['C:\bin\daemon.exe', marker, 'C:\out\asked.marker', 'C:\out\asked.ready']" '{ send-signal: ctrl-c }'
 Write-Manifest 'demo-ignoring' "['C:\bin\daemon.exe', ignore, 'C:\out\ignoring.ready']" '{ send-signal: ctrl-c, timeout: 60s }'
@@ -91,7 +98,7 @@ Get-ChildItem $Bin | Format-Table Name, Length | Out-Host
 
 $container = $null
 try {
-    $container = (docker run -d --rm --network none --isolation=process -v "${Bin}:C:\bin" -v "${Out}:C:\out" $Image C:\bin\idle.exe C:\out).Trim()
+    $container = (docker run -d --rm --network none --isolation=process -v "${Bin}:C:\bin" -v "${Out}:C:\out" -v "${Logs}:C:\logs" $Image C:\bin\idle.exe C:\out).Trim()
     if ($LASTEXITCODE -ne 0) { throw "docker run failed with exit code $LASTEXITCODE" }
     Write-Host "CONTAINER: $container"
     Wait-File (Join-Path $Out 'ready') $container
@@ -121,7 +128,7 @@ finally {
 
 foreach ($log in 'demo-asked.log', 'demo-ignoring.log') {
     Write-Host "::group::$log"
-    Get-Content -LiteralPath (Join-Path $Out $log)
+    Get-Content -LiteralPath (Join-Path $Logs $log)
     Write-Host '::endgroup::'
 }
 
@@ -132,8 +139,8 @@ function Expect {
     if (-not $Held) { $script:failures += $What }
 }
 
-$asked = Get-Content -Raw -LiteralPath (Join-Path $Out 'demo-asked.log')
-$ignoring = Get-Content -Raw -LiteralPath (Join-Path $Out 'demo-ignoring.log')
+$asked = Get-Content -Raw -LiteralPath (Join-Path $Logs 'demo-asked.log')
+$ignoring = Get-Content -Raw -LiteralPath (Join-Path $Logs 'demo-ignoring.log')
 $marker = Join-Path $Out 'asked.marker'
 Expect 'the first program wrote its marker when it was asked to exit' (Test-Path -LiteralPath $marker)
 if (Test-Path -LiteralPath $marker) { Write-Host "       marker: $(Get-Content -LiteralPath $marker)" }
