@@ -26,7 +26,7 @@ pub(crate) fn is_link(file: &File) -> io::Result<bool> {
 /// The reparse tag of the file `file` is open on, or `None` when it is not a reparse point. `file` must
 /// have been opened for `FILE_READ_ATTRIBUTES` and with `FILE_FLAG_OPEN_REPARSE_POINT`: a handle that
 /// followed a link is on what the link names, which says nothing of the link.
-fn reparse_tag(file: &File) -> io::Result<Option<u32>> {
+pub(crate) fn reparse_tag(file: &File) -> io::Result<Option<u32>> {
     let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
     // SAFETY: `info` is `size_of::<FILE_ATTRIBUTE_TAG_INFO>()` writable bytes; the handle is live.
     let ok = unsafe {

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
 };
@@ -165,6 +166,228 @@ fn install_of_a_task_creates_it_disarmed() {
             &registered_token(&fake)
         )]
     );
+    fake.finish();
+}
+
+/// An `uninstall --no-stop` from inside a run leaves the run's records, its pin and the removal's marker. An install
+/// of the id while that run lives would narrow the records to its own account and take the marker away under it:
+/// it is refused, before anything is asked of the machine or Task Scheduler, and changes nothing.
+#[skuld::test]
+fn install_over_records_a_run_still_holds_is_refused_and_changes_nothing() {
+    let (dir, runs) = made_records();
+    let spec = task_spec(Some("30 3 * * *"));
+    let before = trustees_of(&records_dir(&dir));
+    let run_pin = runs.hold().unwrap();
+    runs.close().unwrap();
+    let fake = Fake::new();
+
+    let refused = scm(&fake)
+        .task_write_with(&spec, &definition(&spec), None, &runs, &mut Running(vec![]), |_| {
+            panic!("nothing is acquired for an install that is refused")
+        })
+        .unwrap_err();
+
+    let Error::RunRecordsHeld { id, pin } = &refused else {
+        panic!("a pin holds the records of the removed task: {refused:?}")
+    };
+    assert_eq!(id, ID);
+    assert_eq!(pin.parent(), Some(records_dir(&dir).as_path()));
+    assert_eq!(fake.calls(), [], "nothing was sent to Task Scheduler");
+    assert!(runs.is_closed().unwrap(), "the marker stands");
+    assert_eq!(
+        trustees_of(&records_dir(&dir)),
+        before,
+        "the permissions are not touched"
+    );
+    drop(run_pin);
+    fake.finish();
+}
+
+/// The check a task's create and a retype make, and a service's create at an id whose task left records: records a
+/// pin holds are refused with that pin named, and records nothing holds, or none, are not.
+#[skuld::test]
+fn held_records_are_refused_and_free_or_missing_ones_are_not() {
+    let (dir, runs) = made_records();
+    refuse_held_records(&id(), &runs).expect("nothing holds the records");
+
+    let pin = runs.hold().unwrap();
+    let Err(Error::RunRecordsHeld { id: held, pin: named }) = refuse_held_records(&id(), &runs) else {
+        panic!("a pin holds the records")
+    };
+    assert_eq!(held, ID);
+    assert_eq!(named.parent(), Some(records_dir(&dir).as_path()));
+    drop(pin);
+    refuse_held_records(&id(), &runs).expect("the pin is released");
+
+    let (_dir, none) = records();
+    refuse_held_records(&id(), &none).expect("no records, nothing held");
+}
+
+/// A judge of the chain that fails (here with a sharing violation, which passes), for a test that shows whether the
+/// chain was judged at all.
+fn failing_judge(path: &Path) -> Result<()> {
+    Err(Error::os_at(
+        "read the permissions of",
+        path,
+        std::io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32),
+    ))
+}
+
+/// A native service's install makes no Goetia folders. Whether the folders are goetia's is read from each folder
+/// itself, before any chain is judged: a missing `Goetia` has no records, and one an untrusted account owns (here,
+/// the test's own account) is not goetia's, so the chain is not judged, and a pin under it is neither named nor
+/// deleted.
+#[skuld::test]
+fn a_service_create_judges_nothing_under_a_goetia_folder_an_untrusted_account_owns() {
+    let missing = tempfile::tempdir().unwrap();
+    refuse_held_records_in(missing.path(), &id(), failing_judge).expect("no `Goetia` folder, no records");
+
+    let (dir, runs) = made_records();
+    let pin = runs.hold().unwrap();
+    refuse_held_records_in(dir.path(), &id(), failing_judge)
+        .expect("a folder this test made is not goetia's, so nothing is judged or read");
+    assert_eq!(
+        std::fs::read_dir(records_dir(&dir)).unwrap().count(),
+        1,
+        "the pin in it is still there"
+    );
+    drop(pin);
+}
+
+/// A standard user can make `%ProgramData%\Goetia` a junction to nowhere. It is read as itself, a link, which is not
+/// goetia's: the install goes on, under the folder check the install makes, where following the link would fail it.
+#[skuld::test]
+fn a_service_create_goes_on_over_a_dangling_junction_at_goetia() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = tempfile::tempdir().unwrap();
+    junction(&dir.path().join("Goetia"), gone.path());
+    drop(gone);
+    let folders = FolderCheck::new(CheckPermissions::Enable);
+
+    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path)).expect("a link at `Goetia` is not goetia's");
+}
+
+/// `runs` that is a link under goetia's own `Goetia` is not goetia's either: the install goes on and the chain is not
+/// judged. Making `Goetia` as an install does names Administrators as its owner, which needs an elevated token.
+#[skuld::test]
+fn a_service_create_goes_on_over_a_runs_folder_that_is_a_link(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    let gone = tempfile::tempdir().unwrap();
+    junction(&dir.path().join("Goetia").join("runs"), gone.path());
+    drop(gone);
+
+    refuse_held_records_in(dir.path(), &id(), failing_judge).expect("a link at `runs` is not goetia's");
+}
+
+/// Under goetia's own folders every failure to judge the chain (here a sharing violation) is an error: the install
+/// fails with it, and nothing under the chain is read or deleted. Making the folders as an install does names
+/// Administrators as their owner, which needs an elevated token.
+#[skuld::test]
+fn a_service_create_fails_when_goetias_own_chain_fails_to_be_judged(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    runs.ensure_roots(&FolderCheck::new(CheckPermissions::Disable)).unwrap();
+    runs.ensure(&[system()]).unwrap();
+    let pin = runs.hold().unwrap();
+
+    let failed =
+        refuse_held_records_in(dir.path(), &id(), failing_judge).expect_err("a judgement that failed is no verdict");
+
+    assert_eq!(
+        failed.raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION as i32),
+        "{failed:?}"
+    );
+    assert_eq!(
+        std::fs::read_dir(records_dir(&dir)).unwrap().count(),
+        1,
+        "the pin in it is still there"
+    );
+    drop(pin);
+}
+
+/// Goetia's own chain judged unsafe (an administrator granted Users Modify on `Goetia`) or not as made holds no records
+/// goetia can trust, and a native service uses none of these folders: its install goes on, and nothing under the
+/// chain is read or deleted. Making the folders as an install does needs an elevated token.
+#[skuld::test]
+fn a_service_create_goes_on_when_goetias_own_chain_is_unsafe_or_not_as_made(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    runs.ensure_roots(&FolderCheck::new(CheckPermissions::Disable)).unwrap();
+    runs.ensure(&[system()]).unwrap();
+    let pin = runs.hold().unwrap();
+
+    let unsafe_judge = |path: &Path| {
+        Err(Error::FolderUnsafe {
+            path: path.to_path_buf(),
+            account: "BUILTIN\\Users".into(),
+            right: "modify",
+            role: Box::new(crate::error::FolderRole::Shim),
+        })
+    };
+    refuse_held_records_in(dir.path(), &id(), unsafe_judge).expect("an unsafe chain holds no records of goetia's");
+    let not_as_made = |path: &Path| {
+        Err(Error::FolderNotAsMade {
+            path: path.to_path_buf(),
+        })
+    };
+    refuse_held_records_in(dir.path(), &id(), not_as_made).expect("a chain not as made holds no records of goetia's");
+
+    assert_eq!(
+        std::fs::read_dir(records_dir(&dir)).unwrap().count(),
+        1,
+        "the pin in it is still there"
+    );
+    drop(pin);
+}
+
+/// Folders made as an install makes them are judged and read: a held pin in them refuses the service's install.
+/// Making them needs an elevated token (the `scm` group). The folder check is switched off, as in the neighbouring
+/// tests that make folders under a temporary directory: it would refuse the directory itself, which the test's own
+/// account owns; what is judged here is that the folders are as made (owner, protection, entries).
+#[skuld::test]
+fn a_service_create_over_judged_folders_with_a_held_pin_is_refused(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let folders = FolderCheck::new(CheckPermissions::Disable);
+    let runs = Runs::of(dir.path(), &id());
+    runs.ensure_roots(&folders).unwrap();
+    runs.ensure(&[system()]).unwrap();
+    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path)).expect("no pin is held");
+
+    let pin = runs.hold().unwrap();
+    let Err(Error::RunRecordsHeld { pin: named, .. }) =
+        refuse_held_records_in(dir.path(), &id(), |path| folders.check(path))
+    else {
+        panic!("a pin holds the records in judged folders")
+    };
+    assert_eq!(named.parent(), Some(records_dir(&dir).as_path()));
+    drop(pin);
+}
+
+/// Once the run is over and its pin is gone, the install goes on as it does over any leftover records: it creates
+/// the task, narrows the records and takes the marker away.
+#[skuld::test]
+fn install_over_leftover_records_nothing_holds_goes_on_and_takes_the_marker_away() {
+    let (_dir, runs) = made_records();
+    let spec = task_spec(Some("30 3 * * *"));
+    runs.close().unwrap();
+    let fake = Fake::new();
+    fake.on_register(Ok(Registration::Created));
+
+    let outcome = scm(&fake)
+        .task_write_with(
+            &spec,
+            &definition(&spec),
+            None,
+            &runs,
+            &mut Running(vec![]),
+            prepared(system(), None),
+        )
+        .unwrap();
+
+    assert!(matches!(outcome, WriteOutcome::Done), "{outcome:?}");
+    assert!(!runs.is_closed().unwrap(), "no marker of the old removal is left");
     fake.finish();
 }
 
@@ -3157,6 +3380,36 @@ fn a_service_that_runs_is_not_changed_into_a_task() {
     );
     assert_eq!(fake.calls(), []);
     assert!(!records_dir(&dir).exists());
+}
+
+/// A service changed into a task is an install over the id's leftover records too: while a run of a removed task
+/// holds them it is refused, with the service still installed and nothing acquired.
+#[skuld::test]
+fn a_service_is_not_changed_into_a_task_over_records_a_run_still_holds() {
+    let (dir, runs) = made_records();
+    let spec = task_spec(Some("30 3 * * *"));
+    let run_pin = runs.hold().unwrap();
+    runs.close().unwrap();
+    let fake = Fake::new();
+
+    let refused = scm(&fake)
+        .retype_to_task_with(
+            &spec,
+            &definition(&spec),
+            &runs,
+            |_| panic!("nothing is acquired for a retype that is refused"),
+            || Ok(None),
+            || panic!("the service is not removed"),
+        )
+        .unwrap_err();
+
+    let Error::RunRecordsHeld { pin, .. } = &refused else {
+        panic!("a pin holds the records of the removed task: {refused:?}")
+    };
+    assert_eq!(pin.parent(), Some(records_dir(&dir).as_path()));
+    assert_eq!(fake.calls(), []);
+    assert!(runs.is_closed().unwrap(), "the marker stands");
+    drop(run_pin);
 }
 
 /// A real account's password, logon right and the record directory are acquired before the service is

@@ -29,6 +29,6 @@ pub(in crate::backend::scm) use read::combined;
 pub(crate) use run::TaskRun;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use write::{StoredAccount, registration_password, stored_account};
-pub(in crate::backend::scm) use write::{task_account, task_beside};
+pub(in crate::backend::scm) use write::{refuse_held_records_at, task_account, task_beside};
 
 use crate::backend::scm::instance::TaskPath;

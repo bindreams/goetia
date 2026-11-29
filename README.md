@@ -2148,6 +2148,7 @@ manager. It reads the installed artifact, so it works where the manifest is gone
 flight and waits for nothing of it. The caller may be the run itself, or a process it started. With several ids,
 `--no-stop` applies to each. With no run in flight it is a plain `uninstall`: it does all that `uninstall` does,
 so nothing is left behind for want of a run.
+On Windows `--no-stop` is built for a task and not yet for a service: a service refuses it, and nothing is changed.
 
 What is left while the run lives is the manager's to report, and goetia reports it as it is.
 
@@ -2261,6 +2262,39 @@ with an error, so a run cannot be ruled out. A label launchd does not hold is no
   run, goetia reads a task's job again once the timer is booted out, and a run the timer started in between is left.
   A run somebody else starts after goetia's last read of the job is ended by the plain uninstall's boot-out, as a
   plain `uninstall` ends it: that caller's own conflicting action, and goetia does not guard against it.
+
+**Windows task.** `uninstall --no-stop` disables the task, so nothing starts another run, and deletes it, so the id is
+not installed. It lists no run, sends nothing to one and waits for nothing: what it cannot remove is left, and it
+says so on stderr. Task Scheduler lists no run of a deleted task, so a run that removed its own task goes on to its
+own exit and shows in no listing.
+
+- The shim of a run holds the task's run records (`%ProgramData%\Goetia\runs\<id>`) for as long as the run lives, and
+  a `run` or `stop` of the task holds them too. `uninstall --no-stop` removes them when nothing holds them. A run
+  that removes its own task therefore leaves its run records, the removal's marker (`runs\<id>~removing`) and the
+  shim file it is using until an `uninstall` or an `install` of that id after the run has ended.
+- `uninstall` of the id without the flag waits, with no time limit, for the records to be released and says on stderr
+  what it waits for; it then removes the records and the marker. The wait holds no lock, so no other install or
+  uninstall waits for it. An install of a task at the id is refused while a run's pin holds the records (see the
+  bullet on `install` below). One that comes once no pin holds them takes over the run records (whether or not its
+  install finishes), and the uninstall ends with an error ("an install of `<id>` took over its run records while
+  this uninstall waited for them") and removes nothing of the install's. A service installed at the id meanwhile (of
+  either protocol) takes over nothing: the marker and the old records stay as they were, so the uninstall removes
+  the old records, ends normally and removes nothing of the service. `uninstall --no-stop` of the id removes what
+  nothing holds and returns at once, leaving the rest.
+- A run that is starting when `--no-stop` runs counts as a run in flight. If its shim has pinned the records it is
+  left like any run; if not, it finds the marker and starts no program. The uninstall does not tell the two apart,
+  which would mean waiting, so records that a starting run's pin holds at that moment are left the same way, for
+  the next `install` or `uninstall` of the id.
+- An `install` of the id while a run's pin holds the records is refused, for a task and for a service, and registers
+  nothing: the records and the marker stay as they were. Once no pin holds them, a task's install hands the
+  records to its account and takes the marker away, and a service's leaves `runs\<id>` and the marker where they
+  are until an `uninstall` of the id after the service's own. A task, and a service that runs under the shim host
+  (`protocol: plain`), has made the Goetia folders and swept the shim files by the time it is refused. A
+  `protocol: native` service uses none of these folders, and its install reads the records only under Goetia folders
+  that are goetia's and pass goetia's folder checks; under any other, it holds no records goetia trusts, and the
+  install goes on.
+- `uninstall` needs elevation whatever account the task runs as. The flag was measured with a task that runs as
+  SYSTEM only; the other accounts were not measured.
 
 ## Exit codes
 

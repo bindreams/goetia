@@ -25,6 +25,7 @@ use crate::backend::scm::sid::system;
 use crate::backend::scm::test_support::{registered_task, task_host, task_spec, task_spec_as};
 use crate::manager::budget::Deadline;
 use crate::spec::User;
+use crate::testing::groups::{Group, scm_group};
 
 fn disable_call() -> Call {
     Call::SetEnabled(PATH.to_owned(), false)
@@ -50,7 +51,7 @@ fn uninstall_of_a_running_task_stops_it_then_deletes_it_and_its_records() {
     machine.on_exit = Box::new(move |_| shim_writes(&shim, &record(1, RunOutcome::Stopped)));
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(
@@ -91,7 +92,7 @@ fn uninstall_of_a_task_whose_records_directory_is_a_link_stops_the_run_and_delet
     let mut machine = Machine::new(&fake, &[4242]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert!(fake.calls().contains(&Call::Stop(PATH.to_owned(), instance_id(1))));
@@ -115,7 +116,7 @@ fn uninstall_of_an_idle_disarmed_task_disables_it_before_it_deletes_it() {
     let mut machine = Machine::new(&fake, &[]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(
@@ -146,7 +147,7 @@ fn a_folder_left_after_the_delete_does_not_fail_the_uninstall() {
     let mut machine = Machine::new(&fake, &[]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert!(!records_dir.exists(), "the records go with the task");
@@ -170,7 +171,7 @@ fn uninstall_of_an_incomplete_stop_leaves_the_task_disabled() {
     machine.on_exit = Box::new(move |_| shim_writes(&shim, &record(1, RunOutcome::IncompleteStop)));
 
     let failed = scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
     let text = failed.to_string();
@@ -211,7 +212,7 @@ fn a_record_that_cannot_be_read_fails_the_uninstall_and_keeps_the_task() {
     machine.on_exit = Box::new(move |_| std::fs::write(&garbage, b"not a record").unwrap());
 
     let failed = scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
     let text = failed.to_string();
@@ -236,7 +237,7 @@ fn uninstall_of_an_armed_real_user_task_needs_no_password() {
     let mut machine = Machine::new(&fake, &[]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(
@@ -272,7 +273,9 @@ fn uninstall_of_a_task_whose_blob_will_not_decode_needs_nothing_of_it() {
         .on_delete(Ok(true));
     let mut machine = Machine::new(&fake, &[]);
 
-    scm(&fake).task_remove_with(&broken, &runs, &mut machine).unwrap();
+    scm(&fake)
+        .task_remove_with(&broken, &runs, RunInFlight::Stop, &mut machine)
+        .unwrap();
 
     assert!(!records_dir.exists());
 }
@@ -295,7 +298,7 @@ fn every_live_instance_is_stopped() {
     let mut machine = Machine::new(&fake, &[100, 200]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     let stops: Vec<Call> = fake
@@ -330,7 +333,7 @@ fn a_listed_instance_whose_process_is_gone_is_not_stopped() {
     let mut machine = Machine::new(&fake, &[]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(
@@ -359,7 +362,7 @@ fn a_run_that_ended_after_it_was_held_is_not_stopped_or_waited_for() {
     let mut machine = Machine::new(&fake, &[4242]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(machine.held, [4242]);
@@ -385,7 +388,7 @@ fn a_stop_that_finds_the_run_ended_is_a_stop() {
     let mut machine = Machine::new(&fake, &[4242]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(machine.waited.len(), 1);
@@ -403,7 +406,7 @@ fn any_other_failure_of_a_stop_fails_the_uninstall_and_deletes_nothing() {
         .on_stop(Err(Error::os("stop an instance", io::Error::other("denied"))));
     let mut machine = Machine::new(&fake, &[4242]);
 
-    let failed = scm(&fake).task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine);
+    let failed = scm(&fake).task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine);
 
     assert!(failed.is_err());
     assert!(machine.waited.is_empty());
@@ -437,7 +440,7 @@ fn a_process_that_cannot_be_judged_fails_the_uninstall_before_a_stop() {
     }
 
     let failed = scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut Denied)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut Denied)
         .unwrap_err();
 
     let report = failed.report().to_string();
@@ -458,7 +461,7 @@ fn a_task_that_went_meanwhile_is_uninstalled_all_the_same() {
     let mut machine = Machine::new(&fake, &[]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert!(!records_dir.exists());
@@ -475,7 +478,7 @@ fn a_failed_disable_fails_the_uninstall_before_anything_else() {
     let mut machine = Machine::new(&fake, &[]);
 
     let failed = scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
     assert!(failed.to_string().contains("NOT deleted"), "{failed}");
@@ -493,7 +496,7 @@ fn a_failed_delete_leaves_the_records_for_the_retry() {
         .on_delete(Err(Error::os("delete the task", io::Error::other("denied"))));
     let mut machine = Machine::new(&fake, &[]);
 
-    let failed = scm(&fake).task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine);
+    let failed = scm(&fake).task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine);
 
     assert!(failed.is_err());
     assert!(records_dir.exists());
@@ -512,7 +515,7 @@ fn a_marker_that_cannot_be_placed_fails_the_uninstall_before_any_run_is_read() {
     let mut machine = Machine::new(&fake, &[4242]);
 
     let failed = scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
     let text = failed.to_string();
@@ -543,7 +546,7 @@ fn a_pin_the_uninstall_cannot_take_fails_it_before_any_stop() {
     let mut machine = Machine::new(&fake, &[4242]);
 
     let failed = scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
     let text = failed.to_string();
@@ -628,7 +631,7 @@ fn uninstall_order() {
     });
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(
@@ -663,7 +666,7 @@ fn uninstall_does_not_refuse_itself_with_its_own_marker() {
     let mut machine = Machine::new(&fake, &[4242]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(machine.waited.len(), 1, "the run was stopped and waited for");
@@ -690,7 +693,7 @@ fn uninstall_of_a_task_with_no_records_directory_waits_for_nothing() {
     let mut machine = Machine::new(&fake, &[4242]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(
@@ -722,7 +725,7 @@ fn uninstall_whose_own_pin_found_no_records_is_not_refused_by_its_marker() {
     let mut machine = Machine::new(&fake, &[4242]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert!(fake.calls().contains(&Call::Stop(PATH.to_owned(), instance_id(1))));
@@ -745,7 +748,7 @@ fn a_failure_after_a_disable_that_found_the_task_gone_does_not_say_it_is_disable
     let mut machine = Machine::new(&fake, &[]);
 
     let failed = scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
     let text = failed.to_string();
@@ -772,7 +775,7 @@ fn rerun_after_an_incomplete_stop_finishes() {
     let shim = Runs::of(dir.path(), &id());
     machine.on_exit = Box::new(move |_| shim_writes(&shim, &record(1, RunOutcome::IncompleteStop)));
     let failed = scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
     let text = failed.to_string();
     assert!(
@@ -802,7 +805,7 @@ fn rerun_after_an_incomplete_stop_finishes() {
         .on_delete(Ok(true));
     let mut machine = Machine::new(&again, &[]);
     scm(&again)
-        .task_remove_with(&snapshot_of(&spec, false), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert!(!records_dir.exists() && !watch.marker_stands());
@@ -831,7 +834,7 @@ fn a_pin_taken_before_the_marker_is_held_across_the_delete() {
     let mut machine = Machine::new(&fake, &[]);
 
     scm(&fake)
-        .task_remove_with(&snapshot_of(&spec, true), &runs, &mut machine)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert_eq!(
@@ -855,9 +858,10 @@ fn uninstall_of_an_id_that_is_absent_removes_the_records_under_the_install_lock(
     let locked = Cell::new(false);
 
     scm(&fake)
-        .uninstall_absent_with(
+        .uninstall_left_records_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             || {
                 assert!(records_dir.exists(), "the lock is taken before the records go");
                 locked.set(true);
@@ -876,6 +880,143 @@ fn uninstall_of_an_id_that_is_absent_removes_the_records_under_the_install_lock(
     );
 }
 
+/// A scratch `%ProgramData%`, and a target outside it that holds `runs\nightly\file`, for a link a standard user
+/// makes on the way to the records: the last is the file, which an uninstall that followed the link would delete.
+fn scratch_with_a_target() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let file = target.path().join("runs").join("nightly").join("file");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "kept").unwrap();
+    (dir, target, file)
+}
+
+/// `%ProgramData%\Goetia` that a standard user made a junction to a folder of theirs is not goetia's: an uninstall of
+/// an absent id removes nothing through it and places no marker in it, and the sweep still runs.
+#[skuld::test]
+fn an_absent_id_uninstall_acts_through_no_goetia_folder_that_is_a_link() {
+    let (dir, target, file) = scratch_with_a_target();
+    crate::backend::scm::shim::acl::acl_tests::windows::junction(&dir.path().join("Goetia"), target.path());
+    let swept = Cell::new(false);
+
+    scm(&Fake::new())
+        .uninstall_absent_with(
+            &id(),
+            &Runs::of(dir.path(), &id()),
+            RunInFlight::Stop,
+            || -> Result<()> { Ok(()) },
+            || {
+                swept.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    assert!(file.exists(), "nothing was deleted through the link");
+    assert!(
+        !target.path().join("runs").join("nightly~removing").exists(),
+        "no marker was placed through it"
+    );
+    assert!(swept.get(), "the sweep does not depend on the records");
+}
+
+/// `runs` that is a junction under goetia's own `Goetia` is not goetia's: the uninstall of an absent id places no
+/// marker through it and deletes nothing. Making `Goetia` as an install does names Administrators as its owner, which
+/// needs an elevated token.
+#[skuld::test]
+fn an_absent_id_uninstall_acts_through_no_runs_folder_that_is_a_link(#[fixture(scm_group)] _group: &Group) {
+    let (dir, target, file) = scratch_with_a_target();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    crate::backend::scm::shim::acl::acl_tests::windows::junction(
+        &dir.path().join("Goetia").join("runs"),
+        &target.path().join("runs"),
+    );
+
+    scm(&Fake::new())
+        .uninstall_absent_with(
+            &id(),
+            &Runs::of(dir.path(), &id()),
+            RunInFlight::Stop,
+            || -> Result<()> { Ok(()) },
+            || Ok(()),
+        )
+        .unwrap();
+
+    assert!(file.exists(), "nothing was deleted through the link");
+    assert!(
+        !target.path().join("runs").join("nightly~removing").exists(),
+        "no marker was placed through it"
+    );
+}
+
+/// Under folders made as an install makes them (owned by Administrators, which needs an elevated token), the records
+/// are goetia's, and the uninstall of an absent id removes them.
+#[skuld::test]
+fn an_absent_id_uninstall_removes_the_records_under_goetias_own_folders(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(dir.path(), &id());
+    runs.ensure_roots(&crate::backend::scm::shim::acl::FolderCheck::new(
+        crate::backend::scm::shim::acl::CheckPermissions::Disable,
+    ))
+    .unwrap();
+    runs.ensure(&[system()]).unwrap();
+    shim_writes(&runs, &record(1, RunOutcome::Exited(0)));
+
+    scm(&Fake::new())
+        .uninstall_absent_with(&id(), &runs, RunInFlight::Stop, || -> Result<()> { Ok(()) }, || Ok(()))
+        .unwrap();
+
+    assert!(!runs.dir().exists() && !runs.is_closed().unwrap(), "nothing is left");
+}
+
+/// Whose the folders are that cannot be read (here, a `%ProgramData%` whose name Windows refuses) removes no records,
+/// and the sweep, which does not depend on them, runs all the same; a sweep that fails too keeps both errors, the
+/// folders' first.
+#[skuld::test]
+fn an_absent_id_uninstall_sweeps_even_when_whose_the_folders_are_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = Runs::of(&dir.path().join("not<a>name"), &id());
+    let swept = Cell::new(false);
+
+    let failed = scm(&Fake::new())
+        .uninstall_absent_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            || -> Result<()> { panic!("no records were found to guard") },
+            || {
+                swept.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+
+    assert!(swept.get(), "the sweep ran after the folders could not be read");
+    assert!(failed.to_string().contains("read the owner of"), "{failed}");
+
+    swept.set(false);
+    let both = scm(&Fake::new())
+        .uninstall_absent_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            || -> Result<()> { panic!("no records were found to guard") },
+            || {
+                swept.set(true);
+                Err(Error::os("sweep the shim files", io::Error::other("denied")))
+            },
+        )
+        .unwrap_err();
+
+    assert!(swept.get());
+    let said = both.report().to_string();
+    let (folders, sweep) = (said.find("read the owner of"), said.find("sweep the shim files"));
+    assert!(
+        folders.is_some() && sweep.is_some() && folders < sweep,
+        "both errors are kept, the folders' first: {said}"
+    );
+}
+
 /// The sweep takes the install lock itself, so it runs after the records' removal has let the lock go.
 #[skuld::test]
 fn the_sweep_of_an_absent_id_runs_after_the_install_lock_is_released() {
@@ -890,9 +1031,10 @@ fn the_sweep_of_an_absent_id_runs_after_the_install_lock_is_released() {
     let swept = Cell::new(false);
 
     scm(&Fake::new())
-        .uninstall_absent_with(
+        .uninstall_left_records_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             || Ok(Lock(&released)),
             || {
                 assert!(released.get(), "the lock was still held when the sweep began");
@@ -917,9 +1059,10 @@ fn uninstall_of_an_id_that_is_absent_clears_a_marker_left_beside_no_records() {
     let locked = Cell::new(false);
 
     scm(&Fake::new())
-        .uninstall_absent_with(
+        .uninstall_left_records_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             || {
                 locked.set(true);
                 Ok(())
@@ -943,6 +1086,7 @@ fn uninstall_of_an_id_with_no_records_takes_no_lock() {
         .uninstall_absent_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             || -> Result<()> { panic!("there is nothing to guard") },
             || Ok(()),
         )
@@ -957,7 +1101,7 @@ fn uninstall_of_an_id_that_is_absent_says_what_it_was_removing_when_the_removal_
     let _held = crate::backend::scm::test_support::directory_held_open(&records_dir.join("stuck"));
 
     let failed = scm(&Fake::new())
-        .uninstall_absent_with(&id(), &runs, || -> Result<()> { Ok(()) }, || Ok(()))
+        .uninstall_left_records_with(&id(), &runs, RunInFlight::Stop, || -> Result<()> { Ok(()) }, || Ok(()))
         .unwrap_err();
 
     let text = failed.to_string();
@@ -986,9 +1130,10 @@ fn uninstall_of_an_id_that_is_absent_sweeps_even_when_the_records_cannot_be_remo
     let swept = Cell::new(false);
 
     let failed = scm(&Fake::new())
-        .uninstall_absent_with(
+        .uninstall_left_records_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             || -> Result<()> { Ok(()) },
             || {
                 swept.set(true);
@@ -1007,9 +1152,10 @@ fn uninstall_of_an_id_that_is_absent_sweeps_even_when_the_records_cannot_be_remo
 
     swept.set(false);
     let both = scm(&Fake::new())
-        .uninstall_absent_with(
+        .uninstall_left_records_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             || -> Result<()> { Ok(()) },
             || {
                 swept.set(true);
@@ -1024,6 +1170,488 @@ fn uninstall_of_an_id_that_is_absent_sweeps_even_when_the_records_cannot_be_remo
     assert!(
         said.contains("sweep the shim files"),
         "the sweep's failure is kept: {said}"
+    );
+}
+
+// Leaving the run -----------------------------------------------------------------------------------------------------
+
+/// `uninstall --no-stop` from inside a run (its shim holds the pin): the task is deleted and the pin, records and
+/// marker stay.
+#[skuld::test]
+fn leaving_a_run_whose_pin_is_held_deletes_the_task_and_keeps_marker_and_records() {
+    let (dir, records_dir, runs) = records();
+    let spec = task_spec(Some("30 3 * * *"));
+    let watch = Watch::new(dir.path(), &records_dir);
+    let run_pin = runs.hold().unwrap();
+    shim_writes(&Runs::of(dir.path(), &id()), &record(1, RunOutcome::Exited(0)));
+    let fake = Fake::new();
+    fake.on_set_enabled(Ok(()))
+        .on_delete(Ok(true))
+        .during(watch.at("delete"));
+    let mut machine = Machine::new(&fake, &[4242]);
+
+    scm(&fake)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Leave, &mut machine)
+        .unwrap();
+
+    assert_eq!(
+        fake.calls(),
+        [disable_call(), Call::Delete(PATH.to_owned())],
+        "no listing of the runs and no stop; the disable and the delete are all there"
+    );
+    assert!(
+        machine.held.is_empty() && machine.waited.is_empty(),
+        "no process is held or waited for"
+    );
+    assert_eq!(
+        watch.seen(),
+        ["delete: marker=true pins=1"],
+        "the marker stood at the delete, and the uninstall took no pin of its own"
+    );
+    assert!(watch.marker_stands(), "the marker stays");
+    assert!(
+        records_dir.join(format!("{}.json", instance_id(1).hex())).exists(),
+        "the records stay"
+    );
+    assert_eq!(pins_in(&records_dir), 1, "the run's pin stays");
+    drop(run_pin);
+    fake.finish();
+}
+
+/// With no pin held there is no run to leave (or none that holds the records), and `--no-stop` removes
+/// everything a plain uninstall does: no marker, no records.
+#[skuld::test]
+fn leaving_with_no_pin_held_leaves_nothing() {
+    let (dir, records_dir, runs) = records();
+    let spec = task_spec(Some("30 3 * * *"));
+    let watch = Watch::new(dir.path(), &records_dir);
+    shim_writes(&Runs::of(dir.path(), &id()), &record(1, RunOutcome::Exited(0)));
+    let fake = Fake::new();
+    fake.on_set_enabled(Ok(())).on_delete(Ok(true));
+    let mut machine = Machine::new(&fake, &[]);
+
+    scm(&fake)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Leave, &mut machine)
+        .unwrap();
+
+    assert_eq!(fake.calls(), [disable_call(), Call::Delete(PATH.to_owned())]);
+    assert!(!records_dir.exists() && !watch.marker_stands(), "nothing is left");
+    fake.finish();
+}
+
+/// `uninstall --no-stop` of an id that is absent does not wait for a held pin: the records of the earlier
+/// `--no-stop` uninstall stay while the run lives, and the sweep, which stops nothing, runs all the same. Once the
+/// run's pin is gone the same call removes the records and the marker.
+#[skuld::test]
+fn leaving_an_absent_id_does_not_wait_for_a_held_pin_and_removes_the_records_once_it_is_released() {
+    let (dir, records_dir, runs) = records();
+    shim_writes(&Runs::of(dir.path(), &id()), &record(1, RunOutcome::Exited(0)));
+    let run_pin = runs.hold().unwrap();
+    assert!(!runs.is_closed().unwrap(), "no marker stands before the call");
+    let swept = Cell::new(0);
+    let sweep = || {
+        swept.set(swept.get() + 1);
+        Ok(())
+    };
+    let scm = scm(&Fake::new());
+
+    scm.uninstall_left_records_with(&id(), &runs, RunInFlight::Leave, || Ok(()), sweep)
+        .unwrap();
+
+    assert_eq!(swept.get(), 1, "the sweep is no stop, and runs");
+    assert!(
+        records_dir.exists() && runs.is_closed().unwrap(),
+        "the held records stay"
+    );
+    assert_eq!(pins_in(&records_dir), 1);
+
+    drop(run_pin);
+    scm.uninstall_left_records_with(&id(), &runs, RunInFlight::Leave, || Ok(()), sweep)
+        .unwrap();
+
+    assert_eq!(swept.get(), 2);
+    assert!(
+        !records_dir.exists() && !runs.is_closed().unwrap(),
+        "released, nothing is left"
+    );
+}
+
+/// `Leave` waits for nothing, in one taking of the lock: with a held pin it ends there, and with no pin it makes one
+/// pass and leaves what the pass could not remove (a record another program holds), with the marker, and says what
+/// it left. It never enters the waiting loop, so there is no pause and the lock is taken exactly once.
+#[skuld::test]
+fn leaving_takes_the_lock_once_and_leaves_what_a_pass_could_not_remove() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let (dir, records_dir, runs) = records();
+    shim_writes(&Runs::of(dir.path(), &id()), &record(1, RunOutcome::Exited(0)));
+    shim_writes(&Runs::of(dir.path(), &id()), &record(2, RunOutcome::Exited(0)));
+    let stuck = records_dir.join(format!("{}.json", instance_id(2).hex()));
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&stuck)
+        .unwrap();
+    let takings = Cell::new(0);
+    let left = std::cell::RefCell::new(Vec::<(PathBuf, PauseKind)>::new());
+
+    remove_records(
+        &runs,
+        RunInFlight::Leave,
+        || {
+            takings.set(takings.get() + 1);
+            Ok(())
+        },
+        |path, kind| left.borrow_mut().push((path.to_path_buf(), kind)),
+    )
+    .unwrap();
+
+    assert_eq!(takings.get(), 1, "one taking, no pause");
+    assert_eq!(
+        left.borrow().as_slice(),
+        [(stuck.clone(), PauseKind::Held)],
+        "it said what it left"
+    );
+    assert!(
+        stuck.exists() && runs.is_closed().unwrap(),
+        "the held record and the marker stay"
+    );
+
+    // A held pin ends it before any pass: nothing is deleted, and the pin is what is left.
+    let (_dir, records_dir, runs) = records();
+    let pin = runs.hold().unwrap();
+    takings.set(0);
+    left.borrow_mut().clear();
+    remove_records(
+        &runs,
+        RunInFlight::Leave,
+        || {
+            takings.set(takings.get() + 1);
+            Ok(())
+        },
+        |path, kind| left.borrow_mut().push((path.to_path_buf(), kind)),
+    )
+    .unwrap();
+    assert_eq!(takings.get(), 1);
+    let left = left.borrow();
+    let [(pin_path, PauseKind::Held)] = left.as_slice() else {
+        panic!("the pin is left, held: {left:?}");
+    };
+    assert_eq!(pin_path.parent(), Some(records_dir.as_path()), "the pin is named");
+    assert!(runs.is_closed().unwrap());
+    drop(pin);
+}
+
+/// A plain uninstall of an absent id that waits does not carry its decision across the release of the lock: every
+/// pass first checks that the removal's marker still stands. An `install` of the id that takes the lock during a pause
+/// clears the marker and makes the id its own, and the next pass then removes nothing of it, places no marker, and
+/// fails saying so.
+#[skuld::test]
+fn a_waiting_uninstall_whose_id_is_taken_over_removes_nothing_of_the_new_install() {
+    let (dir, records_dir, runs) = records();
+    let run_pin = std::cell::RefCell::new(Some(runs.hold().unwrap()));
+    let takings = Cell::new(0);
+
+    let failed = scm(&Fake::new())
+        .uninstall_left_records_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            || -> Result<()> {
+                takings.set(takings.get() + 1);
+                // The third taking is the second pass: an install took the lock during the pause before it, after
+                // the run had ended (its `Runs::ensure` ends in `reopen`).
+                if takings.get() == 3 {
+                    drop(run_pin.borrow_mut().take());
+                    runs.reopen().unwrap();
+                    std::fs::write(records_dir.join("new-install"), "kept").unwrap();
+                }
+                Ok(())
+            },
+            || Ok(()),
+        )
+        .unwrap_err();
+
+    assert!(
+        matches!(failed, Error::RunRecordsTakenOver { .. }),
+        "the install's own records are not an uninstall that is \"not installed\": {failed:?}"
+    );
+    assert_eq!(
+        takings.get(),
+        3,
+        "the marker, a pass that waited, the pass that found the id taken"
+    );
+    assert!(
+        records_dir.join("new-install").exists(),
+        "nothing of the new install was removed"
+    );
+    assert!(!runs.is_closed().unwrap(), "and no marker was placed on it");
+    drop(dir);
+}
+
+/// Only a failed FIRST taking of the lock is "nothing changed". One that fails after the marker was placed leaves the
+/// marker (so `run`, `enable` and `disable` of the id refuse) and perhaps some records: it is the removal's own
+/// failure, with the retry that finishes it. The sweep, which takes the same lock, is not tried, so the lock's failure
+/// is told once. Only a manager with a shim provider has a sweep to speak of.
+#[skuld::test]
+fn a_lock_that_fails_after_the_marker_was_placed_is_wrapped_with_the_retry() {
+    let (_dir, records_dir, runs) = records();
+    let fails_the_second_time = |takings: &Cell<u32>| {
+        takings.set(takings.get() + 1);
+        if takings.get() == 2 {
+            return Err(Error::ElevationRequired {
+                what: "take the install lock".into(),
+            });
+        }
+        Ok(())
+    };
+    let (provider, _) = crate::testing::FakeProvider::new(
+        crate::testing::command(r"C:\app\app.exe"),
+        crate::testing::command(r"C:\app\app.exe"),
+    );
+    let with_shim = Scm::with_shim(provider, crate::backend::scm::shim::acl::CheckPermissions::Disable)
+        .with_tasks(Box::new(Fake::new()));
+
+    for (scm, sweeps) in [(scm(&Fake::new()), false), (with_shim, true)] {
+        let (takings, swept) = (Cell::new(0), Cell::new(false));
+        let failed = scm
+            .uninstall_left_records_with(
+                &id(),
+                &runs,
+                RunInFlight::Stop,
+                || fails_the_second_time(&takings),
+                || {
+                    swept.set(true);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+
+        let text = failed.to_string();
+        assert!(
+            text.contains("run records left for it could not be removed")
+                && text.contains("Re-run `goetia daemon uninstall nightly`"),
+            "{text}"
+        );
+        assert_eq!(
+            text.contains("the sweep of shim files nothing uses was not tried"),
+            sweeps,
+            "the retry does what the sweep would have, when there is one: {text}"
+        );
+        assert_eq!(text.contains("sweep"), sweeps, "{text}");
+        assert!(matches!(failed, Error::Step { .. }), "one failure, not two: {failed:?}");
+        assert!(matches!(failed.cause(), Error::ElevationRequired { .. }), "{failed:?}");
+        assert!(!swept.get(), "the sweep needs the same lock");
+        assert!(records_dir.exists() && runs.is_closed().unwrap(), "the marker stands");
+    }
+}
+
+/// What a `--no-stop` uninstall says when it leaves run records: what was left, by whom, and what removes it, in the
+/// words of the wait's own note for each kind of hold.
+#[skuld::test]
+fn the_notice_of_left_records_says_what_was_left_by_whom_and_what_removes_it() {
+    let pin = Path::new(r"C:\ProgramData\Goetia\runs\nightly\pin-1.pin");
+    let dir = Path::new(r"C:\ProgramData\Goetia\runs\nightly");
+
+    assert_eq!(
+        left_notice(&id(), pin, PauseKind::Held),
+        format!(
+            "the run records of `nightly` were left: {} is held by {RECORD_HOLDERS}; `goetia daemon uninstall nightly` \
+             removes them once it is released",
+            pin.display()
+        )
+    );
+    assert_eq!(
+        left_notice(&id(), dir, PauseKind::Emptying),
+        format!(
+            "the run records of `nightly` were left: {} was not yet empty, and nothing is known to hold what is in it; \
+             `goetia daemon uninstall nightly` removes them",
+            dir.display()
+        )
+    );
+}
+
+/// A removal's marker that another program holds once the records are gone is no record held by a run: the notice
+/// says the records are gone, names the marker, and what removes it; the wait's note names no run either.
+#[skuld::test]
+fn the_notice_of_a_left_marker_says_the_records_are_gone_and_what_removes_the_marker() {
+    let marker = Path::new(r"C:\ProgramData\Goetia\runs\nightly~removing");
+
+    assert_eq!(
+        left_notice(&id(), marker, PauseKind::Marker),
+        format!(
+            "the run records of `nightly` were removed, but the removal's marker {} was left: another program has it \
+             open; `goetia daemon uninstall nightly` removes it once it is closed",
+            marker.display()
+        )
+    );
+    assert_eq!(
+        wait_note(marker, PauseKind::Marker),
+        format!(
+            "waiting for the removal's marker {} to be closed by the program that has it open",
+            marker.display()
+        )
+    );
+}
+
+/// A plain `uninstall` of an absent id waits, with no bound, for a pin a left run holds; the install lock is a
+/// machine-wide one, so it is taken for each pass and not held across the pauses: another install or uninstall
+/// gets it while this one waits. The lock here is a counter that fails if it is taken while held, and the run's pin
+/// is released at its third taking (the marker's, a first pass that finds the pin, a second that does not).
+#[skuld::test]
+fn a_plain_uninstall_of_an_absent_id_waits_for_a_held_pin_without_holding_the_install_lock() {
+    struct Taken<'a>(&'a Cell<bool>);
+    impl Drop for Taken<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+    let (dir, records_dir, runs) = records();
+    shim_writes(&Runs::of(dir.path(), &id()), &record(1, RunOutcome::Exited(0)));
+    let run_pin = std::cell::RefCell::new(Some(runs.hold().unwrap()));
+    runs.close().unwrap();
+    let (takings, held) = (Cell::new(0), Cell::new(false));
+    let swept = Cell::new(false);
+
+    scm(&Fake::new())
+        .uninstall_left_records_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            || {
+                assert!(!held.get(), "the lock was held across a pause");
+                takings.set(takings.get() + 1);
+                if takings.get() == 3 {
+                    drop(run_pin.borrow_mut().take());
+                }
+                held.set(true);
+                Ok(Taken(&held))
+            },
+            || {
+                assert!(!held.get(), "the lock was still held when the sweep began");
+                swept.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    assert_eq!(takings.get(), 3, "the marker, a pass that waited, a pass that finished");
+    assert!(!held.get() && swept.get());
+    assert!(
+        !records_dir.exists() && !runs.is_closed().unwrap(),
+        "released, nothing is left"
+    );
+}
+
+/// An install lock that cannot be taken is the call's own error, once: the sweep takes the same lock, so it is
+/// not tried, and the error is not wrapped as a failure to remove records.
+#[skuld::test]
+fn an_absent_id_uninstall_whose_install_lock_cannot_be_taken_reports_that_once() {
+    let (_dir, records_dir, runs) = records();
+    let swept = Cell::new(false);
+
+    let failed = scm(&Fake::new())
+        .uninstall_left_records_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            || -> Result<()> {
+                Err(Error::ElevationRequired {
+                    what: "take the install lock".into(),
+                })
+            },
+            || {
+                swept.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+
+    assert!(matches!(failed, Error::ElevationRequired { .. }), "{failed:?}");
+    assert!(!swept.get(), "the sweep needs the same lock");
+    assert!(records_dir.exists(), "nothing was removed");
+}
+
+/// With the choice and no pin held, the removal of an absent id's records is what it is without it.
+#[skuld::test]
+fn leaving_an_absent_id_with_no_pin_held_removes_the_records_under_the_install_lock() {
+    let (_dir, records_dir, runs) = records();
+    let locked = Cell::new(false);
+
+    scm(&Fake::new())
+        .uninstall_left_records_with(
+            &id(),
+            &runs,
+            RunInFlight::Leave,
+            || {
+                locked.set(true);
+                Ok(())
+            },
+            || Ok(()),
+        )
+        .unwrap();
+
+    assert!(locked.get());
+    assert!(!records_dir.exists() && !runs.is_closed().unwrap());
+}
+
+/// A failed `--no-stop` uninstall asks for a retry that keeps `--no-stop`; one test per `Left` message.
+#[skuld::test]
+fn a_failed_leaving_uninstall_asks_for_its_retry_with_no_stop() {
+    let retry = "Re-run `goetia daemon uninstall --no-stop nightly`";
+    let spec = task_spec(Some("30 3 * * *"));
+
+    // The disable failed: whether the task is still enabled is not known.
+    let (_dir, _records_dir, runs) = records();
+    let fake = Fake::new();
+    fake.on_set_enabled(Err(Error::os("disable `nightly`", io::Error::other("refused"))));
+    let mut machine = Machine::new(&fake, &[]);
+    let failed = scm(&fake)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Leave, &mut machine)
+        .unwrap_err();
+    let text = failed.to_string();
+    assert!(
+        text.contains("whether it is still enabled is not known") && text.contains(retry),
+        "{text}"
+    );
+
+    // The delete failed: the task is registered and disabled.
+    let (_dir, _records_dir, runs) = records();
+    let fake = Fake::new();
+    fake.on_set_enabled(Ok(()))
+        .on_delete(Err(Error::os("delete `nightly`", io::Error::other("refused"))));
+    let mut machine = Machine::new(&fake, &[]);
+    let failed = scm(&fake)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Leave, &mut machine)
+        .unwrap_err();
+    let text = failed.to_string();
+    assert!(text.contains("It is disabled") && text.contains(retry), "{text}");
+
+    // The records could not be removed after the delete.
+    let (_dir, records_dir, runs) = records();
+    let _held = crate::backend::scm::test_support::directory_held_open(&records_dir.join("stuck"));
+    let fake = Fake::new();
+    fake.on_set_enabled(Ok(())).on_delete(Ok(true));
+    let mut machine = Machine::new(&fake, &[]);
+    let failed = scm(&fake)
+        .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Leave, &mut machine)
+        .unwrap_err();
+    let text = failed.to_string();
+    assert!(
+        text.contains("is deleted, but its run records could not be removed") && text.contains(retry),
+        "{text}"
+    );
+
+    // No task, and the records left for the id could not be removed.
+    let (_dir, records_dir, runs) = records();
+    let _held = crate::backend::scm::test_support::directory_held_open(&records_dir.join("stuck"));
+    let failed = scm(&Fake::new())
+        .uninstall_left_records_with(&id(), &runs, RunInFlight::Leave, || -> Result<()> { Ok(()) }, || Ok(()))
+        .unwrap_err();
+    let text = failed.to_string();
+    assert!(
+        text.contains("run records left for it could not be removed") && text.contains(retry),
+        "{text}"
     );
 }
 
@@ -1043,7 +1671,7 @@ fn a_crash_between_removal_and_creation_reads_as_absent_and_install_finishes() {
         .on_register(Ok(Registration::Created));
     let scm = scm(&fake);
     let mut machine = Machine::new(&fake, &[]);
-    scm.task_remove_with(&snapshot_of(&old, false), &runs, &mut machine)
+    scm.task_remove_with(&snapshot_of(&old, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap();
 
     assert!(matches!(scm.task_read(&id()).unwrap(), ReadOutcome::Absent));

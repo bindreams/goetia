@@ -46,9 +46,9 @@
 //! The folders above it are goetia's to make ([`Runs::ensure_roots`]): a standard user can create
 //! `%ProgramData%\Goetia` first, so one that exists must be one goetia could trust, and `runs` must
 //! be as goetia makes it. None is repaired. `Goetia` and its `logs` are made by an elevated install and
-//! never by a shim: [`make_goetia_folders`] does it, called when an install of any daemon that runs
-//! through the shim host begins (a service or a task, a change between them included) and by
-//! [`Runs::ensure_roots`].
+//! never by a shim: [`make_goetia_folders`](super::folder::make_goetia_folders) does it, called when an
+//! install of any daemon that runs through the shim host begins (a service or a task, a change between
+//! them included) and by [`Runs::ensure_roots`].
 
 pub(in crate::backend::scm) mod dir;
 mod files;
@@ -62,10 +62,12 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
+use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
-use self::dir::Dir;
+use self::dir::{Dir, SHARE_ALL};
 use self::files::DeleteOutcome;
-use super::folder::{ensure_as_made, goetia_folder, make_goetia_folders};
+use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
 use super::shim::acl::{Descriptor, FolderCheck};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};
@@ -382,6 +384,8 @@ pub(crate) enum PauseKind {
     /// The directory is not empty and nothing is known to hold what keeps it so: a file went between the
     /// delete that found it there and the listing that was to name it.
     Emptying,
+    /// The records are gone, and another program has the removal's marker, the path, open without sharing delete.
+    Marker,
 }
 
 impl Runs {
@@ -399,17 +403,57 @@ impl Runs {
     /// Sees to the folders above the task's directory, which a standard user can make before goetia
     /// does (`%ProgramData%` lets any user create a folder in it). None is ever adopted or repaired:
     ///
-    /// - `Goetia` and `Goetia\logs` are [`make_goetia_folders`]'s, judged by `folders`: one that is
-    ///   missing is made, one that is there must pass over its whole chain or it is refused
-    ///   ([`Error::FolderUnsafe`]), and one that appears after it was found missing is refused too.
+    /// - `Goetia` and `Goetia\logs` are [`make_goetia_folders`](super::folder::make_goetia_folders)'s, judged
+    ///   by `folders`: one that is missing is made, one that is there must pass over its whole chain or it is
+    ///   refused ([`Error::FolderUnsafe`]), and one that appears after it was found missing is refused too.
     /// - `runs` that is missing is made with [`Descriptor::for_folder`]. One that is there must be as
     ///   that is (owner, protection and entries), or it is refused ([`Error::FolderNotAsMade`]); so is
-    ///   `logs`, which [`make_goetia_folders`] makes protected.
+    ///   `logs`, which [`make_goetia_folders`](super::folder::make_goetia_folders) makes protected.
     ///
     /// Call it before [`Runs::ensure`] on every write of a task, since a reinstall may find them gone.
     pub(crate) fn ensure_roots(&self, folders: &FolderCheck) -> Result<()> {
-        make_goetia_folders(self.program_data(), |path| folders.check(path))?;
-        ensure_as_made(&self.root, &Descriptor::for_folder()?)
+        self.roots(|path| folders.check(path), Making::Make).map(drop)
+    }
+
+    /// [`Runs::ensure_roots`] making nothing, for a caller that only reads records and must not read them under
+    /// folders that are not goetia's: records under them can be no left run's of goetia's, and an elevated read of
+    /// them would follow what a standard user put there. Whose `Goetia` and `runs` are is read first, from each
+    /// folder itself ([`Runs::ownership`]): a missing one is [`FolderOutcome::Absent`] and one that is not goetia's
+    /// is [`FolderOutcome::Foreign`], and nothing is judged. When both are goetia's, the verdict is the one
+    /// `ensure_roots` reaches, with the same error (`judge` judges each folder), and every error is returned: the
+    /// chain is goetia's own. `logs`, which holds no records, is not judged.
+    pub(crate) fn judge_roots(&self, judge: impl Fn(&Path) -> Result<()>) -> Result<FolderOutcome> {
+        self.roots(judge, Making::Nothing)
+    }
+
+    /// Whose the folders that hold the records are, `Goetia` and then `runs`, each read from the folder itself
+    /// ([`ownership`]), never through a link: the first that is missing or is not goetia's, else
+    /// [`FolderOwnership::Goetias`].
+    pub(crate) fn ownership(&self) -> Result<FolderOwnership> {
+        for folder in [goetia_folder(self.program_data()), self.root.clone()] {
+            match ownership(&folder)? {
+                FolderOwnership::Goetias => {}
+                other => return Ok(other),
+            }
+        }
+        Ok(FolderOwnership::Goetias)
+    }
+
+    /// The one judgement of the folders above the directory, which `making` says makes what is missing or not. Under
+    /// [`Making::Nothing`] whose they are is read first, and a missing or foreign `Goetia` or `runs` is judged not at
+    /// all: a trusted `Goetia` with no `runs` is `Absent` without `Goetia` being judged.
+    fn roots(&self, judge: impl Fn(&Path) -> Result<()>, making: Making) -> Result<FolderOutcome> {
+        if making == Making::Nothing {
+            match self.ownership()? {
+                FolderOwnership::Missing => return Ok(FolderOutcome::Absent),
+                FolderOwnership::Foreign => return Ok(FolderOutcome::Foreign),
+                FolderOwnership::Goetias => {}
+            }
+        }
+        if goetia_folders(self.program_data(), judge, making)? == FolderOutcome::Absent {
+            return Ok(FolderOutcome::Absent);
+        }
+        ensure_as_made(&self.root, &Descriptor::for_folder()?, making)
     }
 
     pub(crate) fn program_data(&self) -> &Path {
@@ -619,8 +663,20 @@ impl Runs {
     /// its directory went leaves it, and a `run` of the id would back off for good
     /// ([`Runs::remove_all`]).
     pub(crate) fn is_present(&self) -> bool {
-        let directory = !matches!(Dir::open_even_if_link(&self.dir), Err(e) if e.kind() == io::ErrorKind::NotFound);
-        directory || !matches!(self.marker.try_exists(), Ok(false))
+        self.has_directory() || !matches!(self.marker.try_exists(), Ok(false))
+    }
+
+    /// Whether the directory stands. A link where it was counts; one whose delete is pending does not, since it goes
+    /// when the last handle on it closes ([`files::is_gone`]); a path that cannot be looked at is taken to be there.
+    fn has_directory(&self) -> bool {
+        let name = self.dir.file_name().expect("the directory has a name");
+        match Dir::open(&self.root) {
+            Ok(root) => match root.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0) {
+                Ok(_) => true,
+                Err(status) => !files::is_gone(status),
+            },
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        }
     }
 
     /// Removes the directory and everything in it, pins too: the task is uninstalled. A directory that is
@@ -641,6 +697,15 @@ impl Runs {
     /// marker, for a `run` to keep backing off while records may be partly gone; an install clears it
     /// ([`Runs::ensure`]).
     ///
+    /// `lock` is taken to place the marker and for each pass, and let go before each pause, so that a wait for a
+    /// held pin blocks nothing that needs it. No decision is carried across the release: each pass first checks,
+    /// under its own taking, that the marker still stands. One that is gone with the directory still there means an
+    /// install cleared it (its [`Runs::ensure`], whether or not the install then finished): the removal ends at once
+    /// with [`Error::RunRecordsTakenOver`], deleting and placing nothing. One that is gone with the directory gone
+    /// too (or its delete pending) means another uninstall of the id finished: the records are removed, and so is this
+    /// removal. A caller that holds what `lock` stands for already, and so cannot have an install clear the marker,
+    /// passes one that takes nothing.
+    ///
     /// **A limit, stated:** a directory someone placed in the task's directory that a program holds open
     /// (a handle on a file in it, say) fails the removal, which names that directory; once the program
     /// lets go, or the directory is removed by hand, run the removal again.
@@ -650,20 +715,51 @@ impl Runs {
     /// does it while the removal runs (deleting it while it holds it open, say) is the user's own concurrent
     /// action. The removal does not tell a delete that is pending from a refusal: it fails, naming the
     /// path and the error Windows gave, and a re-run finishes once the program has let go.
-    pub(crate) fn remove_all(&self, mut waiting: impl FnMut(&Path, PauseKind)) -> Result<()> {
+    pub(crate) fn remove_all<G>(
+        &self,
+        mut waiting: impl FnMut(&Path, PauseKind),
+        mut lock: impl FnMut() -> Result<G>,
+    ) -> Result<()> {
         // The marker first, then the pins: see [`Runs::hold`]. With `runs` gone so is everything in it.
-        if self.close()? == Closed::NoRecords {
+        if { lock().and_then(|_held| self.close())? } == Closed::NoRecords {
             return Ok(());
         }
-        let mut said = Said::Nothing;
+        let mut said = Said::default();
         loop {
-            let pass = self.remove_pass()?;
+            let pass = lock().and_then(|_held| {
+                if self
+                    .is_closed()
+                    .map_err(|e| Error::os_at("look for the removal's marker", &self.marker, e))?
+                {
+                    self.remove_pass()
+                } else if self.has_directory() {
+                    Err(Error::RunRecordsTakenOver { id: self.id.clone() })
+                } else {
+                    Ok(PassOutcome::Done)
+                }
+            })?;
             if matches!(pass, PassOutcome::Done) {
                 return Ok(());
             }
             said.note(&self.dir, &pass, &mut waiting);
             thread::sleep(REMOVE_PACE);
         }
+    }
+
+    /// The removal that waits for nothing: places the marker, and then, if no pin holds the records, makes one pass
+    /// ([`Runs::remove_pass`]). What the pass could not remove (a record or the directory another program holds)
+    /// is left with the marker, and so is everything when a pin is held (the pass looks at the pins before it deletes
+    /// anything): the path of what is left, and why, is returned. A marker another program holds once the directory is
+    /// gone is returned as the marker ([`PauseKind::Marker`]). The caller makes this one call under one taking of
+    /// the install lock; there is no wait and no re-check to make.
+    pub(crate) fn remove_unheld(&self) -> Result<RemoveUnheldOutcome> {
+        if self.close()? == Closed::NoRecords {
+            return Ok(RemoveUnheldOutcome::Done);
+        }
+        Ok(match self.remove_pass()?.pause(&self.dir) {
+            None => RemoveUnheldOutcome::Done,
+            Some((path, kind)) => RemoveUnheldOutcome::Left(path, kind),
+        })
     }
 
     /// One pass of [`Runs::remove_all`]: the pins, then the rest of the directory, then the directory,
@@ -725,7 +821,7 @@ impl Runs {
     /// The marker's delete, which ends a removal whose directory is gone.
     fn remove_marker(&self) -> Result<PassOutcome> {
         match self.delete_marker() {
-            DeleteOutcome::Held => Ok(PassOutcome::Waiting(self.marker.clone())),
+            DeleteOutcome::Held => Ok(PassOutcome::MarkerHeld(self.marker.clone())),
             done => done
                 .into_result()
                 .map(|()| PassOutcome::Done)
@@ -989,45 +1085,61 @@ fn entries(dir: &Dir) -> io::Result<Vec<Entry>> {
         .collect())
 }
 
+/// How [`Runs::remove_unheld`] went.
+pub(crate) enum RemoveUnheldOutcome {
+    /// The directory and the marker are gone.
+    Done,
+    /// This path held the removal back, in the way [`PauseKind`] says, and is left with the marker (with what is
+    /// under it, unless it is the marker itself).
+    Left(PathBuf, PauseKind),
+}
+
 /// How one pass of [`Runs::remove_all`] went.
+#[derive(Debug, PartialEq, Eq)]
 enum PassOutcome {
     /// The directory and the marker are gone.
     Done,
     /// Something is left, and this is the path of what is waited for.
     Waiting(PathBuf),
+    /// The directory is gone, and the marker, at this path, is held: the last thing waited for.
+    MarkerHeld(PathBuf),
     /// Nothing is known to hold the removal back: what stopped the directory's delete went before the
     /// listing that was to name it. Another pass follows the pause.
     Retry,
 }
 
-/// What the removal last told its caller about the wait, so that each pause is told once and a pause that
-/// is not what was last told is told again. One note replaces the one before: a hold that comes back after
-/// an emptying phase, or a second emptying phase after a hold, is a new thing to say.
-#[derive(PartialEq)]
-enum Said {
-    Nothing,
-    Held(PathBuf),
-    Emptying,
+impl PassOutcome {
+    /// What holds the removal up, for the note of a wait and the notice of a removal that leaves it: the path (the
+    /// directory `dir` for a phase of emptying) and why. `None` for a pass that is done.
+    fn pause(&self, dir: &Path) -> Option<(PathBuf, PauseKind)> {
+        match self {
+            PassOutcome::Done => None,
+            PassOutcome::Waiting(path) => Some((path.clone(), PauseKind::Held)),
+            PassOutcome::MarkerHeld(path) => Some((path.clone(), PauseKind::Marker)),
+            PassOutcome::Retry => Some((dir.to_path_buf(), PauseKind::Emptying)),
+        }
+    }
 }
+
+/// What the removal last told its caller about the wait ([`PassOutcome::pause`]), so that each pause is told once
+/// and a pause that is not what was last told is told again. One note replaces the one before: a hold that comes back
+/// after an emptying phase, or a second emptying phase after a hold, is a new thing to say. An emptying phase always
+/// names the directory, so it is one pause however long it lasts.
+#[derive(Default)]
+struct Said(Option<(PathBuf, PauseKind)>);
 
 impl Said {
     /// Calls `waiting` for the pause `pass` is, unless it is what was said last. `dir` is the directory
     /// being removed, which an emptying phase names.
     fn note(&mut self, dir: &Path, pass: &PassOutcome, waiting: &mut impl FnMut(&Path, PauseKind)) {
-        let now = match pass {
-            PassOutcome::Done => return,
-            PassOutcome::Retry => Said::Emptying,
-            PassOutcome::Waiting(path) => Said::Held(path.clone()),
+        let Some(now) = pass.pause(dir) else {
+            return;
         };
-        if *self == now {
+        if self.0.as_ref() == Some(&now) {
             return;
         }
-        match &now {
-            Said::Nothing => {}
-            Said::Held(path) => waiting(path, PauseKind::Held),
-            Said::Emptying => waiting(dir, PauseKind::Emptying),
-        }
-        *self = now;
+        waiting(&now.0, now.1);
+        self.0 = Some(now);
     }
 }
 
