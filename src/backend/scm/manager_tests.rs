@@ -918,7 +918,10 @@ fn a_refusal_whose_account_is_gone_forgets_no_answer() {
         Id::try_from("frpc").unwrap(),
         crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, 1001]),
     );
-    let password = || mgr.password(&id, DaemonKind::Service, "alice", || Ok(alice.clone())).unwrap();
+    let password = || {
+        mgr.password(&id, DaemonKind::Service, "alice", || Ok(alice.clone()))
+            .unwrap()
+    };
     assert_eq!(password(), "alice's");
 
     mgr.forget_refused(|| Ok(None));
