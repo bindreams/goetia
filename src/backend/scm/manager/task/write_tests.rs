@@ -482,7 +482,8 @@ fn records_link(runs: &Runs) -> (Error, String) {
 fn records_by_install() -> Refused {
     let (root, runs) = linked_records();
     let (expected, message) = records_link(&runs);
-    (root, run_records(&id(), &runs, &[process_user_sid()]), expected, message)
+    let result = run_records(&id(), &runs, &[process_user_sid()]);
+    (root, result, expected, message)
 }
 
 fn records_by_account_change() -> Refused {
@@ -520,7 +521,8 @@ fn runs_link(runs: &Runs) -> (Error, String) {
 fn runs_by_install() -> Refused {
     let (root, runs) = linked_runs();
     let (expected, message) = runs_link(&runs);
-    (root, run_records(&id(), &runs, &[process_user_sid()]), expected, message)
+    let result = run_records(&id(), &runs, &[process_user_sid()]);
+    (root, result, expected, message)
 }
 
 fn runs_by_account_change() -> Refused {
