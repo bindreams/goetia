@@ -359,7 +359,7 @@ mod windows {
         );
     }
 
-    // nothing through a link nobody approved -------------------------------------------------------------------------
+    // nothing through a link nobody approved --------------------------------------------------------------------------
 
     /// What the folder a folder is made in is.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
