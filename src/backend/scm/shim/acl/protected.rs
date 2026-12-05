@@ -6,7 +6,8 @@
 //! inherited by what is made in it. `Descriptor` holds them as SDDL, the one place the spec's
 //! permissions are written down, and [`is_as_wanted`] compares what a file has with them.
 //! `Descriptor` also makes the folders, never adopting one that exists (`Descriptor::create_each`), and never
-//! through a link but one the permission check judged (`Descriptor::create_each`, `Descriptor::create_dir`).
+//! through a link but one the permission check judged or, with nothing judged, one the caller vouches for
+//! (`Descriptor::create_each`, `Descriptor::create_dir`).
 //! The folder of the default logs and the logs in it are protected too: SYSTEM and Administrators alone,
 //! and on a log an entry for the account the shim runs as that lets it append and nothing else.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -279,7 +280,9 @@ mod system {
 
         /// Creates the folder `name` in `parent` with this descriptor, relative to `parent`'s handle, which needs
         /// no access of its own (measured). A `parent` that has become a mount point or another link since it
-        /// was opened is refused ([`io::ErrorKind::NotADirectory`]): nothing is made where it leads.
+        /// was opened is refused, and nothing is made where it leads: as [`io::ErrorKind::NotADirectory`] carrying
+        /// the refusal (`Dir::link_error`), or, for a `parent` nothing judged ([`Judged::Unjudged`]), as Windows'
+        /// error (`ERROR_CANT_RESOLVE_FILENAME`, 1921).
         pub(in crate::backend::scm) fn create_in(&self, parent: &Dir, name: &OsStr) -> io::Result<()> {
             parent
                 .open_in(
@@ -298,15 +301,18 @@ mod system {
         /// folders with this descriptor, each with a call that fails when it exists, so that goetia never adopts a
         /// folder it did not make: see [`created`]. The first is made in the folder `parent` says the permission
         /// check judged, through the links it judged and no other, and with nothing judged where its path leads
-        /// ([`Dir::open_to_make_in`]); each other in the folder made before it ([`Descriptor::create_dir`]).
+        /// ([`Dir::open_to_make_in`]); each other in the folder made before it ([`Descriptor::create_dir`]). A
+        /// folder to make one in that is not the one judged is [`Error::FolderNotAsJudged`], and one goetia made that
+        /// is a link [`Error::OwnFolderLink`].
         pub(crate) fn create_each(&self, paths: &[PathBuf], parent: &Judged) -> Result<()> {
             let Some((first, rest)) = paths.split_first() else {
                 return Ok(());
             };
+            let failed = |path: &Path, e: io::Error| e.downcast::<Error>().unwrap_or_else(|e| created(path, e));
             self.create_under(first, |at| Dir::open_to_make_in(at, parent))
-                .map_err(|e| created(first, e))?;
+                .map_err(|e| failed(first, e))?;
             for path in rest {
-                self.create_dir(path).map_err(|e| created(path, e))?;
+                self.create_dir(path).map_err(|e| failed(path, e))?;
             }
             Ok(())
         }

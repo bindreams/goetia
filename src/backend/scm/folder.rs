@@ -45,11 +45,9 @@ pub(crate) fn logs_folder(program_data: &Path) -> PathBuf {
 ///
 /// Each folder is judged by `judge` before it is made and after, so that what a folder inherits from
 /// its ancestors is judged once it is there, and what it is left as is judged whichever step found
-/// it: one that is there and does not pass, or that appears after it was found missing, is refused,
-/// never repaired or adopted. A folder is made in the folder the judgement before judged ([`Judged`]). One that is
-/// there is held to how it is made before it is judged, so that one made otherwise (an older goetia's) is refused as
-/// such, whose remedy is to delete it, and not for the rights it holds as a result. Call it from every elevated
-/// write that registers a shim.
+/// it. One that is there is held to how it is made before it is judged, so that one made otherwise (an older
+/// goetia's) is refused as not as made (delete it), not for the rights it holds. Call it from every elevated write
+/// that registers a shim.
 pub(crate) fn make_goetia_folders(program_data: &Path, judge: impl Fn(&Path) -> Result<Judged>) -> Result<()> {
     goetia_folders(program_data, judge, Making::Make).map(drop)
 }

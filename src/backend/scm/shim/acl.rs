@@ -31,10 +31,8 @@
 //! never empty: it holds the next folder on the way, which no untrusted account may delete or rename. A folder that
 //! holds an entry cannot be made a junction. A target that does not exist is not judged as the folder goetia writes
 //! into: its first existing ancestor stands for it, and goetia makes the target there. That ancestor may be empty and
-//! an account may make it a junction, but goetia makes the first missing folder relative to a handle on the folder
-//! the check judged (`Judged`): the handle follows links, and the folder it reaches must be the one at the final
-//! path the check judged, so a junction made or retargeted since, or one made while the handle is held, is refused
-//! and nothing is made where it leads (`Descriptor::create_each`).
+//! an account may make it a junction, but goetia makes the first missing folder only in the folder the check judged
+//! (`Descriptor::create_each`).
 //!
 //! The same judgement serves a daemon's own `logs:` path, which the shim, running as the daemon's account,
 //! appends to, refusing a link at its name ([`verdict`]'s `daemon`). The daemon's account is trusted beside the
@@ -332,15 +330,12 @@ pub(crate) enum Judged {
 
 /// Refuses a service host at `path` that is a link of any kind, a name-surrogate reparse point whether flagged as a
 /// file or a directory ([`Error::ShimHostLink`]): goetia registers the file itself, whatever [`CheckPermissions`] is.
-/// A host that is not there is left to the steps after, which report it; one whose type cannot be read is an error,
+/// A host that is not there, which the provider was to place, or whose type cannot be read is an error naming it,
 /// never a pass. Reading the type takes only the right to read the host's attributes.
 #[cfg(windows)]
 pub(crate) fn refuse_host_link(path: &Path) -> Result<()> {
-    let file = match system::open_for(path, windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(Error::os_at("read the type of", path, e)),
-    };
+    let file = system::open_for(path, windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES)
+        .map_err(|e| Error::os_at("read the type of", path, e))?;
     if crate::backend::scm::link::is_link(&file).map_err(|e| Error::os_at("read the type of", path, e))? {
         return Err(Error::ShimHostLink {
             path: path.to_path_buf(),

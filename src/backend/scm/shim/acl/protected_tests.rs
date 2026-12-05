@@ -123,7 +123,9 @@ mod windows {
     use crate::backend::scm::folder::{Making, ensure_as_made};
     use crate::backend::scm::shim::acl::acl_tests::windows::junction;
     use crate::backend::scm::shim::acl::system::read_chain;
-    use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, Judged, read_path, refuse_host_link};
+    use crate::backend::scm::shim::acl::{
+        CheckPermissions, FolderCheck, Judged, display_path, read_path, refuse_host_link,
+    };
     use crate::backend::scm::sid::sid_display;
     use crate::backend::scm::test_support::{NarrowedDacl, make_mount_point};
     use crate::elevation::test_support::process_user_sid;
@@ -340,8 +342,8 @@ mod windows {
         Descriptor::from_sddl("D:P(A;OICI;FA;;;WD)").unwrap()
     }
 
-    /// The folder is made in its parent with the descriptor from the start: the parent's handle, which `Dir::open`
-    /// opens without `FILE_ADD_SUBDIRECTORY`, is enough to make a folder relative to it.
+    /// The folder is made in its parent with the descriptor from the start, relative to the parent's handle, which
+    /// `Dir::open_own_to_make_in` opens without `FILE_ADD_SUBDIRECTORY`.
     #[skuld::test]
     fn a_folder_is_made_with_its_descriptor() {
         let dir = tempfile::tempdir().unwrap();
@@ -373,6 +375,8 @@ mod windows {
         DirSymlink,
         /// A plain folder that an account that may add entries to it made a mount point after the judgement.
         MountPointAfterJudgement,
+        /// A junction the check accepts, which an account retargeted to another folder after the judgement.
+        JunctionRetargetedAfterJudgement,
     }
 
     /// Which of the missing folders is made in the parent.
@@ -390,14 +394,22 @@ mod windows {
         Made,
         /// Made where the parent, a link, leads.
         MadeWhereItLeads,
-        /// Refused, saying this and naming the parent, with nothing made where the parent leads.
-        Refused(&'static str),
+        /// Refused for this, naming the parent, with nothing made where the parent leads or led.
+        Refused(Refusal),
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Refusal {
+        /// Not the folder the check judged ([`Error::FolderNotAsJudged`]).
+        Checked,
+        /// A link where goetia made a folder ([`Error::OwnFolderLink`]).
+        Own,
     }
 
     /// Goetia makes the first missing folder of a path through the links the permission check judged and approved
     /// (the handle's final path is the judged one) and, with the check disabled, where the path leads, links
     /// included: the caller vouches for them. It makes every later folder in the one it made before, never through a
-    /// link. Each row is run and every row that fails is named.
+    /// link.
     ///
     /// Under `Enable` the verdict is stated (an unelevated test owns every folder it makes, which the real check
     /// refuses) and the final path it hands on is read as the check reads it. That the check refuses a link another
@@ -408,20 +420,23 @@ mod windows {
     fn a_folder_is_made_through_a_link_only_as_the_check_judged_it_or_with_the_check_off() {
         use CheckPermissions::{Disable, Enable};
         use Outcome::{Made, MadeWhereItLeads, Refused};
-        use Parent::{DirSymlink, Junction, MountPointAfterJudgement, Plain};
+        use Parent::{DirSymlink, Junction, JunctionRetargetedAfterJudgement, MountPointAfterJudgement, Plain};
         use Position::{First, Later};
-        let checked = "is not the folder goetia checked";
-        let own = "is a link, which goetia did not make";
+        use Refusal::{Checked, Own};
         let rows = [
             (First(Enable), Plain, Made),
             (First(Enable), Junction, MadeWhereItLeads),
             (First(Enable), DirSymlink, MadeWhereItLeads),
-            (First(Enable), MountPointAfterJudgement, Refused(checked)),
+            (First(Enable), MountPointAfterJudgement, Refused(Checked)),
+            (First(Enable), JunctionRetargetedAfterJudgement, Refused(Checked)),
             (First(Disable), Plain, Made),
             (First(Disable), Junction, MadeWhereItLeads),
+            (First(Disable), DirSymlink, MadeWhereItLeads),
+            (First(Disable), MountPointAfterJudgement, MadeWhereItLeads),
             (Later, Plain, Made),
-            (Later, Junction, Refused(own)),
-            (Later, MountPointAfterJudgement, Refused(own)),
+            (Later, Junction, Refused(Own)),
+            (Later, DirSymlink, Refused(Own)),
+            (Later, MountPointAfterJudgement, Refused(Own)),
         ];
 
         let failed: Vec<String> = rows
@@ -436,22 +451,23 @@ mod windows {
 
     /// What is wrong with the row, if anything.
     fn folder_row(position: Position, kind: Parent, outcome: Outcome) -> Option<String> {
-        let target = link_target();
+        let (target, retargeted) = (link_target(), link_target());
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("parent");
         match kind {
             Parent::Plain | Parent::MountPointAfterJudgement => std::fs::create_dir(&parent).unwrap(),
-            Parent::Junction => junction(&parent, target.path()),
+            Parent::Junction | Parent::JunctionRetargetedAfterJudgement => junction(&parent, target.path()),
             Parent::DirSymlink => {
                 if let Err(e) = std::os::windows::fs::symlink_dir(target.path(), &parent) {
                     return Some(format!("{SYMLINK_NEEDS}: {e}"));
                 }
             }
         }
-        let after_judgement = || {
-            if kind == Parent::MountPointAfterJudgement {
-                make_mount_point(&parent, target.path());
-            }
+        let checked_at = display_path(&parent.canonicalize().unwrap());
+        let after_judgement = || match kind {
+            Parent::MountPointAfterJudgement => make_mount_point(&parent, target.path()),
+            Parent::JunctionRetargetedAfterJudgement => make_mount_point(&parent, retargeted.path()),
+            Parent::Plain | Parent::Junction | Parent::DirSymlink => {}
         };
         let made = parent.join("made");
         let (result, wanted) = match position {
@@ -466,11 +482,16 @@ mod windows {
                 };
                 let wanted = made.join("deeper");
                 let result = ensure_as_made(&wanted, &open_to_everyone(), Making::Make, &judge).map(drop);
-                (result.map_err(|e| said(&e)), wanted)
+                (result, wanted)
             }
             Position::Later => {
                 after_judgement();
-                (open_to_everyone().create_dir(&made).map_err(|e| said(&e)), made.clone())
+                // `create_dir` is an I/O call: a refusal is carried in its error.
+                let result = open_to_everyone().create_dir(&made).map_err(|e| {
+                    e.downcast::<Error>()
+                        .unwrap_or_else(|e| Error::os_at("create", &made, e))
+                });
+                (result, made.clone())
             }
         };
         let led_to = target.path().join("made");
@@ -483,14 +504,23 @@ mod windows {
                 wanted.is_dir(),
                 led_to.is_dir()
             )),
-            (Outcome::Made | Outcome::MadeWhereItLeads, Err(e)) => Some(format!("refused: {e}")),
+            (Outcome::Made | Outcome::MadeWhereItLeads, Err(e)) => Some(format!("refused: {}", said(&e))),
             (Outcome::Refused(_), Ok(())) => Some("made".into()),
-            (Outcome::Refused(phrase), Err(e)) => {
-                let named = e.contains(&parent.display().to_string()) && e.contains(phrase);
-                let untouched = !made.exists() && std::fs::read_dir(target.path()).unwrap().count() == 1;
+            (Outcome::Refused(why), Err(e)) => {
+                let named = match (why, &e) {
+                    (Refusal::Checked, Error::FolderNotAsJudged { path, judged }) => {
+                        *path == parent && *judged == checked_at
+                    }
+                    (Refusal::Own, Error::OwnFolderLink { path }) => *path == parent,
+                    _ => false,
+                };
+                let untouched = !made.exists()
+                    && [&target, &retargeted]
+                        .iter()
+                        .all(|target| std::fs::read_dir(target.path()).unwrap().count() == 1);
                 match (named, untouched) {
                     (true, true) => None,
-                    (false, _) => Some(format!("refused without naming the parent and saying {phrase:?}: {e}")),
+                    (false, _) => Some(format!("refused, but not as {why:?} naming the parent: {e:?}")),
                     (true, false) => Some("refused, but something was made".into()),
                 }
             }
@@ -501,23 +531,29 @@ mod windows {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Host {
         Plain,
+        /// A plain file, named through a junction to its folder.
+        InJunctionedFolder,
         FileSymlink,
         DirFlaggedSymlink,
+        /// Nothing, which the provider should have placed.
+        Missing,
         /// A file whose link state this account cannot read: neither it nor its folder grants it a right.
         Unreadable,
         /// A file that grants this account every right but reading its permissions.
         PermissionsUnreadable,
     }
 
-    /// Goetia registers a host only if it is no link, whatever the check's mode (`refuse_host_link` takes none), and
-    /// refuses one whose link state it cannot read; reading that state takes no right to read the host's permissions.
-    /// Each row is run and every row that fails is named.
+    /// Goetia registers a host only if it is there and no link, whatever the check's mode (`refuse_host_link` takes
+    /// none), and refuses one whose link state it cannot read; reading that state takes no right to read the host's
+    /// permissions. A link on the way to the host's folder is the check's to judge, not this refusal's.
     #[skuld::test]
     fn a_host_is_registered_only_if_it_reads_as_no_link() {
         let rows = [
             (Host::Plain, true),
+            (Host::InJunctionedFolder, true),
             (Host::FileSymlink, false),
             (Host::DirFlaggedSymlink, false),
+            (Host::Missing, false),
             (Host::Unreadable, false),
             (Host::PermissionsUnreadable, true),
         ];
@@ -537,10 +573,16 @@ mod windows {
         std::fs::write(&real, b"MZ").unwrap();
         let folder = dir.path().join("folder");
         std::fs::create_dir(&folder).unwrap();
-        let host = folder.join("host.exe");
+        let mut host = folder.join("host.exe");
         let mut _narrowed = Vec::new();
         match kind {
             Host::Plain => std::fs::write(&host, b"MZ").unwrap(),
+            Host::InJunctionedFolder => {
+                std::fs::write(&host, b"MZ").unwrap();
+                let through = dir.path().join("through");
+                junction(&through, &folder);
+                host = through.join("host.exe");
+            }
             Host::FileSymlink | Host::DirFlaggedSymlink => {
                 let made = if kind == Host::FileSymlink {
                     std::os::windows::fs::symlink_file(&real, &host)
@@ -551,6 +593,7 @@ mod windows {
                     return Some(format!("{SYMLINK_NEEDS}: {e}"));
                 }
             }
+            Host::Missing => {}
             Host::Unreadable => {
                 std::fs::write(&host, b"MZ").unwrap();
                 _narrowed.push(NarrowedDacl::new(&host, "D:P"));
@@ -558,8 +601,8 @@ mod windows {
             }
             Host::PermissionsUnreadable => {
                 std::fs::write(&host, b"MZ").unwrap();
-                // Full control but `READ_CONTROL`, to `OWNER RIGHTS`, which replaces what the owner, this account,
-                // may do.
+                // Full control but `READ_CONTROL`, to `OWNER RIGHTS`, which replaces what the owner (this account, or
+                // Administrators when elevated) may do.
                 _narrowed.push(NarrowedDacl::new(&host, "D:P(A;;0x1D01FF;;;OW)"));
             }
         }
@@ -569,7 +612,11 @@ mod windows {
             (true, Err(e)) => Some(format!("refused: {}", said(&e))),
             (false, Ok(())) => Some("let through".into()),
             (false, Err(Error::ShimHostLink { path })) if path == host => None,
-            (false, Err(Error::Os { path: Some(path), .. })) if kind == Host::Unreadable && path == host => None,
+            (false, Err(Error::Os { path: Some(path), .. }))
+                if matches!(kind, Host::Missing | Host::Unreadable) && path == host =>
+            {
+                None
+            }
             (false, Err(e)) => Some(format!("refused for another reason: {e:?}")),
         }
     }

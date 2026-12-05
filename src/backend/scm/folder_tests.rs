@@ -140,6 +140,21 @@ fn a_logs_folder_that_appears_after_the_first_judgement_is_refused(#[fixture(scm
     assert_eq!(path, &logs);
 }
 
+/// A folder that is there, on a volume that keeps no ACLs (the named-pipe file system's root), is refused for the
+/// volume, where deleting it would not help, before it is held to how goetia makes it.
+#[skuld::test]
+fn a_folder_that_is_there_on_a_volume_that_keeps_no_acls_is_refused_for_the_volume() {
+    let refused = ensure_as_made(
+        Path::new(r"\\.\pipe\"),
+        &Descriptor::for_folder().unwrap(),
+        Making::Make,
+        &|_| Ok(Judged::Unjudged),
+    )
+    .unwrap_err();
+
+    assert!(matches!(refused, Error::FolderUnsafe { .. }), "{refused:?}");
+}
+
 fn owner_and_protection_of(folder: &Path) -> (Vec<u8>, bool) {
     let security = read_path(folder).unwrap();
     (security.owner, security.protected)

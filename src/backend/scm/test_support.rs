@@ -124,7 +124,7 @@ pub(crate) fn set_dacl(
 }
 
 /// A file or folder whose DACL is the protected one in `sddl` until this is dropped, when one that gives its owner
-/// full control is set, so that the test's directory can be removed. The handle that does both is opened, not
+/// (this account, or Administrators when elevated) full control is set, so that the test's directory can be removed. The handle that does both is opened, not
 /// following a link, before the DACL is narrowed, so the restore needs nothing the narrowed DACL grants.
 #[cfg(windows)]
 pub(crate) struct NarrowedDacl(std::fs::File);

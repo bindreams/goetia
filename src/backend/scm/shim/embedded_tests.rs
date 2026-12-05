@@ -39,12 +39,15 @@ fn shim_file_refuses_what_is_not_a_shim_name() {
 
 #[cfg(windows)]
 mod windows {
+    use std::cell::Cell;
     use std::io::{self, Cursor, Read, Write as _};
     use std::path::{Path, PathBuf};
 
     use super::stock::*;
     use super::*;
-    use crate::backend::scm::shim::acl::{CheckPermissions, Descriptor, FolderCheck};
+    use crate::backend::scm::dir::dir_tests::link_target;
+    use crate::backend::scm::shim::acl::{CheckPermissions, Descriptor, FolderCheck, Judged};
+    use crate::backend::scm::test_support::make_mount_point;
     use crate::error::{Error, Result};
     use crate::shim::{HostCommand, ShimProvider};
     use crate::testing::groups::{Group, scm_group};
@@ -353,5 +356,35 @@ mod windows {
             .unwrap();
 
         assert!(matches!(inspected(&path), Ok(Existing::Bad)));
+    }
+
+    /// The first missing folder of the shim's folder is made in the folder the judgement judged: a parent that became
+    /// a mount point after it is refused as not the folder judged, and nothing is made where it leads.
+    #[skuld::test]
+    fn provide_makes_no_folder_in_a_parent_that_became_a_mount_point_after_the_judgement() {
+        let target = link_target();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let checked = parent.canonicalize().unwrap();
+        let judged_once = Cell::new(false);
+        let judge = |_: &Path| -> Result<Judged> {
+            if !judged_once.replace(true) {
+                make_mount_point(&parent, target.path());
+            }
+            Ok(Judged::At(checked.clone()))
+        };
+
+        let refused = provide_in(&parent.join("shims"), &Image::new(b"abc"), &judge).unwrap_err();
+
+        assert!(
+            matches!(&refused, Error::FolderNotAsJudged { path, .. } if *path == parent),
+            "{refused:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(target.path()).unwrap().count(),
+            1,
+            "nothing was made where the mount point leads"
+        );
     }
 }

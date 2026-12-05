@@ -1012,34 +1012,39 @@ pub(in crate::backend::scm) mod windows {
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
     }
 
-    /// A host that is a link of any kind is refused, naming it, whatever the file it leads to is and whatever
-    /// `CheckPermissions` is: a file symlink, and a symlink flagged as a directory that leads to a file. A host
-    /// reached through a link to its folder is no link itself. The permission check reads a host link as any
-    /// other object, so it never reports one of a folder.
+    /// A host reached through a junction to its folder: the host is the file, the junction a link, the folder it
+    /// leads to the one folder goetia writes into, and every other object a folder.
     #[skuld::test]
-    fn a_host_that_is_a_link_of_any_kind_is_refused() {
+    fn the_chain_of_a_host_in_a_junctioned_folder_reads_the_junction_as_a_link() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let host = root.join("host.exe");
-        std::fs::write(&host, b"MZ").unwrap();
-        let (file_link, dir_link) = (root.join("file-link.exe"), root.join("dir-link.exe"));
-        std::os::windows::fs::symlink_file(&host, &file_link)
-            .expect("creating a symlink needs Windows Developer Mode or an elevated token");
-        symlink(&host, &dir_link);
+        let real = root.join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("host.exe"), b"MZ").unwrap();
         let through = root.join("through");
-        junction(&through, &root);
+        junction(&through, &real);
 
-        for link in [&file_link, &dir_link] {
-            let refused = refuse_host_link(link).unwrap_err();
-            assert!(
-                matches!(&refused, Error::ShimHostLink { path } if path == link),
-                "{refused:?}"
-            );
-            let judged = enabled().check(link);
-            assert!(!matches!(judged, Err(Error::ShimHostLink { .. })), "{judged:?}");
+        let chain = read_chain(&through.join("host.exe")).unwrap().0;
+
+        let kinds: Vec<(&Path, ObjectKind)> = chain.iter().map(|o| (o.path.as_path(), o.kind)).collect();
+        assert_eq!(kinds[0].1, ObjectKind::File, "{kinds:?}");
+        for (path, kind) in &kinds[1..] {
+            let wanted = if *path == display_path(&through) {
+                ObjectKind::Link
+            } else if *path == display_path(&real) {
+                ObjectKind::TargetFolder
+            } else {
+                ObjectKind::Folder
+            };
+            assert_eq!(*kind, wanted, "{}: {kinds:?}", path.display());
         }
-        refuse_host_link(&host).unwrap();
-        refuse_host_link(&through.join("host.exe")).unwrap();
+        for held in [&through, &real] {
+            assert!(
+                kinds.iter().any(|(path, _)| *path == display_path(held)),
+                "{} missing from {kinds:?}",
+                held.display()
+            );
+        }
     }
 
     /// A directory symlink at `link`, which takes Developer Mode or an elevated token.

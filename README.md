@@ -1609,7 +1609,8 @@ re-permission, take over or change the attributes of (with that right it could
 make the file a link to another program); the marker check, which requires the
 file to contain goetia's host code of the same version as the library, and the
 file verification always run. So does the refusal of a host that is itself a
-link of any kind (register the file it leads to), or whose type cannot be read.
+link of any kind (register the file it leads to), that is missing, or whose type
+cannot be read.
 With the check off, the caller vouches for the links on the way to the host's
 folder too, and a missing folder is made where its path leads, links included.
 The check is the manager's alone: a sweep checks the
@@ -1927,18 +1928,12 @@ under `C:\` or `%ProgramData%` does not pass either: it inherits rights for othe
 `install` are not judged, except that the shim refuses a link at the log's name each time it opens the log. To
 use goetia's own log instead, remove `logs:`.
 
-Goetia before this change left `%ProgramData%\Goetia\logs` readable by every
-user, and `goetia daemon install` refuses a folder it did not make this way. To
-upgrade, stop the services an earlier goetia installed, delete
-`%ProgramData%\Goetia\logs` (keep any log you want first), and run
-`goetia daemon install` for each daemon again.
-
-Goetia before this change made `%ProgramData%\Goetia` inheriting what
-`%ProgramData%` gives, which lets every user add to it or change its attributes,
-and goetia refuses a `Goetia` it did not make protected. To upgrade, stop the
-services and tasks an earlier goetia installed, delete `%ProgramData%\Goetia`
-(keep any log you want from `logs` first), and run `goetia daemon install` for
-each daemon again.
+A `%ProgramData%\Goetia` made by an earlier goetia inherits what
+`%ProgramData%` gives, so every user can add to it, and goetia refuses it, as it
+does a `Goetia\logs` that every user can read. To upgrade, stop the services and
+tasks an earlier goetia installed, delete `%ProgramData%\Goetia` (keep any log
+you want from `logs` first), and run `goetia daemon install` for each daemon
+again.
 
 `sc query` shows the difference between your command failing and the shim
 failing:

@@ -1,7 +1,8 @@
 //! A directory as one handle that never follows a link, and everything done to what is in it through that
 //! handle: a task's records directory, and the folder goetia makes a folder in
-//! ([`Descriptor::create_dir`](crate::backend::scm::shim::acl::Descriptor::create_dir)), or, for the first folder of
-//! a path, opened following links and held to where the permission check judged they lead ([`Dir::open_to_make_in`]).
+//! ([`Descriptor::create_dir`](crate::backend::scm::shim::acl::Descriptor::create_dir)). The exception is the
+//! folder the first folder of a path is made in, opened following links and held to where the permission check
+//! judged they lead; with nothing judged, wherever they lead ([`Dir::open_to_make_in`]).
 //!
 //! **The threat.** The account a task runs as holds `ADD_FILE` on its own empty directory, which is all it
 //! takes to make it a mount point to any folder (measured on windows-2022 and windows-2025); no permission
@@ -13,7 +14,8 @@
 //! Measured: a handle held while the account makes the directory a mount point stays on the directory
 //! itself. Its listing is empty and every open relative to it, a create too, fails with
 //! `STATUS_REPARSE_POINT_NOT_RESOLVED`, so nothing reaches the target; [`Dir::open_error`] reads that status
-//! as a link. Every child is opened relative to the handle by its bare name ([`Dir::open_in`]), which does
+//! as a link, except on a directory nothing judged ([`Judged::Unjudged`]), where it stays Windows' error
+//! (`ERROR_CANT_RESOLVE_FILENAME`, 1921). Every child is opened relative to the handle by its bare name ([`Dir::open_in`]), which does
 //! not follow a link either. There is no operation on a child by its path.
 //!
 //! The handle is opened without `DELETE`: one with it stopped the account's rename of a record on
@@ -52,8 +54,9 @@ use windows_sys::Win32::System::WindowsProgramming::RtlFreeUnicodeString;
 use crate::backend::scm::link::is_link;
 use crate::backend::scm::shim::acl::{Descriptor, Judged, display_path, file_id};
 use crate::backend::scm::wide::wide_null;
+use crate::error::Error;
 
-/// What every handle in a records directory shares: all of it. A holder that shared less would make
+/// What every handle `Dir` opens shares: all of it. A holder that shared less would make
 /// another party's open, the account's or the removal's, a sharing violation of its own.
 pub(in crate::backend::scm) const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
@@ -189,26 +192,31 @@ impl Dir {
     }
 
     /// What goetia says of a directory that is a link where it made a directory, or that is not the one the
-    /// permission check judged; of one nothing judged, what Windows says of a link where none was expected.
+    /// permission check judged, as [`NotADirectory`](io::ErrorKind::NotADirectory); of one nothing judged, what
+    /// Windows says of a link where none was expected. The refusal of a directory held to make a folder in carries
+    /// its [`Error`] ([`Error::OwnFolderLink`], [`Error::FolderNotAsJudged`]), which `io::Error::downcast` returns.
     pub(super) fn link_error(&self) -> io::Error {
         let Some(purpose) = &self.purpose else {
             return io_error(STATUS_REPARSE_POINT_NOT_RESOLVED);
         };
-        let path = self.path.display();
-        let message = match purpose {
+        let path = self.path.to_path_buf();
+        let refused = match purpose {
             Purpose::Records => {
-                format!("{path} is a link, which goetia did not make; uninstalling the task removes it")
+                return io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    format!(
+                        "{} is a link, which goetia did not make; uninstalling the task removes it",
+                        path.display()
+                    ),
+                );
             }
-            Purpose::MakingInOwn => {
-                format!("{path} is a link, which goetia did not make, and goetia makes no folder in it")
-            }
-            Purpose::MakingInJudged(at) => format!(
-                "{path} is not the folder goetia checked, {}: it, or a link on the way to it, changed since, and \
-                 goetia makes no folder in it; install again to check it as it is now",
-                display_path(at).display()
-            ),
+            Purpose::MakingInOwn => Error::OwnFolderLink { path },
+            Purpose::MakingInJudged(at) => Error::FolderNotAsJudged {
+                path,
+                judged: display_path(at),
+            },
         };
-        io::Error::new(io::ErrorKind::NotADirectory, message)
+        io::Error::new(io::ErrorKind::NotADirectory, refused)
     }
 
     /// The error of an [`open_in`](Dir::open_in) that failed with `status`: a directory that became a link

@@ -299,6 +299,23 @@ pub enum Error {
     )]
     FolderNotAsMade { path: PathBuf },
 
+    /// The folder goetia was to make a folder in is not the one the permission check judged, at `judged`: it, or a
+    /// link on the way to it, changed after the check. Nothing was made. No OS call failed.
+    #[error(
+        "refusing to make a folder in {}: it is not the folder goetia checked, {}; it, or a link on the way to it, \
+         changed since. Install again to check it as it is now",
+        path.display(),
+        judged.display()
+    )]
+    FolderNotAsJudged { path: PathBuf, judged: PathBuf },
+
+    /// A folder goetia made, and was to make a folder in, is a link. Nothing was made. No OS call failed.
+    #[error(
+        "refusing to make a folder in {}: it is a link, which goetia did not make",
+        path.display()
+    )]
+    OwnFolderLink { path: PathBuf },
+
     /// A file that is to be the shim host has no goetia version marker: it is not a service host
     /// built from this library. No OS call failed.
     #[error(
@@ -948,6 +965,8 @@ impl Error {
             | Error::TaskFolderKept { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
+            | Error::FolderNotAsJudged { .. }
+            | Error::OwnFolderLink { .. }
             | Error::ShimMarkerMissing { .. }
             | Error::ShimMarkerVersion { .. }
             | Error::NoShimProvider
@@ -1167,6 +1186,8 @@ impl Error {
             | Error::TaskFolderKept { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
+            | Error::FolderNotAsJudged { .. }
+            | Error::OwnFolderLink { .. }
             | Error::ShimMarkerMissing { .. }
             | Error::ShimMarkerVersion { .. }
             | Error::NoShimProvider

@@ -122,7 +122,7 @@ mod stock {
         /// each set the other's fresh file aside.
         fn provide(&self, folders: &FolderCheck) -> Result<HostCommand> {
             let image = self.image()?;
-            provide_in(&self.dir()?, image, folders)
+            provide_in(&self.dir()?, image, &|path| folders.judge(path))
         }
 
         /// `dir`, or the default folder. With a relative `dir` it is [`Error::ShimPathRelative`].
@@ -172,7 +172,7 @@ mod stock {
 
         fn provide(&self, folders: &FolderCheck) -> Result<HostCommand> {
             let bytes = self.read()?;
-            provide_in(&folder_in(None)?, &Image::new(&bytes), folders)
+            provide_in(&folder_in(None)?, &Image::new(&bytes), &|path| folders.judge(path))
         }
 
         /// The default folder, which does not depend on the sibling.
@@ -263,19 +263,23 @@ mod stock {
 
     // Provisioning ====================================================================================================
 
-    /// The core of every `provide`: the file for `image` in `dir`, checked, written or repaired.
-    fn provide_in(dir: &Path, image: &Image<'_>, folders: &FolderCheck) -> Result<HostCommand> {
+    /// The core of every `provide`: the file for `image` in `dir`, checked, written or repaired. `judge` is the
+    /// provider's [`FolderCheck::judge`].
+    pub(super) fn provide_in(
+        dir: &Path,
+        image: &Image<'_>,
+        judge: &impl Fn(&Path) -> Result<Judged>,
+    ) -> Result<HostCommand> {
         let command = preview_in(dir, image);
         // Before anything is created, so that a folder under an unsafe ancestor is refused without
-        // a trace. For a folder that does not exist this judges its first existing ancestor alone, in which the
-        // first missing folder is made as judged.
-        let judged = folders.judge(dir)?;
+        // a trace. For a folder that does not exist this judges its first existing ancestor alone.
+        let judged = judge(dir)?;
         require_acls_under(dir)?;
         create_missing(dir, &judged)?;
         // After: the folder itself, which a non-administrator could have made just before this
         // process did (`create_missing` refuses that) or been left with its ancestor's permissions.
         // Nothing reads, writes, renames or deletes in `dir` before this.
-        folders.check(dir)?;
+        judge(dir)?;
         let file = Descriptor::for_file()?;
         match inspect(&command.exe, image, &file.wanted()?)? {
             Existing::Good => {}
