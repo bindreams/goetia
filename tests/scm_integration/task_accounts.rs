@@ -245,23 +245,25 @@ fn asking_manager(host: &ServiceAccountHost) -> (Scm, Arc<Mutex<Vec<Vec<u8>>>>) 
     (host.manager().with_password_prompt(prompt), asked)
 }
 
-/// With the variable unset, a real user's task, named by `user.name` or by `user.id` (the SID string, which the task
-/// is registered with as it is), installs through the prompt, and `enable` and `disable` register it again through
-/// it: each asks for that account and registers the task as it.
+/// With the variable unset, a real user's task, named by `user.name` (also a name that reads as a SID string) or by
+/// `user.id` (the SID string, which the task is registered with as it is), installs through the prompt, and `enable`
+/// and `disable` register it again through it: each asks for that account and registers the task as it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(scm_group)] _group: &Group) {
     assert!(
         std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
         "precondition: this process holds no password, so each write asks the prompt"
     );
-    // Declared first, so the account goes after the tasks, whose logon it is.
+    // Declared first, so the accounts go after the tasks, whose logon they are.
     let user = LocalUserGuard::create_random();
-    let sid = user.sid();
-    let shown = shown_sid(&sid);
-    for written in [
-        User::Name(user.name().to_owned()),
-        User::Id(AccountId::Sid(shown.clone())),
+    let sid_like = LocalUserGuard::create(&format!("S-1-{:08x}", rand::random::<u32>()), LocalUserGuard::PASSWORD);
+    for (user, written) in [
+        (&user, User::Name(user.name().to_owned())),
+        (&user, User::Id(AccountId::Sid(shown_sid(&user.sid())))),
+        (&sid_like, User::Name(sid_like.name().to_owned())),
     ] {
+        let sid = user.sid();
+        let shown = shown_sid(&sid);
         let id = &test_id();
         let host = ServiceAccountHost::new(id);
         let _guard = ServiceGuard::new(id.as_str());

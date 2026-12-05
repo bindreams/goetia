@@ -13,7 +13,7 @@ use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest, account_name
 use crate::backend::scm::sid::sid_display;
 use crate::backend::scm::wide::wide_null;
 use crate::elevation::test_support::process_user_sid;
-use crate::error::{Error, PromptAbsence};
+use crate::error::Error;
 use crate::spec::{DaemonKind, Id};
 
 fn id(name: &str) -> Id {
@@ -141,41 +141,31 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
     }
 }
 
-/// A prompt that finds no console to ask on is a password required for want of one, for that ask and every later
-/// one for the account.
-#[skuld::test]
-fn a_prompt_without_a_console_requires_the_password() {
-    let name = me();
-    let typed = Typed::answering(vec![Err(inquire::InquireError::NotTTY)]);
-    let prompt = Terminal::with(|message: &str| typed.type_in(message));
-
-    for daemon in ["nightly", "weekly"] {
-        let err = ask(&prompt, &name, daemon).unwrap_err();
-        assert!(
-            matches!(&err, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: PromptAbsence::NoConsole } if *account == name),
-            "{err:?}"
-        );
-    }
-    assert_eq!(typed.asked().len(), 1);
-}
-
-/// Any other failure of the prompt is reported with its cause, for that ask and every later one for the account.
+/// A failure of the prompt is reported with its cause, for that ask and every later one for the account. That
+/// includes inquire finding no terminal: the command found a console before it made the prompt, so the console is
+/// not what is missing.
 #[skuld::test]
 fn a_failed_prompt_is_reported_with_its_cause_every_time() {
     let name = me();
-    let typed = Typed::answering(vec![Err(inquire::InquireError::IO(std::io::Error::other(
-        "the console went away",
-    )))]);
-    let prompt = Terminal::with(|message: &str| typed.type_in(message));
+    for (failure, cause) in [
+        (
+            inquire::InquireError::IO(std::io::Error::other("the console went away")),
+            "the console went away".to_owned(),
+        ),
+        (inquire::InquireError::NotTTY, inquire::InquireError::NotTTY.to_string()),
+    ] {
+        let typed = Typed::answering(vec![Err(failure)]);
+        let prompt = Terminal::with(|message: &str| typed.type_in(message));
 
-    for daemon in ["nightly", "weekly"] {
-        let err = ask(&prompt, &name, daemon).unwrap_err();
-        assert_eq!(
-            err.report().to_string(),
-            format!("failed to ask for the password of task account `{name}`: the console went away")
-        );
+        for daemon in ["nightly", "weekly"] {
+            let err = ask(&prompt, &name, daemon).unwrap_err();
+            assert_eq!(
+                err.report().to_string(),
+                format!("failed to ask for the password of task account `{name}`: {cause}")
+            );
+        }
+        assert_eq!(typed.asked().len(), 1);
     }
-    assert_eq!(typed.asked().len(), 1);
 }
 
 /// A task's `user.id` is registered as the SID string itself: the prompt asks for that account, named as written.
@@ -223,6 +213,14 @@ fn the_prompt_refuses_an_empty_answer() {
         ))]
     );
     assert_eq!(judge("x"), [Validation::Valid]);
+}
+
+/// The person typing sees a `*` for each character, so they can tell their keys arrive, and types it once.
+#[skuld::test]
+fn the_prompt_shows_a_star_per_character_and_asks_once() {
+    let prompt = prompt("Password:");
+    assert_eq!(prompt.display_mode, inquire::PasswordDisplayMode::Masked);
+    assert!(!prompt.enable_confirmation);
 }
 
 /// mintty and MSYS terminals with their pseudo console off hand a program a pipe named `\msys-...-pty...`, which

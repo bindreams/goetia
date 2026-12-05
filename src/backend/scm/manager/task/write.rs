@@ -595,19 +595,20 @@ fn task_beside_with(
 
 impl Scm {
     pub(in crate::backend::scm) fn task_enable(&self, snapshot: &TaskSnapshot) -> Result<()> {
-        let runs = Runs::of(&program_data()?, snapshot.id());
-        self.task_set_armed_with(snapshot, true, &runs, |account| {
-            self.password(snapshot.id(), DaemonKind::Task, account, || {
-                identity::sid_of_principal(account)
-            })
-        })
+        self.task_set_armed(snapshot, true)
     }
 
     pub(in crate::backend::scm) fn task_disable(&self, snapshot: &TaskSnapshot) -> Result<()> {
+        self.task_set_armed(snapshot, false)
+    }
+
+    /// [`Self::task_set_armed_with`] over the machine's records, with the manager's password, asked by the SID
+    /// the account resolves to as [`TaskSnapshot::other_account`] resolves it.
+    fn task_set_armed(&self, snapshot: &TaskSnapshot, armed: bool) -> Result<()> {
         let runs = Runs::of(&program_data()?, snapshot.id());
-        self.task_set_armed_with(snapshot, false, &runs, |account| {
+        self.task_set_armed_with(snapshot, armed, &runs, |account, written| {
             self.password(snapshot.id(), DaemonKind::Task, account, || {
-                identity::sid_of_principal(account)
+                sid_of_account(account, written)
             })
         })
     }
@@ -616,7 +617,8 @@ impl Scm {
     /// triggers. `enable`, when at least one stored trigger is switched on, keeps the stored triggers as
     /// they are and sets the task's own flag; when there is none, it compiles them from the blob (a blob
     /// that will not decode is the error). Either way the task's own flag is true.
-    /// `password` reads the real user's password for the user's name, which is asked before anything is sent.
+    /// `password` reads the real user's password for the user's name and how the blob's spec wrote it (`None` for a
+    /// principal), which is asked before anything is sent.
     ///
     /// Refused first under the removal's marker ([`unfinished_change`]), before the password is asked for. Then
     /// refused when the registration is for another account than the blob's user names now
@@ -628,7 +630,7 @@ impl Scm {
         snapshot: &TaskSnapshot,
         armed: bool,
         runs: &Runs,
-        password: impl FnOnce(&str) -> Result<String>,
+        password: impl FnOnce(&str, Option<Written<'_>>) -> Result<String>,
     ) -> Result<()> {
         let (verb, id) = (if armed { "enable" } else { "disable" }, snapshot.id());
         let closed = runs
@@ -649,7 +651,7 @@ impl Scm {
             let blob = snapshot.blob().map_err(Error::kept)?;
             TaskXml::with_triggers(&registered.xml, &blob.spec)?
         };
-        let account = match stored_account(registered)? {
+        let (account, written) = match stored_account(registered)? {
             StoredAccount::Blob(account) => {
                 if let Some(shown) = snapshot.other_account(sid_of_account)? {
                     return Err(Error::os(
@@ -657,12 +659,13 @@ impl Scm {
                         std::io::Error::other(registered_for_another_account(id, &shown)),
                     ));
                 }
-                account
+                let blob = snapshot.blob().map_err(Error::kept)?;
+                (account, written_user(&blob.spec.common().user))
             }
             // Registered again under its own principal, as it stands: no other account to move it to.
-            StoredAccount::Principal(account) => account,
+            StoredAccount::Principal(account) => (account, None),
         };
-        let password = password_of(&account, password)?;
+        let password = password_of(&account, |name| password(name, written))?;
         let path = TaskPath::of(snapshot.id());
         match self.tasks.register(&path, &xml, &account, password.as_deref(), true)? {
             Registration::Created => Ok(()),

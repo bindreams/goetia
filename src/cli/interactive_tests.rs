@@ -8,12 +8,12 @@ fn parse(args: &[&str]) -> Cli {
     Cli::try_parse_from(args).unwrap_or_else(|e| panic!("parse {args:?}: {e}"))
 }
 
-/// Each command that can need a password takes the flags. It asks only on a console: without one it says it had
-/// none, whatever the flags, and on one `--no-interactive` says it was told not to.
+/// Each command that can need a password takes the flags. It asks only on a console and without `--no-interactive`;
+/// otherwise it says which of the two it lacked, or both.
 #[skuld::test]
 fn the_flags_decide_and_only_a_console_is_asked_on() {
     use Asking::{No, Yes};
-    use PromptAbsence::{Declined, NoConsole};
+    use PromptAbsence::{Declined, DeclinedWithoutConsole, NoConsole};
     for command in [
         &["goetia", "daemon", "install"][..],
         &["goetia", "daemon", "enable", "nightly"],
@@ -25,7 +25,7 @@ fn the_flags_decide_and_only_a_console_is_asked_on() {
             (Some("--interactive"), true, Yes),
             (Some("--interactive"), false, No(NoConsole)),
             (Some("--no-interactive"), true, No(Declined)),
-            (Some("--no-interactive"), false, No(NoConsole)),
+            (Some("--no-interactive"), false, No(DeclinedWithoutConsole)),
         ] {
             let args: Vec<&str> = command.iter().copied().chain(flag).collect();
             assert_eq!(

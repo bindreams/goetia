@@ -445,11 +445,13 @@ fn help_and_version_still_exit_zero_on_stdout() {
 // The password of a real account ======================================================================================
 
 /// The binary installing a real user's service with `GOETIA_SERVICE_PASSWORD` unset and stdin not a console refuses
-/// it before anything is written, naming the variable and a console as the remedies: with `--no-interactive` too,
-/// since without a console nothing could be asked either way.
+/// it before anything is written, naming the remedies that work: the variable, and a console unless
+/// `--no-interactive` was given, which a console would not change.
 #[cfg(windows)]
 #[skuld::test]
-fn a_real_users_install_without_the_password_or_a_console_names_both_remedies(#[fixture(scm_group)] _group: &Group) {
+fn a_real_users_install_without_the_password_or_a_console_names_the_remedies_that_work(
+    #[fixture(scm_group)] _group: &Group,
+) {
     // Declared first, so the account goes after the service guard.
     let user = support::LocalUserGuard::create_random();
     let id = support::random_test_id();
@@ -463,13 +465,15 @@ fn a_real_users_install_without_the_password_or_a_console_names_both_remedies(#[
             user.name()
         ),
     );
-    let remedy = format!(
-        "service account `{}` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again, or run it from \
-         a console to be asked for it",
+    let refusal = format!(
+        "service account `{}` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again",
         user.name()
     );
 
-    for flags in [&[][..], &["--no-interactive"]] {
+    for (flags, remedy) in [
+        (&[][..], ", or run it from a console to be asked for it"),
+        (&["--no-interactive"], ""),
+    ] {
         let output = Command::new(goetia_bin())
             .args(["daemon", "install"])
             .args(flags)
@@ -481,7 +485,8 @@ fn a_real_users_install_without_the_password_or_a_console_names_both_remedies(#[
 
         let err = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{flags:?}: {err}");
-        assert!(err.contains(&remedy), "{flags:?}: {err}");
+        let line = format!("{refusal}{remedy}");
+        assert!(err.lines().any(|l| l.ends_with(&line)), "{flags:?}: {err}");
         let (code, _, status) = run_cli(&["daemon", "status", &id], dir.path());
         assert_ne!(code, 0, "{flags:?}: nothing was installed: {status}");
         assert!(status.contains("not installed"), "{flags:?}: {status}");

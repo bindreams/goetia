@@ -1696,6 +1696,43 @@ fn a_hosted_install_asks_outside_the_install_lock() {
     }
 }
 
+/// A manager with nobody to ask reads nothing ahead of an install, so it looks no account up either (the lookup
+/// follows the read), and its write is refused for want of the password, naming why nobody was asked.
+#[skuld::test]
+fn a_manager_with_nobody_to_ask_reads_nothing_ahead_and_its_write_requires_the_password() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let id = Id::try_from("frpc").unwrap();
+    for absence in [
+        PromptAbsence::NoPrompt,
+        PromptAbsence::Declined,
+        PromptAbsence::NoConsole,
+        PromptAbsence::DeclinedWithoutConsole,
+    ] {
+        let mgr = Scm::new().without_password_prompt(absence);
+        mgr.ask_ahead(
+            &id,
+            DaemonKind::Task,
+            Some("alice"),
+            Some(identity::Written::Name("alice")),
+            || panic!("read ahead with nobody to ask"),
+        )
+        .unwrap();
+
+        let refused = mgr
+            .password(&id, DaemonKind::Task, "alice", || {
+                panic!("looked up a SID with nobody to ask")
+            })
+            .unwrap_err();
+        assert!(
+            matches!(&refused, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: a } if account == "alice" && *a == absence),
+            "{refused:?}"
+        );
+    }
+}
+
 /// A host that could not be read is not "no shim": it is reported, and no process is held for it. A
 /// host that is not a shim file by name is neither held nor reported, and nothing of it is swept.
 #[skuld::test]

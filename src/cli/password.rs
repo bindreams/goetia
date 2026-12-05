@@ -11,7 +11,7 @@ use inquire::error::{InquireError, InquireResult};
 use windows_sys::Win32::System::Console::GetConsoleMode;
 
 use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest};
-use crate::error::{Error, PromptAbsence, Result, SharedError, escape};
+use crate::error::{Error, Result, SharedError, escape};
 
 /// Whether the command has a console to ask on: stdin is a console, which the prompt reads its keys from, and
 /// stderr a terminal, where it is drawn.
@@ -42,9 +42,7 @@ enum Asked {
     Answer(String),
     /// Ctrl+C or Esc.
     Cancelled,
-    /// The prompt found no console to ask on.
-    NoConsole,
-    /// The prompt failed otherwise, with this cause.
+    /// The prompt failed, with this cause.
     Failed(SharedError),
 }
 
@@ -77,11 +75,6 @@ impl<T: Fn(&str) -> InquireResult<String> + Send + Sync> PasswordPrompt for Term
         match asked {
             Asked::Answer(password) => Ok(password),
             Asked::Cancelled => Err(Error::PromptCancelled { account, kind }),
-            Asked::NoConsole => Err(Error::PasswordRequired {
-                account,
-                kind,
-                absence: PromptAbsence::NoConsole,
-            }),
             Asked::Failed(cause) => Err(Error::Os {
                 what: format!("ask for the password of {kind} account `{account}`"),
                 path: None,
@@ -106,7 +99,6 @@ fn outcome(typed: InquireResult<String>) -> Asked {
     match typed {
         Ok(password) => Asked::Answer(password),
         Err(InquireError::OperationInterrupted | InquireError::OperationCanceled) => Asked::Cancelled,
-        Err(InquireError::NotTTY) => Asked::NoConsole,
         Err(InquireError::IO(e)) => Asked::Failed(Arc::new(e)),
         Err(other) => Asked::Failed(Arc::new(other)),
     }

@@ -1415,13 +1415,15 @@ pub enum PromptAbsence {
     Declined,
     /// The command had no console to ask on: stdin is not one, or stderr is not a terminal.
     NoConsole,
+    /// Both: `--no-interactive`, and no console.
+    DeclinedWithoutConsole,
 }
 
 /// [`Error::PasswordRequired`]'s second remedy, for `absence`, or nothing.
 fn how_to_be_asked(absence: PromptAbsence) -> &'static str {
     match absence {
-        PromptAbsence::NoPrompt => "",
-        PromptAbsence::Declined => ", or run it with `--interactive` to be asked for it",
+        PromptAbsence::NoPrompt | PromptAbsence::DeclinedWithoutConsole => "",
+        PromptAbsence::Declined => ", or run it without `--no-interactive` to be asked for it",
         PromptAbsence::NoConsole => ", or run it from a console to be asked for it",
     }
 }

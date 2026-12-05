@@ -99,8 +99,9 @@ fn refused_input(action: String, cause: impl Into<BoxError>) -> Error {
 // password ============================================================================================================
 
 /// What a [`PasswordPrompt`] is asked for: the password of real user `account`, whose SID is `sid`, which daemon
-/// `id`, a `kind`, is about to be registered to run as. `account` is as goetia was given it (a name, or a `user.id`
-/// SID string), unescaped; `sid` is the account's, so every spelling of one account has the same.
+/// `id`, a `kind`, is about to be registered to run as. `account` is unescaped and spelled as the daemon is registered
+/// with it: a task's `user.id` is the SID string, and a service's `user.id` the name it resolves to. `sid` is the
+/// account's, so every spelling of one account has the same.
 pub struct PasswordRequest<'a> {
     pub account: &'a str,
     pub sid: &'a [u8],

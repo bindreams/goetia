@@ -1559,7 +1559,7 @@ stdin is a console and stderr a terminal (the prompt reads the console's keys an
 then unless `--no-interactive`. mintty and other MSYS terminals give goetia a console unless their pseudo
 console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected or such a
 pipe, nothing can be asked: a command that needs a password fails, whatever the flags, and says to set the
-variable or run the command from a console.
+variable or, without `--no-interactive`, to run the command from a console.
 On Linux and macOS nothing is asked and the flags change nothing.
 
 Each account is asked once per command, and its answer goes to every daemon and every write of the
