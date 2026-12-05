@@ -253,18 +253,20 @@ impl Scm {
     /// ([`Self::forget_refused`]).
     fn forgetting_rejected(&self, e: Error, sid: impl FnOnce() -> Result<Sid>) -> Error {
         if matches!(e, Error::TaskPasswordRejected { .. }) {
-            self.forget_refused(sid);
+            self.forget_refused(|| sid().map(Some));
         }
         e
     }
 
     /// After an account refused to log on with a password: the prompt forgets its answer for the account `sid` gives,
     /// so that the account's next ask asks again ([`identity::Remembered::forget`]). `sid` is called for only when
-    /// there is a prompt; when it fails, every answer is forgotten.
-    fn forget_refused(&self, sid: impl FnOnce() -> Result<Sid>) {
+    /// there is a prompt; when it gives no account (one that no longer exists), nothing is forgotten, and when it
+    /// fails, every answer is.
+    fn forget_refused(&self, sid: impl FnOnce() -> Result<Option<Sid>>) {
         if let Ok(prompt) = &self.prompt {
             match sid() {
-                Ok(sid) => prompt.forget(&sid),
+                Ok(Some(sid)) => prompt.forget(&sid),
+                Ok(None) => {}
                 Err(_) => prompt.forget_every(),
             }
         }
@@ -1333,13 +1335,13 @@ fn registered_account_sid(cfg: &ServiceConfig) -> Result<Option<Sid>> {
     }
 }
 
-/// The SID of the account service `id` is configured with now, read from SCM.
-fn configured_account_sid(id: &Id) -> Result<Sid> {
+/// [`registered_account_sid`] of service `id` as SCM has it configured now.
+fn configured_account_sid(id: &Id) -> Result<Option<Sid>> {
     let (_scm, service) = open_existing(id, "read the account of", ServiceAccess::QUERY_CONFIG)?;
     let cfg = service
         .query_config()
         .map_err(|e| to_error(&format!("query configuration for `{id}`"), e))?;
-    identity::service_account_sid(registered_account(&cfg).as_deref(), None)
+    registered_account_sid(&cfg)
 }
 
 fn read_failure_actions(service: &Service, name: &str) -> Result<Option<GenFailureActions>> {

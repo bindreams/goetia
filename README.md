@@ -1569,8 +1569,10 @@ Each account is asked once per command, and its answer goes to every daemon and 
 command that runs as it: `install --enable` of a task asks once, and `enable` of two tasks that run as
 different users asks for each user's password. `alice`, `.\alice` and `HOST\alice` are one account. A
 password Task Scheduler refuses as wrong fails that task. SCM does not check a service's password when the
-service is installed: a wrong one fails every start of the service, `install --start`'s included. A
-refused password typed at the prompt is asked for again at the account's next daemon. The service keeps
+service is installed: a wrong one fails every start of the service, `install --start`'s included. When
+Task Scheduler rejects an account's password, or a service cannot start because its account could not log
+on, the account's next daemon asks for the password again; when goetia cannot tell which account it was,
+every account's next daemon does. The service keeps
 its password, and an install that finds the service up to date writes none, so uninstall the daemon and
 install it again to give it the right one.
 `install` asks only when it will change the daemon, and while it holds nothing another goetia command on

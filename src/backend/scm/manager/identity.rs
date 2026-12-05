@@ -124,7 +124,7 @@ pub trait PasswordPrompt: Send + Sync {
 }
 
 /// Who answers for a password the variable does not give: a prompt, or why there is none.
-pub type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>;
+pub(in crate::backend::scm) type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>;
 
 /// The password of real user `account`, which daemon `id` of `kind` runs as: `GOETIA_SERVICE_PASSWORD`, read fresh
 /// at every write so a rotated password takes effect without a process restart, else `prompt`'s answer, asked with
@@ -135,7 +135,7 @@ pub type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>
 /// A variable that is set but not valid Unicode (Windows variables are UTF-16 and can carry unpaired
 /// surrogates) is [`Error::InvalidPassword`], and nothing is asked: it is set, and downgrading it to "no
 /// password" would report a cause that is not the real one.
-pub fn password(
+pub(in crate::backend::scm) fn password(
     prompt: Prompt<'_>,
     account: &str,
     id: &Id,

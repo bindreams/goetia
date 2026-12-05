@@ -1189,9 +1189,9 @@ impl Error {
             ),
             Error::PromptFailed { .. } => Some("Set GOETIA_SERVICE_PASSWORD and run the command again."),
             Error::TaskPasswordRejected { .. } => Some(
-                "The account rejected the password, and the task was not changed. If the password came from \
-                 GOETIA_SERVICE_PASSWORD, set the variable to the account's password; if it was typed at the prompt, \
-                 the next ask for this account asks again. Run the command again to retry this task.",
+                "The account rejected the password. If the password came from GOETIA_SERVICE_PASSWORD, set the \
+                 variable to the account's password; if it was typed at the prompt, the next ask for this account \
+                 asks again. Run the command again to retry this task.",
             ),
             Error::ServiceLogonFailed { .. } => Some(
                 "The account could not log on: the password may be wrong, or the account may lack the right to log \

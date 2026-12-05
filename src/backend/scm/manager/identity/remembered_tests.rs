@@ -223,10 +223,10 @@ fn a_forgotten_account_is_asked_again_and_the_others_are_not() {
     assert_eq!(ask(&prompt, "bob", &bob(), "nightly").unwrap(), "bob's");
 
     prompt.forget(&alice());
-    assert_eq!(ask(&prompt, r".lice", &alice(), "weekly").unwrap(), "right");
+    assert_eq!(ask(&prompt, r".\alice", &alice(), "weekly").unwrap(), "right");
     assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), "right");
     assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), "bob's");
-    assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob", r".lice"]);
+    assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob", r".\alice"]);
 }
 
 /// Forgetting every answer asks each account again, and does not lift an interrupt: the command stays stopped.
