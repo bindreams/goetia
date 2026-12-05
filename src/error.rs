@@ -1030,7 +1030,7 @@ impl Error {
     /// Whether a person interrupted a password prompt to stop the command ([`PromptInterrupted`](Error::PromptInterrupted)):
     /// this error, or one it carries in a wrapper (those of `wrapper!`), a [`Kept`](Error::Kept) or either half of a
     /// [`Both`](Error::Both). A command stops at the first such error.
-    pub(crate) fn interrupted(&self) -> bool {
+    pub fn interrupted(&self) -> bool {
         match self {
             Error::PromptInterrupted { .. } => true,
             Error::Kept(kept) => kept.interrupted(),
