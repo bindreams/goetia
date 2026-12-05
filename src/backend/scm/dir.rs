@@ -150,11 +150,21 @@ impl Dir {
         Ok(self)
     }
 
-    /// The refusal of this directory, a task's records directory, that is a link where goetia made a directory: for a
-    /// caller that reports a goetia error.
+    /// The refusal of this directory, as a task's records directory, that is a link where goetia made a directory: for
+    /// a caller that reports a goetia error. A `Dir` of `runs` (`Runs::has_directory`, the marker's delete) and
+    /// [`Dir::remove`]'s parent, also `runs`, refuse a link in these words too; they need [`Dir::own_link_refusal`]
+    /// (filed after the line).
     pub(in crate::backend::scm) fn link_refusal(&self) -> Error {
         Error::RecordsDirLink {
             path: self.path.clone(),
+        }
+    }
+
+    /// The refusal of this directory, goetia's own folder of `kind`, that is a link ([`Error::OwnFolderLink`]).
+    pub(in crate::backend::scm) fn own_link_refusal(&self, kind: OwnFolderKind) -> Error {
+        Error::OwnFolderLink {
+            path: self.path.clone(),
+            kind,
         }
     }
 
@@ -356,10 +366,7 @@ impl ParentDir {
     pub(in crate::backend::scm) fn open_own(path: &Path, kind: OwnFolderKind) -> crate::error::Result<ParentDir> {
         let dir = Dir::open_with(path, FILE_READ_ATTRIBUTES).map_err(|e| Error::os_at("open", path, e))?;
         if dir.is_link() {
-            return Err(Error::OwnFolderLink {
-                path: path.to_path_buf(),
-                kind,
-            });
+            return Err(dir.own_link_refusal(kind));
         }
         Ok(ParentDir {
             dir,

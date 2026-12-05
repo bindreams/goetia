@@ -488,9 +488,15 @@ impl Runs {
             .map_err(|e| Error::os("take the removal's marker away", e))
     }
 
-    /// Read-only: refuses a link as [`Runs::ensure`] does ([`Error::RecordsDirLink`]). A missing directory passes; so
-    /// does a permissions write that later fails.
+    /// Read-only: refuses a link as [`Runs::ensure`] does, at `runs` ([`Error::OwnFolderLink`]) and at the directory
+    /// ([`Error::RecordsDirLink`]). A missing `runs` or directory passes; so does a permissions write that later fails.
     pub(crate) fn check_directory(&self) -> Result<()> {
+        match Dir::open_even_if_link(&self.root) {
+            Ok(runs) if runs.is_link() => return Err(runs.own_link_refusal(OwnFolderKind::Runs)),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(Error::os_at("open", &self.root, e)),
+        }
         match Dir::open_even_if_link(&self.dir) {
             Ok(dir) if dir.is_link() => Err(dir.link_refusal()),
             Ok(_) => Ok(()),

@@ -842,12 +842,15 @@ pub(in crate::backend::scm) mod windows {
         FolderCheck::new(CheckPermissions::Enable)
     }
 
-    /// A new folder in `parent`, which everyone has full control of (inherited by what is made in
-    /// it). Returns its final path.
+    /// Everyone has full control, inherited; no owner is named, so an unelevated token can make a folder with it.
+    pub(in crate::backend::scm) fn open_to_everyone() -> Descriptor {
+        Descriptor::from_sddl("D:P(A;OICI;FA;;;WD)").unwrap()
+    }
+
+    /// A new folder in `parent`, made with [`open_to_everyone`]. Returns its final path.
     fn world_writable_folder(parent: &Path) -> PathBuf {
         let folder = parent.join("open");
-        Descriptor::from_sddl("D:P(A;OICI;FA;;;WD)")
-            .unwrap()
+        open_to_everyone()
             .create_each(std::slice::from_ref(&folder), &Judged::Unjudged)
             .unwrap();
         folder.canonicalize().unwrap()

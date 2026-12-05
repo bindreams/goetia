@@ -122,7 +122,7 @@ mod windows {
     use crate::backend::scm::dir::ParentDir;
     use crate::backend::scm::dir::dir_tests::link_target;
     use crate::backend::scm::folder::{Making, ensure_as_made};
-    use crate::backend::scm::shim::acl::acl_tests::windows::junction;
+    use crate::backend::scm::shim::acl::acl_tests::windows::{junction, open_to_everyone};
     use crate::backend::scm::shim::acl::system::read_chain;
     use crate::backend::scm::shim::acl::{
         CheckPermissions, FolderCheck, Judged, display_path, read_path, refuse_host_link,
@@ -343,11 +343,6 @@ mod windows {
     }
 
     // making a folder through a link ----------------------------------------------------------------------------------
-
-    /// Everyone has full control, inherited; no owner is named, so an unelevated token can make it.
-    fn open_to_everyone() -> Descriptor {
-        Descriptor::from_sddl("D:P(A;OICI;FA;;;WD)").unwrap()
-    }
 
     /// The folder is made in its parent with the descriptor from the start, relative to the parent's handle, which
     /// `ParentDir::open_own` opens without `FILE_ADD_SUBDIRECTORY`.
