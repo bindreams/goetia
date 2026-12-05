@@ -12,33 +12,17 @@ fn enabled() -> FolderCheck {
     FolderCheck::new(CheckPermissions::Enable)
 }
 
-/// A `Goetia` folder that is there before goetia makes one is refused when its owner is not trusted (the
-/// folder here is the test account's own), and nothing is made in it: a standard user can create it in
-/// `%ProgramData%`, and put a link in it.
-#[skuld::test]
-fn a_goetia_folder_that_is_there_and_is_not_safe_is_refused_and_left_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let goetia = goetia_folder(dir.path());
-    fs::create_dir(&goetia).unwrap();
-
-    let refused = make_goetia_folders(dir.path(), |path| enabled().check(path)).unwrap_err();
-
-    let Error::FolderUnsafe { path, .. } = &refused else {
-        panic!("expected a refusal, got {refused:?}");
-    };
-    assert_eq!(path, &goetia);
-    assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
-}
-
 /// A `Goetia` that is there and is not as goetia makes it (here inheriting, as goetia made it before it was protected,
-/// and owned by this account) is refused, naming it, and nothing is made in it, though it passes the judgement.
+/// and owned by this account, as a standard user can make it in `%ProgramData%`) is refused as not as made, naming
+/// it, under the real judgement, whose remedy is to delete it: the rights it holds for being made otherwise are not
+/// what is reported. Nothing is made in it.
 #[skuld::test]
 fn a_goetia_folder_that_is_there_and_is_not_as_made_is_refused_and_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let goetia = goetia_folder(dir.path());
     fs::create_dir(&goetia).unwrap();
 
-    let refused = make_goetia_folders(dir.path(), |_| Ok(())).unwrap_err();
+    let refused = make_goetia_folders(dir.path(), |path| enabled().check(path)).unwrap_err();
 
     let Error::FolderNotAsMade { path } = &refused else {
         panic!("expected a refusal, got {refused:?}");
@@ -48,8 +32,8 @@ fn a_goetia_folder_that_is_there_and_is_not_as_made_is_refused_and_left_alone() 
 }
 
 /// A `Goetia` made as goetia made it before it was protected (owned by Administrators, inheriting what `%ProgramData%`
-/// gives) is refused as not as made, for the read-only judgement too. Naming Administrators as an owner needs an
-/// elevated token.
+/// gives) is refused as not as made under the real judgement, for the read-only judgement too. Naming Administrators
+/// as an owner needs an elevated token.
 #[skuld::test]
 fn a_goetia_folder_made_the_old_inheriting_way_is_refused_as_not_as_made(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
@@ -60,7 +44,7 @@ fn a_goetia_folder_made_the_old_inheriting_way_is_refused_as_not_as_made(#[fixtu
         .unwrap();
 
     for making in [Making::Make, Making::Nothing] {
-        let refused = goetia_folders(dir.path(), |_| Ok(()), making).unwrap_err();
+        let refused = goetia_folders(dir.path(), |path| enabled().check(path), making).unwrap_err();
         assert!(
             matches!(&refused, Error::FolderNotAsMade { path } if path == &goetia),
             "{making:?}: {refused:?}"
@@ -77,28 +61,20 @@ fn make_goetia_as_an_install_does(program_data: &Path) {
         .unwrap();
 }
 
-/// The logs folder is judged as `Goetia` is: one that is there and is not safe is refused, and the
-/// refusal names it.
+/// A `Goetia` that is as goetia makes it, in a folder an untrusted account owns (the temporary folder, the test
+/// account's own), is refused for that folder: what is judged of a folder that is there is judged after it is held to
+/// how it is made. Naming Administrators as an owner needs an elevated token.
 #[skuld::test]
-fn a_logs_folder_that_is_there_and_is_not_safe_is_refused(#[fixture(scm_group)] _group: &Group) {
+fn a_goetia_folder_as_made_in_an_unsafe_folder_is_refused_naming_that_folder(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
-    let logs = logs_folder(dir.path());
     make_goetia_as_an_install_does(dir.path());
-    fs::create_dir(&logs).unwrap();
 
-    // `Goetia` passes, as an elevated install's folder does; only the logs folder is judged by the check.
-    let refused = make_goetia_folders(
-        dir.path(),
-        |path| {
-            if path == logs { enabled().check(path) } else { Ok(()) }
-        },
-    )
-    .unwrap_err();
+    let refused = make_goetia_folders(dir.path(), |path| enabled().check(path)).unwrap_err();
 
     let Error::FolderUnsafe { path, .. } = &refused else {
         panic!("expected a refusal, got {refused:?}");
     };
-    assert_eq!(path, &logs);
+    assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(dir.path()).unwrap());
 }
 
 /// A `Goetia` folder that a standard user makes after the first judgement, which saw it missing, and before

@@ -2417,11 +2417,11 @@ fn disabled() -> FolderCheck {
     FolderCheck::new(CheckPermissions::Disable)
 }
 
-/// A `Goetia` folder that was there before goetia made one is refused when an account that is not
-/// trusted owns it (the folder here is the test account's own), and nothing is made in it: a
-/// standard user can create it in `%ProgramData%`, and put a link in it.
+/// A `Goetia` folder that was there before goetia made one is refused as not as goetia makes it when an
+/// account that is not trusted owns it (the folder here is the test account's own), and nothing is made in
+/// it: a standard user can create it in `%ProgramData%`, and put a link in it.
 #[skuld::test]
-fn a_goetia_folder_that_is_there_and_is_not_safe_is_refused_and_left_alone() {
+fn a_goetia_folder_that_is_there_and_is_not_as_made_is_refused_and_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let goetia = dir.path().join("Goetia");
@@ -2429,7 +2429,7 @@ fn a_goetia_folder_that_is_there_and_is_not_safe_is_refused_and_left_alone() {
 
     let refused = runs.ensure_roots(&enabled()).unwrap_err();
 
-    let Error::FolderUnsafe { path, .. } = &refused else {
+    let Error::FolderNotAsMade { path } = &refused else {
         panic!("expected a refusal, got {refused:?}");
     };
     assert_eq!(path, &goetia);
@@ -2506,7 +2506,7 @@ fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
     assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign);
     let refused = runs.ensure_roots(&enabled()).unwrap_err();
     assert!(
-        matches!(&refused, Error::FolderUnsafe { path, .. } if path == &goetia),
+        matches!(&refused, Error::FolderNotAsMade { path } if path == &goetia),
         "{refused:?}"
     );
     assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
