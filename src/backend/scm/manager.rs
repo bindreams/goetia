@@ -215,8 +215,8 @@ impl Scm {
     /// `protocol: native` service that replaces a task, an uninstall) waits while a prompt is open under it.
     /// A manager with no prompt refuses such a write with [`Error::PasswordRequired`]. `prompt` is asked once per
     /// account, and again after Task Scheduler rejects its answer ([`Error::TaskPasswordRejected`]) or SCM refuses a
-    /// start of a service it installed with it ([`Error::ServiceLogonFailed`]); after a [`Error::PromptInterrupted`],
-    /// never again.
+    /// start of a service this manager wrote with it ([`Error::ServiceLogonFailed`]); after a
+    /// [`Error::PromptInterrupted`], never again.
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
             prompt: Ok(identity::Remembered::new(prompt)),
@@ -233,39 +233,42 @@ impl Scm {
         }
     }
 
-    /// The password of real user `account`, whose SID `sid` gives, for daemon `id` of `kind`
-    /// ([`identity::password`]).
+    /// The password of real user `account`, whose SID `sid` gives, for a write of daemon `id` of `kind`
+    /// ([`identity::password`]). The prompt records it as what the write passes ([`identity::Remembered::written`]).
     fn password(&self, id: &Id, kind: DaemonKind, account: &str, sid: impl FnOnce() -> Result<Sid>) -> Result<String> {
-        identity::password(
-            self.prompt
-                .as_ref()
+        let prompt = self.prompt.as_ref();
+        let given = identity::password(
+            prompt
                 .map(|prompt| prompt as &dyn PasswordPrompt)
                 .map_err(|absence| *absence),
             account,
             id,
             kind,
             sid,
-        )
+        )?;
+        if let Ok(prompt) = prompt {
+            prompt.written(id, &given);
+        }
+        Ok(given.into_password())
     }
 
     /// `e`, the error of a write of daemon `id`. A [`Error::TaskPasswordRejected`] says whether the prompt asks again
-    /// ([`Self::forget_answer`]).
+    /// ([`Self::password_refused`]).
     fn forgetting_rejected(&self, id: &Id, e: Error) -> Error {
         match e {
             Error::TaskPasswordRejected { task, source, .. } => Error::TaskPasswordRejected {
                 task,
-                asks_again: self.forget_answer(id),
+                asks_again: self.password_refused(id),
                 source,
             },
             e => e,
         }
     }
 
-    /// Forgets the prompt's answer for the account daemon `id` was asked for, after the account rejected it, so that
-    /// the next daemon of the account asks again: whether the prompt had given one. A password the variable gave was
-    /// never asked for, and nothing is looked up.
-    fn forget_answer(&self, id: &Id) -> bool {
-        self.prompt.as_ref().is_ok_and(|prompt| prompt.forget(id))
+    /// After daemon `id`'s account refused the password its latest write passed: whether this manager's prompt gave
+    /// it, forgetting it if it is still the account's answer ([`identity::Remembered::refused`]). Nothing is looked up.
+    fn password_refused(&self, id: &Id) -> bool {
+        self.prompt.as_ref().is_ok_and(|prompt| prompt.refused(id))
     }
 
     /// [`Self::ask_ahead`] for an install of `spec` as `desired`, for the account `desired` runs as when it needs a
@@ -709,7 +712,9 @@ impl Scm {
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
             .map_err(|e| Error::os(format!("open `{id}` to start it"), e))?;
-        start_on(&mut actor, &id, budget, deadline, &answer, || self.forget_answer(&id))
+        start_on(&mut actor, &id, budget, deadline, &answer, || {
+            self.password_refused(&id)
+        })
     }
 
     /// `super::wait::request_start_after_stop`: every
@@ -719,7 +724,7 @@ impl Scm {
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
             .map_err(|e| Error::os(format!("open `{id}` to start it"), e))?;
-        super::wait::request_start_after_stop(&mut actor).map_err(|e| Error::os(format!("start `{id}`"), e))
+        start_after_stop_on(&mut actor, &id, || self.password_refused(&id))
     }
 
     /// With a wait, holds the service's process before the STOP, and once SCM reports the service
@@ -1145,25 +1150,25 @@ pub(crate) fn read_spec_blob(id: &str) -> Result<Option<Blob>> {
 
 /// The wait of `start` once SCM is open: a request alone without a budget to wait with, otherwise
 /// [`start_via_notify`](super::wait::start_via_notify) in the vocabulary `answer` ([`runs_a_shim`])
-/// gives it. A start SCM refuses because the account cannot log on is [`Error::ServiceLogonFailed`], after `forget`,
-/// which forgets the prompt's answer for the account and says whether there was one ([`Scm::forget_answer`]).
+/// gives it. A start SCM refuses because the account cannot log on is [`Error::ServiceLogonFailed`], whose
+/// `asks_again` `refused` gives ([`Scm::password_refused`]).
 pub(super) fn start_on<A: super::wait::ScmActor>(
     actor: &mut A,
     id: &Id,
     budget: Budget,
     deadline: Deadline,
     answer: &ShimAnswer,
-    forget: impl FnOnce() -> bool,
+    refused: impl FnOnce() -> bool,
 ) -> Result<()> {
     if !budget.waits() {
         // Request-only: `StartServiceW` and return, arming no wait at
         // all. `Ok(())` then means the request was accepted and nothing
         // more, per the trait doc comment.
-        return super::wait::request_start(actor).map_err(|e| start_refused(id, e, forget));
+        return super::wait::request_start(actor).map_err(|e| start_refused(id, e, refused));
     }
     let (kind, unreadable) = start_kind(answer);
     let waited = super::wait::start_via_notify(actor, deadline, kind)
-        .map_err(|e| failed_start(id, start_refused(id, e, forget), kind, unreadable.clone()))?;
+        .map_err(|e| failed_start(id, start_refused(id, e, refused), kind, unreadable.clone()))?;
     match waited {
         Waited::Confirmed => Ok(()),
         Waited::Expired => Err(failed_start(
@@ -1175,12 +1180,22 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
     }
 }
 
+/// `restart --timeout 0`'s start once SCM is open
+/// ([`request_start_after_stop`](super::wait::request_start_after_stop)), refused as [`start_on`]'s is.
+pub(super) fn start_after_stop_on<A: super::wait::ScmActor>(
+    actor: &mut A,
+    id: &Id,
+    refused: impl FnOnce() -> bool,
+) -> Result<()> {
+    super::wait::request_start_after_stop(actor).map_err(|e| start_refused(id, e, refused))
+}
+
 /// The error of `start` for `e`, the start's ([`start_on`]).
-fn start_refused(id: &Id, e: std::io::Error, forget: impl FnOnce() -> bool) -> Error {
+fn start_refused(id: &Id, e: std::io::Error, refused: impl FnOnce() -> bool) -> Error {
     if e.raw_os_error() == Some(ERROR_SERVICE_LOGON_FAILED as i32) {
         Error::ServiceLogonFailed {
             service: id.to_string(),
-            asks_again: forget(),
+            asks_again: refused(),
             source: Box::new(e),
         }
     } else {

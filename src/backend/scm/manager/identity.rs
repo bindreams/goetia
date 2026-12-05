@@ -126,11 +126,27 @@ pub trait PasswordPrompt: Send + Sync {
 /// Who answers for a password the variable does not give: a prompt, or why there is none.
 pub type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>;
 
+/// A password for a write, and who gave it.
+pub enum Given {
+    /// `GOETIA_SERVICE_PASSWORD`'s.
+    Variable(String),
+    /// The prompt's answer for the account whose SID is `sid`.
+    Prompt { sid: Sid, password: String },
+}
+
+impl Given {
+    pub fn into_password(self) -> String {
+        match self {
+            Given::Variable(password) | Given::Prompt { password, .. } => password,
+        }
+    }
+}
+
 /// The password of real user `account`, which daemon `id` of `kind` runs as: `GOETIA_SERVICE_PASSWORD`, read fresh
 /// at every write so a rotated password takes effect without a process restart, else `prompt`'s answer, asked with
-/// the account's SID, which `sid` gives and is called for only then. [`Error::PasswordRequired`] when neither gives
-/// one. A password is never read from `goetia.yaml`, and built-in and virtual accounts are never given one: the
-/// caller does not ask for theirs.
+/// the account's SID, which `sid` gives and is called for only then; the [`Given`] says which.
+/// [`Error::PasswordRequired`] when neither gives one. A password is never read from `goetia.yaml`, and built-in and
+/// virtual accounts are never given one: the caller does not ask for theirs.
 ///
 /// A variable that is set but not valid Unicode (Windows variables are UTF-16 and can carry unpaired
 /// surrogates) is [`Error::InvalidPassword`], and nothing is asked: it is set, and downgrading it to "no
@@ -141,7 +157,7 @@ pub fn password(
     id: &Id,
     kind: DaemonKind,
     sid: impl FnOnce() -> Result<Sid>,
-) -> Result<String> {
+) -> Result<Given> {
     password_from(std::env::var(PASSWORD_VARIABLE), prompt, account, id, kind, sid)
 }
 
@@ -181,16 +197,20 @@ fn password_from(
     id: &Id,
     kind: DaemonKind,
     sid: impl FnOnce() -> Result<Sid>,
-) -> Result<String> {
+) -> Result<Given> {
     match var {
-        Ok(v) => Ok(v),
+        Ok(v) => Ok(Given::Variable(v)),
         Err(std::env::VarError::NotPresent) => match prompt {
-            Ok(prompt) => prompt.ask(&PasswordRequest {
-                account,
-                sid: &sid()?,
-                id,
-                kind,
-            }),
+            Ok(prompt) => {
+                let sid = sid()?;
+                let password = prompt.ask(&PasswordRequest {
+                    account,
+                    sid: &sid,
+                    id,
+                    kind,
+                })?;
+                Ok(Given::Prompt { sid, password })
+            }
             Err(absence) => Err(Error::PasswordRequired {
                 account: account.to_owned(),
                 kind,

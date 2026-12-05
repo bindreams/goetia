@@ -106,6 +106,7 @@ pub(crate) fn registration_password(id: &Id, stored: &StoredAccount, spec: &Daem
             DaemonKind::Task,
             || sid_of_account(name, written),
         )
+        .map(identity::Given::into_password)
     })
 }
 

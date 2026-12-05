@@ -3515,7 +3515,7 @@ fn a_start_over_an_unreadable_blob_is_strict_unless_the_image_is_a_shim() {
         let answer = shim_answer(Err(&corrupt), || image.map(str::to_string));
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::Clean);
 
-        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_forgets);
+        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_refused);
 
         match (started, result) {
             (true, Ok(())) => {}
@@ -3551,7 +3551,7 @@ fn a_failed_start_of_a_shim_known_by_its_image_names_the_unreadable_blob() {
         Budget::Unbounded,
         unbounded(),
         &answer,
-        never_forgets,
+        never_refused,
     )
     .unwrap_err();
 
@@ -3586,7 +3586,7 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
             Budget::Bounded(std::time::Duration::from_secs(3600)),
             spent(),
             &answer,
-            never_forgets,
+            never_refused,
         )
         .unwrap_err();
 
@@ -3602,18 +3602,18 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
     }
 }
 
-/// The `forget` of a `start_on` whose start is not refused for a logon: it is never called.
+/// The `refused` of a `start_on` whose start is not refused for a logon: it is never called.
 #[cfg(windows)]
-fn never_forgets() -> bool {
-    panic!("only a start refused for a logon forgets the prompt's answer")
+fn never_refused() -> bool {
+    panic!("only a start refused for a logon tells the prompt its password was refused")
 }
 
 /// A start Windows refuses because the account cannot log on (`ERROR_SERVICE_LOGON_FAILED`, which a wrong password
-/// gives) is `Error::ServiceLogonFailed`, whether the start waits or not. It forgets the prompt's answer for the
-/// account once, and says whether the prompt asks again as the forgetting answers. Another refusal forgets nothing.
+/// gives) is `Error::ServiceLogonFailed`, whether the start waits or not. It tells the prompt once, and says whether
+/// the prompt gave the password as the prompt answers. Another refusal tells it nothing.
 #[cfg(windows)]
 #[skuld::test]
-fn a_start_refused_for_a_logon_forgets_the_prompts_answer() {
+fn a_start_refused_for_a_logon_is_a_logon_failure() {
     use crate::backend::scm::manager::{shim_answer, start_on};
     use crate::backend::scm::test_support::blob_of;
     use crate::error::Error;
@@ -3625,10 +3625,10 @@ fn a_start_refused_for_a_logon_forgets_the_prompts_answer() {
         for asked in [false, true] {
             let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
             let mut fake = FakeScm::new([]).rejecting_start(1069);
-            let forgot = std::cell::Cell::new(0);
+            let told = std::cell::Cell::new(0);
 
             let err = start_on(&mut fake, &id, budget, unbounded(), &answer, || {
-                forgot.set(forgot.get() + 1);
+                told.set(told.get() + 1);
                 asked
             })
             .unwrap_err();
@@ -3638,13 +3638,48 @@ fn a_start_refused_for_a_logon_forgets_the_prompts_answer() {
                     if service == "frpc" && *asks_again == asked),
                 "{budget:?}, {asked}: {err:?}"
             );
-            assert_eq!(forgot.get(), 1, "{budget:?}, {asked}");
+            assert_eq!(told.get(), 1, "{budget:?}, {asked}");
         }
         let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
         let mut disabled = FakeScm::new([]).rejecting_start(1058);
-        let err = start_on(&mut disabled, &id, budget, unbounded(), &answer, never_forgets).unwrap_err();
+        let err = start_on(&mut disabled, &id, budget, unbounded(), &answer, never_refused).unwrap_err();
         assert!(!matches!(err, Error::ServiceLogonFailed { .. }), "{budget:?}: {err:?}");
     }
+}
+
+/// `restart --timeout 0`'s start, refused because the account cannot log on, is `Error::ServiceLogonFailed` as
+/// `start`'s is, and tells the prompt as it does; another refusal tells it nothing.
+#[cfg(windows)]
+#[skuld::test]
+fn a_restarts_start_refused_for_a_logon_is_a_logon_failure() {
+    use crate::backend::scm::manager::start_after_stop_on;
+    use crate::error::Error;
+    use crate::spec::Id;
+
+    let id = Id::try_from("frpc").unwrap();
+    for asked in [false, true] {
+        let mut fake = FakeScm::new([]).rejecting_start(1069);
+        let told = std::cell::Cell::new(0);
+
+        let err = start_after_stop_on(&mut fake, &id, || {
+            told.set(told.get() + 1);
+            asked
+        })
+        .unwrap_err();
+
+        assert!(
+            matches!(&err, Error::ServiceLogonFailed { service, asks_again, .. }
+                if service == "frpc" && *asks_again == asked),
+            "{asked}: {err:?}"
+        );
+        assert_eq!(told.get(), 1, "{asked}");
+    }
+    let mut disabled = FakeScm::new([]).rejecting_start(1058);
+    let err = start_after_stop_on(&mut disabled, &id, never_refused).unwrap_err();
+    assert!(
+        matches!(&err, Error::Os { what, .. } if what == "start `frpc`"),
+        "{err:?}"
+    );
 }
 
 /// A blob that decodes decides the vocabulary of `start`: `protocol: plain` is the shim's, so a service
@@ -3664,7 +3699,7 @@ fn a_start_over_a_decodable_blob_is_read_by_its_kind() {
         let answer = shim_answer(Ok(&blob_of(kind)), image_is_not_read);
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::Clean);
 
-        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_forgets);
+        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_refused);
 
         match (kind, result) {
             (Protocol::Plain, Ok(())) => {}
@@ -4106,7 +4141,7 @@ fn an_incomplete_stop_is_told_by_what_scm_recorded_and_not_by_who_wrote_it() {
         Budget::Unbounded,
         unbounded(),
         &answer,
-        never_forgets,
+        never_refused,
     )
     .unwrap_err()
     .report()

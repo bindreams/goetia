@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{PasswordPrompt, PasswordRequest};
+use super::{Given, PasswordPrompt, PasswordRequest};
 use crate::backend::scm::sid::Sid;
 use crate::error::{Error, Result, SharedError};
 use crate::spec::Id;
@@ -11,9 +11,10 @@ use crate::spec::Id;
 /// A prompt asked at most once per account, by the SID [`PasswordRequest::sid`] carries: a later ask for the account
 /// (another daemon, another spelling, the install's write after its ask before the lock) takes the first one's
 /// outcome without asking, and a cancel or a failure to ask says it of the later request's own account and kind; any
-/// other error of the prompt is reported as it is. An interrupt ([`Error::PromptInterrupted`]) is the command's: every
-/// later ask, for any account, fails with it and nothing more is asked. An answer a daemon's write or start found wrong
-/// is [forgotten](Remembered::forget).
+/// other error of the prompt is reported as it is, under the later request's daemon. An interrupt
+/// ([`Error::PromptInterrupted`]) is the command's: every later ask, for any account, fails with it and nothing more is
+/// asked. It keeps the answer each daemon's write passed ([`Remembered::written`]), so that an account that refuses
+/// it forgets the answer ([`Remembered::refused`]).
 ///
 /// Asks wait for one another: the lock is held across the given prompt's ask, so an account is never asked twice at
 /// once.
@@ -26,10 +27,18 @@ pub(in crate::backend::scm) struct Remembered {
 struct Memo {
     /// The outcome of each account's ask, by SID.
     asked: HashMap<Sid, Outcome>,
-    /// The account each daemon was asked for, by the daemon's id.
-    daemons: HashMap<String, Sid>,
+    /// The prompt's answer each daemon's latest write passed, by the daemon's id. A daemon whose latest write
+    /// passed the variable's password, or that no write passed one, has none.
+    written: HashMap<String, Typed>,
     /// Whether a person interrupted a prompt, which stops the command.
     interrupted: bool,
+}
+
+/// An answer of the prompt, and the account it was given for.
+#[derive(Clone)]
+struct Typed {
+    sid: Sid,
+    password: String,
 }
 
 /// How an account's ask went, without the request it was made for.
@@ -55,8 +64,9 @@ impl Outcome {
         }
     }
 
-    /// This outcome as the answer to `request`.
-    fn answer(&self, request: &PasswordRequest<'_>) -> Result<String> {
+    /// This outcome as the answer to `request`. `replayed`: an earlier request's ask had it, so an error of another
+    /// class, made for that request, is set under this one's daemon.
+    fn answer(&self, request: &PasswordRequest<'_>, replayed: bool) -> Result<String> {
         let (account, kind) = (request.account.to_owned(), request.kind);
         match self {
             Outcome::Answered(password) => Ok(password.clone()),
@@ -65,6 +75,13 @@ impl Outcome {
                 account,
                 kind,
                 source: Box::new(Arc::clone(cause)),
+            }),
+            Outcome::Other(kept) if replayed => Err(Error::Step {
+                what: format!(
+                    "no password of {kind} account `{account}` for `{}`, whose ask failed earlier",
+                    request.id
+                ),
+                source: Box::new(Error::kept(kept)),
             }),
             Outcome::Other(kept) => Err(Error::kept(kept)),
         }
@@ -79,19 +96,32 @@ impl Remembered {
         }
     }
 
-    /// Forgets the answer given for the account daemon `id` was last asked for, so that the next ask for the account
-    /// asks again: what a write or start that found the password wrong does. Whether there was one to forget: `false`
-    /// for a daemon never asked for (its password came from elsewhere), or whose account's answer is already
-    /// forgotten.
-    pub(in crate::backend::scm) fn forget(&self, id: &Id) -> bool {
+    /// Records that daemon `id`'s write passes `given`, in place of what its earlier write passed.
+    pub(in crate::backend::scm) fn written(&self, id: &Id, given: &Given) {
         let mut memo = self.memo();
-        let Some(sid) = memo.daemons.get(id.as_str()).cloned() else {
+        match given {
+            Given::Variable(_) => memo.written.remove(id.as_str()),
+            Given::Prompt { sid, password } => memo.written.insert(
+                id.to_string(),
+                Typed {
+                    sid: sid.clone(),
+                    password: password.clone(),
+                },
+            ),
+        };
+    }
+
+    /// After daemon `id`'s account refused the password its latest write passed: whether that was the prompt's
+    /// answer. If the account's answer is still that one, it is forgotten, so that the next ask for the account asks
+    /// again; an answer given since stays.
+    pub(in crate::backend::scm) fn refused(&self, id: &Id) -> bool {
+        let mut memo = self.memo();
+        let Some(Typed { sid, password }) = memo.written.get(id.as_str()).cloned() else {
             return false;
         };
-        if !matches!(memo.asked.get(&sid), Some(Outcome::Answered(_))) {
-            return false;
+        if matches!(memo.asked.get(&sid), Some(Outcome::Answered(current)) if *current == password) {
+            memo.asked.remove(&sid);
         }
-        memo.asked.remove(&sid);
         true
     }
 
@@ -110,9 +140,8 @@ impl PasswordPrompt for Remembered {
         if memo.interrupted {
             return Err(interrupted());
         }
-        memo.daemons.insert(request.id.to_string(), request.sid.to_vec());
         if let Some(outcome) = memo.asked.get(request.sid) {
-            return outcome.answer(request);
+            return outcome.answer(request, true);
         }
         let asked = self.inner.ask(request);
         if asked.as_ref().is_err_and(Error::interrupted) {
@@ -120,7 +149,7 @@ impl PasswordPrompt for Remembered {
             return Err(interrupted());
         }
         let outcome = Outcome::of(asked);
-        let answer = outcome.answer(request);
+        let answer = outcome.answer(request, false);
         memo.asked.insert(request.sid.to_vec(), outcome);
         answer
     }

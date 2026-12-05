@@ -297,9 +297,10 @@ pub enum Error {
         source: BoxError,
     },
 
-    /// SCM refused to start `service` because its account could not log on (`ERROR_SERVICE_LOGON_FAILED`), as with a
-    /// wrong password, which SCM takes at the install without checking it. `asks_again`: the prompt gave the password
-    /// in this command, and asks for it again at the account's next daemon.
+    /// SCM refused to start `service` because its account could not log on (`ERROR_SERVICE_LOGON_FAILED`): a wrong
+    /// password, which SCM takes at the install without checking it, or an account that lacks the right to log on as a
+    /// service or is disabled, locked out or expired. `asks_again`: the service's write in this command passed the
+    /// prompt's answer, which the command no longer gives the account's daemons.
     #[error("failed to start the service `{service}`")]
     ServiceLogonFailed {
         service: String,
@@ -1199,12 +1200,15 @@ impl Error {
                 "The next daemon of this account asks for its password again; to retry this one, run the command again.",
             ),
             Error::ServiceLogonFailed { asks_again: false, .. } => Some(
-                "The service logs on with the password it was installed with; if that is wrong, uninstall the daemon \
-                 and install it again with the right one.",
+                "The account could not log on: its password may be wrong, or it may lack the right to log on as a \
+                 service or be disabled, locked out or expired. The service logs on with the password it was installed \
+                 with; if that is wrong, uninstall the daemon and install it again with the right one.",
             ),
             Error::ServiceLogonFailed { asks_again: true, .. } => Some(
-                "The service logs on with the password typed for it; if that is wrong, uninstall the daemon and \
-                 install it again with the right one. The next daemon of this account asks for its password again.",
+                "The account could not log on: its password may be wrong, or it may lack the right to log on as a \
+                 service or be disabled, locked out or expired. The service logs on with the password typed for it at \
+                 this command's prompt, which the command no longer gives the account's daemons; if that is wrong, \
+                 uninstall the daemon and install it again with the right one.",
             ),
             Error::Kept(kept) => kept.remedy(),
             _ => None,

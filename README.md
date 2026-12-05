@@ -1568,11 +1568,12 @@ On Linux and macOS nothing is asked and the flags change nothing.
 Each account is asked once per command, and its answer goes to every daemon and every write of the
 command that runs as it: `install --enable` of a task asks once, and `enable` of two tasks that run as
 different users asks for each user's password. `alice`, `.\alice` and `HOST\alice` are one account. A
-password Task Scheduler refuses as wrong fails that task, and the next daemon of the account asks again.
-SCM does not check a service's password when the service is installed: a wrong one fails every start of
-the service, `install --start`'s included, and after such a start the next daemon of the account asks again. The
-service keeps that password, and an install that finds the service up to date writes none, so uninstall
-the daemon and install it again to give it the right one.
+password Task Scheduler refuses as wrong fails that task. SCM does not check a service's password when the
+service is installed: a wrong one fails every start of the service, `install --start`'s included. When the
+refused password was typed at this command's prompt, the command no longer gives it to the account's
+daemons: the next one asks again, or takes an answer typed since. A password from `GOETIA_SERVICE_PASSWORD`
+is given again. The service keeps its password, and an install that finds the service up to date writes
+none, so uninstall the daemon and install it again to give it the right one.
 `install` asks only when it will change the daemon, and while it holds nothing another goetia command on
 the machine waits for, so that nothing waits while you type. It reads what is installed first: a daemon
 that is up to date, or a conflict without `--force`, asks nothing, and a read that fails asks. If

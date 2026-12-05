@@ -137,14 +137,23 @@ fn asked_for_alice() -> Asked {
     ("alice".to_owned(), alices_sid(), "nightly".to_owned(), DaemonKind::Task)
 }
 
-/// The password of alice, for task `nightly`, over `var`, asking `prompt`. Her SID is looked up only to ask.
+/// The password of alice, and who gave it, for task `nightly`, over `var`, asking `prompt`. Her SID is looked up only
+/// to ask.
+fn given_for_alice(
+    var: std::result::Result<String, std::env::VarError>,
+    prompt: std::result::Result<&Stated, PromptAbsence>,
+) -> Result<Given> {
+    let id = nightly();
+    let prompt = prompt.map(|prompt| prompt as &dyn PasswordPrompt);
+    password_from(var, prompt, "alice", &id, DaemonKind::Task, || Ok(alices_sid()))
+}
+
+/// [`given_for_alice`]'s password.
 fn password_of_alice(
     var: std::result::Result<String, std::env::VarError>,
     prompt: std::result::Result<&Stated, PromptAbsence>,
 ) -> Result<String> {
-    let id = nightly();
-    let prompt = prompt.map(|prompt| prompt as &dyn PasswordPrompt);
-    password_from(var, prompt, "alice", &id, DaemonKind::Task, || Ok(alices_sid()))
+    given_for_alice(var, prompt).map(Given::into_password)
 }
 
 fn not_unicode() -> std::env::VarError {
@@ -156,21 +165,22 @@ fn not_unicode() -> std::env::VarError {
 #[skuld::test]
 fn the_variable_is_the_password_and_the_prompt_is_not_asked() {
     let prompt = Stated::new(Answer::Typed("typed"));
-    assert_eq!(
-        password_of_alice(Ok("hunter2".to_string()), Ok(&prompt)).unwrap(),
-        "hunter2"
-    );
+    assert!(matches!(
+        given_for_alice(Ok("hunter2".to_string()), Ok(&prompt)),
+        Ok(Given::Variable(password)) if password == "hunter2"
+    ));
     assert_eq!(prompt.asked(), [], "the variable takes precedence");
 }
 
-/// The prompt is asked for the account by its SID, which the caller found, and its answer is the password.
+/// The prompt is asked for the account by its SID, which the caller found, and its answer is the password, given
+/// with that SID.
 #[skuld::test]
 fn without_the_variable_the_prompt_is_asked_for_the_account_and_its_answer_is_the_password() {
     let prompt = Stated::new(Answer::Typed("typed"));
-    assert_eq!(
-        password_of_alice(Err(std::env::VarError::NotPresent), Ok(&prompt)).unwrap(),
-        "typed"
-    );
+    assert!(matches!(
+        given_for_alice(Err(std::env::VarError::NotPresent), Ok(&prompt)),
+        Ok(Given::Prompt { sid, password }) if sid == alices_sid() && password == "typed"
+    ));
     assert_eq!(prompt.asked(), [asked_for_alice()]);
 }
 
@@ -197,7 +207,8 @@ fn the_sid_is_looked_up_only_to_ask() {
         &id,
         DaemonKind::Task,
         || Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
-    );
+    )
+    .map(Given::into_password);
     assert!(
         matches!(&failed, Err(Error::Os { what, .. }) if what == "resolve SID"),
         "{failed:?}"

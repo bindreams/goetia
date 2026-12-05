@@ -1105,8 +1105,8 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
 }
 
 /// A password the account rejects names what works: when the variable gave it, the variable is wrong; when the prompt
-/// did, the account's next daemon asks again. A service keeps the password it was installed with, so it is installed
-/// again to change it.
+/// did, the account's next daemon asks again. A service that cannot log on may have causes other than its password,
+/// and keeps the password it was installed with, so it is installed again to change it.
 #[skuld::test]
 fn report_of_a_rejected_password_names_what_works() {
     let source = |text: &str| -> BoxError { Box::new(std::io::Error::other(text.to_owned())) };
@@ -1133,14 +1133,18 @@ fn report_of_a_rejected_password_names_what_works() {
         ),
         (
             service(false),
-            "failed to start the service `frpc`: logon failure. The service logs on with the password it was \
-             installed with; if that is wrong, uninstall the daemon and install it again with the right one.",
+            "failed to start the service `frpc`: logon failure. The account could not log on: its password may be \
+             wrong, or it may lack the right to log on as a service or be disabled, locked out or expired. The \
+             service logs on with the password it was installed with; if that is wrong, uninstall the daemon and \
+             install it again with the right one.",
         ),
         (
             service(true),
-            "failed to start the service `frpc`: logon failure. The service logs on with the password typed for it; \
-             if that is wrong, uninstall the daemon and install it again with the right one. The next daemon of \
-             this account asks for its password again.",
+            "failed to start the service `frpc`: logon failure. The account could not log on: its password may be \
+             wrong, or it may lack the right to log on as a service or be disabled, locked out or expired. The \
+             service logs on with the password typed for it at this command's prompt, which the command no longer \
+             gives the account's daemons; if that is wrong, uninstall the daemon and install it again with the \
+             right one.",
         ),
     ] {
         assert_eq!(rejected.report().to_string(), said, "{rejected:?}");
