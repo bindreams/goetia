@@ -139,7 +139,7 @@ use crate::backend::scm::instance::TaskAccount;
 use crate::backend::scm::kill::system::Held;
 use crate::backend::scm::kill::{HeldProcess, HoldOutcome, hold_if_possible};
 use crate::backend::scm::parameters::Parameters;
-use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, check_log};
+use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, check_log, refuse_host_link};
 use crate::backend::scm::shim::embedded::{ShimFile, folder_in, shim_file};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::shim::marker;
@@ -470,6 +470,7 @@ impl Scm {
                 self.sweep_before_install(shim);
                 let provided = confirm_provided(rendered, shim.provide(&self.folders)?)?;
                 require_absolute(&provided.exe)?;
+                refuse_host_link(&provided.exe)?;
                 self.folders.check(&provided.exe)?;
                 marker::verify(&provided.exe)
             },
@@ -1059,7 +1060,7 @@ fn hosted_scope<L>(
 /// whatever the manager's folder check is: no caller guarantees them.
 fn make_folders(program_data: &Path) -> Result<()> {
     let judge = FolderCheck::new(CheckPermissions::Enable);
-    make_goetia_folders(program_data, |path| judge.check(path))
+    make_goetia_folders(program_data, |path| judge.judge(path))
 }
 
 /// `provided`, the host `provide` returned, when it is `rendered`, the host the registration names;

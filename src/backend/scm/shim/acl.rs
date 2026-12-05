@@ -14,17 +14,29 @@
 //! - a NULL DACL refuses (everyone has every right);
 //! - an allow ACE that applies to the object, granting an untrusted account `WRITE_DAC`,
 //!   `WRITE_OWNER`, `DELETE` or, on a directory, `FILE_DELETE_CHILD`, or, on a file,
-//!   `FILE_WRITE_DATA` or `FILE_APPEND_DATA`, after generic rights are mapped, refuses. A file's
-//!   extended attributes and attributes (`FILE_WRITE_EA`, `FILE_WRITE_ATTRIBUTES`) change neither
-//!   what it runs nor who may change it, so they are accepted. Accounts that may only add files to
-//!   a directory are accepted, and inherit-only ACEs grant nothing here;
+//!   `FILE_WRITE_DATA` or `FILE_APPEND_DATA`, after generic rights are mapped, refuses. On a host file (a chain
+//!   whose target is a file) so does `FILE_WRITE_ATTRIBUTES`, which lets its holder set a reparse point on it and
+//!   make it a link to another program. A file's extended attributes (`FILE_WRITE_EA`) change neither its
+//!   contents nor who may change it, so they are accepted. A host that is itself a link is refused where it is
+//!   registered (`refuse_host_link`), not here. Inherit-only ACEs grant nothing here;
+//! - on the folder goetia writes into ([`ObjectKind::TargetFolder`]: the target, the folder the target file is in,
+//!   or a daemon's own log's), so does one granting `FILE_ADD_FILE`, `FILE_ADD_SUBDIRECTORY` or
+//!   `FILE_WRITE_ATTRIBUTES`: while the folder is empty any one of them makes it a junction, and an added file can
+//!   be a DLL the host loads or a link at a name goetia opens;
+//! - on a link (a junction, a directory symlink), so does one granting any of those three: it retargets the link;
 //! - an `OWNER RIGHTS` ACE grants the object's owner, so it is trusted where the owner is;
 //! - deny ACEs are not credited, wherever they stand.
 //!
+//! Accounts that may add entries to a folder further up, or change its attributes, are accepted. Such a folder is
+//! never empty: it holds the next folder on the way, which no untrusted account may delete or rename. A folder that
+//! holds an entry cannot be made a junction. A target that does not exist is not judged as the folder goetia writes
+//! into: its first existing ancestor stands for it, and goetia makes the target there. That ancestor may be empty and
+//! an account may make it a junction, but under `Enable` goetia makes the first missing folder only in the folder the
+//! check judged; with the check off, where its path leads (`Descriptor::create_each`).
+//!
 //! The same judgement serves a daemon's own `logs:` path, which the shim, running as the daemon's account,
-//! appends to, refusing a link at its name ([`ObjectKind::LogFolder`], [`verdict`]'s `daemon`). The daemon's account
-//! is trusted beside the three, since a writer that is the shim's own account gains nothing by redirecting its own
-//! appends.
+//! appends to, refusing a link at its name ([`verdict`]'s `daemon`). The daemon's account is trusted beside the
+//! three, since a writer that is the shim's own account gains nothing by redirecting its own appends.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 #[cfg(windows)]
@@ -44,6 +56,8 @@ use crate::backend::scm::sid::{Sid, administrators, everyone, owner_rights, syst
 
 #[cfg(windows)]
 pub(crate) use protected::{DEFAULT_LOG_ACCESS, Descriptor, is_as_wanted, missing_components};
+#[cfg(all(windows, test))]
+pub(crate) use system::read_chain;
 #[cfg(all(windows, any(test, feature = "testing")))]
 #[doc(hidden)]
 pub use system::{Dacl, kernel_object_dacl};
@@ -78,17 +92,18 @@ pub(crate) struct ObjectSecurity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ObjectKind {
     /// A file, which an account can tamper with by writing it, changing its permissions, taking it over or
-    /// deleting it.
+    /// deleting it, and a host file by changing its attributes too.
     File,
     /// A directory (or a link to one), which an account can tamper with by changing its permissions, taking it
     /// over, deleting or renaming it, or deleting or renaming entries in it.
     Folder,
-    /// The directory a daemon's own log is looked up in: a [`Folder`](ObjectKind::Folder) in which no untrusted
-    /// account may also add an entry, since it could plant a link, hard link or junction at the log's name, or
-    /// change its attributes, since while it is empty that makes it a junction.
-    LogFolder,
+    /// The directory goetia writes into: the target that is a directory, the one the target file is in, or the one a
+    /// daemon's own log is looked up in, after links are followed. A [`Folder`](ObjectKind::Folder) in which no
+    /// untrusted account may also add an entry (a link, hard link or junction at a name goetia opens, or a DLL beside
+    /// the host) or change its attributes, since while it is empty either makes it a junction.
+    TargetFolder,
     /// A directory that is a link (a junction, a directory symlink), read as itself on the way to a folder: a
-    /// [`Folder`](ObjectKind::Folder) that, on the way to a daemon's own log, no untrusted account may retarget.
+    /// [`Folder`](ObjectKind::Folder) that no untrusted account may retarget.
     Link,
 }
 
@@ -158,6 +173,7 @@ const DELETE_OR_RENAME_ENTRIES_IN: &str = "delete or rename entries in";
 pub const WRITE_TO: &str = "write to";
 pub const ADD_ENTRIES_TO: &str = "add entries to";
 const MAKE_A_JUNCTION_OF: &str = "make a junction of";
+const MAKE_A_LINK_OF: &str = "make a link of";
 const RETARGET: &str = "retarget";
 
 /// The rights that let an account replace what is in a folder, in the order they are reported.
@@ -170,8 +186,8 @@ const DIRECTORY_TAMPERING: [(u32, &str); 4] = [
 
 /// [`DIRECTORY_TAMPERING`], then the right to add an entry (a file, or a directory, which a link may be too), and the
 /// right to change its attributes, which on an empty folder is enough to make it a junction: what is refused of the
-/// folder a daemon's own log is looked up in.
-const LOG_FOLDER_TAMPERING: [(u32, &str); 6] = [
+/// folder goetia writes into ([`ObjectKind::TargetFolder`]).
+const TARGET_FOLDER_TAMPERING: [(u32, &str); 6] = [
     DIRECTORY_TAMPERING[0],
     DIRECTORY_TAMPERING[1],
     DIRECTORY_TAMPERING[2],
@@ -182,7 +198,7 @@ const LOG_FOLDER_TAMPERING: [(u32, &str); 6] = [
 
 /// [`DIRECTORY_TAMPERING`], then the rights any one of which, on a handle to a link that is there, lets
 /// `FSCTL_SET_REPARSE_POINT` retarget it and `FSCTL_DELETE_REPARSE_POINT` make it an empty folder (measured on a
-/// junction and a directory symlink): what is refused of a link on the way to a daemon's own log.
+/// junction and a directory symlink): what is refused of a link on any chain.
 const LINK_TAMPERING: [(u32, &str); 5] = [
     DIRECTORY_TAMPERING[0],
     DIRECTORY_TAMPERING[1],
@@ -200,17 +216,28 @@ const FILE_TAMPERING: [(u32, &str); 4] = [
     (DELETE, DELETE_OR_RENAME),
 ];
 
+/// [`FILE_TAMPERING`], then the right to change its attributes, which lets `FSCTL_SET_REPARSE_POINT` make it a link to
+/// another file: what is refused of a host file.
+const HOST_FILE_TAMPERING: [(u32, &str); 5] = [
+    FILE_TAMPERING[0],
+    FILE_TAMPERING[1],
+    FILE_TAMPERING[2],
+    FILE_TAMPERING[3],
+    (FILE_WRITE_ATTRIBUTES, MAKE_A_LINK_OF),
+];
+
 // verdict =============================================================================================================
 
 /// Judges `chain` (the target first, then outward to the volume root) by the rules in the module
-/// documentation. Each object is judged by its own kind: a file by [`FILE_TAMPERING`], a folder by
-/// [`DIRECTORY_TAMPERING`], the log's own folder by [`LOG_FOLDER_TAMPERING`], a link by [`LINK_TAMPERING`] on the
-/// way to a daemon's log and as a folder on the way to the shim's own. The folders are judged before any
-/// file, since a file inherits what its folder grants and the folder is what to fix; each kind in the order of
-/// `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for the shim's own folders. An
-/// `OWNER RIGHTS` entry grants the object's owner, so it is trusted where the owner is.
+/// documentation. Each object is judged by its own kind: a file by [`FILE_TAMPERING`], or by [`HOST_FILE_TAMPERING`]
+/// when the target is a file (a host), a folder by [`DIRECTORY_TAMPERING`], the folder goetia writes into by
+/// [`TARGET_FOLDER_TAMPERING`], a link by [`LINK_TAMPERING`]. The folders are judged before any file, since a file inherits what its folder grants and the
+/// folder is what to fix; each kind in the order of `chain`. `daemon` is the daemon's account, trusted beside the
+/// fixed three; `None` for the shim's own folders. An `OWNER RIGHTS` entry grants the object's owner, so it is
+/// trusted where the owner is.
 pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::result::Result<(), Unsafe> {
     let trusted = |sid: &Sid| is_trusted(sid) || daemon == Some(sid);
+    let host = chain.first().is_some_and(|target| target.kind == ObjectKind::File);
     let folders = chain.iter().filter(|object| object.kind.is_folder());
     let files = chain.iter().filter(|object| !object.kind.is_folder());
     for object in folders.chain(files) {
@@ -226,10 +253,11 @@ pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::re
             return Err(refuse(&everyone(), DO_ANYTHING_TO));
         };
         let tampering: &[(u32, &str)] = match object.kind {
+            ObjectKind::File if host => &HOST_FILE_TAMPERING,
             ObjectKind::File => &FILE_TAMPERING,
-            ObjectKind::Link if daemon.is_some() => &LINK_TAMPERING,
-            ObjectKind::Folder | ObjectKind::Link => &DIRECTORY_TAMPERING,
-            ObjectKind::LogFolder => &LOG_FOLDER_TAMPERING,
+            ObjectKind::Folder => &DIRECTORY_TAMPERING,
+            ObjectKind::Link => &LINK_TAMPERING,
+            ObjectKind::TargetFolder => &TARGET_FOLDER_TAMPERING,
         };
         // `OWNER RIGHTS` stands for the object's owner, which is trusted by now.
         let applying = dacl
@@ -275,9 +303,10 @@ fn map_generic(mask: u32) -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckPermissions {
     Enable,
-    /// For a folder whose protection the caller guarantees some other way. A `FolderCheck` in this
-    /// mode judges nothing. No caller guarantees the folders under `%ProgramData%\Goetia`, so the
-    /// callers that judge them always pass `Enable`.
+    /// For a folder whose protection the caller guarantees some other way, and that of the links on the way to it. A
+    /// `FolderCheck` in this mode judges nothing, and a folder made for the host is made where its path leads. No
+    /// caller guarantees the folders under `%ProgramData%\Goetia`, so the callers that judge them always pass
+    /// `Enable`.
     Disable,
 }
 
@@ -288,19 +317,70 @@ pub struct FolderCheck {
     mode: CheckPermissions,
 }
 
+/// What a [`FolderCheck`] judged, which the folders goetia makes under the path are made in
+/// ([`Descriptor::create_each`]).
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Judged {
+    /// The chain was judged, with the first existing folder of the path (the path itself, when it exists) where its
+    /// links led: at this final path.
+    At(PathBuf),
+    /// Nothing was judged ([`CheckPermissions::Disable`]): the caller vouches for the folders and for the links on the
+    /// way to them, and the first missing folder is made where its path leads.
+    Unjudged,
+}
+
+/// Refuses a service host at `path` that is a link of any kind, a name-surrogate reparse point whether flagged as a
+/// file or a directory ([`Error::ShimHostLink`]): goetia registers the file itself, whatever [`CheckPermissions`] is.
+/// A host whose folder holds no such name, which the provider was to place, is [`Error::ShimHostMissing`], and one
+/// whose type cannot be read (its folder among them, missing or unreachable) an error naming it: never a pass.
+/// Reading the type takes only the right to read the host's attributes.
+#[cfg(windows)]
+pub(crate) fn refuse_host_link(path: &Path) -> Result<()> {
+    let file = system::open_for(path, windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES).map_err(|e| {
+        // Only the host's own name: a missing or unreachable folder on the way (`ERROR_PATH_NOT_FOUND`,
+        // `ERROR_BAD_NETPATH`, also `NotFound`) is a failed read, not a host the provider did not place.
+        if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32) {
+            Error::ShimHostMissing {
+                path: path.to_path_buf(),
+            }
+        } else {
+            Error::os_at("read the type of", path, e)
+        }
+    })?;
+    if crate::backend::scm::link::is_link(&file).map_err(|e| Error::os_at("read the type of", path, e))? {
+        return Err(Error::ShimHostLink {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 impl FolderCheck {
     pub(crate) fn new(mode: CheckPermissions) -> Self {
         Self { mode }
     }
 
+    /// [`FolderCheck::check`], saying what was judged, which a folder made under `path` is held to.
+    pub(crate) fn judge(&self, path: &Path) -> Result<Judged> {
+        if self.mode == CheckPermissions::Disable {
+            return Ok(Judged::Unjudged);
+        }
+        let (chain, judged) = system::read_chain(path)?;
+        verdict(&chain, None).map_err(Unsafe::into_error)?;
+        Ok(Judged::At(judged))
+    }
+
     /// `Ok` under [`Disable`](CheckPermissions::Disable), without reading anything. Otherwise
-    /// reads `path`, a folder or a host file, which need not exist (its first existing ancestor
-    /// stands for it), and every ancestor, and refuses with [`Error::FolderUnsafe`] naming the
-    /// first object and account found to be unsafe. A file is refused too when an untrusted account
-    /// can write to it, change its permissions, take it over or delete it; a link at `path` is read
-    /// as itself, and so is what it leads to. An object that cannot be read is an error, never a
+    /// reads `path`, a folder or a host file, and every ancestor, and refuses with [`Error::FolderUnsafe`]
+    /// naming the first object and account found to be unsafe. A file is refused too when an untrusted
+    /// account can write to it, change its attributes, its permissions or its owner, or delete it. A link at
+    /// `path` is read as itself, and so is what it leads to. An object that cannot be read is an error, never a
     /// pass.
+    ///
+    /// A folder need not exist: its first existing ancestor stands for it, as a folder further up. A host
+    /// file is checked once it exists: a missing one is taken for a folder.
     ///
     /// - A "link" is any name-surrogate reparse point (what [`std::fs::FileType::is_symlink`]
     ///   reports), so WSL and container links count as well as symlinks and junctions.
@@ -308,10 +388,7 @@ impl FolderCheck {
     /// - Any other reparse point (a cloud-sync placeholder, say) is judged by its own owner and
     ///   DACL; what a filter driver supplies behind it is not consulted.
     pub fn check(&self, path: &Path) -> Result<()> {
-        if self.mode == CheckPermissions::Disable {
-            return Ok(());
-        }
-        verdict(&system::read_chain(path)?, None).map_err(Unsafe::into_error)
+        self.judge(path).map(drop)
     }
 }
 
@@ -384,12 +461,22 @@ mod system {
     /// them read as itself, the components of every such link's target and of that target's own
     /// links in turn, and each component of the final path, once. A `folder` that does not exist
     /// is represented by its first existing ancestor, since a provider creates it with its own
-    /// permissions.
-    pub(super) fn read_chain(folder: &Path) -> Result<Vec<ObjectSecurity>> {
+    /// permissions. The first folder that is no link, the target's own or the one the target file is in after links
+    /// are followed, is the [`ObjectKind::TargetFolder`]; for a target that does not exist there is none.
+    ///
+    /// Beside the chain, the final path it was judged at: that of `folder`, or of its first existing ancestor.
+    pub(crate) fn read_chain(folder: &Path) -> Result<(Vec<ObjectSecurity>, PathBuf)> {
         let given = std::path::absolute(folder).map_err(|e| Error::os_at("resolve", folder, e))?;
         let start = first_existing(&given)?;
         let final_path = std::fs::canonicalize(&start).map_err(|e| Error::os_at("resolve", &start, e))?;
-        read_chain_through(&start, &final_path)
+        let mut chain = read_chain_through(&start, &final_path)?;
+        // The walk reads the target first, then what each link at it leads to, then the folders above.
+        if start == given
+            && let Some(target) = chain.iter_mut().find(|object| object.kind == ObjectKind::Folder)
+        {
+            target.kind = ObjectKind::TargetFolder;
+        }
+        Ok((chain, final_path))
     }
 
     /// [`read_chain`] of `given`, a folder that exists, judged at `final_path`, the final path a walk resolved it
@@ -624,8 +711,13 @@ mod system {
 
     /// Opens `path` for its security alone. A link is opened as itself, not followed.
     pub(crate) fn open(path: &Path) -> io::Result<File> {
+        open_for(path, READ_CONTROL | FILE_READ_ATTRIBUTES)
+    }
+
+    /// Opens `path` for `access`. A link is opened as itself, not followed.
+    pub(super) fn open_for(path: &Path, access: u32) -> io::Result<File> {
         OpenOptions::new()
-            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+            .access_mode(access)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
     }

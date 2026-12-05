@@ -955,6 +955,48 @@ fn the_password_is_asked_before_the_install_lock_is_taken(#[fixture(scm_group)] 
     }
 }
 
+/// A host the provider placed that is a link of any kind (a file symlink, a symlink flagged as a directory) is
+/// refused as a link, and a missing one as missing, before anything is registered and with the permission check off.
+/// Making a symlink needs the elevated token these tests run with.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn install_refuses_a_host_that_is_a_link_or_missing(#[fixture(scm_group)] _group: &Group) {
+    let dir = DirGuard::new(tempfile::tempdir().expect("tempdir").keep());
+    let logs = LogDir::new();
+    let real = dir.path().join("real.exe");
+    std::fs::write(&real, b"MZ").unwrap();
+    let (file_link, dir_link, missing) = (
+        dir.path().join("file-link.exe"),
+        dir.path().join("dir-link.exe"),
+        dir.path().join("missing.exe"),
+    );
+    std::os::windows::fs::symlink_file(&real, &file_link).expect("make a file symlink");
+    std::os::windows::fs::symlink_dir(&real, &dir_link).expect("make a symlink flagged as a directory");
+
+    for host in [&file_link, &dir_link, &missing] {
+        let spec = simple_spec(&support::random_test_id(), fixture_command("report", &["1"]), &logs);
+        let (provider, calls) = FakeProvider::new(command(host), command(host));
+        let mgr = Scm::with_shim(provider, CheckPermissions::Disable);
+
+        let refused = mgr
+            .install(&spec, false)
+            .map(drop)
+            .expect_err("the host must be refused");
+
+        let named = match &refused {
+            Error::ShimHostLink { path } => host != &missing && path == host,
+            Error::ShimHostMissing { path } => host == &missing && path == host,
+            _ => false,
+        };
+        assert!(named, "{}: {refused:?}", host.display());
+        assert_eq!(*calls.lock().unwrap(), ["preview", "sweep", "provide"]);
+        assert!(
+            matches!(mgr.status(&spec.common().id), Err(Error::NotInstalled { .. })),
+            "{}: a refused install registered the service",
+            host.display()
+        );
+    }
+}
+
 // The install lock ====================================================================================================
 
 /// What an install running on its own thread reports to the test.

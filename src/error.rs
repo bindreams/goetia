@@ -325,6 +325,32 @@ pub enum Error {
     )]
     FolderNotAsMade { path: PathBuf },
 
+    /// The folder goetia was to make a folder in is not the one the permission check judged, at `judged`: it, or a
+    /// link on the way to it, changed after the check. Nothing was made. No OS call failed.
+    #[error(
+        "refusing to make a folder in {}: it is not the folder goetia checked, {}; it, or a link on the way to it, \
+         changed since. Install again to check it as it is now",
+        path.display(),
+        judged.display()
+    )]
+    FolderNotAsJudged { path: PathBuf, judged: PathBuf },
+
+    /// A folder goetia made, and was to make a folder in, is a link. `kind` says which folder, and so what deleting
+    /// the link takes with it. Nothing was made. No OS call failed.
+    #[error(
+        "refusing to make a folder in {}: it is a link, which goetia did not make; {kind}",
+        path.display()
+    )]
+    OwnFolderLink { path: PathBuf, kind: OwnFolderKind },
+
+    /// A task's records directory is a link, which the task's account can make. Nothing was written where it leads.
+    /// No OS call failed.
+    #[error(
+        "{} is a link, which goetia did not make; uninstalling the task removes it",
+        path.display()
+    )]
+    RecordsDirLink { path: PathBuf },
+
     /// A file that is to be the shim host has no goetia version marker: it is not a service host
     /// built from this library. No OS call failed.
     #[error(
@@ -383,6 +409,19 @@ pub enum Error {
     /// failed.
     #[error("the shim provider named {}, which is not an absolute path", path.display())]
     ShimPathRelative { path: PathBuf },
+
+    /// The service host a shim provider placed is a link to a file. Goetia registers the file itself, not a name
+    /// that leads to it. No OS call failed.
+    #[error(
+        "refusing the service host {}: it is a link; register the file it leads to",
+        path.display()
+    )]
+    ShimHostLink { path: PathBuf },
+
+    /// A shim provider named a service host at `path`, in a folder that holds no such name: Windows answered
+    /// `ERROR_FILE_NOT_FOUND` to the open.
+    #[error("the shim provider placed no file at {}, the service host it named", path.display())]
+    ShimHostMissing { path: PathBuf },
 
     /// `EmbeddedStockShim` holds no bytes: the program was built without the stock shim. No OS
     /// call failed.
@@ -969,11 +1008,16 @@ impl Error {
             | Error::TaskFolderKept { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
+            | Error::FolderNotAsJudged { .. }
+            | Error::OwnFolderLink { .. }
+            | Error::RecordsDirLink { .. }
             | Error::ShimMarkerMissing { .. }
             | Error::ShimMarkerVersion { .. }
             | Error::NoShimProvider
             | Error::ShimHostMismatch { .. }
             | Error::ShimPathRelative { .. }
+            | Error::ShimHostLink { .. }
+            | Error::ShimHostMissing { .. }
             | Error::ShimNotEmbedded
             | Error::SiblingShimMissing { .. }
             | Error::ShimLockForeign { .. }
@@ -1203,11 +1247,16 @@ impl Error {
             | Error::TaskFolderKept { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
+            | Error::FolderNotAsJudged { .. }
+            | Error::OwnFolderLink { .. }
+            | Error::RecordsDirLink { .. }
             | Error::ShimMarkerMissing { .. }
             | Error::ShimMarkerVersion { .. }
             | Error::NoShimProvider
             | Error::ShimHostMismatch { .. }
             | Error::ShimPathRelative { .. }
+            | Error::ShimHostLink { .. }
+            | Error::ShimHostMissing { .. }
             | Error::ShimNotEmbedded
             | Error::SiblingShimMissing { .. }
             | Error::ShimLockForeign { .. }
@@ -1403,6 +1452,28 @@ pub enum FolderRole {
         /// What was refused, which decides what to do instead.
         refused: LogRefusal,
     },
+}
+
+/// Which folder goetia made [`Error::OwnFolderLink`] found to be a link. Its `Display` is the way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnFolderKind {
+    /// `runs`, which holds every task's records directory: deleting the link leaves each task without one until it is
+    /// installed again.
+    Runs,
+    /// A folder this command made, one of a chain of missing folders, to make the next in: running the command again
+    /// makes it again. Every such chain (goetia's folders, a shim's folder) grants write to SYSTEM and Administrators
+    /// alone (`Descriptor::for_folder`, `Descriptor::for_logs`), so the permission check of the run again passes the
+    /// folders it made before; a daemon's `logs:` folders are made otherwise.
+    JustMade,
+}
+
+impl fmt::Display for OwnFolderKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            OwnFolderKind::Runs => "delete the link and reinstall every task",
+            OwnFolderKind::JustMade => "delete the link (goetia makes the folder again) and run the command again",
+        })
+    }
 }
 
 /// What of a daemon's own `logs:` path [`Error::FolderUnsafe`] refused, which decides what to do instead.
