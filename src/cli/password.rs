@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Console::GetConsoleMode;
 
 use super::interactive::Asking;
 use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest, sid_for_account_name};
-use crate::error::{Error, Result, escape};
+use crate::error::{Error, PromptAbsence, Result, escape};
 
 /// Whether the command has a console to ask on: stdin is a console, which the prompt reads its keys from, and
 /// stderr a terminal, where it is drawn.
@@ -64,14 +64,14 @@ impl<T> Terminal<T> {
 }
 
 impl<T: Fn(&str) -> InquireResult<String> + Send + Sync> PasswordPrompt for Terminal<T> {
-    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
-        if let Asking::No(absence) = self.asking {
-            return Err(Error::PasswordRequired {
-                account: request.account.to_owned(),
-                kind: request.kind,
-                absence,
-            });
+    fn absence(&self) -> Option<PromptAbsence> {
+        match self.asking {
+            Asking::Yes => None,
+            Asking::No(absence) => Some(absence),
         }
+    }
+
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
         let (sid, _) = sid_for_account_name(request.account, None)?;
         // Held across the prompt, so that a second ask waits for the first.
         let mut asked = self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -121,7 +121,8 @@ fn type_in(message: &str) -> InquireResult<String> {
 }
 
 /// The prompt [`type_in`] shows: one `*` per character typed, and an empty line refused, asking again: a stray
-/// Enter would register a daemon whose every logon fails. `GOETIA_SERVICE_PASSWORD=` gives the empty password.
+/// Enter would register a daemon whose every logon fails. `GOETIA_SERVICE_PASSWORD` set to an empty value gives the
+/// empty password, which cmd and Windows PowerShell 5.1 cannot set (the README says what can).
 fn prompt(message: &str) -> inquire::Password<'_> {
     inquire::Password::new(message)
         .with_display_mode(inquire::PasswordDisplayMode::Masked)

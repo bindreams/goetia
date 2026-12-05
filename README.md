@@ -1531,9 +1531,20 @@ registers it again. It never reads a password from `goetia.yaml`. The password c
    not valid Unicode fails the command.
 2. A prompt on the console, when the command asks (below). It names the account and the daemon, and
    draws one `*` for each character typed; Backspace deletes one. An empty line is refused with "a
-   password is required" and the prompt stays open; `GOETIA_SERVICE_PASSWORD=` gives the empty
+   password is required" and the prompt stays open: the variable set to an empty value gives the empty
    password. Ctrl+C, Esc or Ctrl+D cancels the prompt.
 3. Neither: the command fails before it changes anything, naming the account.
+
+cmd and Windows PowerShell 5.1 cannot give a variable an empty value: `set GOETIA_SERVICE_PASSWORD=`
+and `$env:GOETIA_SERVICE_PASSWORD = ''` remove it. PowerShell 7.6 and Git Bash can:
+
+```powershell
+$env:GOETIA_SERVICE_PASSWORD = ''   # PowerShell 7.6 (pwsh)
+```
+
+```bash
+GOETIA_SERVICE_PASSWORD= goetia daemon install -f goetia.yaml   # Git Bash
+```
 
 ```console
 $ goetia daemon install -f goetia.yaml

@@ -59,7 +59,7 @@ fn a_command_with_nothing_to_ask_is_not_interactive() {
     ] {
         assert_eq!(
             parse(args).interactive_on(true),
-            Asking::No(PromptAbsence::Declined),
+            Asking::No(PromptAbsence::NoPrompt),
             "{args:?}"
         );
     }

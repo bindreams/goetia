@@ -150,7 +150,7 @@ impl Cli {
             | DaemonCommand::Status(_)
             | DaemonCommand::List
             | DaemonCommand::Show(_)
-            | DaemonCommand::Diff(_) => interactive::Asking::No(crate::error::PromptAbsence::Declined),
+            | DaemonCommand::Diff(_) => interactive::Asking::No(crate::error::PromptAbsence::NoPrompt),
         }
     }
 }

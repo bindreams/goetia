@@ -97,6 +97,8 @@
 pub(in crate::backend::scm) mod identity;
 pub(in crate::backend::scm) mod registry;
 pub(crate) mod task;
+#[cfg(test)]
+pub(crate) use identity::account_name_of_sid;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use identity::service_account_sid;
 #[cfg(any(test, feature = "testing", feature = "cli"))]
@@ -222,22 +224,21 @@ impl Scm {
     /// Asks the prompt for the password of `account`, which daemon `id` of `kind` runs as, before an install
     /// takes the install lock, so that no install on the machine waits while a person types: the writes ask
     /// again, and the prompt answers from what was typed ([`PasswordPrompt::ask`]). `account` is `None` for
-    /// one that needs no password. `daemon` looks it up, and an account that is no user is asked nothing: the
-    /// write refuses it. Nothing is looked up without a prompt.
+    /// one that needs no password, and `written` is how the spec names it ([`identity::ask_ahead`]). Nothing is
+    /// looked up without a prompt.
     fn ask_ahead(
         &self,
         id: &Id,
         kind: DaemonKind,
         account: Option<&str>,
-        daemon: impl FnOnce() -> Result<identity::DaemonAccount>,
+        written: Option<identity::Written<'_>>,
     ) -> Result<()> {
         let (Some(prompt), Some(account)) = (self.prompt.as_deref(), account) else {
             return Ok(());
         };
-        match daemon()? {
-            identity::DaemonAccount::User(_) => identity::ask_ahead(prompt, &PasswordRequest { account, id, kind }),
-            identity::DaemonAccount::Service(_) => Ok(()),
-        }
+        identity::ask_ahead(prompt, &PasswordRequest { account, id, kind }, || {
+            identity::require_user_account(account, written)
+        })
     }
 
     /// This manager over `tasks` in place of the real Task Scheduler, for in-crate tests, as
@@ -737,7 +738,7 @@ impl Backend for Scm {
             WindowsDefinition::Service(desired) => {
                 let account = desired.account.as_deref();
                 let real = account.filter(|account| generate::account_needs_password(Some(account)));
-                self.ask_ahead(id, DaemonKind::Service, real, || service_account(desired, written))?;
+                self.ask_ahead(id, DaemonKind::Service, real, written)?;
                 self.service_begin_install(spec, desired)
             }
             WindowsDefinition::Task(desired) => {
@@ -746,7 +747,7 @@ impl Backend for Scm {
                     TaskAccount::User(name) => Some(name.as_str()),
                     TaskAccount::Service(_) => None,
                 };
-                self.ask_ahead(id, DaemonKind::Task, real, || task::task_account(&account, written))?;
+                self.ask_ahead(id, DaemonKind::Task, real, written)?;
                 let (TaskAccount::Service(name) | TaskAccount::User(name)) = &account;
                 self.begin_hosted_install(desired.host(), spec, name, || task::task_account(&account, written))
                     .map(Some)

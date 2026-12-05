@@ -96,16 +96,19 @@ impl Stated {
 }
 
 impl PasswordPrompt for Stated {
+    fn absence(&self) -> Option<PromptAbsence> {
+        match self.answer {
+            Answer::Unasked(absence) => Some(absence),
+            Answer::Typed(_) | Answer::Failed => None,
+        }
+    }
+
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
         let asked = (request.account.to_owned(), request.id.to_string(), request.kind);
         self.asked.lock().unwrap().push(asked);
         match self.answer {
             Answer::Typed(password) => Ok(password.to_owned()),
-            Answer::Unasked(absence) => Err(Error::PasswordRequired {
-                account: request.account.to_owned(),
-                kind: request.kind,
-                absence,
-            }),
+            Answer::Unasked(absence) => panic!("a prompt that never asks ({absence:?}) was asked"),
             Answer::Failed => Err(Error::os(
                 "ask",
                 std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"),
@@ -189,25 +192,45 @@ fn a_prompt_that_does_not_ask_leaves_the_password_required() {
         matches!(&err, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: PromptAbsence::Declined } if account == "alice"),
         "{err:?}"
     );
-    assert_eq!(prompt.asked().len(), 1);
+    assert_eq!(prompt.asked(), []);
 }
 
-/// Ahead of an install the prompt is asked when the variable is unset, and only a failure to ask fails it: the
-/// write, if there is one, reports a password that is missing or not valid Unicode.
+/// Ahead of an install the prompt is asked when the variable is unset, the prompt can ask and the account is a
+/// user, and only a failure to ask fails it. The account is looked up only then: a password that is missing or not
+/// valid Unicode, and an account that is no user or cannot be looked up, are the write's to report, so an install
+/// that writes nothing (a conflict, an up-to-date daemon) ends as it would without a prompt.
 #[skuld::test]
-fn ahead_of_an_install_the_prompt_is_asked_when_the_variable_is_unset_and_only_its_failure_fails() {
+fn ahead_of_an_install_only_a_failure_to_ask_fails() {
     let unset = || Err(std::env::VarError::NotPresent);
-    for (var, answer, asked, fails) in [
-        (Ok("hunter2".to_owned()), Answer::Typed("typed"), false, false),
-        (Err(not_unicode()), Answer::Typed("typed"), false, false),
-        (unset(), Answer::Typed("typed"), true, false),
-        (unset(), Answer::Unasked(PromptAbsence::Declined), true, false),
-        (unset(), Answer::Unasked(PromptAbsence::NoConsole), true, false),
-        (unset(), Answer::Failed, true, true),
+    let declined = Answer::Unasked(PromptAbsence::Declined);
+    let no_console = Answer::Unasked(PromptAbsence::NoConsole);
+    let typed = Answer::Typed("typed");
+    // (variable, prompt, the lookup finds a user, looked up, asked, fails)
+    for (var, answer, user, looked_up, asked, fails) in [
+        (Ok("hunter2".to_owned()), typed, true, false, false, false),
+        (Err(not_unicode()), typed, true, false, false, false),
+        (unset(), declined, true, false, false, false),
+        (unset(), no_console, true, false, false, false),
+        (unset(), typed, false, true, false, false),
+        (unset(), typed, true, true, true, false),
+        (unset(), Answer::Failed, true, true, true, true),
     ] {
         let prompt = Stated::new(answer);
-        let ahead = alice(|request| ask_ahead_from(var, &prompt, request));
+        let lookups = std::cell::Cell::new(0);
+        let lookup = || {
+            lookups.set(lookups.get() + 1);
+            if user {
+                Ok(())
+            } else {
+                Err(Error::AccountLookup {
+                    detail: "no such account".to_owned(),
+                    source: None,
+                })
+            }
+        };
+        let ahead = alice(|request| ask_ahead_from(var, &prompt, request, lookup));
         assert_eq!(ahead.is_err(), fails, "{ahead:?}");
+        assert_eq!(lookups.get(), usize::from(looked_up));
         assert_eq!(prompt.asked().len(), usize::from(asked));
     }
 }

@@ -1400,7 +1400,7 @@ impl fmt::Display for FolderRole {
 /// Why nobody was asked for the password of [`Error::PasswordRequired`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptAbsence {
-    /// The manager was given no prompt (a library caller).
+    /// Nothing can ask: the manager was given no prompt (a library caller), or the command has no flag to ask.
     NoPrompt,
     /// The command was told not to ask: `--no-interactive`.
     Declined,

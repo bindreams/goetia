@@ -3,6 +3,7 @@
 
 use std::process::{Command, Output};
 
+use goetia::backend::scm::manager::{PasswordPrompt, PasswordRequest};
 use goetia::decide::Outcome;
 use goetia::error::Error;
 use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State};
@@ -21,6 +22,15 @@ use crate::tasks::{SCHEDULE, TaskGuard, records_of, task_as, task_exists, test_i
 
 /// The password of the accounts these tests make.
 const PASSWORD: &str = LocalUserGuard::PASSWORD;
+
+/// A password prompt no test expects to be asked.
+struct NeverAsked;
+
+impl PasswordPrompt for NeverAsked {
+    fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
+        panic!("the password of `{}` was asked for", request.account)
+    }
+}
 
 /// `verb` of a task made by the install helper, a child process that has the password in its environment
 /// and no other process does (see `install_helper`).
@@ -141,13 +151,21 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
     let gone = mgr
         .install(&spec, false)
         .expect("a plain install while the user is gone");
-    let Outcome::Conflict { artifact_diff, .. } = gone else {
+    let Outcome::Conflict { artifact_diff, .. } = &gone else {
         panic!("a plain install while the user is gone is a conflict: {gone:?}");
     };
     assert!(
         artifact_diff.contains(&old_sid),
         "the conflict names the old SID: {artifact_diff}"
     );
+    // One that may ask for the password, as the CLI's does, ends the same and asks nothing: the account names no
+    // user, and the conflict writes nothing.
+    let asked = host
+        .manager()
+        .with_password_prompt(NeverAsked)
+        .install(&spec, false)
+        .expect("an install that may ask, while the user is gone");
+    assert_eq!(asked, gone);
     let refused = mgr.enable(id).expect_err("enable while the user is gone");
     assert!(
         refused.report().to_string().contains(&old_sid),

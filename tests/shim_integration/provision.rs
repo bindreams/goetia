@@ -23,7 +23,8 @@ use goetia::shim::{
 use goetia::spec::{DaemonFields, DaemonSpec, Protocol, ServiceFields, ServiceSpec, StopAction, StopSignal, User};
 use goetia::testing::{Ace, FakeProvider, command, service_fields, units_until_nul, wide_null};
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GENERIC_ALL, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GENERIC_ALL, GetLastError, HANDLE, LocalFree, WAIT_ABANDONED,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -906,19 +907,61 @@ fn install_refuses_a_host_named_by_a_relative_path(#[fixture(scm_group)] _group:
 }
 
 /// A prompt that records each ask in the provider's call list, so the list shows the ask among the provider's
-/// steps, and answers with a password.
+/// steps, as `ask` while the install lock is free and `ask under the lock` while it is held, and answers with a
+/// password.
 struct RecordingPrompt(std::sync::Arc<Mutex<Vec<&'static str>>>);
 
 impl PasswordPrompt for RecordingPrompt {
     fn ask(&self, _request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
-        self.0.lock().unwrap().push("ask");
+        let ask = if lock_is_free() { "ask" } else { "ask under the lock" };
+        self.0.lock().unwrap().push(ask);
         Ok(LocalUserGuard::PASSWORD.to_owned())
     }
 }
 
+/// Whether nobody holds the install lock, asked from a thread of its own: a mutex is held by a thread, and the
+/// thread that holds it would take it again. Taken, it is given back at once.
+fn lock_is_free() -> bool {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let name = wide_null(LOCK_NAME).unwrap();
+                // SAFETY: `name` is NUL-terminated; the handle is checked, then owned.
+                let raw = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
+                if raw.is_null() {
+                    let error = std::io::Error::last_os_error();
+                    assert_eq!(
+                        error.raw_os_error(),
+                        Some(ERROR_FILE_NOT_FOUND as i32),
+                        "open the install lock: {error}"
+                    );
+                    // Nobody has it open, so nobody holds it.
+                    return true;
+                }
+                // SAFETY: a valid handle `OpenMutexW` just returned and nothing else owns.
+                let lock = unsafe { OwnedHandle::from_raw_handle(raw) };
+                // SAFETY: `lock` is a live handle with `SYNCHRONIZE`.
+                match unsafe { WaitForSingleObject(lock.as_raw_handle(), 0) } {
+                    WAIT_TIMEOUT => false,
+                    WAIT_OBJECT_0 | WAIT_ABANDONED => {
+                        // SAFETY: taken by this thread just above.
+                        assert_ne!(unsafe { ReleaseMutex(lock.as_raw_handle()) }, 0);
+                        true
+                    }
+                    other => panic!(
+                        "wait on the install lock: {other:#x}, {}",
+                        std::io::Error::last_os_error()
+                    ),
+                }
+            })
+            .join()
+            .expect("the probe of the lock")
+    })
+}
+
 /// The password of a real account is asked before the install takes the install lock, for a service and a task
-/// alike, so no install on the machine waits while a person types: the ask comes before the sweep and the
-/// `provide`, which run under the lock. The provider then provides a host the render does not name, which fails
+/// alike, so no install on the machine waits while a person types: the prompt finds the lock free, and is asked
+/// before the sweep and the `provide`, which run under the lock. The provider then provides a host the render does not name, which fails
 /// the install before anything is registered.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn the_password_is_asked_before_the_install_lock_is_taken(#[fixture(scm_group)] _group: &Group) {

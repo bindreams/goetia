@@ -9,9 +9,10 @@ use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 
 use super::{Terminal, is_console, message, prompt};
-use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest};
+use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest, account_name_of_sid, sid_for_account_name};
 use crate::backend::scm::wide::wide_null;
 use crate::cli::interactive::Asking;
+use crate::elevation::test_support::process_user_sid;
 use crate::error::{Error, PromptAbsence};
 use crate::spec::{DaemonKind, Id};
 
@@ -28,16 +29,21 @@ fn ask(prompt: &dyn PasswordPrompt, account: &str, daemon: &str) -> crate::Resul
     })
 }
 
-/// The account this test runs as, by its bare name and qualified by its domain: two spellings of one account.
-fn me() -> (String, String) {
-    let name = std::env::var("USERNAME").expect("USERNAME names the account this test runs as");
-    let domain = std::env::var("USERDOMAIN").expect("USERDOMAIN names the domain of the account this test runs as");
-    let qualified = format!("{domain}\\{name}");
-    (name, qualified)
+/// The account this test runs as, named as its token's SID resolves (`DOMAIN\name`): no variable names it when it
+/// is SYSTEM, and its bare name need not resolve when it is an Azure AD account.
+fn me() -> String {
+    account_name_of_sid(&process_user_sid()).expect("the account this test runs as has a name")
 }
 
 /// An account other than [`me`] that every Windows machine has.
-const SYSTEM: &str = "SYSTEM";
+fn other() -> &'static str {
+    let (system, _) = sid_for_account_name("SYSTEM", None).expect("SYSTEM resolves");
+    if process_user_sid() == system {
+        "LOCAL SERVICE"
+    } else {
+        "SYSTEM"
+    }
+}
 
 /// What the console was asked, and the answers it gives in order.
 #[derive(Default)]
@@ -64,25 +70,23 @@ impl Typed {
     }
 }
 
-/// Without a console, or with `--no-interactive`, nothing is asked, and the password is required with why.
+/// Without a console, or with `--no-interactive`, the prompt says why it never asks; on a console it asks.
 #[skuld::test]
-fn without_asking_the_password_is_required_saying_why() {
-    for absence in [PromptAbsence::Declined, PromptAbsence::NoConsole] {
+fn a_prompt_that_cannot_ask_says_why() {
+    for (asking, absence) in [
+        (Asking::No(PromptAbsence::Declined), Some(PromptAbsence::Declined)),
+        (Asking::No(PromptAbsence::NoConsole), Some(PromptAbsence::NoConsole)),
+        (Asking::Yes, None),
+    ] {
         let typed = Typed::default();
-        let prompt = Terminal::with(Asking::No(absence), |message: &str| typed.type_in(message));
-
-        let err = ask(&prompt, "alice", "nightly").unwrap_err();
-        assert!(
-            matches!(&err, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: a } if account == "alice" && *a == absence),
-            "{err:?}"
-        );
-        assert_eq!(typed.asked(), Vec::<String>::new());
+        let prompt = Terminal::with(asking, |message: &str| typed.type_in(message));
+        assert_eq!(prompt.absence(), absence);
     }
 }
 
 #[skuld::test]
 fn on_a_console_the_answer_is_the_password_and_the_prompt_names_the_account_and_the_daemon() {
-    let (name, _) = me();
+    let name = me();
     let typed = Typed::answering(vec![Ok("typed".to_owned())]);
     let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
 
@@ -97,26 +101,25 @@ fn on_a_console_the_answer_is_the_password_and_the_prompt_names_the_account_and_
 /// after its ask before the lock) takes its answer.
 #[skuld::test]
 fn each_account_is_asked_once_for_its_own_password() {
-    let (name, _) = me();
+    let name = me();
     let typed = Typed::answering(vec![Ok("mine".to_owned()), Ok("system's".to_owned())]);
     let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
 
     assert_eq!(ask(&prompt, &name, "nightly").unwrap(), "mine");
-    assert_eq!(ask(&prompt, SYSTEM, "weekly").unwrap(), "system's");
+    assert_eq!(ask(&prompt, other(), "weekly").unwrap(), "system's");
     assert_eq!(ask(&prompt, &name, "weekly").unwrap(), "mine");
-    assert_eq!(ask(&prompt, SYSTEM, "nightly").unwrap(), "system's");
+    assert_eq!(ask(&prompt, other(), "nightly").unwrap(), "system's");
     assert_eq!(typed.asked().len(), 2, "{:?}", typed.asked());
 }
 
-/// `alice` and `DOMAIN\alice` are one account: it is asked once.
+/// `SYSTEM` and `NT AUTHORITY\SYSTEM` are one account: it is asked once.
 #[skuld::test]
 fn every_spelling_of_an_account_is_one_account() {
-    let (name, qualified) = me();
     let typed = Typed::answering(vec![Ok("typed".to_owned())]);
     let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
 
-    assert_eq!(ask(&prompt, &name, "nightly").unwrap(), "typed");
-    assert_eq!(ask(&prompt, &qualified, "weekly").unwrap(), "typed");
+    assert_eq!(ask(&prompt, "SYSTEM", "nightly").unwrap(), "typed");
+    assert_eq!(ask(&prompt, r"NT AUTHORITY\SYSTEM", "weekly").unwrap(), "typed");
     assert_eq!(typed.asked().len(), 1, "{:?}", typed.asked());
 }
 
@@ -135,7 +138,7 @@ fn an_account_that_does_not_exist_is_not_asked_for() {
 /// nothing more; another account is still asked.
 #[skuld::test]
 fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
-    let (name, _) = me();
+    let name = me();
     for cancel in [
         inquire::InquireError::OperationInterrupted,
         inquire::InquireError::OperationCanceled,
@@ -151,7 +154,7 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
                 format!("failed to ask for the password of task account `{name}`: the prompt was cancelled")
             );
         }
-        assert_eq!(ask(&prompt, SYSTEM, "nightly").unwrap(), "system's");
+        assert_eq!(ask(&prompt, other(), "nightly").unwrap(), "system's");
         assert_eq!(typed.asked().len(), 2);
     }
 }
@@ -159,7 +162,7 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
 /// A prompt that cannot reach the console fails with the console's error.
 #[skuld::test]
 fn a_prompt_without_a_console_fails_with_why() {
-    let (name, _) = me();
+    let name = me();
     let typed = Typed::answering(vec![Err(inquire::InquireError::NotTTY)]);
     let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
 
