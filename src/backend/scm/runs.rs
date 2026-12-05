@@ -50,7 +50,6 @@
 //! install of any daemon that runs through the shim host begins (a service or a task, a change between
 //! them included) and by [`Runs::ensure_roots`].
 
-pub(in crate::backend::scm) mod dir;
 mod files;
 
 use std::collections::BTreeSet;
@@ -65,7 +64,7 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
 use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
-use self::dir::{Dir, SHARE_ALL};
+use super::dir::{Dir, SHARE_ALL};
 use self::files::DeleteOutcome;
 use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
 use super::shim::acl::{Descriptor, FolderCheck};

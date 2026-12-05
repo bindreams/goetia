@@ -117,7 +117,7 @@ mod system {
         /// it cannot make the directory READONLY, which would keep an elevated removal from deleting it.
         /// Only SYSTEM and Administrators can delete, or delete-pend, the directory. It still has
         /// `ADD_FILE`, which is all it takes to make the directory a mount point: no mask closes that,
-        /// and the elevated side never follows one (`scm::runs::dir`). **The masks cover the
+        /// and the elevated side never follows one (`scm::dir`). **The masks cover the
         /// directory and the files the account did not create.** A file the account creates is granted
         /// what its creating open asks for, whatever the masks say (there is no entry to check yet), so
         /// the handle of that open is as capable as the open asked it to be; goetia's own creating opens

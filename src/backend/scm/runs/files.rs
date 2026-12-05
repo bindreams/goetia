@@ -22,7 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::dir::{Dir, Listed, SHARE_ALL, SYNCHRONOUS_IO, delete_by_disposition, io_error, is_bare};
+use crate::backend::scm::dir::{Dir, Listed, SHARE_ALL, SYNCHRONOUS_IO, delete_by_disposition, io_error, is_bare};
 
 /// Makes the temp file `name` for a record's bytes. A leftover of an interrupted write is deleted first,
 /// so the file is new and the account needs no right to overwrite one; a leftover that is held (a write in
@@ -136,7 +136,7 @@ pub(super) enum DeleteOutcome {
     /// Windows refused the delete for a reason that is no handle: a permission, say.
     Failed(io::Error),
     /// The directory is a link now: its account made it a mount point after it was opened (see the
-    /// [module's note](super::dir)). What is left to do is to delete the link ([`Dir::remove`]); no listing
+    /// [module's note](crate::backend::scm::dir)). What is left to do is to delete the link ([`Dir::remove`]); no listing
     /// taken before holds anything of it.
     Linked,
 }

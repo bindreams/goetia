@@ -20,7 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE
 
 use super::folder::logs_folder;
 use super::link::{is_link, standard_info};
-use super::runs::dir::{Dir, SHARE_ALL};
+use super::dir::{Dir, SHARE_ALL};
 use super::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, ObjectId, index_at};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};

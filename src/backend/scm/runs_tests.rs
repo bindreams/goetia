@@ -1984,7 +1984,7 @@ fn a_directory_with_a_held_pin_cannot_be_renamed_away() {
 
 // a link where the directory should be ================================================================================
 
-/// What the task's account can make of its empty directory (see the note of `runs::dir`): a junction to a
+/// What the task's account can make of its empty directory (see the note of `scm::dir`): a junction to a
 /// folder it cannot reach. The target is another task's
 /// records directory, with a record in it and a file that is no record. The task's own empty directory is
 /// replaced by the junction, as the account does it. Returns the target's `Runs`, and its temporary
