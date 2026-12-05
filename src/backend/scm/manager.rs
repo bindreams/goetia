@@ -206,8 +206,10 @@ impl Scm {
 
     /// This manager, asking `prompt` for a real account's password when `GOETIA_SERVICE_PASSWORD` is
     /// unset: to install a daemon that runs as one, and to `enable` and `disable` such a task, which
-    /// register it again. An install asks before it takes the install lock, even one that then finds the
-    /// daemon up to date. Without a prompt, or when it does not ask, the write is refused with
+    /// register it again. An install asks before it takes the install lock, and only when a read of what is
+    /// installed, made then, finds it will write: an up-to-date install asks nothing. A change that races the
+    /// install can make it write after all, and it then asks under the lock, where every other install on the
+    /// machine waits for the answer. Without a prompt, or when it does not ask, the write is refused with
     /// [`Error::PasswordRequired`].
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
@@ -223,20 +225,24 @@ impl Scm {
 
     /// Asks the prompt for the password of `account`, which daemon `id` of `kind` runs as, before an install
     /// takes the install lock, so that no install on the machine waits while a person types: the writes ask
-    /// again, and the prompt answers from what was typed ([`PasswordPrompt::ask`]). `account` is `None` for
-    /// one that needs no password, and `written` is how the spec names it ([`identity::ask_ahead`]). Nothing is
-    /// looked up without a prompt.
+    /// again, and the prompt answers from what was typed ([`PasswordPrompt::ask`]). Asks only when the install
+    /// will write, as `writes` reads it then, outside the lock ([`identity::ask_ahead`]). A change that races
+    /// the install can make its read under the lock find a write after all, and that write then asks under
+    /// the lock, where every other install on the machine waits for the answer. `account` is `None` for one
+    /// that needs no password, and `written` is how the spec names it. Nothing is read or looked up without a
+    /// prompt.
     fn ask_ahead(
         &self,
         id: &Id,
         kind: DaemonKind,
         account: Option<&str>,
         written: Option<identity::Written<'_>>,
+        writes: impl FnOnce() -> Result<bool>,
     ) -> Result<()> {
         let (Some(prompt), Some(account)) = (self.prompt.as_deref(), account) else {
             return Ok(());
         };
-        identity::ask_ahead(prompt, &PasswordRequest { account, id, kind }, || {
+        identity::ask_ahead(prompt, &PasswordRequest { account, id, kind }, writes, || {
             identity::require_user_account(account, written)
         })
     }
@@ -731,6 +737,7 @@ impl Backend for Scm {
         &self,
         spec: &DaemonSpec,
         desired: &WindowsDefinition,
+        writes: impl FnOnce() -> Result<bool>,
         _reservation: &mut (),
     ) -> Result<Option<InstallLock>> {
         let (id, written) = (&spec.common().id, written_user(&spec.common().user));
@@ -738,7 +745,7 @@ impl Backend for Scm {
             WindowsDefinition::Service(desired) => {
                 let account = desired.account.as_deref();
                 let real = account.filter(|account| generate::account_needs_password(Some(account)));
-                self.ask_ahead(id, DaemonKind::Service, real, written)?;
+                self.ask_ahead(id, DaemonKind::Service, real, written, writes)?;
                 self.service_begin_install(spec, desired)
             }
             WindowsDefinition::Task(desired) => {
@@ -747,7 +754,7 @@ impl Backend for Scm {
                     TaskAccount::User(name) => Some(name.as_str()),
                     TaskAccount::Service(_) => None,
                 };
-                self.ask_ahead(id, DaemonKind::Task, real, written)?;
+                self.ask_ahead(id, DaemonKind::Task, real, written, writes)?;
                 let (TaskAccount::Service(name) | TaskAccount::User(name)) = &account;
                 self.begin_hosted_install(desired.host(), spec, name, || task::task_account(&account, written))
                     .map(Some)

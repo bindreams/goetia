@@ -72,6 +72,7 @@ impl<T: Fn(&str) -> InquireResult<String> + Send + Sync> PasswordPrompt for Term
     }
 
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
+        debug_assert!(self.absence().is_none(), "a prompt that cannot ask was asked");
         let (sid, _) = sid_for_account_name(request.account, None)?;
         // Held across the prompt, so that a second ask waits for the first.
         let mut asked = self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

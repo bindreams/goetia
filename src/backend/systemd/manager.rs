@@ -171,7 +171,13 @@ impl Backend for Systemd {
 
     /// Before anything is read or written: the gate is where no manager to ask refuses too. Its
     /// answer holds for the `daemon-reload` after the write, which draws on the same reservation.
-    fn begin_install(&self, _spec: &DaemonSpec, _desired: &Units, reservation: &mut Held) -> Result<CreatedDirs> {
+    fn begin_install(
+        &self,
+        _spec: &DaemonSpec,
+        _desired: &Units,
+        _writes: impl FnOnce() -> Result<bool>,
+        reservation: &mut Held,
+    ) -> Result<CreatedDirs> {
         self.systemctl.require_supported(reservation)?;
         Ok(CreatedDirs::default())
     }

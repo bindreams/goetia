@@ -3,12 +3,13 @@
 
 use std::process::{Command, Output};
 
-use goetia::backend::scm::manager::{PasswordPrompt, PasswordRequest};
+use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
 use goetia::error::Error;
 use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State};
+use goetia::shim::CheckPermissions;
 use goetia::spec::{DaemonFields, DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
-use goetia::testing::{shown_sid, sid_for_account_name, sid_of};
+use goetia::testing::{FakeProvider, shown_sid, sid_for_account_name, sid_of};
 
 use crate::fixture::FIXTURE;
 use crate::install_helper::TASK_AS;
@@ -17,20 +18,13 @@ use crate::support::sentinel::{CONNECT_BACK, PRINT_AND_EXIT, PRINT_WHEN_RELEASED
 use crate::support::windows_tasks::{
     ServiceAccountHost, manager_hosted_by, task_spec, task_status, this_binary_as_a_service_host,
 };
-use crate::support::{self, ConnectBack, Group, LocalUserGuard, ServiceGuard, cleanup, scm_group, wait};
+use crate::support::{
+    self, ConnectBack, Group, LocalUserGuard, NeverAsked, RecordingPrompt, ServiceGuard, cleanup, scm_group, wait,
+};
 use crate::tasks::{SCHEDULE, TaskGuard, records_of, task_as, task_exists, test_id};
 
 /// The password of the accounts these tests make.
 const PASSWORD: &str = LocalUserGuard::PASSWORD;
-
-/// A password prompt no test expects to be asked.
-struct NeverAsked;
-
-impl PasswordPrompt for NeverAsked {
-    fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
-        panic!("the password of `{}` was asked for", request.account)
-    }
-}
 
 /// `verb` of a task made by the install helper, a child process that has the password in its environment
 /// and no other process does (see `install_helper`).
@@ -126,6 +120,10 @@ fn a_real_user_task_installs_arms_and_runs(#[fixture(scm_group)] _group: &Group)
 fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced_install_registers_the_new_one(
     #[fixture(scm_group)] _group: &Group,
 ) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so an install that needs one asks the prompt"
+    );
     let account = format!("gt{:08x}", rand::random::<u32>());
     // Declared first, so the account goes after the task, whose logon it is. Its drop deletes by name, so it
     // deletes the account made again below, which has no guard of its own.
@@ -188,12 +186,23 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
         "the conflict names the old SID: {artifact_diff}"
     );
 
-    let forced = as_user("install-force", id, &account, &host, &command);
-    assert_succeeded("install --force", &forced);
-    let outcome = String::from_utf8_lossy(&forced.stdout);
+    // The forced install writes over the conflict, so it asks for the password, and before the install lock: before
+    // the provider's `sweep`, its first call under the lock.
+    let shim = goetia::testing::command(host.shim_path());
+    let (provider, calls) = FakeProvider::new(shim.clone(), shim);
+    let forced = Scm::with_shim(provider, CheckPermissions::Disable)
+        .with_password_prompt(RecordingPrompt::new(&calls))
+        .install(&spec, true)
+        .unwrap_or_else(|e| panic!("install --force: {}", e.report()));
     assert!(
-        outcome.starts_with("OK Update"),
-        "the forced install changed the registration, it did not find it up to date: {outcome}"
+        matches!(forced, Outcome::Update { .. }),
+        "the forced install changed the registration, it did not find it up to date: {forced:?}"
+    );
+    let calls = calls.lock().unwrap().clone();
+    let at = |call| calls.iter().position(|c| *c == call);
+    assert!(
+        at("ask").is_some() && at("ask") < at("sweep"),
+        "asked before the lock: {calls:?}"
     );
     let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &format!(r"\Goetia\{id}"), "/xml"]).expect_ok();
     assert!(
@@ -234,6 +243,13 @@ fn an_up_to_date_install_of_a_real_users_task_needs_no_password_and_grants_the_b
 
     assert!(matches!(again, Outcome::UpToDate), "{again:?}");
     assert!(user.holds("SeBatchLogonRight"), "the install granted the right again");
+    // One that may ask, as the CLI's does on a console, asks nothing either: nothing is written.
+    let asking = host
+        .manager()
+        .with_password_prompt(NeverAsked)
+        .install(&spec, false)
+        .unwrap_or_else(|e| panic!("an up-to-date install that may ask: {}", e.report()));
+    assert!(matches!(asking, Outcome::UpToDate), "{asking:?}");
 }
 
 /// `NT SERVICE\<name>` is a virtual account, and Task Scheduler would run a task registered with one as

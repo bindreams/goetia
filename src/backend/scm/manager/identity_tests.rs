@@ -195,41 +195,82 @@ fn a_prompt_that_does_not_ask_leaves_the_password_required() {
     assert_eq!(prompt.asked(), []);
 }
 
-/// Ahead of an install the prompt is asked when the variable is unset, the prompt can ask and the account is a
-/// user, and only a failure to ask fails it. The account is looked up only then: a password that is missing or not
-/// valid Unicode, and an account that is no user or cannot be looked up, are the write's to report, so an install
-/// that writes nothing (a conflict, an up-to-date daemon) ends as it would without a prompt.
+/// What the read of an install made ahead of its lock finds.
+#[derive(Clone, Copy)]
+enum Plan {
+    Writes,
+    WritesNothing,
+    Fails,
+}
+
+/// What the account's lookup finds.
+#[derive(Clone, Copy)]
+enum Lookup {
+    User,
+    /// No account, or one that is no user: the write refuses it.
+    NoUser,
+    /// The lookup itself failed (a domain controller out of reach).
+    Fails,
+}
+
+/// Ahead of an install the prompt is asked when the variable is unset, the prompt can ask, the install will write
+/// and the account is a user. The install is planned only when the prompt would ask, and the account looked up
+/// only when it writes: an install that writes nothing (a conflict, an up-to-date daemon) needs no password, and
+/// ends as it would without a prompt. A password that is missing or not valid Unicode, and an account that is no
+/// user, are the write's to report. A plan or a lookup that fails fails the install, as it would under the lock.
 #[skuld::test]
-fn ahead_of_an_install_only_a_failure_to_ask_fails() {
+fn ahead_of_an_install_the_prompt_is_asked_only_for_a_write() {
     let unset = || Err(std::env::VarError::NotPresent);
     let declined = Answer::Unasked(PromptAbsence::Declined);
     let no_console = Answer::Unasked(PromptAbsence::NoConsole);
     let typed = Answer::Typed("typed");
-    // (variable, prompt, the lookup finds a user, looked up, asked, fails)
-    for (var, answer, user, looked_up, asked, fails) in [
-        (Ok("hunter2".to_owned()), typed, true, false, false, false),
-        (Err(not_unicode()), typed, true, false, false, false),
-        (unset(), declined, true, false, false, false),
-        (unset(), no_console, true, false, false, false),
-        (unset(), typed, false, true, false, false),
-        (unset(), typed, true, true, true, false),
-        (unset(), Answer::Failed, true, true, true, true),
+    let (writes, user) = (Plan::Writes, Lookup::User);
+    // (variable, prompt, plan, lookup, planned, looked up, asked, fails)
+    for (var, answer, plan, lookup, planned, looked_up, asked, fails) in [
+        (
+            Ok("hunter2".to_owned()),
+            typed,
+            writes,
+            user,
+            false,
+            false,
+            false,
+            false,
+        ),
+        (Err(not_unicode()), typed, writes, user, false, false, false, false),
+        (unset(), declined, writes, user, false, false, false, false),
+        (unset(), no_console, writes, user, false, false, false, false),
+        (unset(), typed, Plan::WritesNothing, user, true, false, false, false),
+        (unset(), typed, Plan::Fails, user, true, false, false, true),
+        (unset(), typed, writes, Lookup::NoUser, true, true, false, false),
+        (unset(), typed, writes, Lookup::Fails, true, true, false, true),
+        (unset(), typed, writes, user, true, true, true, false),
+        (unset(), Answer::Failed, writes, user, true, true, true, true),
     ] {
         let prompt = Stated::new(answer);
-        let lookups = std::cell::Cell::new(0);
-        let lookup = || {
-            lookups.set(lookups.get() + 1);
-            if user {
-                Ok(())
-            } else {
-                Err(Error::AccountLookup {
-                    detail: "no such account".to_owned(),
-                    source: None,
-                })
+        let (plans, lookups) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let plan = || {
+            plans.set(plans.get() + 1);
+            match plan {
+                Plan::Writes => Ok(true),
+                Plan::WritesNothing => Ok(false),
+                Plan::Fails => Err(Error::os("read the installed task", std::io::Error::other("refused"))),
             }
         };
-        let ahead = alice(|request| ask_ahead_from(var, &prompt, request, lookup));
+        let lookup = || {
+            lookups.set(lookups.get() + 1);
+            match lookup {
+                Lookup::User => Ok(()),
+                Lookup::NoUser => Err(Error::AccountLookup {
+                    detail: "no such account".to_owned(),
+                    source: None,
+                }),
+                Lookup::Fails => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
+            }
+        };
+        let ahead = alice(|request| ask_ahead_from(var, &prompt, request, plan, lookup));
         assert_eq!(ahead.is_err(), fails, "{ahead:?}");
+        assert_eq!(plans.get(), usize::from(planned));
         assert_eq!(lookups.get(), usize::from(looked_up));
         assert_eq!(prompt.asked().len(), usize::from(asked));
     }

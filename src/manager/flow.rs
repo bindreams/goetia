@@ -181,29 +181,17 @@ pub(crate) fn install<B: Backend>(
     // lock and its provider's file) is never taken for an install that cannot be rendered.
     let desired = b.render_for_install(spec)?;
     let desired_text = desired.to_string();
-    let mut scope = b.begin_install(spec, &desired, reservation)?;
+    // Read ahead of the scope, and only for a backend that asks: what it finds can change before the
+    // read under the scope, which decides.
+    let planned = || plan(b, spec, &desired_text, force).map(|(outcome, _)| writes(&outcome));
+    let mut scope = b.begin_install(spec, &desired, planned, reservation)?;
 
     // No cap: `Raced` is a state change the backend detected, not a wait for time to pass.
     loop {
-        let found = classify(b, b.read_for_install(spec)?);
-        let outcome = decide::decide(
-            &found.ownership,
-            &desired_text,
-            spec,
-            crate::version(),
-            force,
-            &found.external,
-        );
+        let (outcome, snapshot) = plan(b, spec, &desired_text, force)?;
         match outcome {
             Outcome::Create | Outcome::Update { .. } | Outcome::Stale { .. } => {
-                let written = b.write(
-                    spec,
-                    &desired,
-                    &outcome,
-                    found.snapshot.as_ref(),
-                    &mut scope,
-                    reservation,
-                );
+                let written = b.write(spec, &desired, &outcome, snapshot.as_ref(), &mut scope, reservation);
                 // A write that landed knows its definition stands; any other end has to ask.
                 if matches!(written, Ok(WriteOutcome::Done)) {
                     scope.settle(|| Standing::Yes);
@@ -219,7 +207,7 @@ pub(crate) fn install<B: Backend>(
             // Runs before the settle so what it made is in the scope; its error is returned after.
             Outcome::UpToDate => {
                 // `decide` finds an install up to date only over a marked snapshot.
-                let beside = match found.snapshot.as_ref() {
+                let beside = match snapshot.as_ref() {
                     Some(snapshot) => b.ensure_beside(spec, &desired, snapshot, &mut scope, reservation),
                     None => {
                         debug_assert!(false, "an install is up to date only over a snapshot");
@@ -238,19 +226,34 @@ pub(crate) fn install<B: Backend>(
     }
 }
 
+/// Whether an install that finds `outcome` writes the definition: the arm of [`install`] that calls `write`.
+fn writes(outcome: &Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::Create | Outcome::Update { .. } | Outcome::Stale { .. }
+    )
+}
+
+/// What an install of `spec` that renders `desired` finds now, under `force`: `decide`'s outcome, with the
+/// snapshot a write takes.
+fn plan<B: Backend>(b: &B, spec: &DaemonSpec, desired: &str, force: bool) -> Result<(Outcome, Option<B::Snapshot>)> {
+    let found = classify(b, b.read_for_install(spec)?);
+    let outcome = decide::decide(
+        &found.ownership,
+        desired,
+        spec,
+        crate::version(),
+        force,
+        &found.external,
+    );
+    Ok((outcome, found.snapshot))
+}
+
 /// Always as if `force` were `false`: the forced outcome would hide the conflict `--force` exists
 /// to let a user decide about.
 pub(crate) fn preview<B: Backend>(b: &B, spec: &DaemonSpec) -> Result<Outcome> {
     let desired = b.render_for_install(spec)?.to_string();
-    let found = classify(b, b.read_for_install(spec)?);
-    Ok(decide::decide(
-        &found.ownership,
-        &desired,
-        spec,
-        crate::version(),
-        false,
-        &found.external,
-    ))
+    plan(b, spec, &desired, false).map(|(outcome, _)| outcome)
 }
 
 // status and list =====================================================================================================

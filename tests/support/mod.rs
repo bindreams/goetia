@@ -60,7 +60,7 @@ pub use goetia::testing::{
 };
 pub use list_json::{ListJson, assert_own, list_json, may_account_for};
 #[cfg(windows)]
-pub use local_user::LocalUserGuard;
+pub use local_user::{LocalUserGuard, NeverAsked, RecordingPrompt};
 pub use service_guard::ServiceGuard;
 #[cfg(windows)]
 pub use world_readable_exe::WorldReadableExe;

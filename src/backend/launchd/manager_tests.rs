@@ -845,7 +845,12 @@ fn a_write_over_a_plist_that_vanished_before_any_call_is_raced() {
     };
     let mut reservation = reserved(&[Step::Install]);
     let mut created = mgr
-        .begin_install(&spec, &desired, &mut reservation)
+        .begin_install(
+            &spec,
+            &desired,
+            || -> Result<bool> { panic!("an install that asks nothing read ahead") },
+            &mut reservation,
+        )
         .expect("begin_install");
 
     let written = mgr

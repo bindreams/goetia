@@ -1536,10 +1536,14 @@ registers it again. It never reads a password from `goetia.yaml`. The password c
 3. Neither: the command fails before it changes anything, naming the account.
 
 cmd and Windows PowerShell 5.1 cannot give a variable an empty value: `set GOETIA_SERVICE_PASSWORD=`
-and `$env:GOETIA_SERVICE_PASSWORD = ''` remove it. PowerShell 7.6 and Git Bash can:
+and `$env:GOETIA_SERVICE_PASSWORD = ''` remove it (measured with Windows PowerShell 5.1.26100 on Windows 11
+24H2). PowerShell 7.6.10 and Git Bash (bash 5.2.37, Git for Windows 2.53.0) can. In PowerShell the value
+stays set for the rest of the session, so remove it after the command:
 
 ```powershell
-$env:GOETIA_SERVICE_PASSWORD = ''   # PowerShell 7.6 (pwsh)
+$env:GOETIA_SERVICE_PASSWORD = ''
+goetia daemon install -f goetia.yaml
+Remove-Item Env:GOETIA_SERVICE_PASSWORD
 ```
 
 ```bash
@@ -1562,9 +1566,12 @@ On Linux and macOS nothing is asked and the flags change nothing.
 Each account is asked once per command, and its answer goes to every daemon and every write of the
 command that runs as it: `install --enable` of a task asks once, and `enable` of two tasks that run as
 different users asks for each user's password. `alice`, `.\alice` and `HOST\alice` are one account.
-`install` asks before it waits for any other install on the machine, so that nothing waits while you
-type, and so it asks for a daemon that turns out to be up to date too. After a cancelled prompt, every
-daemon of the command that runs as that account fails with nothing of it changed.
+`install` asks only when it will change the daemon, and before it waits for any other install on the
+machine, so that nothing waits while you type. It reads what is installed first: a daemon that is up to
+date, or a conflict without `--force`, asks nothing. If something else changes the daemon between that
+read and the install's own, and the install then has to change it, it asks at that point, and every other
+goetia install on the machine waits until you answer. After a cancelled prompt, every daemon of the
+command that runs as that account fails with nothing of it changed.
 
 ## The service host on Windows
 

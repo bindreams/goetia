@@ -110,10 +110,8 @@ pub struct PasswordRequest<'a> {
 /// [`Scm::with_password_prompt`](super::Scm::with_password_prompt).
 pub trait PasswordPrompt: Send + Sync {
     /// Why this prompt never asks, if it never does: the password is then required for that reason, and
-    /// nothing is looked up to ask it.
-    fn absence(&self) -> Option<PromptAbsence> {
-        None
-    }
+    /// nothing is read or looked up to ask it. `None` for a prompt that asks.
+    fn absence(&self) -> Option<PromptAbsence>;
 
     /// The password of `request.account`, called only when [`Self::absence`] is `None`. Called before
     /// anything of the daemon is written, and more than once for one account: an install asks before it
@@ -136,17 +134,18 @@ pub fn password(prompt: Option<&dyn PasswordPrompt>, request: &PasswordRequest<'
 }
 
 /// Asks `prompt` for `request`'s password ahead of an install, as [`password`] would, so that the install's
-/// writes take the answer again without asking. `user` looks the account up, only when the variable is unset and
-/// `prompt` can ask, and an account it does not find to be a user is asked nothing. Fails only when asking fails
-/// (a cancelled prompt): a password that is missing or not valid Unicode, and an account that is no user or cannot
-/// be looked up, are reported by the write that needs the password, and an install that writes nothing needs
-/// none.
+/// writes take the answer again without asking. Only when the variable is unset and `prompt` can ask, `writes` says
+/// whether the install will write, and only then does `user` look the account up; it is asked for only when it is
+/// a user. An install that writes nothing needs no password. A password that is missing or not valid Unicode, and
+/// an account that the lookup refuses (none by that name, no user), are reported by the write. Fails when `writes`,
+/// the lookup or the prompt does.
 pub fn ask_ahead<T>(
     prompt: &dyn PasswordPrompt,
     request: &PasswordRequest<'_>,
+    writes: impl FnOnce() -> Result<bool>,
     user: impl FnOnce() -> Result<T>,
 ) -> Result<()> {
-    ask_ahead_from(std::env::var(PASSWORD_VARIABLE), prompt, request, user)
+    ask_ahead_from(std::env::var(PASSWORD_VARIABLE), prompt, request, writes, user)
 }
 
 const PASSWORD_VARIABLE: &str = "GOETIA_SERVICE_PASSWORD";
@@ -181,17 +180,23 @@ fn ask_ahead_from<T>(
     var: std::result::Result<String, std::env::VarError>,
     prompt: &dyn PasswordPrompt,
     request: &PasswordRequest<'_>,
+    writes: impl FnOnce() -> Result<bool>,
     user: impl FnOnce() -> Result<T>,
 ) -> Result<()> {
-    // A set variable is the password, and a prompt that never asks has nothing to ask: no lookup.
+    // A set variable is the password, and a prompt that never asks has nothing to ask: nothing is read.
     if !matches!(var, Err(std::env::VarError::NotPresent)) || prompt.absence().is_some() {
         return Ok(());
     }
-    // The write refuses an account that is no user, or reports the lookup's failure, if it writes at all.
-    if user().is_err() {
+    if !writes()? {
         return Ok(());
     }
-    prompt.ask(request).map(drop)
+    match user() {
+        Ok(_) => prompt.ask(request).map(drop),
+        // An account the lookup refuses: the write refuses it too, and needs no password to.
+        Err(Error::AccountLookup { .. }) => Ok(()),
+        // The write would need the same lookup: failing here keeps the prompt out from under the lock.
+        Err(e) => Err(e),
+    }
 }
 
 // SID <-> account name ================================================================================================
