@@ -22,7 +22,8 @@
 //! `<exe> --goetia-task-as <verb> <id> <account-name> <shim> <command>...`
 //!
 //! The same for the verbs of a task of a local user that read the password: `verb` is `install` (a task
-//! that runs `<command>` on `tasks::SCHEDULE`, through the shim at `<shim>`), `enable` or `disable`.
+//! that runs `<command>` on `tasks::SCHEDULE`, through the shim at `<shim>`), `install-force` (the same,
+//! forced), `enable` or `disable`.
 //! `uninstall` needs no password, so a test makes it in its own process.
 
 use goetia::backend::scm::manager::Scm;

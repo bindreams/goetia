@@ -5,8 +5,8 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderKind, PutBackFound, RunReading,
-    SharedError, VersionReading,
+    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderKind, PromptAbsence, PutBackFound,
+    RunReading, SharedError, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
@@ -183,6 +183,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::PasswordRequired {
             account: id(),
             kind: DaemonKind::Service,
+            absence: PromptAbsence::NoPrompt,
         },
         Error::UnsupportedManager {
             client: VersionReading::Major(241),
@@ -1049,14 +1050,146 @@ fn report_of_a_missing_password() {
             Error::PasswordRequired {
                 account: "DOM\\bob".to_string(),
                 kind,
+                absence: PromptAbsence::NoPrompt,
             }
             .report()
             .to_string(),
             format!(
-                "{noun} account `DOM\\bob` needs a password (it is not LocalSystem/LocalService/NetworkService, nor \
-                 an `NT SERVICE\\`/`NT AUTHORITY\\` account); set GOETIA_SERVICE_PASSWORD and run the command again"
+                "{noun} account `DOM\\bob` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again"
             )
         );
+    }
+}
+
+/// A command that did not ask says how to be asked, where it can be: without `--no-interactive` on a console, from a
+/// console when stdin is none, without redirecting stderr when stdin is a console and stderr no terminal, and both
+/// when neither is. Told not to with no console, only the variable can give the password.
+#[skuld::test]
+fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
+    for (absence, remedy) in [
+        (
+            PromptAbsence::Declined,
+            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it without `--no-interactive` to be asked \
+             for it",
+        ),
+        (
+            PromptAbsence::NoConsole,
+            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console to be asked for it",
+        ),
+        (
+            PromptAbsence::StderrRedirected,
+            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it without redirecting stderr to be asked \
+             for it",
+        ),
+        (
+            PromptAbsence::NoConsoleAndStderrRedirected,
+            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console without redirecting \
+             stderr to be asked for it",
+        ),
+        (
+            PromptAbsence::DeclinedWithoutConsole,
+            "set GOETIA_SERVICE_PASSWORD and run the command again",
+        ),
+    ] {
+        assert_eq!(
+            Error::PasswordRequired {
+                account: "DOM\\bob".to_string(),
+                kind: DaemonKind::Task,
+                absence,
+            }
+            .report()
+            .to_string(),
+            format!("task account `DOM\\bob` needs a password; {remedy}")
+        );
+    }
+}
+
+/// A password the account rejects names what works: when the variable gave it, the variable is wrong; when the prompt
+/// did, the account's next daemon asks again. A service keeps the password it was installed with, so it is installed
+/// again to change it.
+#[skuld::test]
+fn report_of_a_rejected_password_names_what_works() {
+    let source = |text: &str| -> BoxError { Box::new(std::io::Error::other(text.to_owned())) };
+    let task = |asks_again| Error::TaskPasswordRejected {
+        task: "nightly".to_owned(),
+        asks_again,
+        source: source("wrong password"),
+    };
+    let service = |asks_again| Error::ServiceLogonFailed {
+        service: "frpc".to_owned(),
+        asks_again,
+        source: source("logon failure"),
+    };
+    for (rejected, said) in [
+        (
+            task(false),
+            "failed to register the task `nightly`: wrong password. GOETIA_SERVICE_PASSWORD holds a password the \
+             account rejects: set it to the account's password and run the command again.",
+        ),
+        (
+            task(true),
+            "failed to register the task `nightly`: wrong password. The next daemon of this account asks for its \
+             password again; to retry this one, run the command again.",
+        ),
+        (
+            service(false),
+            "failed to start the service `frpc`: logon failure. The service logs on with the password it was \
+             installed with; if that is wrong, uninstall the daemon and install it again with the right one.",
+        ),
+        (
+            service(true),
+            "failed to start the service `frpc`: logon failure. The service logs on with the password typed for it; \
+             if that is wrong, uninstall the daemon and install it again with the right one. The next daemon of \
+             this account asks for its password again.",
+        ),
+    ] {
+        assert_eq!(rejected.report().to_string(), said, "{rejected:?}");
+    }
+}
+
+/// A Ctrl+C at a password prompt stops the command, wherever the error that says so ends up: bare, under the step
+/// that asked, kept, or beside the failure that led to the ask. A cancelled prompt stops nothing.
+#[skuld::test]
+fn an_interrupted_prompt_is_found_wherever_it_is_carried() {
+    let interrupted = || Error::PromptInterrupted {
+        account: "alice".to_owned(),
+        kind: DaemonKind::Task,
+    };
+    let other = || Error::os("read", std::io::Error::other("failed"));
+    for (error, expected) in [
+        (interrupted(), true),
+        (
+            Error::Step {
+                what: "enable".to_owned(),
+                source: Box::new(interrupted()),
+            },
+            true,
+        ),
+        (Error::Kept(Arc::new(interrupted())), true),
+        (
+            Error::Both {
+                first: Box::new(other()),
+                then: Box::new(interrupted()),
+            },
+            true,
+        ),
+        (
+            Error::Both {
+                first: Box::new(interrupted()),
+                then: Box::new(other()),
+            },
+            true,
+        ),
+        (
+            Error::PromptCancelled {
+                account: "alice".to_owned(),
+                kind: DaemonKind::Task,
+            },
+            false,
+        ),
+        (other(), false),
+    ] {
+        assert_eq!(error.interrupted(), expected, "{error:?}");
     }
 }
 

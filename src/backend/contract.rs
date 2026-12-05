@@ -73,11 +73,16 @@ pub(crate) trait Backend {
     /// writes nothing for an install that cannot be rendered. `desired` is that render: what a
     /// backend places for the install (SCM's service host) must be what `desired` names.
     /// `reservation` is the install's own, which a backend may keep an answer in for the steps that
-    /// follow (systemd's version gate).
+    /// follow (systemd's version gate). `writes` says whether the install would write the definition,
+    /// from a read of what is installed made when it is called, outside the scope: a backend calls it
+    /// only when it must know before taking the scope (SCM, to ask for a password before the install
+    /// lock), since it costs that read. A change racing the install can make the read under the scope
+    /// find otherwise.
     fn begin_install(
         &self,
         spec: &DaemonSpec,
         desired: &Self::Definition,
+        writes: impl FnOnce() -> Result<bool>,
         reservation: &mut Self::Reservation,
     ) -> Result<Self::InstallScope>;
 

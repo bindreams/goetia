@@ -845,7 +845,12 @@ fn a_write_over_a_plist_that_vanished_before_any_call_is_raced() {
     };
     let mut reservation = reserved(&[Step::Install]);
     let mut created = mgr
-        .begin_install(&spec, &desired, &mut reservation)
+        .begin_install(
+            &spec,
+            &desired,
+            || -> Result<bool> { panic!("an install that asks nothing read ahead") },
+            &mut reservation,
+        )
         .expect("begin_install");
 
     let written = mgr
@@ -3397,6 +3402,7 @@ fn a_plist_removed_after_a_read_fails_the_install_without_further_launchctl_call
 fn dry_run_and_diff_ask_launchd_nothing_and_install_start_is_refused_before_it_starts(
     #[fixture(launchd_group)] _group: &Group,
 ) {
+    use crate::cli::interactive::InteractiveArgs;
     use crate::cli::wait::WaitArgs;
     use crate::cli::{ExitCode, diff, install};
     use crate::shim::HostCommand;
@@ -3423,6 +3429,7 @@ fn dry_run_and_diff_ask_launchd_nothing_and_install_start_is_refused_before_it_s
             enable: false,
             dry_run,
             wait: WaitArgs::default(),
+            interactive: InteractiveArgs::default(),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let host = || -> Result<HostCommand> { unreachable!("a launchd install never asks for the host command") };

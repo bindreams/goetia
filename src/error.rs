@@ -203,14 +203,40 @@ pub enum Error {
     InvalidPassword { variable: String },
 
     /// A real account needs a password that was not given: to install, and for a task, to `enable` and
-    /// `disable` it too, which register it again. `kind` is what the account runs.
+    /// `disable` it too, which register it again. `kind` is what the account runs; `absence` is why nobody
+    /// was asked for it.
     #[error(
-        "{kind} account `{account}` needs a password (it is not LocalSystem/LocalService/NetworkService, nor an \
-         `NT SERVICE\\`/`NT AUTHORITY\\` account); set GOETIA_SERVICE_PASSWORD and run the command again"
+        "{kind} account `{account}` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again{}",
+        how_to_be_asked(*absence)
     )]
     PasswordRequired {
         account: String,
         kind: crate::spec::DaemonKind,
+        absence: PromptAbsence,
+    },
+
+    /// The person asked for a real account's password cancelled the prompt (Esc or Ctrl+D): that account goes
+    /// without one.
+    #[error("the prompt for the password of {kind} account `{account}` was cancelled")]
+    PromptCancelled {
+        account: String,
+        kind: crate::spec::DaemonKind,
+    },
+
+    /// The person asked for a real account's password interrupted the prompt (Ctrl+C): the whole command stops.
+    #[error("the prompt for the password of {kind} account `{account}` was interrupted, so the command stopped")]
+    PromptInterrupted {
+        account: String,
+        kind: crate::spec::DaemonKind,
+    },
+
+    /// The prompt for a real account's password failed. Its [`remedy`](Error::remedy) is the variable.
+    #[error("failed to ask for the password of {kind} account `{account}`")]
+    PromptFailed {
+        account: String,
+        kind: crate::spec::DaemonKind,
+        #[source]
+        source: BoxError,
     },
 
     /// goetia cannot confirm the manager or its client is at least its floor; nothing was sent.
@@ -259,6 +285,28 @@ pub enum Error {
         path.display()
     )]
     NotADirectory { path: PathBuf },
+
+    /// Task Scheduler refused to register `task` because the user name or password of its account is wrong
+    /// (`ERROR_LOGON_FAILURE`). `asks_again`: the prompt gave the password, and asks for it again at the account's
+    /// next daemon; otherwise `GOETIA_SERVICE_PASSWORD` gave it.
+    #[error("failed to register the task `{task}`")]
+    TaskPasswordRejected {
+        task: String,
+        asks_again: bool,
+        #[source]
+        source: BoxError,
+    },
+
+    /// SCM refused to start `service` because its account could not log on (`ERROR_SERVICE_LOGON_FAILED`), as with a
+    /// wrong password, which SCM takes at the install without checking it. `asks_again`: the prompt gave the password
+    /// in this command, and asks for it again at the account's next daemon.
+    #[error("failed to start the service `{service}`")]
+    ServiceLogonFailed {
+        service: String,
+        asks_again: bool,
+        #[source]
+        source: BoxError,
+    },
 
     /// Task Scheduler deleted a task, and the folder it was in, left empty, could not be removed. The
     /// task is gone; only the empty folder is left.
@@ -969,6 +1017,9 @@ impl Error {
             | Error::PutBackBlocked { .. }
             | Error::InvalidPassword { .. }
             | Error::PasswordRequired { .. }
+            | Error::PromptCancelled { .. }
+            | Error::PromptInterrupted { .. }
+            | Error::PromptFailed { .. }
             | Error::UnsupportedManager { .. }
             | Error::NotEnqueued { .. }
             | Error::IncompleteAnswer { .. }
@@ -977,6 +1028,8 @@ impl Error {
             | Error::NotADirectory { .. }
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
+            | Error::TaskPasswordRejected { .. }
+            | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
@@ -1039,6 +1092,18 @@ impl Error {
             Error::InstalledUnreadable { .. } => true,
             Error::Kept(kept) => kept.wraps_unreadable_host(),
             e => e.wrapped().is_some_and(Error::wraps_unreadable_host),
+        }
+    }
+
+    /// Whether a person interrupted a password prompt to stop the command ([`PromptInterrupted`](Error::PromptInterrupted)):
+    /// this error, or one it carries in a wrapper (those of `wrapper!`), a [`Kept`](Error::Kept) or either half of a
+    /// [`Both`](Error::Both). A command stops at the first such error.
+    pub fn interrupted(&self) -> bool {
+        match self {
+            Error::PromptInterrupted { .. } => true,
+            Error::Kept(kept) => kept.interrupted(),
+            Error::Both { first, then } => first.interrupted() || then.interrupted(),
+            e => e.wrapped().is_some_and(Error::interrupted),
         }
     }
 
@@ -1125,6 +1190,22 @@ impl Error {
                 "Uninstall it without `--no-stop`, from a process that is not part of the job: that stops the job, and \
                  its main process is ended with it.",
             ),
+            Error::PromptFailed { .. } => Some("Set GOETIA_SERVICE_PASSWORD and run the command again."),
+            Error::TaskPasswordRejected { asks_again: false, .. } => Some(
+                "GOETIA_SERVICE_PASSWORD holds a password the account rejects: set it to the account's password and run \
+                 the command again.",
+            ),
+            Error::TaskPasswordRejected { asks_again: true, .. } => Some(
+                "The next daemon of this account asks for its password again; to retry this one, run the command again.",
+            ),
+            Error::ServiceLogonFailed { asks_again: false, .. } => Some(
+                "The service logs on with the password it was installed with; if that is wrong, uninstall the daemon \
+                 and install it again with the right one.",
+            ),
+            Error::ServiceLogonFailed { asks_again: true, .. } => Some(
+                "The service logs on with the password typed for it; if that is wrong, uninstall the daemon and \
+                 install it again with the right one. The next daemon of this account asks for its password again.",
+            ),
             Error::Kept(kept) => kept.remedy(),
             _ => None,
         }
@@ -1192,6 +1273,9 @@ impl Error {
             | Error::PutBackBlocked { .. }
             | Error::InvalidPassword { .. }
             | Error::PasswordRequired { .. }
+            | Error::PromptCancelled { .. }
+            | Error::PromptInterrupted { .. }
+            | Error::PromptFailed { .. }
             | Error::UnsupportedManager { .. }
             | Error::NotEnqueued { .. }
             | Error::IncompleteAnswer { .. }
@@ -1200,6 +1284,8 @@ impl Error {
             | Error::NotADirectory { .. }
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
+            | Error::TaskPasswordRejected { .. }
+            | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
@@ -1462,6 +1548,36 @@ impl fmt::Display for FolderRole {
                 })?;
                 f.write_str(" remove `logs:` to use goetia's own log")
             }
+        }
+    }
+}
+
+/// Why nobody was asked for the password of [`Error::PasswordRequired`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptAbsence {
+    /// Nothing can ask: the manager was given no prompt (a library caller), or the command has no flag to ask.
+    NoPrompt,
+    /// The command was told not to ask: `--no-interactive`.
+    Declined,
+    /// The command had no console to ask on: stdin is not one. stderr is a terminal.
+    NoConsole,
+    /// stdin is a console, but stderr, where the prompt is drawn, is not a terminal.
+    StderrRedirected,
+    /// stdin is not a console, and stderr is not a terminal.
+    NoConsoleAndStderrRedirected,
+    /// `--no-interactive`, and no console or a console whose stderr is not a terminal.
+    DeclinedWithoutConsole,
+}
+
+/// [`Error::PasswordRequired`]'s second remedy, for `absence`, or nothing.
+fn how_to_be_asked(absence: PromptAbsence) -> &'static str {
+    match absence {
+        PromptAbsence::NoPrompt | PromptAbsence::DeclinedWithoutConsole => "",
+        PromptAbsence::Declined => ", or run it without `--no-interactive` to be asked for it",
+        PromptAbsence::NoConsole => ", or run it from a console to be asked for it",
+        PromptAbsence::StderrRedirected => ", or run it without redirecting stderr to be asked for it",
+        PromptAbsence::NoConsoleAndStderrRedirected => {
+            ", or run it from a console without redirecting stderr to be asked for it"
         }
     }
 }

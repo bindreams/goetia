@@ -7,8 +7,8 @@ use std::time::SystemTime;
 #[cfg(any(test, feature = "testing"))]
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_DIR_NOT_EMPTY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, RPC_E_CHANGED_MODE,
-    SCHED_E_TASK_NOT_RUNNING,
+    ERROR_ALREADY_EXISTS, ERROR_DIR_NOT_EMPTY, ERROR_FILE_NOT_FOUND, ERROR_LOGON_FAILURE, ERROR_PATH_NOT_FOUND,
+    RPC_E_CHANGED_MODE, SCHED_E_TASK_NOT_RUNNING,
 };
 #[cfg(any(test, feature = "testing"))]
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -290,6 +290,12 @@ impl Com {
             // found.
             Err(e) if !update && is(&e, ERROR_ALREADY_EXISTS) => Ok(Registration::Raced),
             Err(e) if update && not_found(&e) => Ok(Registration::Raced),
+            // Whether the prompt asks again is the manager's to say: Task Scheduler knows of no prompt.
+            Err(e) if password.is_some() && is(&e, ERROR_LOGON_FAILURE) => Err(Error::TaskPasswordRejected {
+                task: path.to_owned(),
+                asks_again: false,
+                source: Box::new(e),
+            }),
             Err(e) => Err(Error::os(format!("register the task `{path}`"), e)),
         }
     }

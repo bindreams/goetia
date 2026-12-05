@@ -7,7 +7,7 @@
 //!
 //! **A real account needs a logon right.** `CreateServiceW` succeeds
 //! without `SeServiceLogonRight`, and the service's first start then fails with error 1069
-//! (`ERROR_LOGON_FAILURE`) — install reports success, boot fails silently. A task's
+//! (`ERROR_SERVICE_LOGON_FAILED`) — install reports success, boot fails silently. A task's
 //! first start without `SeBatchLogonRight` starts nothing and raises nothing.
 //! `sc.exe` does not grant either. [`grant_logon_right`] grants
 //! one via `LsaAddAccountRights`, idempotently (adding a right an account
@@ -34,8 +34,13 @@ use crate::backend::scm::generate::virtual_service_name;
 use crate::backend::scm::sid::{Sid, copy_sid, is_whole_sid, sid_display};
 use crate::backend::scm::task_xml::builtin_sid;
 use crate::backend::scm::wide::wide_null;
-use crate::error::{BoxError, Error, Result};
-use crate::spec::{AccountId, User, windows_builtin};
+use crate::error::{BoxError, Error, PromptAbsence, Result};
+use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
+
+mod remembered;
+pub(in crate::backend::scm) use remembered::Remembered;
+#[cfg(test)]
+pub(in crate::backend::scm) use remembered::remembered_tests::Stated;
 
 // resolve =============================================================================================================
 
@@ -57,37 +62,6 @@ pub fn resolve(user: &User) -> Result<Identity> {
                  (an account name) or `user.id` with a SID string instead"
             ),
             source: None,
-        }),
-    }
-}
-
-/// The `GOETIA_SERVICE_PASSWORD` environment variable, read fresh at every
-/// install so a rotated password takes effect on the next `install` without
-/// a process restart. Per the design spec's "Windows accounts" section: a
-/// real user account needs a password; built-in (`LocalSystem`,
-/// `LocalService`, `NetworkService`) and virtual (`NT SERVICE\<id>`)
-/// accounts do not, and the caller is responsible for not setting this
-/// variable when installing one of those. Never read from `goetia.yaml`
-/// itself — the design spec is explicit that a password never appears
-/// there.
-///
-/// Unset is `Ok(None)`. Set-but-not-valid-Unicode (env vars on Windows are
-/// UTF-16 and can carry unpaired surrogates) is `Err`, not `Ok(None)`:
-/// silently downgrading a malformed password to "no password" would install
-/// a real account that cannot log on, with a message that has nothing to do
-/// with the actual cause.
-pub fn service_password() -> Result<Option<String>> {
-    parse_password_var(std::env::var("GOETIA_SERVICE_PASSWORD"))
-}
-
-/// The decision [`service_password`] makes, as a pure function of the lookup result.
-fn parse_password_var(var: std::result::Result<String, std::env::VarError>) -> Result<Option<String>> {
-    match var {
-        Ok(v) => Ok(Some(v)),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        // The `VarError` is not the source: its `Display` quotes the value, which is the password.
-        Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidPassword {
-            variable: "GOETIA_SERVICE_PASSWORD".to_string(),
         }),
     }
 }
@@ -125,6 +99,154 @@ fn refused_input(action: String, cause: impl Into<BoxError>) -> Error {
         detail: format!("cannot {action}"),
         source: Some(cause.into()),
     }
+}
+
+// password ============================================================================================================
+
+/// What a [`PasswordPrompt`] is asked for: the password of real user `account`, whose SID is `sid`, which daemon
+/// `id`, a `kind`, is about to be registered to run as. `account` is unescaped and spelled as the daemon is registered
+/// with it: a task's `user.id` is the SID string, and a service's `user.id` the name it resolves to. `sid` is the
+/// account's, so every spelling of one account has the same: the manager asks once per SID.
+pub struct PasswordRequest<'a> {
+    pub account: &'a str,
+    pub sid: &'a [u8],
+    pub id: &'a Id,
+    pub kind: DaemonKind,
+}
+
+/// Asks a person for a real account's password when `GOETIA_SERVICE_PASSWORD` is unset; see
+/// [`Scm::with_password_prompt`](super::Scm::with_password_prompt), which asks it once per account.
+pub trait PasswordPrompt: Send + Sync {
+    /// The password of `request.account`, asked before anything of the daemon is written. A person who stops the
+    /// prompt is [`Error::PromptCancelled`] when that account goes without a password and the command goes on, and
+    /// [`Error::PromptInterrupted`] when the whole command stops.
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String>;
+}
+
+/// Who answers for a password the variable does not give: a prompt, or why there is none.
+pub type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>;
+
+/// The password of real user `account`, which daemon `id` of `kind` runs as: `GOETIA_SERVICE_PASSWORD`, read fresh
+/// at every write so a rotated password takes effect without a process restart, else `prompt`'s answer, asked with
+/// the account's SID, which `sid` gives and is called for only then. [`Error::PasswordRequired`] when neither gives
+/// one. A password is never read from `goetia.yaml`, and built-in and virtual accounts are never given one: the
+/// caller does not ask for theirs.
+///
+/// A variable that is set but not valid Unicode (Windows variables are UTF-16 and can carry unpaired
+/// surrogates) is [`Error::InvalidPassword`], and nothing is asked: it is set, and downgrading it to "no
+/// password" would report a cause that is not the real one.
+pub fn password(
+    prompt: Prompt<'_>,
+    account: &str,
+    id: &Id,
+    kind: DaemonKind,
+    sid: impl FnOnce() -> Result<Sid>,
+) -> Result<String> {
+    password_from(std::env::var(PASSWORD_VARIABLE), prompt, account, id, kind, sid)
+}
+
+/// Asks `prompt` for the password of `account`, which daemon `id` of `kind` runs as, ahead of an install, as
+/// [`password`] would, so that the install's writes take the answer again without asking. Only when the variable is
+/// unset does `writes` say whether the install will write, and only then does `user` look the account up; it is
+/// asked for only when it is a user. An install that writes nothing needs no password. A password that is missing
+/// or not valid Unicode, and an account that the lookup refuses (none by that name, no user), are reported by the
+/// write. A `writes` that fails counts as a write: it reads without the lock, and the read under it reports. Fails
+/// when the lookup or the prompt does, with a failed `writes` first ([`Error::Both`]).
+pub fn ask_ahead(
+    prompt: &dyn PasswordPrompt,
+    account: &str,
+    id: &Id,
+    kind: DaemonKind,
+    writes: impl FnOnce() -> Result<bool>,
+    user: impl FnOnce() -> Result<UserSid>,
+) -> Result<()> {
+    ask_ahead_from(
+        std::env::var(PASSWORD_VARIABLE),
+        prompt,
+        account,
+        id,
+        kind,
+        writes,
+        user,
+    )
+}
+
+const PASSWORD_VARIABLE: &str = "GOETIA_SERVICE_PASSWORD";
+
+/// [`password`] over the variable's lookup `var`.
+fn password_from(
+    var: std::result::Result<String, std::env::VarError>,
+    prompt: Prompt<'_>,
+    account: &str,
+    id: &Id,
+    kind: DaemonKind,
+    sid: impl FnOnce() -> Result<Sid>,
+) -> Result<String> {
+    match var {
+        Ok(v) => Ok(v),
+        Err(std::env::VarError::NotPresent) => match prompt {
+            Ok(prompt) => prompt.ask(&PasswordRequest {
+                account,
+                sid: &sid()?,
+                id,
+                kind,
+            }),
+            Err(absence) => Err(Error::PasswordRequired {
+                account: account.to_owned(),
+                kind,
+                absence,
+            }),
+        },
+        // The `VarError` is not the source: its `Display` quotes the value, which is the password.
+        Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidPassword {
+            variable: PASSWORD_VARIABLE.to_string(),
+        }),
+    }
+}
+
+/// [`ask_ahead`] over the variable's lookup `var`.
+fn ask_ahead_from(
+    var: std::result::Result<String, std::env::VarError>,
+    prompt: &dyn PasswordPrompt,
+    account: &str,
+    id: &Id,
+    kind: DaemonKind,
+    writes: impl FnOnce() -> Result<bool>,
+    user: impl FnOnce() -> Result<UserSid>,
+) -> Result<()> {
+    // Nothing would be asked, so nothing is read.
+    if !matches!(var, Err(std::env::VarError::NotPresent)) {
+        return Ok(());
+    }
+    // Read without the lock, so another install may be mid-change: an error asks, and the read under the lock
+    // decides and reports.
+    let read = match writes() {
+        Ok(false) => return Ok(()),
+        Ok(true) => None,
+        Err(e) => Some(e),
+    };
+    let asked = match user() {
+        Ok(user) => prompt
+            .ask(&PasswordRequest {
+                account,
+                sid: user.sid(),
+                id,
+                kind,
+            })
+            .map(drop),
+        // An account the lookup refuses: the write refuses it too, and needs no password to.
+        Err(Error::AccountLookup { .. }) => Ok(()),
+        // The write would need the same lookup: failing here keeps the prompt out from under the lock.
+        Err(e) => Err(e),
+    };
+    // The read's failure is why this looked up and asked, and may be why that failed too.
+    asked.map_err(|e| match read {
+        Some(read) => Error::Both {
+            first: Box::new(read),
+            then: Box::new(e),
+        },
+        None => e,
+    })
 }
 
 // SID <-> account name ================================================================================================
@@ -234,7 +356,7 @@ fn virtual_account_sid(service: &str) -> Result<Sid> {
 
 /// The domain-qualified name of the account a binary SID names. An error when the bytes are not
 /// a SID or no account has it (a deleted account's SID still appears in ACLs).
-pub(in crate::backend::scm) fn account_name_of_sid(sid: &[u8]) -> Result<String> {
+pub(crate) fn account_name_of_sid(sid: &[u8]) -> Result<String> {
     // `is_whole_sid` checks the length the SID's own sub-authority count implies, which the lookup
     // would otherwise read past a short slice to find out.
     if !is_whole_sid(sid) {

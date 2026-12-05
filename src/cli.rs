@@ -21,8 +21,11 @@ pub mod disable;
 pub mod enable;
 mod exit;
 pub mod install;
+pub mod interactive;
 pub mod kill;
 pub mod list;
+#[cfg(windows)]
+mod password;
 mod refusal;
 mod report;
 pub mod restart;
@@ -53,13 +56,15 @@ use crate::shim::{CheckPermissions, ShimProvider};
 // Windows providers ===================================================================================================
 
 /// The Windows manager whose `protocol: plain` services run the host `provider` supplies, with the
-/// folder permission check on.
+/// folder permission check on. A real account's password not in `GOETIA_SERVICE_PASSWORD` is asked on the
+/// console as `asking` says ([`Cli::interactive`]), once for each account.
 #[cfg(windows)]
-pub fn manager(provider: impl ShimProvider + 'static) -> Result<Box<dyn ServiceManager>> {
-    Ok(Box::new(crate::backend::scm::manager::Scm::with_shim(
-        provider,
-        CheckPermissions::Enable,
-    )))
+pub fn manager(provider: impl ShimProvider + 'static, asking: interactive::Asking) -> Result<Box<dyn ServiceManager>> {
+    let manager = crate::backend::scm::manager::Scm::with_shim(provider, CheckPermissions::Enable);
+    Ok(Box::new(match asking {
+        interactive::Asking::Yes => manager.with_password_prompt(password::Terminal::new()),
+        interactive::Asking::No(absence) => manager.without_password_prompt(absence),
+    }))
 }
 
 /// goetia.exe's own provider for a build without the stock shim embedded (`cargo install`): it
@@ -118,6 +123,35 @@ pub struct Cli {
     pub quiet: bool,
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Cli {
+    /// Whether this command asks on the console ([`InteractiveArgs::resolve`](interactive::InteractiveArgs::resolve)),
+    /// which `password::console` says it has. A command without the flags has nothing to ask.
+    #[cfg(windows)]
+    pub fn interactive(&self) -> interactive::Asking {
+        self.interactive_on(password::console())
+    }
+
+    /// Whether this command asks on `console` (`interactive` reads it on Windows, the one platform that asks).
+    pub fn interactive_on(&self, console: interactive::Console) -> interactive::Asking {
+        let Command::Daemon(cmd) = &self.command;
+        match cmd {
+            DaemonCommand::Install(install::Args { interactive, .. })
+            | DaemonCommand::Enable(enable::Args { interactive, .. })
+            | DaemonCommand::Disable(disable::Args { interactive, .. }) => interactive.resolve(console),
+            DaemonCommand::Uninstall(_)
+            | DaemonCommand::Start(_)
+            | DaemonCommand::Stop(_)
+            | DaemonCommand::Kill(_)
+            | DaemonCommand::Restart(_)
+            | DaemonCommand::Run(_)
+            | DaemonCommand::Status(_)
+            | DaemonCommand::List
+            | DaemonCommand::Show(_)
+            | DaemonCommand::Diff(_) => interactive::Asking::No(crate::error::PromptAbsence::NoPrompt),
+        }
+    }
 }
 
 #[derive(Subcommand, Debug)]

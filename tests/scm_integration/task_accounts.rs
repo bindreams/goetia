@@ -2,12 +2,15 @@
 //! it), and the virtual service account no task can run as.
 
 use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
 
+use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
 use goetia::error::Error;
-use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State};
-use goetia::spec::{DaemonFields, DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
-use goetia::testing::{shown_sid, sid_for_account_name, sid_of};
+use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State, Step};
+use goetia::shim::CheckPermissions;
+use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
+use goetia::testing::{FakeProvider, shown_sid, sid_for_account_name, sid_of};
 
 use crate::fixture::FIXTURE;
 use crate::install_helper::TASK_AS;
@@ -16,7 +19,9 @@ use crate::support::sentinel::{CONNECT_BACK, PRINT_AND_EXIT, PRINT_WHEN_RELEASED
 use crate::support::windows_tasks::{
     ServiceAccountHost, manager_hosted_by, task_spec, task_status, this_binary_as_a_service_host,
 };
-use crate::support::{self, ConnectBack, Group, LocalUserGuard, ServiceGuard, cleanup, scm_group, wait};
+use crate::support::{
+    self, ConnectBack, Group, LocalUserGuard, NeverAsked, RecordingPrompt, ServiceGuard, cleanup, scm_group, wait,
+};
 use crate::tasks::{SCHEDULE, TaskGuard, records_of, task_as, task_exists, test_id};
 
 /// The password of the accounts these tests make.
@@ -116,6 +121,10 @@ fn a_real_user_task_installs_arms_and_runs(#[fixture(scm_group)] _group: &Group)
 fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced_install_registers_the_new_one(
     #[fixture(scm_group)] _group: &Group,
 ) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so an install that needs one asks the prompt"
+    );
     let account = format!("gt{:08x}", rand::random::<u32>());
     // Declared first, so the account goes after the task, whose logon it is. Its drop deletes by name, so it
     // deletes the account made again below, which has no guard of its own.
@@ -141,13 +150,21 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
     let gone = mgr
         .install(&spec, false)
         .expect("a plain install while the user is gone");
-    let Outcome::Conflict { artifact_diff, .. } = gone else {
+    let Outcome::Conflict { artifact_diff, .. } = &gone else {
         panic!("a plain install while the user is gone is a conflict: {gone:?}");
     };
     assert!(
         artifact_diff.contains(&old_sid),
         "the conflict names the old SID: {artifact_diff}"
     );
+    // One that may ask for the password, as the CLI's does, ends the same and asks nothing: the account names no
+    // user, and the conflict writes nothing.
+    let asked = host
+        .manager()
+        .with_password_prompt(NeverAsked)
+        .install(&spec, false)
+        .expect("an install that may ask, while the user is gone");
+    assert_eq!(asked, gone);
     let refused = mgr.enable(id).expect_err("enable while the user is gone");
     assert!(
         refused.report().to_string().contains(&old_sid),
@@ -170,6 +187,7 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
         "the conflict names the old SID: {artifact_diff}"
     );
 
+    // The forced install writes over the conflict, with the password from the variable and the standalone provider.
     let forced = as_user("install-force", id, &account, &host, &command);
     assert_succeeded("install --force", &forced);
     let outcome = String::from_utf8_lossy(&forced.stdout);
@@ -177,17 +195,278 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
         outcome.starts_with("OK Update"),
         "the forced install changed the registration, it did not find it up to date: {outcome}"
     );
-    let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &format!(r"\Goetia\{id}"), "/xml"]).expect_ok();
+    assert_principal(id, &new_sid);
+
+    // Once more, in this process with the variable unset: the forced install asks for the password, and before the
+    // install lock: before the provider's `sweep`, its first call under the lock.
+    support::cmd::run("net.exe", &["user", &account, "/delete"]).expect_ok();
+    support::cmd::run("net.exe", &["user", &account, PASSWORD, "/add"]).expect_ok();
+    let third_sid = shown_sid(&sid_for_account_name(&account).expect("the SID of the third account"));
+    assert_ne!(new_sid, third_sid, "precondition: the account was created again");
+    let shim = goetia::testing::command(host.shim_path());
+    let (provider, calls) = FakeProvider::new(shim.clone(), shim);
+    let forced = Scm::with_shim(provider, CheckPermissions::Disable)
+        .with_password_prompt(RecordingPrompt::new(&calls))
+        .install(&spec, true)
+        .unwrap_or_else(|e| panic!("install --force: {}", e.report()));
     assert!(
-        stored.stdout.contains(&format!("<UserId>{new_sid}</UserId>")),
-        "the registration's principal is the new account's SID: {}",
-        stored.stdout
+        matches!(forced, Outcome::Update { .. }),
+        "the forced install changed the registration, it did not find it up to date: {forced:?}"
     );
+    let calls = calls.lock().unwrap().clone();
+    let at = |call| calls.iter().position(|c| *c == call);
+    assert!(
+        at("ask").is_some() && at("ask") < at("sweep"),
+        "asked before the lock: {calls:?}"
+    );
+    assert_principal(id, &third_sid);
     let exit = mgr
         .run(id, &mut Vec::new())
         .unwrap_or_else(|e| panic!("run as the new {account}: {}", e.report()));
     assert_eq!(exit, Exit::Code(0), "the task of the new account ran");
     listener.accept("the new user's program to have run");
+}
+
+/// Asserts that the task `id` is registered to run as the account of SID `sid` (`S-1-5-...`).
+#[track_caller]
+fn assert_principal(id: &Id, sid: &str) {
+    let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &format!(r"\Goetia\{id}"), "/xml"]).expect_ok();
+    assert!(
+        stored.stdout.contains(&format!("<UserId>{sid}</UserId>")),
+        "the registration's principal is the account's new SID {sid}: {}",
+        stored.stdout
+    );
+}
+
+/// A manager over `host` that asks a [`RecordingPrompt`], and the SIDs of the accounts that prompt asked for.
+fn asking_manager(host: &ServiceAccountHost) -> (Scm, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let prompt = RecordingPrompt::new(&Arc::default());
+    let asked = prompt.asked();
+    (host.manager().with_password_prompt(prompt), asked)
+}
+
+/// With the variable unset, a real user's task, named by `user.name` (also a name that starts as a SID string does)
+/// or by `user.id` (the SID string, which the task is registered with as it is), installs through the prompt, and
+/// `enable` and `disable` register it again through it: each asks for that account and registers the task as it.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(scm_group)] _group: &Group) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so each write asks the prompt"
+    );
+    // Declared first, so the accounts go after the tasks, whose logon they are.
+    let user = LocalUserGuard::create_random();
+    // Starts as a SID string does, and the `x` keeps it from parsing as one; 12 characters, within the 20 a local
+    // account name may have.
+    let sid_like = LocalUserGuard::create(
+        &format!("S-1-x{:07x}", rand::random::<u32>() >> 4),
+        LocalUserGuard::PASSWORD,
+    );
+    for (user, written) in [
+        (&user, User::Name(user.name().to_owned())),
+        (&user, User::Id(AccountId::Sid(shown_sid(&user.sid())))),
+        (&sid_like, User::Name(sid_like.name().to_owned())),
+    ] {
+        let sid = user.sid();
+        let shown = shown_sid(&sid);
+        let id = &test_id();
+        let host = ServiceAccountHost::new(id);
+        let _guard = ServiceGuard::new(id.as_str());
+        let command = vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()];
+        let spec = task_spec(id, command, Some(SCHEDULE), written.clone(), None);
+
+        let (mgr, asked) = asking_manager(&host);
+        let installed = mgr
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("install as {written:?}: {}", e.report()));
+        assert!(matches!(installed, Outcome::Create), "{installed:?}");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            std::slice::from_ref(&sid),
+            "install of {written:?} asked for the user"
+        );
+        assert_principal(id, &shown);
+
+        let (mgr, asked) = asking_manager(&host);
+        mgr.enable(id)
+            .unwrap_or_else(|e| panic!("enable as {written:?}: {}", e.report()));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            std::slice::from_ref(&sid),
+            "enable of {written:?} asked for the user"
+        );
+        assert!(task_status(&mgr, id).common.enabled, "{written:?}");
+        assert_principal(id, &shown);
+
+        let (mgr, asked) = asking_manager(&host);
+        mgr.disable(id)
+            .unwrap_or_else(|e| panic!("disable as {written:?}: {}", e.report()));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            std::slice::from_ref(&sid),
+            "disable of {written:?} asked for the user"
+        );
+        assert!(!task_status(&mgr, id).common.enabled, "{written:?}");
+        assert_principal(id, &shown);
+
+        mgr.uninstall(id, RunInFlight::Stop)
+            .unwrap_or_else(|e| panic!("uninstall {written:?}: {}", e.report()));
+    }
+}
+
+/// Task Scheduler refuses a wrong password, which fails that task's install with nothing registered; the manager
+/// then asks again for the next task of the account, which installs with the new answer.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_rejected_password_fails_its_install_and_the_next_install_asks_again(#[fixture(scm_group)] _group: &Group) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so each write asks the prompt"
+    );
+    // Declared first, so the account goes after the tasks, whose logon it is.
+    let user = LocalUserGuard::create_random();
+    let (typo, retyped) = (test_id(), test_id());
+    let host = ServiceAccountHost::new(&typo);
+    let _guards = [ServiceGuard::new(typo.as_str()), ServiceGuard::new(retyped.as_str())];
+    let prompt = RecordingPrompt::new(&Arc::default()).answering_first(&["not the password"]);
+    let asked = prompt.asked();
+    let mgr = host.manager().with_password_prompt(prompt);
+    let spec = |id: &Id| {
+        let command = vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()];
+        task_spec(id, command, Some(SCHEDULE), User::Name(user.name().to_owned()), None)
+    };
+
+    let refused = mgr.install(&spec(&typo), false);
+    assert!(
+        matches!(&refused, Err(e) if matches!(e.cause(), Error::TaskPasswordRejected { .. })),
+        "{refused:?}"
+    );
+    assert!(!task_exists(&typo), "a refused registration leaves no task");
+
+    let installed = mgr
+        .install(&spec(&retyped), false)
+        .unwrap_or_else(|e| panic!("install after the rejection: {}", e.report()));
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [user.sid(), user.sid()],
+        "asked again after the rejection"
+    );
+    assert_principal(&retyped, &shown_sid(&user.sid()));
+
+    mgr.uninstall(&retyped, RunInFlight::Stop)
+        .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
+}
+
+/// With the variable unset, a real user's service, `protocol: native` and `protocol: plain`, installs through the
+/// prompt: it is asked once, for that user, and the service is registered to run as the user.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_real_users_service_is_registered_with_the_prompts_answer(#[fixture(scm_group)] _group: &Group) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so the install asks the prompt"
+    );
+    // Declared first, so the account goes after the services.
+    let user = LocalUserGuard::create_random();
+    for protocol in [Protocol::Native, Protocol::Plain] {
+        let id = &test_id();
+        let host = ServiceAccountHost::new(id);
+        let _guard = ServiceGuard::new(id.as_str());
+        let base = support::base_fields(id.as_str(), vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()]);
+        let spec = ServiceSpec::new(ServiceFields {
+            common: DaemonFields {
+                // `.\`: SCM refuses a bare name with error 1057.
+                user: User::Name(format!(r".\{}", user.name())),
+                ..base.common
+            },
+            protocol,
+            ..base
+        })
+        .map(DaemonSpec::from)
+        .expect("a valid service");
+        let (mgr, asked) = asking_manager(&host);
+
+        let installed = mgr
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("install {protocol:?}: {}", e.report()));
+
+        assert!(matches!(installed, Outcome::Create), "{protocol:?}: {installed:?}");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [user.sid()],
+            "{protocol:?}: asked once, for the user"
+        );
+        let registered = crate::common::query_account_name(id.as_str()).expect("the service names an account");
+        assert_eq!(
+            sid_for_account_name(&registered).expect("the registered account resolves"),
+            user.sid(),
+            "{protocol:?}: the service runs as the user, not `{registered}`"
+        );
+        mgr.uninstall(id, RunInFlight::Stop)
+            .unwrap_or_else(|e| panic!("uninstall {protocol:?}: {}", e.report()));
+    }
+}
+
+/// SCM takes a wrong password at the write and refuses the service's start with error 1069
+/// (`ERROR_SERVICE_LOGON_FAILED`): `install --start` installs the service and its start fails, and the manager then
+/// asks again for the next service of the account, which installs with the new answer.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_service_whose_start_refuses_the_password_fails_and_the_next_install_asks_again(
+    #[fixture(scm_group)] _group: &Group,
+) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so each write asks the prompt"
+    );
+    // Declared first, so the account goes after the services.
+    let user = LocalUserGuard::create_random();
+    let (typo, retyped) = (test_id(), test_id());
+    let host = ServiceAccountHost::new(&typo);
+    let _guards = [ServiceGuard::new(typo.as_str()), ServiceGuard::new(retyped.as_str())];
+    let prompt = RecordingPrompt::new(&Arc::default()).answering_first(&["not the password"]);
+    let asked = prompt.asked();
+    let mgr = host.manager().with_password_prompt(prompt);
+    let spec = |id: &Id| {
+        let base = support::base_fields(id.as_str(), vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()]);
+        ServiceSpec::new(ServiceFields {
+            common: DaemonFields {
+                user: User::Name(format!(r".\{}", user.name())),
+                ..base.common
+            },
+            protocol: Protocol::Plain,
+            ..base
+        })
+        .map(DaemonSpec::from)
+        .expect("a valid service")
+    };
+
+    let mut sequence = mgr
+        .prepare(&[Step::Install, Step::Start], Budget::Unbounded)
+        .unwrap_or_else(|e| panic!("prepare: {}", e.report()));
+    let installed = sequence
+        .install(&spec(&typo), false)
+        .unwrap_or_else(|e| panic!("install with the wrong password: {}", e.report()));
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+    let refused = sequence.start(&typo, Budget::Unbounded);
+    drop(sequence);
+    assert!(
+        matches!(&refused, Err(e) if matches!(e.cause(), Error::ServiceLogonFailed { asks_again: true, .. })),
+        "{refused:?}"
+    );
+
+    let installed = mgr
+        .install(&spec(&retyped), false)
+        .unwrap_or_else(|e| panic!("install after the refusal: {}", e.report()));
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [user.sid(), user.sid()],
+        "asked again after the refusal"
+    );
+
+    for id in [&typo, &retyped] {
+        mgr.uninstall(id, RunInFlight::Stop)
+            .unwrap_or_else(|e| panic!("uninstall {id}: {}", e.report()));
+    }
 }
 
 /// An install that finds a real user's task up to date reads no password (the task is not registered again) and
@@ -216,6 +495,80 @@ fn an_up_to_date_install_of_a_real_users_task_needs_no_password_and_grants_the_b
 
     assert!(matches!(again, Outcome::UpToDate), "{again:?}");
     assert!(user.holds("SeBatchLogonRight"), "the install granted the right again");
+    // One that may ask, as the CLI's does on a console, asks nothing either: nothing is written.
+    let asking = host
+        .manager()
+        .with_password_prompt(NeverAsked)
+        .install(&spec, false)
+        .unwrap_or_else(|e| panic!("an up-to-date install that may ask: {}", e.report()));
+    assert!(matches!(asking, Outcome::UpToDate), "{asking:?}");
+}
+
+/// A real user's task whose `logs:` is in goetia's log folder is refused before the password is asked: the person
+/// types nothing for an install that cannot go ahead.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_real_users_task_with_logs_in_goetias_log_folder_is_refused_without_asking(#[fixture(scm_group)] _group: &Group) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so an install that needs one asks the prompt"
+    );
+    // Declared first, so the account goes after the task.
+    let user = LocalUserGuard::create_random();
+    let guard = TaskGuard::new();
+    let id = &guard.id;
+    let logs = support::shim_default_log(&support::program_data(), id.as_str());
+    let spec = task_spec(
+        id,
+        vec![support::current_exe_str()],
+        Some(SCHEDULE),
+        User::Name(user.name().to_owned()),
+        Some(&logs),
+    );
+
+    let refused = support::stock_shim_manager()
+        .with_password_prompt(NeverAsked)
+        .install(&spec, false)
+        .expect_err("a `logs:` in the logs folder");
+
+    let said = refused.report().to_string();
+    assert!(said.contains("is inside goetia's own log folder"), "{said}");
+    assert!(!task_exists(id), "no task was registered");
+}
+
+/// As [`a_real_users_task_with_logs_in_goetias_log_folder_is_refused_without_asking`], for a real user's
+/// `protocol: plain` service.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_real_users_plain_service_with_logs_in_goetias_log_folder_is_refused_without_asking(
+    #[fixture(scm_group)] _group: &Group,
+) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so an install that needs one asks the prompt"
+    );
+    // Declared first, so the account goes after the service.
+    let user = LocalUserGuard::create_random();
+    let id = &test_id();
+    let _guard = ServiceGuard::new(id.as_str());
+    let base = support::base_fields(id.as_str(), vec![support::current_exe_str()]);
+    let spec = ServiceSpec::new(ServiceFields {
+        common: DaemonFields {
+            user: User::Name(user.name().to_owned()),
+            logs: Some(support::shim_default_log(&support::program_data(), id.as_str())),
+            ..base.common
+        },
+        protocol: Protocol::Plain,
+        ..base
+    })
+    .map(DaemonSpec::from)
+    .expect("a valid service");
+    let mgr = support::stock_shim_manager().with_password_prompt(NeverAsked);
+
+    let refused = mgr.install(&spec, false).expect_err("a `logs:` in the logs folder");
+
+    let said = refused.report().to_string();
+    assert!(said.contains("is inside goetia's own log folder"), "{said}");
+    let absent = mgr.status(id).expect_err("nothing was installed");
+    assert!(matches!(absent.cause(), Error::NotInstalled { .. }), "{absent:?}");
 }
 
 /// `NT SERVICE\<name>` is a virtual account, and Task Scheduler would run a task registered with one as
