@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{PasswordPrompt, PasswordRequest};
 use crate::backend::scm::sid::Sid;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, SharedError};
 
 /// `P`, asked at most once per account, by the SID [`PasswordRequest::sid`] carries: a later ask for the account
 /// (another daemon, another spelling, the install's write after its ask before the lock) takes the first one's
-/// outcome without asking. An interrupt ([`Error::PromptInterrupted`]) is the command's: every later ask, for any
-/// account, fails with it and nothing more is asked.
+/// outcome without asking, and an error says it of the later request's own account and kind. An interrupt
+/// ([`Error::PromptInterrupted`]) is the command's: every later ask, for any account, fails with it and nothing more
+/// is asked.
 ///
 /// Asks wait for one another: the lock is held across `P`'s ask, so an account is never asked twice at once.
 pub(in crate::backend::scm) struct Remembered<P> {
@@ -21,9 +22,45 @@ pub(in crate::backend::scm) struct Remembered<P> {
 #[derive(Default)]
 struct Memo {
     /// The outcome of each account's ask, by SID.
-    asked: HashMap<Sid, std::result::Result<String, Arc<Error>>>,
-    /// The interrupt that stopped the command, if one did.
-    interrupted: Option<Arc<Error>>,
+    asked: HashMap<Sid, Outcome>,
+    /// Whether a person interrupted a prompt, which stops the command.
+    interrupted: bool,
+}
+
+/// How an account's ask went, without the request it was made for.
+#[derive(Clone)]
+enum Outcome {
+    Answered(String),
+    /// [`Error::PromptCancelled`].
+    Cancelled,
+    /// [`Error::PromptFailed`], or any other error of the prompt, by its cause.
+    Failed(SharedError),
+}
+
+impl Outcome {
+    /// The outcome `asked` gives, which was not an interrupt.
+    fn of(asked: Result<String>) -> Outcome {
+        match asked {
+            Ok(password) => Outcome::Answered(password),
+            Err(Error::PromptCancelled { .. }) => Outcome::Cancelled,
+            Err(Error::PromptFailed { source, .. }) => Outcome::Failed(Arc::from(source)),
+            Err(other) => Outcome::Failed(Arc::new(other)),
+        }
+    }
+
+    /// This outcome as the answer to `request`.
+    fn answer(&self, request: &PasswordRequest<'_>) -> Result<String> {
+        let (account, kind) = (request.account.to_owned(), request.kind);
+        match self {
+            Outcome::Answered(password) => Ok(password.clone()),
+            Outcome::Cancelled => Err(Error::PromptCancelled { account, kind }),
+            Outcome::Failed(cause) => Err(Error::PromptFailed {
+                account,
+                kind,
+                source: Box::new(Arc::clone(cause)),
+            }),
+        }
+    }
 }
 
 impl<P> Remembered<P> {
@@ -38,23 +75,25 @@ impl<P> Remembered<P> {
 impl<P: PasswordPrompt> PasswordPrompt for Remembered<P> {
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
         let mut memo = self.memo.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(interrupted) = &memo.interrupted {
-            return Err(Error::kept(interrupted));
-        }
-        let outcome = match memo.asked.get(request.sid) {
-            Some(outcome) => outcome.clone(),
-            None => {
-                let outcome = self.inner.ask(request).map_err(Arc::new);
-                match &outcome {
-                    Err(e) if e.interrupted() => memo.interrupted = Some(Arc::clone(e)),
-                    _ => {
-                        memo.asked.insert(request.sid.to_vec(), outcome.clone());
-                    }
-                }
-                outcome
-            }
+        let interrupted = || Error::PromptInterrupted {
+            account: request.account.to_owned(),
+            kind: request.kind,
         };
-        outcome.map_err(|e| Error::kept(&e))
+        if memo.interrupted {
+            return Err(interrupted());
+        }
+        if let Some(outcome) = memo.asked.get(request.sid) {
+            return outcome.answer(request);
+        }
+        let asked = self.inner.ask(request);
+        if asked.as_ref().is_err_and(Error::interrupted) {
+            memo.interrupted = true;
+            return Err(interrupted());
+        }
+        let outcome = Outcome::of(asked);
+        let answer = outcome.answer(request);
+        memo.asked.insert(request.sid.to_vec(), outcome);
+        answer
     }
 }
 

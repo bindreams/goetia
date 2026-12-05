@@ -39,13 +39,18 @@ impl PasswordPrompt for &Stated {
     }
 }
 
-/// Asks `prompt` for the password of `account`, whose SID is `sid`, for daemon `daemon`.
+/// Asks `prompt` for the password of `account`, whose SID is `sid`, for task `daemon`.
 fn ask(prompt: &dyn PasswordPrompt, account: &str, sid: &Sid, daemon: &str) -> Result<String> {
+    ask_for(prompt, account, sid, daemon, DaemonKind::Task)
+}
+
+/// [`ask`] for a daemon of `kind`.
+fn ask_for(prompt: &dyn PasswordPrompt, account: &str, sid: &Sid, daemon: &str, kind: DaemonKind) -> Result<String> {
     prompt.ask(&PasswordRequest {
         account,
         sid,
         id: &id(daemon),
-        kind: DaemonKind::Task,
+        kind,
     })
 }
 
@@ -86,8 +91,27 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
     assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob"]);
 }
 
-/// A failure of the prompt is reported with its cause, for that ask and every later one for the account, and names
-/// the variable as the way forward; another account is still asked.
+/// A later ask for a cancelled account says so of its own request: the account as it spelled it, and its kind.
+#[skuld::test]
+fn a_replayed_cancel_names_the_later_request() {
+    let cancelled = Error::PromptCancelled {
+        account: "alice".to_owned(),
+        kind: DaemonKind::Task,
+    };
+    let stated = Stated::answering(vec![Err(cancelled)]);
+    let prompt = Remembered::new(&stated);
+
+    ask(&prompt, "alice", &alice(), "nightly").unwrap_err();
+    let err = ask_for(&prompt, r".\alice", &alice(), "frpc", DaemonKind::Service).unwrap_err();
+    assert!(
+        matches!(err.unkept(), Error::PromptCancelled { account, kind: DaemonKind::Service } if account == r".\alice"),
+        "{err:?}"
+    );
+    assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
+}
+
+/// A failure of the prompt is reported with its cause, for that ask and every later one for the account, each naming
+/// its own request, and names the variable as the way forward; another account is still asked.
 #[skuld::test]
 fn a_failed_prompt_is_reported_with_its_cause_every_time() {
     let failed = Error::PromptFailed {
@@ -98,12 +122,17 @@ fn a_failed_prompt_is_reported_with_its_cause_every_time() {
     let stated = Stated::answering(vec![Err(failed), Ok("bob's".to_owned())]);
     let prompt = Remembered::new(&stated);
 
-    for daemon in ["nightly", "weekly"] {
-        let err = ask(&prompt, "alice", &alice(), daemon).unwrap_err();
+    for (account, kind, named) in [
+        ("alice", DaemonKind::Task, "task account `alice`"),
+        (r".\alice", DaemonKind::Service, r"service account `.\alice`"),
+    ] {
+        let err = ask_for(&prompt, account, &alice(), "nightly", kind).unwrap_err();
         assert_eq!(
             err.report().to_string(),
-            "failed to ask for the password of task account `alice`: the console went away. Set \
-             GOETIA_SERVICE_PASSWORD and run the command again."
+            format!(
+                "failed to ask for the password of {named}: the console went away. Set GOETIA_SERVICE_PASSWORD and \
+                 run the command again."
+            )
         );
     }
     assert_eq!(ask(&prompt, "bob", &bob(), "nightly").unwrap(), "bob's");
@@ -111,7 +140,7 @@ fn a_failed_prompt_is_reported_with_its_cause_every_time() {
 }
 
 /// Ctrl+C at the prompt stops the command: that ask and every later one, for any account, fail as interrupted, and
-/// nothing more is asked.
+/// nothing more is asked. Each error names its own request.
 #[skuld::test]
 fn an_interrupted_prompt_fails_every_later_ask_of_any_account() {
     let interrupted = Error::PromptInterrupted {
@@ -121,9 +150,17 @@ fn an_interrupted_prompt_fails_every_later_ask_of_any_account() {
     let stated = Stated::answering(vec![Err(interrupted)]);
     let prompt = Remembered::new(&stated);
 
-    for (account, sid) in [("alice", alice()), ("bob", bob()), ("alice", alice())] {
-        let err = ask(&prompt, account, &sid, "nightly").unwrap_err();
+    for (account, sid, kind) in [
+        ("alice", alice(), DaemonKind::Task),
+        ("bob", bob(), DaemonKind::Task),
+        (r".\alice", alice(), DaemonKind::Service),
+    ] {
+        let err = ask_for(&prompt, account, &sid, "nightly", kind).unwrap_err();
         assert!(err.interrupted(), "{account}: {err:?}");
+        assert!(
+            matches!(err.unkept(), Error::PromptInterrupted { account: a, kind: k } if a == account && *k == kind),
+            "{account}: {err:?}"
+        );
     }
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
