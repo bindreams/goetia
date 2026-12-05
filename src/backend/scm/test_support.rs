@@ -123,6 +123,49 @@ pub(crate) fn set_dacl(
     descriptor.set_dacl_of(&object)
 }
 
+/// A file or folder whose DACL is the protected one in `sddl` until this is dropped, when one that gives its owner
+/// full control is set, so that the test's directory can be removed. The handle that does both is opened, not
+/// following a link, before the DACL is narrowed, so the restore needs nothing the narrowed DACL grants.
+#[cfg(windows)]
+pub(crate) struct NarrowedDacl(std::fs::File);
+
+#[cfg(windows)]
+impl NarrowedDacl {
+    pub(crate) fn new(path: &std::path::Path, sddl: &str) -> Self {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL, WRITE_DAC,
+        };
+
+        let file = std::fs::OpenOptions::new()
+            .access_mode(WRITE_DAC | READ_CONTROL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .unwrap();
+        let guard = NarrowedDacl(file);
+        crate::backend::scm::shim::acl::Descriptor::from_sddl(sddl)
+            .unwrap()
+            .set_dacl_of(&guard.0)
+            .unwrap();
+        guard
+    }
+}
+
+#[cfg(windows)]
+impl Drop for NarrowedDacl {
+    fn drop(&mut self) {
+        use crate::backend::scm::shim::acl::Descriptor;
+        use crate::testing::cleanup;
+
+        cleanup::warn_left_behind(cleanup::retrying(|| {
+            match Descriptor::from_sddl("D:P(A;OICI;FA;;;OW)").map(|full| full.set_dacl_of(&self.0)) {
+                Ok(Ok(())) => None,
+                failed => Some(format!("restore the permissions of a test file or folder: {failed:?}")),
+            }
+        }));
+    }
+}
+
 /// The files `names` of the records directory `dir`, whose delete is refused for no handle and no pending
 /// delete, to every account and an elevated token too: they carry SYSTEM's entry alone, and the directory grants
 /// no right to delete entries. Dropping restores the directory, so that the test's own can be removed.

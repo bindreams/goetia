@@ -1610,8 +1610,8 @@ make the file a link to another program); the marker check, which requires the
 file to contain goetia's host code of the same version as the library, and the
 file verification always run. So does the refusal of a host that is itself a
 link of any kind (register the file it leads to), or whose type cannot be read.
-With the check off, no folder for the host is made in a folder that is a link,
-which only the check can judge: name the folder by the path the link leads to.
+With the check off, the caller vouches for the links on the way to the host's
+folder too, and a missing folder is made where its path leads, links included.
 The check is the manager's alone: a sweep checks the
 folder it deletes in with it too.
 

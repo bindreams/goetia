@@ -5,7 +5,7 @@ use std::path::Path;
 use super::*;
 use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, Judged, is_as_wanted, read_path};
 use crate::backend::scm::sid::administrators;
-use crate::testing::cleanup;
+use crate::backend::scm::test_support::NarrowedDacl;
 use crate::testing::groups::{Group, scm_group};
 
 fn enabled() -> FolderCheck {
@@ -192,41 +192,6 @@ fn the_folders_are_made_owned_by_administrators_and_protected_and_each_is_judged
     );
 }
 
-/// A folder with a DACL that lets nobody but SYSTEM read its owner, even its own owner (an `OWNER RIGHTS` entry
-/// replaces what an owner may do), until it is dropped. The handle that sets it is opened before, and restores a DACL
-/// that gives the owner full control, so the test's directory can be removed.
-struct OwnerUnreadable(fs::File);
-
-impl OwnerUnreadable {
-    fn new(folder: &Path) -> Self {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL, WRITE_DAC};
-
-        let handle = fs::OpenOptions::new()
-            .access_mode(WRITE_DAC | READ_CONTROL)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(folder)
-            .unwrap();
-        let guard = OwnerUnreadable(handle);
-        Descriptor::from_sddl("D:P(A;;FA;;;SY)(A;;WD;;;OW)")
-            .unwrap()
-            .set_dacl_of(&guard.0)
-            .unwrap();
-        guard
-    }
-}
-
-impl Drop for OwnerUnreadable {
-    fn drop(&mut self) {
-        cleanup::warn_left_behind(cleanup::retrying(|| {
-            match Descriptor::from_sddl("D:P(A;OICI;FA;;;OW)").map(|full| full.set_dacl_of(&self.0)) {
-                Ok(Ok(())) => None,
-                failed => Some(format!("restore the permissions of a test folder: {failed:?}")),
-            }
-        }));
-    }
-}
-
 /// Whose a folder is, read from the folder itself: nothing there is missing; a link (to nowhere too), a file, a
 /// directory the test's own (untrusted) account owns, and one that may not be opened (access denied) are not goetia's.
 #[skuld::test]
@@ -257,7 +222,8 @@ fn the_ownership_of_a_folder_is_read_from_the_folder_itself() {
         "the test's own account owns it"
     );
 
-    let unreadable = OwnerUnreadable::new(&folder);
+    // Nobody but SYSTEM may read its owner, even its owner (an `OWNER RIGHTS` entry replaces what an owner may do).
+    let unreadable = NarrowedDacl::new(&folder, "D:P(A;;FA;;;SY)(A;;WD;;;OW)");
     assert_eq!(
         ownership(&folder).unwrap(),
         FolderOwnership::Foreign,

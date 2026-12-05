@@ -303,9 +303,10 @@ fn map_generic(mask: u32) -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckPermissions {
     Enable,
-    /// For a folder whose protection the caller guarantees some other way. A `FolderCheck` in this
-    /// mode judges nothing. No caller guarantees the folders under `%ProgramData%\Goetia`, so the
-    /// callers that judge them always pass `Enable`.
+    /// For a folder whose protection the caller guarantees some other way, and that of the links on the way to it. A
+    /// `FolderCheck` in this mode judges nothing, and a folder made for the host is made where its path leads. No
+    /// caller guarantees the folders under `%ProgramData%\Goetia`, so the callers that judge them always pass
+    /// `Enable`.
     Disable,
 }
 
@@ -324,17 +325,18 @@ pub(crate) enum Judged {
     /// The chain was judged, with the first existing folder of the path (the path itself, when it exists) where its
     /// links led: at this final path.
     At(PathBuf),
-    /// Nothing was judged ([`CheckPermissions::Disable`]): the caller vouches for the folders.
+    /// Nothing was judged ([`CheckPermissions::Disable`]): the caller vouches for the folders and for the links on the
+    /// way to them, and the first missing folder is made where its path leads.
     Unjudged,
 }
 
 /// Refuses a service host at `path` that is a link of any kind, a name-surrogate reparse point whether flagged as a
 /// file or a directory ([`Error::ShimHostLink`]): goetia registers the file itself, whatever [`CheckPermissions`] is.
-/// A host that is not there is left to the steps after, which report it; one that cannot be read as itself is an
-/// error, never a pass.
+/// A host that is not there is left to the steps after, which report it; one whose type cannot be read is an error,
+/// never a pass. Reading the type takes only the right to read the host's attributes.
 #[cfg(windows)]
 pub(crate) fn refuse_host_link(path: &Path) -> Result<()> {
-    let file = match open_unfollowed(path) {
+    let file = match system::open_for(path, windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(Error::os_at("read the type of", path, e)),
@@ -702,8 +704,13 @@ mod system {
 
     /// Opens `path` for its security alone. A link is opened as itself, not followed.
     pub(crate) fn open(path: &Path) -> io::Result<File> {
+        open_for(path, READ_CONTROL | FILE_READ_ATTRIBUTES)
+    }
+
+    /// Opens `path` for `access`. A link is opened as itself, not followed.
+    pub(super) fn open_for(path: &Path, access: u32) -> io::Result<File> {
         OpenOptions::new()
-            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+            .access_mode(access)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
     }
