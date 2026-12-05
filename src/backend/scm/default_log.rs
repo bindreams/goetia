@@ -264,7 +264,7 @@ fn what_is_at(path: &Path) -> AtName {
     let Ok(folder) = Dir::open(folder) else {
         return AtName::Other;
     };
-    match folder.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0) {
+    match folder.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0, None) {
         Err(STATUS_DELETE_PENDING) => AtName::DeletePending,
         Ok(file) if is_link(&file).unwrap_or(false) => AtName::Link,
         Ok(file) if file.metadata().is_ok_and(|metadata| metadata.is_dir()) => AtName::Directory,

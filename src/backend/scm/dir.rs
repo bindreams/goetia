@@ -47,7 +47,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use crate::backend::scm::link::is_link;
-use crate::backend::scm::shim::acl::file_id;
+use crate::backend::scm::shim::acl::{Descriptor, file_id};
 use crate::backend::scm::wide::wide_null;
 
 /// What every handle in a records directory shares: all of it. A holder that shared less would make
@@ -215,7 +215,8 @@ impl Dir {
     /// Opens or creates the entry `name` of the directory, relative to its handle. **It never follows a
     /// link** (`FILE_OPEN_REPARSE_POINT`). `access` is what the handle is for, `share` what it lets others
     /// do, `disposition` is one of `FILE_OPEN`, `FILE_CREATE` and `FILE_OPEN_IF`, and `options` is more
-    /// `NtCreateFile` options (`FILE_NON_DIRECTORY_FILE`, say).
+    /// `NtCreateFile` options (`FILE_NON_DIRECTORY_FILE`, say). An entry it creates has `descriptor`'s owner and
+    /// permissions from the start; with `None`, what the directory gives it.
     ///
     /// Nothing is added to `access`: a handle that is read or written asks for `SYNCHRONIZE` and passes
     /// [`SYNCHRONOUS_IO`]; one for a delete, a rename or a query has neither
@@ -228,6 +229,7 @@ impl Dir {
         share: u32,
         disposition: u32,
         options: u32,
+        descriptor: Option<&Descriptor>,
     ) -> Result<File, NTSTATUS> {
         debug_assert!(is_bare(name), "a name, not a path");
         // An interior NUL is refused as `wide_null` does everywhere goetia sends text; a counted string has
@@ -245,13 +247,15 @@ impl Dir {
             RootDirectory: self.file.as_raw_handle() as HANDLE,
             ObjectName: &name,
             Attributes: OBJ_CASE_INSENSITIVE,
-            SecurityDescriptor: null(),
+            SecurityDescriptor: descriptor.map_or(null(), |descriptor| {
+                descriptor.attributes().lpSecurityDescriptor.cast_const().cast()
+            }),
             SecurityQualityOfService: null(),
         };
         let mut handle: HANDLE = null_mut();
         let mut block = IO_STATUS_BLOCK::default();
-        // SAFETY: `attributes`, the name it points at and the handle it is relative to outlive the call;
-        // `handle` and `block` are valid out-pointers.
+        // SAFETY: `attributes`, the name and the descriptor it points at and the handle it is relative to outlive
+        // the call; `handle` and `block` are valid out-pointers.
         let status = unsafe {
             NtCreateFile(
                 &mut handle,
@@ -287,7 +291,7 @@ impl Dir {
         };
         let parent = Dir::open(parent)?;
         let second = parent
-            .open_in(name, DELETE | FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0)
+            .open_in(name, DELETE | FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0, None)
             .map_err(|status| parent.open_error(status))?;
         if file_id(&second)? != file_id(&self.file)? {
             return Err(io::Error::other(format!(

@@ -39,6 +39,7 @@ pub(super) fn create_temp(dir: &Dir, name: &OsStr) -> io::Result<File> {
         FILE_SHARE_READ,
         FILE_CREATE,
         FILE_NON_DIRECTORY_FILE | SYNCHRONOUS_IO,
+        None,
     )
     .map_err(|status| dir.open_error(status))
 }
@@ -94,6 +95,7 @@ pub(super) fn create_pin(dir: &Dir, name: &OsStr) -> io::Result<File> {
         0,
         FILE_CREATE,
         FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE | SYNCHRONOUS_IO,
+        None,
     )
     .map_err(|status| dir.open_error(status))
 }
@@ -116,6 +118,7 @@ pub(super) fn read(dir: &Dir, name: &OsStr) -> io::Result<Option<Vec<u8>>> {
         SHARE_ALL,
         FILE_OPEN,
         FILE_NON_DIRECTORY_FILE | SYNCHRONOUS_IO,
+        None,
     ) {
         Ok(file) => file,
         Err(STATUS_OBJECT_NAME_NOT_FOUND) => return Ok(None),
@@ -177,7 +180,7 @@ impl DeleteOutcome {
 /// Which account made the file is not read: a live pin of another account (after a change of account) is
 /// told from a stale one by the sharing and by nothing else.
 pub(super) fn delete(dir: &Dir, name: &OsStr) -> DeleteOutcome {
-    let file = match dir.open_in(name, DELETE, SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE) {
+    let file = match dir.open_in(name, DELETE, SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE, None) {
         Ok(file) => file,
         Err(status) if is_gone(status) => return DeleteOutcome::Deleted,
         Err(STATUS_SHARING_VIOLATION) => return DeleteOutcome::Held,
@@ -225,6 +228,7 @@ fn open_child(dir: &Dir, name: &OsStr) -> Result<Dir, DeleteOutcome> {
         SHARE_ALL,
         FILE_OPEN,
         SYNCHRONOUS_IO,
+        None,
     ) {
         Ok(file) => file,
         Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => return Err(DeleteOutcome::Deleted),

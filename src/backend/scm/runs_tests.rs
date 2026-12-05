@@ -105,6 +105,7 @@ fn pin_held_with_write_dac(runs: &Runs, path: &Path) -> fs::File {
             0,
             FILE_CREATE,
             FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE,
+            None,
         )
         .unwrap()
 }

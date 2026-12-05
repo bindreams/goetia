@@ -44,7 +44,7 @@ fn nothing_of_a_links_target_is_listed_or_opened_through_a_handle_on_the_link() 
     let link = Dir::open_even_if_link(&dir.path().join("link")).unwrap();
 
     let listed = link.list().unwrap();
-    let opened = link.open_in(OsStr::new("victim.txt"), FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0);
+    let opened = link.open_in(OsStr::new("victim.txt"), FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0, None);
 
     assert!(listed.is_empty(), "the target's files are not listed");
     assert_eq!(opened.err(), Some(STATUS_REPARSE_POINT_NOT_RESOLVED));
@@ -67,7 +67,7 @@ fn a_directory_that_becomes_a_mount_point_while_held_lists_nothing_and_opens_not
     assert!(handle.list().unwrap().is_empty());
     assert_eq!(
         handle
-            .open_in(OsStr::new("victim.txt"), FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0)
+            .open_in(OsStr::new("victim.txt"), FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0, None)
             .err(),
         Some(STATUS_REPARSE_POINT_NOT_RESOLVED)
     );
@@ -107,7 +107,7 @@ fn a_name_with_a_nul_is_refused_and_not_cut() {
 
     let opened = Dir::open(dir.path())
         .unwrap()
-        .open_in(&name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0);
+        .open_in(&name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0, None);
 
     assert_eq!(opened.err(), Some(STATUS_OBJECT_NAME_INVALID));
 }

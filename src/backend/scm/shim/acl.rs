@@ -28,7 +28,10 @@
 //! Accounts that may add entries to a folder further up, or change its attributes, are accepted. Such a folder is
 //! never empty: it holds the next folder on the way, which no untrusted account may delete or rename. A folder that
 //! holds an entry cannot be made a junction. A target that does not exist is not judged as the folder goetia writes
-//! into: its first existing ancestor stands for it, and goetia makes the target there.
+//! into: its first existing ancestor stands for it, and goetia makes the target there. That ancestor may be empty and
+//! an account may make it a junction, but goetia makes each missing folder relative to a handle on its parent that
+//! follows no link, and refuses a parent that is or becomes one (`Descriptor::create_dir`), so nothing is made
+//! where a junction leads.
 //!
 //! The same judgement serves a daemon's own `logs:` path, which the shim, running as the daemon's account,
 //! appends to, refusing a link at its name ([`verdict`]'s `daemon`). The daemon's account is trusted beside the

@@ -670,7 +670,7 @@ impl Runs {
     fn has_directory(&self) -> bool {
         let name = self.dir.file_name().expect("the directory has a name");
         match Dir::open(&self.root) {
-            Ok(root) => match root.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0) {
+            Ok(root) => match root.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0, None) {
                 Ok(_) => true,
                 Err(status) => !files::is_gone(status),
             },

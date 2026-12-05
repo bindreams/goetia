@@ -5,7 +5,8 @@
 //! and execute; the DACL is protected, so nothing it would inherit is added. A folder has the same,
 //! inherited by what is made in it. `Descriptor` holds them as SDDL, the one place the spec's
 //! permissions are written down, and [`is_as_wanted`] compares what a file has with them.
-//! `Descriptor` also makes the folders, never adopting one that exists (`Descriptor::create_each`).
+//! `Descriptor` also makes the folders, never adopting one that exists (`Descriptor::create_each`), and never
+//! through a link (`Descriptor::create_dir`).
 //! The folder of the default logs and the logs in it are protected too: SYSTEM and Administrators alone,
 //! and on a log an entry for the account the shim runs as that lets it append and nothing else.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -34,7 +35,7 @@ pub(crate) use system::{DEFAULT_LOG_ACCESS, Descriptor, missing_components};
 
 #[cfg(windows)]
 mod system {
-    use std::ffi::c_void;
+    use std::ffi::{OsStr, c_void};
     use std::fs::{self, File};
     use std::io;
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
@@ -52,12 +53,16 @@ mod system {
         SetKernelObjectSecurity,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL,
+        CREATE_NEW, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         OPEN_ALWAYS, READ_CONTROL, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
     };
 
+    use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_DIRECTORY_FILE};
+    use windows_sys::Win32::Foundation::STATUS_REPARSE_POINT_NOT_RESOLVED;
+
     use super::super::{ObjectKind, ObjectSecurity, system::describe};
+    use crate::backend::scm::dir::{Dir, SHARE_ALL, io_error};
     use crate::backend::scm::sid::{Sid, try_sid_display};
     use crate::backend::scm::wide::wide_null;
     use crate::error::{Error, Result};
@@ -254,16 +259,43 @@ mod system {
             Ok(unsafe { File::from_raw_handle(handle) })
         }
 
-        /// Creates the folder `path`, whose parent exists, with this descriptor.
+        /// Creates the folder `path`, whose parent exists, with this descriptor. The parent is opened without
+        /// following a link and refused if it is one ([`io::ErrorKind::NotADirectory`]); the folder is made
+        /// relative to that handle ([`Descriptor::create_in`]). One that exists is
+        /// [`AlreadyExists`](io::ErrorKind::AlreadyExists).
         pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
-            let wide = wide_null(path)?;
-            let attributes = self.attributes();
-            // SAFETY: `wide` is NUL-terminated and `attributes` points at `self.raw`, which is live
-            // for the call.
-            if unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+            let path = std::path::absolute(path)?;
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} has no folder to be made in", path.display()),
+                ));
+            };
+            let parent = Dir::open(parent).map_err(|e| match e.kind() {
+                io::ErrorKind::NotADirectory => made_through_link(parent),
+                _ => e,
+            })?;
+            self.create_in(&parent, name)
+        }
+
+        /// Creates the folder `name` in `parent` with this descriptor, relative to `parent`'s handle, which needs
+        /// no right to add a folder (measured). A `parent` that has become a mount point or another link since it
+        /// was opened is refused ([`io::ErrorKind::NotADirectory`]): nothing is made where it leads.
+        pub(in crate::backend::scm) fn create_in(&self, parent: &Dir, name: &OsStr) -> io::Result<()> {
+            parent
+                .open_in(
+                    name,
+                    FILE_READ_ATTRIBUTES,
+                    SHARE_ALL,
+                    FILE_CREATE,
+                    FILE_DIRECTORY_FILE,
+                    Some(self),
+                )
+                .map(drop)
+                .map_err(|status| match status {
+                    STATUS_REPARSE_POINT_NOT_RESOLVED => made_through_link(parent.path()),
+                    status => io_error(status),
+                })
         }
 
         /// Creates each of `paths` in order, as folders with this descriptor, each with a call that
@@ -312,6 +344,17 @@ mod system {
                 bInheritHandle: 0,
             }
         }
+    }
+
+    /// The refusal of a folder that would be made in `parent`, which is a link.
+    fn made_through_link(parent: &Path) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!(
+                "{} is a link, and goetia makes no folder through one; name the folder by the path the link leads to",
+                parent.display()
+            ),
+        )
     }
 
     /// `sid` as SDDL spells it, or an error naming what the permissions were being built for.

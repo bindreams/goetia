@@ -118,6 +118,10 @@ mod windows {
 
     use super::super::system::created;
     use super::*;
+    use crate::backend::scm::dir::Dir;
+    use crate::backend::scm::shim::acl::acl_tests::windows::junction;
+    use crate::backend::scm::shim::acl::read_path;
+    use crate::backend::scm::test_support::make_mount_point;
     use crate::error::Error;
     use crate::testing::groups::{Group, scm_group};
 
@@ -322,5 +326,74 @@ mod windows {
         assert!(made.is_dir(), "what came before is goetia's own");
         assert!(!after.exists(), "nothing is created past the refusal");
         assert!(taken.join("theirs").is_file(), "the folder that was there is untouched");
+    }
+
+    // making a folder through a link ------------------------------------------------------------------------------
+
+    /// Everyone has full control, inherited; no owner is named, so an unelevated token can make it.
+    fn open_to_everyone() -> Descriptor {
+        Descriptor::from_sddl("D:P(A;OICI;FA;;;WD)").unwrap()
+    }
+
+    /// A temporary folder holding `victim.txt`, where a link that leads somewhere unexpected leads.
+    fn link_target() -> tempfile::TempDir {
+        let target = tempfile::tempdir().unwrap();
+        std::fs::write(target.path().join("victim.txt"), "keep").unwrap();
+        target
+    }
+
+    /// The folder is made in its parent with the descriptor from the start: the parent's handle, which `Dir::open`
+    /// opens without `FILE_ADD_SUBDIRECTORY`, is enough to make a folder relative to it.
+    #[skuld::test]
+    fn a_folder_is_made_with_its_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = dir.path().join("made");
+
+        open_to_everyone().create_dir(&made).unwrap();
+
+        let read = read_path(&made).unwrap();
+        assert!(made.is_dir());
+        assert!(read.protected, "{read:?}");
+        assert_eq!(
+            read.dacl.unwrap(),
+            [allow(everyone(), FULL, OBJECT_INHERIT | CONTAINER_INHERIT)]
+        );
+    }
+
+    /// A parent that is a link (an account that may add entries to an empty folder can make it one) is refused,
+    /// naming it, and nothing is made where it leads.
+    #[skuld::test]
+    fn a_folder_is_not_made_through_a_parent_that_is_a_link() {
+        let target = link_target();
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        junction(&link, target.path());
+
+        let refused = open_to_everyone().create_dir(&link.join("made")).unwrap_err();
+
+        assert_eq!(refused.kind(), io::ErrorKind::NotADirectory, "{refused}");
+        assert!(refused.to_string().contains(&link.display().to_string()), "{refused}");
+        assert!(!target.path().join("made").exists(), "nothing was made where the link leads");
+    }
+
+    /// The parent becomes a mount point after goetia opened it and before the folder is made in it, as the account
+    /// that may add entries to it can make it while it is empty: the folder is refused as made through a link, and
+    /// nothing is made where the mount point leads. Driven step by step, so no timing decides it.
+    #[skuld::test]
+    fn a_folder_is_not_made_in_a_parent_that_becomes_a_mount_point_while_it_is_held() {
+        let target = link_target();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let held = Dir::open(&parent).unwrap();
+
+        make_mount_point(&parent, target.path());
+        let refused = open_to_everyone()
+            .create_in(&held, std::ffi::OsStr::new("made"))
+            .unwrap_err();
+
+        assert_eq!(refused.kind(), io::ErrorKind::NotADirectory, "{refused}");
+        assert!(refused.to_string().contains(&parent.display().to_string()), "{refused}");
+        assert!(!target.path().join("made").exists(), "nothing was made where the mount point leads");
     }
 }
