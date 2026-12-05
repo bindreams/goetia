@@ -297,8 +297,8 @@ mod system {
         /// Creates each of `paths`, the missing folders of one path outermost first ([`missing_components`]), as
         /// folders with this descriptor, each with a call that fails when it exists, so that goetia never adopts a
         /// folder it did not make: see [`created`]. The first is made in the folder `parent` says the permission
-        /// check judged, through the links it judged and no other ([`Dir::open_to_make_in`]); each other in the
-        /// folder made before it ([`Descriptor::create_dir`]).
+        /// check judged, through the links it judged and no other, and with nothing judged in a folder that is no link
+        /// ([`Dir::open_to_make_in`]); each other in the folder made before it ([`Descriptor::create_dir`]).
         pub(crate) fn create_each(&self, paths: &[PathBuf], parent: &Judged) -> Result<()> {
             let Some((first, rest)) = paths.split_first() else {
                 return Ok(());

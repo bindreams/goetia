@@ -330,10 +330,16 @@ pub(crate) enum Judged {
 
 /// Refuses a service host at `path` that is a link of any kind, a name-surrogate reparse point whether flagged as a
 /// file or a directory ([`Error::ShimHostLink`]): goetia registers the file itself, whatever [`CheckPermissions`] is.
-/// A path whose type cannot be read is left to the steps after, which read it.
+/// A host that is not there is left to the steps after, which report it; one that cannot be read as itself is an
+/// error, never a pass.
 #[cfg(windows)]
 pub(crate) fn refuse_host_link(path: &Path) -> Result<()> {
-    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+    let file = match open_unfollowed(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::os_at("read the type of", path, e)),
+    };
+    if crate::backend::scm::link::is_link(&file).map_err(|e| Error::os_at("read the type of", path, e))? {
         return Err(Error::ShimHostLink {
             path: path.to_path_buf(),
         });

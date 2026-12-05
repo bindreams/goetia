@@ -50,7 +50,7 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::RtlFreeUnicodeString;
 
 use crate::backend::scm::link::is_link;
-use crate::backend::scm::shim::acl::{Descriptor, Judged, file_id};
+use crate::backend::scm::shim::acl::{Descriptor, Judged, display_path, file_id};
 use crate::backend::scm::wide::wide_null;
 
 /// What every handle in a records directory shares: all of it. A holder that shared less would make
@@ -95,12 +95,16 @@ pub(in crate::backend::scm) struct Dir {
 }
 
 /// What goetia holds a directory for, which says what a link found there means to the person told of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Purpose {
     /// A task's records, or a folder above them.
     Records,
-    /// Making a folder in it.
-    Making,
+    /// Making a folder in a folder goetia made.
+    MakingInOwn,
+    /// Making a folder in one the permission check judged at this final path.
+    MakingInJudged(PathBuf),
+    /// Making a folder in one nothing judged ([`Judged::Unjudged`]).
+    MakingInUnjudged,
 }
 
 impl Dir {
@@ -111,16 +115,21 @@ impl Dir {
         Self::open_with(path, ACCESS, Purpose::Records)?.not_a_link()
     }
 
-    /// Opens the directory `path` to make folders in it relative to the handle, following links, as the permission
-    /// check judged it: one judged [`At`](Judged::At) a final path must be the directory there, so one that became a
-    /// link or leads elsewhere since is refused ([`NotADirectory`](io::ErrorKind::NotADirectory)); one
-    /// [`Unjudged`](Judged::Unjudged) is taken wherever its links lead. The handle asks for [`MAKE_IN`] alone.
+    /// Opens the directory `path` to make folders in it relative to the handle, as the permission check judged it. One
+    /// judged [`At`](Judged::At) a final path is opened following links and must be the directory there, so one that
+    /// became a link or leads elsewhere since is refused ([`NotADirectory`](io::ErrorKind::NotADirectory)). One
+    /// [`Unjudged`](Judged::Unjudged) is opened without following a link at it, so one that is a link is refused when
+    /// a folder is made relative to the handle ([`Dir::open_error`]). The handle asks for [`MAKE_IN`] alone.
     pub(in crate::backend::scm) fn open_to_make_in(path: &Path, judged: &Judged) -> io::Result<Dir> {
+        let (file, purpose) = match judged {
+            Judged::At(at) => (open_to_make(path, 0)?, Purpose::MakingInJudged(at.clone())),
+            Judged::Unjudged => (open_to_make(path, FILE_OPEN_REPARSE_POINT)?, Purpose::MakingInUnjudged),
+        };
         let dir = Dir {
-            file: open_following(path)?,
+            file,
             path: path.to_path_buf(),
             link: false,
-            purpose: Purpose::Making,
+            purpose,
         };
         match judged {
             Judged::At(at) if final_path(&dir.file)? != *at => Err(dir.link_error()),
@@ -131,7 +140,7 @@ impl Dir {
     /// [`Dir::open`] of a directory goetia made, to make folders in it relative to the handle: a link there is not
     /// goetia's and is refused. The handle asks only to read the attributes, which tell a link.
     pub(in crate::backend::scm) fn open_own_to_make_in(path: &Path) -> io::Result<Dir> {
-        Self::open_with(path, FILE_READ_ATTRIBUTES, Purpose::Making)?.not_a_link()
+        Self::open_with(path, FILE_READ_ATTRIBUTES, Purpose::MakingInOwn)?.not_a_link()
     }
 
     /// [`Dir::open`] for a handle that will also write the directory's permissions.
@@ -180,17 +189,25 @@ impl Dir {
         Ok(self)
     }
 
-    /// What goetia says of a directory that is a link where it made a directory, or, to make a folder in, became one
-    /// or leads elsewhere than the permission check judged.
+    /// What goetia says of a directory that is a link where it made a directory, that is a link nothing judged, or
+    /// that is not the one the permission check judged.
     pub(super) fn link_error(&self) -> io::Error {
         let path = self.path.display();
-        let message = match self.purpose {
+        let message = match &self.purpose {
             Purpose::Records => {
                 format!("{path} is a link, which goetia did not make; uninstalling the task removes it")
             }
-            Purpose::Making => format!(
-                "{path} became a link, or leads elsewhere than when goetia checked it, and goetia makes no folder \
-                 through it; install again to check it as it is now"
+            Purpose::MakingInOwn => {
+                format!("{path} is a link, which goetia did not make, and goetia makes no folder in it")
+            }
+            Purpose::MakingInJudged(at) => format!(
+                "{path} is not the folder goetia checked, {}: it, or a link on the way to it, changed since, and \
+                 goetia makes no folder in it; install again to check it as it is now",
+                display_path(at).display()
+            ),
+            Purpose::MakingInUnjudged => format!(
+                "{path} is a link the permission check did not judge, and goetia makes no folder through one; name \
+                 the folder by the path the link leads to"
             ),
         };
         io::Error::new(io::ErrorKind::NotADirectory, message)
@@ -336,10 +353,11 @@ impl Dir {
     }
 }
 
-/// Opens the directory `path`, following links, for [`MAKE_IN`] alone, shared for everything. `NtCreateFile` and not
-/// `CreateFileW`, which adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to what is asked, so that a directory that
+/// Opens the directory `path` for [`MAKE_IN`] alone, shared for everything, with more `NtCreateFile` `options`
+/// (`FILE_OPEN_REPARSE_POINT` opens a link at `path` as itself; without it, links are followed). `NtCreateFile` and
+/// not `CreateFileW`, which adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to what is asked, so that a directory that
 /// grants neither opens. A file is `NotADirectory`, in Windows' words.
-fn open_following(path: &Path) -> io::Result<File> {
+fn open_to_make(path: &Path, options: u32) -> io::Result<File> {
     let wide = wide_null(path)?;
     let mut name = NtPath(UNICODE_STRING {
         Length: 0,
@@ -358,7 +376,7 @@ fn open_following(path: &Path) -> io::Result<File> {
         MAKE_IN,
         SHARE_ALL,
         FILE_OPEN,
-        FILE_DIRECTORY_FILE,
+        FILE_DIRECTORY_FILE | options,
         None,
     )
     .map_err(io_error)

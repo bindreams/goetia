@@ -1609,7 +1609,10 @@ re-permission, take over or change the attributes of (with that right it could
 make the file a link to another program); the marker check, which requires the
 file to contain goetia's host code of the same version as the library, and the
 file verification always run. So does the refusal of a host that is itself a
-link of any kind: register the file it leads to. The check is the manager's alone: a sweep checks the
+link of any kind (register the file it leads to), or whose type cannot be read.
+With the check off, no folder for the host is made in a folder that is a link,
+which only the check can judge: name the folder by the path the link leads to.
+The check is the manager's alone: a sweep checks the
 folder it deletes in with it too.
 
 Any program that ships a stock shim adds one file, `src/bin/goetia-shim.rs`:
