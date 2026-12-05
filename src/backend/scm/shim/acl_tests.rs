@@ -163,6 +163,38 @@ fn the_stock_program_files_chain_is_accepted() {
     assert!(verdict(&stock_chain(), None).is_ok());
 }
 
+/// `C:\ProgramData` as a stock Windows install has it: `Users` may add files and folders to it and change its
+/// attributes and extended attributes (`icacls`: `(CI)(WD,AD,WEA,WA)`). It holds the system's own folders, so the
+/// right to change its attributes cannot make it a junction.
+fn stock_program_data() -> ObjectSecurity {
+    object(
+        r"C:\ProgramData",
+        system(),
+        vec![
+            allow(system(), FULL, OI_CI),
+            allow(administrators(), FULL, OI_CI),
+            allow(creator_owner(), FULL, OI_CI_IO),
+            allow(users(), READ_EXECUTE, OI_CI),
+            allow(
+                users(),
+                FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES,
+                CONTAINER_INHERIT,
+            ),
+        ],
+    )
+}
+
+/// What every hosted install judges: a protected folder in `%ProgramData%`.
+#[skuld::test]
+fn a_protected_folder_in_the_stock_program_data_is_accepted() {
+    let logs = object(
+        r"C:\ProgramData\Goetia\logs",
+        administrators(),
+        vec![allow(system(), FULL, OI_CI), allow(administrators(), FULL, OI_CI)],
+    );
+    assert!(verdict(&[logs, stock_program_data(), stock_root()], None).is_ok());
+}
+
 #[skuld::test]
 fn a_target_that_is_an_existing_stock_folder_is_judged_as_one() {
     assert!(verdict(&[stock_program_files(), stock_root()], None).is_ok());
@@ -655,28 +687,55 @@ fn an_owner_rights_entry_is_trusted_where_the_objects_owner_is() {
     assert_eq!((refusal.right, refusal.account), (OWN, users()));
 }
 
-/// A link on the way to a daemon's log is refused for each right that retargets it; on the way to the shim's own
-/// folders it is judged as any folder.
+/// `C:\Goetia`, a junction an administrator made, granting `Users` `mask` on itself.
+fn link_granting_users(mask: u32) -> ObjectSecurity {
+    ObjectSecurity {
+        kind: ObjectKind::Link,
+        ..object(
+            r"C:\Goetia",
+            administrators(),
+            vec![allow(system(), FULL, 0), allow(users(), mask, 0)],
+        )
+    }
+}
+
+/// A link on the way to a daemon's log is refused for each right that retargets it.
 #[skuld::test]
 fn a_link_on_the_way_to_a_daemons_log_refuses_the_rights_that_retarget_it() {
     for mask in [FILE_WRITE_ATTRIBUTES, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY] {
         let mut chain = log_chain();
-        let mut link = object(
-            r"C:\Logs",
-            administrators(),
-            vec![allow(system(), FULL, 0), allow(users(), mask, 0)],
-        );
-        link.kind = ObjectKind::Link;
-        chain.insert(1, link);
+        chain.insert(1, link_granting_users(mask));
 
-        assert!(verdict(&chain[1..], None).is_ok(), "{mask:#x}");
         let refusal = refused_by(&chain, Some(&daemon()));
         assert_eq!(
             (refusal.right, refusal.account, refusal.path),
-            (RETARGET, users(), PathBuf::from(r"C:\Logs")),
+            (RETARGET, users(), PathBuf::from(r"C:\Goetia")),
             "{mask:#x}"
         );
     }
+}
+
+/// A link on the way to the shim's own folders is refused for each right that retargets it, as on the way to a
+/// daemon's log: whoever holds one chooses where the folder is.
+#[skuld::test]
+fn a_link_on_the_way_to_the_shims_own_folders_refuses_the_rights_that_retarget_it() {
+    for mask in [FILE_WRITE_ATTRIBUTES, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY] {
+        let chain = [protected_target(), link_granting_users(mask), stock_root()];
+
+        let refusal = refused(&chain);
+        assert_eq!(
+            (refusal.right, refusal.account, refusal.path),
+            (RETARGET, users(), PathBuf::from(r"C:\Goetia")),
+            "{mask:#x}"
+        );
+    }
+}
+
+/// A link only trusted accounts can change passes on the way to the shim's own folders.
+#[skuld::test]
+fn a_link_nobody_else_can_retarget_is_accepted_on_the_way_to_the_shims_own_folders() {
+    let chain = [protected_target(), link_granting_users(READ_EXECUTE), stock_root()];
+    assert!(verdict(&chain, None).is_ok());
 }
 
 fn refused_by(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> Unsafe {

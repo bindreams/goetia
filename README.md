@@ -1532,7 +1532,8 @@ created with a protected DACL: SYSTEM and Administrators have full control,
 Everyone read and execute. `install` refuses, before writing anything, if
 an account other than SYSTEM, Administrators or TrustedInstaller owns the folder
 or any ancestor, or can change its permissions or owner, rename it, or delete
-files in it. Every `protocol: plain` install verifies the file against its
+files in it; or can change the attributes of, or add an entry to, a junction or
+a directory symlink on the way, either of which retargets it. Every `protocol: plain` install verifies the file against its
 name and repairs it, also when the service is already up to date. Goetia
 versions on one machine each register their own file, and none deletes a file
 another service still uses.

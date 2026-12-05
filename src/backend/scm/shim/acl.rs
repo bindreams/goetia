@@ -18,6 +18,8 @@
 //!   extended attributes and attributes (`FILE_WRITE_EA`, `FILE_WRITE_ATTRIBUTES`) change neither
 //!   what it runs nor who may change it, so they are accepted. Accounts that may only add files to
 //!   a directory are accepted, and inherit-only ACEs grant nothing here;
+//! - on a link (a junction, a directory symlink), so does one granting `FILE_WRITE_ATTRIBUTES`, `FILE_ADD_FILE` or
+//!   `FILE_ADD_SUBDIRECTORY`: any one of them retargets it;
 //! - an `OWNER RIGHTS` ACE grants the object's owner, so it is trusted where the owner is;
 //! - deny ACEs are not credited, wherever they stand.
 //!
@@ -88,7 +90,7 @@ pub(crate) enum ObjectKind {
     /// change its attributes, since while it is empty that makes it a junction.
     LogFolder,
     /// A directory that is a link (a junction, a directory symlink), read as itself on the way to a folder: a
-    /// [`Folder`](ObjectKind::Folder) that, on the way to a daemon's own log, no untrusted account may retarget.
+    /// [`Folder`](ObjectKind::Folder) that no untrusted account may retarget.
     Link,
 }
 
@@ -182,7 +184,7 @@ const LOG_FOLDER_TAMPERING: [(u32, &str); 6] = [
 
 /// [`DIRECTORY_TAMPERING`], then the rights any one of which, on a handle to a link that is there, lets
 /// `FSCTL_SET_REPARSE_POINT` retarget it and `FSCTL_DELETE_REPARSE_POINT` make it an empty folder (measured on a
-/// junction and a directory symlink): what is refused of a link on the way to a daemon's own log.
+/// junction and a directory symlink): what is refused of a link on any chain.
 const LINK_TAMPERING: [(u32, &str); 5] = [
     DIRECTORY_TAMPERING[0],
     DIRECTORY_TAMPERING[1],
@@ -204,11 +206,10 @@ const FILE_TAMPERING: [(u32, &str); 4] = [
 
 /// Judges `chain` (the target first, then outward to the volume root) by the rules in the module
 /// documentation. Each object is judged by its own kind: a file by [`FILE_TAMPERING`], a folder by
-/// [`DIRECTORY_TAMPERING`], the log's own folder by [`LOG_FOLDER_TAMPERING`], a link by [`LINK_TAMPERING`] on the
-/// way to a daemon's log and as a folder on the way to the shim's own. The folders are judged before any
-/// file, since a file inherits what its folder grants and the folder is what to fix; each kind in the order of
-/// `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for the shim's own folders. An
-/// `OWNER RIGHTS` entry grants the object's owner, so it is trusted where the owner is.
+/// [`DIRECTORY_TAMPERING`], the log's own folder by [`LOG_FOLDER_TAMPERING`], a link by [`LINK_TAMPERING`]. The
+/// folders are judged before any file, since a file inherits what its folder grants and the folder is what to fix;
+/// each kind in the order of `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for
+/// the shim's own folders. An `OWNER RIGHTS` entry grants the object's owner, so it is trusted where the owner is.
 pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::result::Result<(), Unsafe> {
     let trusted = |sid: &Sid| is_trusted(sid) || daemon == Some(sid);
     let folders = chain.iter().filter(|object| object.kind.is_folder());
@@ -227,8 +228,8 @@ pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::re
         };
         let tampering: &[(u32, &str)] = match object.kind {
             ObjectKind::File => &FILE_TAMPERING,
-            ObjectKind::Link if daemon.is_some() => &LINK_TAMPERING,
-            ObjectKind::Folder | ObjectKind::Link => &DIRECTORY_TAMPERING,
+            ObjectKind::Folder => &DIRECTORY_TAMPERING,
+            ObjectKind::Link => &LINK_TAMPERING,
             ObjectKind::LogFolder => &LOG_FOLDER_TAMPERING,
         };
         // `OWNER RIGHTS` stands for the object's owner, which is trusted by now.
