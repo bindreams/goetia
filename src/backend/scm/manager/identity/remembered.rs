@@ -1,7 +1,10 @@
-//! The prompt the manager asks: the one it was given, asked once per account.
+//! The prompt the manager asks: the one it was given, asked once per account; and what each daemon's landed write
+//! passed, which a refused logon reads.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+
+use sha2::{Digest as _, Sha256};
 
 use super::{Given, PasswordPrompt, PasswordRequest};
 use crate::backend::scm::sid::Sid;
@@ -13,8 +16,7 @@ use crate::spec::Id;
 /// outcome without asking, and a cancel or a failure to ask says it of the later request's own account and kind; any
 /// other error of the prompt is reported as it is, under the later request's daemon when that is another. An
 /// interrupt ([`Error::PromptInterrupted`]) is the command's: every later ask, for any account, fails with it and
-/// nothing more is asked. It keeps which answer each daemon's landed write passed ([`Remembered::written`]), so that
-/// an account that refuses it forgets the answer ([`Remembered::refused`], [`Remembered::rejected`]).
+/// nothing more is asked. An account that refuses an answer forgets it ([`Ledger::refused`], [`Remembered::rejected`]).
 ///
 /// Asks wait for one another: the lock is held across the given prompt's ask, so an account is never asked twice at
 /// once.
@@ -27,20 +29,34 @@ pub(in crate::backend::scm) struct Remembered {
 struct Memo {
     /// The outcome of each account's ask, by SID.
     asked: HashMap<Sid, Outcome>,
-    /// What each daemon's latest landed write passed, by the daemon's id. A daemon no write landed for has none.
-    written: HashMap<String, Passed>,
     /// The generation of the latest answer, which the next answer of any account bumps.
     generation: u64,
     /// Whether a person interrupted a prompt, which stops the command.
     interrupted: bool,
 }
 
-/// One answer of the prompt: the account it was given for, and which of the answers it is. An answer typed for the
-/// account since has another generation, even when the person typed the same text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One answer of the prompt: the account it was given for, which of the answers it is, and a digest of its text. An
+/// answer typed for the account since has another generation, even when the person typed the same text; the digest
+/// tells that apart without keeping the text.
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::backend::scm) struct Answer {
     pub(in crate::backend::scm) sid: Sid,
     generation: u64,
+    digest: [u8; 32],
+}
+
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Answer")
+            .field("sid", &self.sid)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The digest [`Answer`] keeps of `password`.
+fn digest(password: &str) -> [u8; 32] {
+    Sha256::digest(password).into()
 }
 
 /// What a daemon's write passed.
@@ -86,6 +102,7 @@ impl Outcome {
                 answer: Answer {
                     sid: request.sid.to_vec(),
                     generation: *generation,
+                    digest: digest(password),
                 },
                 password: password.clone(),
             }),
@@ -142,40 +159,19 @@ impl Remembered {
         answer
     }
 
-    /// Records that a write of daemon `id` that passed `given` landed, in place of what its earlier write passed.
-    pub(in crate::backend::scm) fn written(&self, id: &Id, given: &Given) {
-        let passed = match given {
-            Given::Variable(_) => Passed::Variable,
-            Given::Prompt { answer, .. } => Passed::Prompt(answer.clone()),
-        };
-        self.memo().written.insert(id.to_string(), passed);
-    }
-
-    /// After daemon `id`'s account refused to log on with the password its latest landed write passed: what gave it.
-    /// When that was the prompt's answer and it is still the account's, it is forgotten, so that the next ask for the
-    /// account asks again; an answer given since stays.
-    ///
-    /// It is forgotten too when the account refused for a cause of its own (locked out, no right to log on as a
-    /// service): the command cannot tell the causes apart, and asking again costs a person one prompt, where keeping a
-    /// wrong answer would fail every later daemon of the account.
-    pub(in crate::backend::scm) fn refused(&self, id: &Id) -> PasswordSource {
-        let mut memo = self.memo();
-        let answer = match memo.written.get(id.as_str()) {
-            None => return PasswordSource::Earlier,
-            Some(Passed::Variable) => return PasswordSource::Variable,
-            Some(Passed::Prompt(answer)) => answer.clone(),
-        };
-        memo.forget(&answer);
-        PasswordSource::Prompt
+    /// Forgets `answer` if it is still its account's, or the account's answer since has its text, so that the next ask
+    /// for the account asks again.
+    pub(in crate::backend::scm) fn forget(&self, answer: &Answer) {
+        self.memo().forget(answer);
     }
 
     /// After a write that passed `given` was rejected for it: whether the prompt gave it. The prompt's answer is
-    /// forgotten as [`Self::refused`] forgets it.
+    /// forgotten ([`Self::forget`]).
     pub(in crate::backend::scm) fn rejected(&self, given: &Given) -> bool {
         match given {
             Given::Variable(_) => false,
             Given::Prompt { answer, .. } => {
-                self.memo().forget(answer);
+                self.forget(answer);
                 true
             }
         }
@@ -187,15 +183,60 @@ impl Remembered {
 }
 
 impl Memo {
-    /// Forgets `answer` if it is still its account's, so that the next ask for the account asks again.
+    /// [`Remembered::forget`]: an answer typed since with the same text is the same wrong password.
     fn forget(&mut self, answer: &Answer) {
-        let current = matches!(
+        let same = matches!(
             self.asked.get(&answer.sid),
-            Some(Outcome::Answered { generation, .. }) if *generation == answer.generation
+            Some(Outcome::Answered { password, generation })
+                if *generation == answer.generation || digest(password) == answer.digest
         );
-        if current {
+        if same {
             self.asked.remove(&answer.sid);
         }
+    }
+}
+
+/// What each daemon's latest landed write passed as its password, by the daemon's id, kept whether or not the manager
+/// has a prompt. A daemon no write landed for, or whose latest landed write passed none, has none.
+#[derive(Default)]
+pub(in crate::backend::scm) struct Ledger {
+    passed: Mutex<HashMap<String, Passed>>,
+}
+
+impl Ledger {
+    /// Records that a write of daemon `id` that passed `given`, or no password, landed, in place of what its earlier
+    /// write passed.
+    pub(in crate::backend::scm) fn written(&self, id: &Id, given: Option<&Given>) {
+        let mut passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
+        match given {
+            None => passed.remove(id.as_str()),
+            Some(Given::Variable(_)) => passed.insert(id.to_string(), Passed::Variable),
+            Some(Given::Prompt { answer, .. }) => passed.insert(id.to_string(), Passed::Prompt(answer.clone())),
+        };
+    }
+
+    /// After daemon `id`'s account refused to log on with the password its latest landed write passed: what gave it.
+    /// When that was `prompt`'s answer, `prompt` forgets it ([`Remembered::forget`]), so that the next ask for the
+    /// account asks again; an answer given since stays.
+    ///
+    /// It is forgotten too when the account refused for a cause of its own (locked out, no right to log on as a
+    /// service): the command cannot tell the causes apart, and asking again costs a person one prompt, where keeping a
+    /// wrong answer would fail every later daemon of the account.
+    pub(in crate::backend::scm) fn refused(&self, id: &Id, prompt: Option<&Remembered>) -> PasswordSource {
+        let answer = match self
+            .passed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id.as_str())
+        {
+            None => return PasswordSource::Earlier,
+            Some(Passed::Variable) => return PasswordSource::Variable,
+            Some(Passed::Prompt(answer)) => answer.clone(),
+        };
+        if let Some(prompt) = prompt {
+            prompt.forget(&answer);
+        }
+        PasswordSource::Prompt
     }
 }
 

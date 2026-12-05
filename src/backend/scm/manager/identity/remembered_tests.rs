@@ -210,9 +210,9 @@ fn an_error_of_another_class_is_reported_as_it_is() {
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
 
-/// Asks `prompt` for the password of `account`, whose SID is `sid`, for daemon `daemon` of `kind`, and records that
-/// the daemon's write passed it; the password.
-fn write(prompt: &Remembered, account: &str, sid: &Sid, daemon: &str, kind: DaemonKind) -> String {
+/// Asks `prompt` for the password of `account`, whose SID is `sid`, for daemon `daemon` of `kind`, and records in
+/// `ledger` that the daemon's write passed it; the password.
+fn write(prompt: &Remembered, ledger: &Ledger, account: &str, sid: &Sid, daemon: &str, kind: DaemonKind) -> String {
     let given = prompt
         .given(&PasswordRequest {
             account,
@@ -221,7 +221,7 @@ fn write(prompt: &Remembered, account: &str, sid: &Sid, daemon: &str, kind: Daem
             kind,
         })
         .unwrap();
-    prompt.written(&id(daemon), &given);
+    ledger.written(&id(daemon), Some(&given));
     given.into_password()
 }
 
@@ -230,38 +230,45 @@ fn write(prompt: &Remembered, account: &str, sid: &Sid, daemon: &str, kind: Daem
 #[skuld::test]
 fn an_answer_no_write_passed_is_not_forgotten() {
     let stated = Stated::answering(vec![Ok("right".to_owned()), Ok("asked again".to_owned())]);
-    let prompt = Remembered::new(stated.clone());
+    let (prompt, ledger) = (Remembered::new(stated.clone()), Ledger::default());
     assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "right");
 
-    assert_eq!(prompt.refused(&id("nightly")), PasswordSource::Earlier);
+    assert_eq!(ledger.refused(&id("nightly"), Some(&prompt)), PasswordSource::Earlier);
     assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "right");
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
 
 /// A refused logon forgets only the answer its daemon's write passed: an answer typed for the account since (after
-/// another daemon's write was rejected) stays for the account's next daemon, even when it is the same text.
+/// another daemon's write was rejected) stays for the account's next daemon. One typed since with the same text is the
+/// same wrong password, and is forgotten too.
 #[skuld::test]
 fn a_refused_logon_forgets_only_the_answer_its_write_passed() {
-    for retyped in ["right", "typo"] {
+    for (retyped, next, asks) in [("right", "right", 2), ("typo", "asked again", 3)] {
         let stated = Stated::answering(vec![
             Ok("typo".to_owned()),
             Ok(retyped.to_owned()),
             Ok("asked again".to_owned()),
         ]);
-        let prompt = Remembered::new(stated.clone());
+        let (prompt, ledger) = (Remembered::new(stated.clone()), Ledger::default());
         for daemon in ["frpc", "nightly"] {
-            assert_eq!(write(&prompt, "alice", &alice(), daemon, DaemonKind::Task), "typo");
+            assert_eq!(
+                write(&prompt, &ledger, "alice", &alice(), daemon, DaemonKind::Task),
+                "typo"
+            );
         }
-        assert_eq!(prompt.refused(&id("nightly")), PasswordSource::Prompt);
-        assert_eq!(write(&prompt, "alice", &alice(), "weekly", DaemonKind::Task), retyped);
+        assert_eq!(ledger.refused(&id("nightly"), Some(&prompt)), PasswordSource::Prompt);
+        assert_eq!(
+            write(&prompt, &ledger, "alice", &alice(), "weekly", DaemonKind::Task),
+            retyped
+        );
 
         assert_eq!(
-            prompt.refused(&id("frpc")),
+            ledger.refused(&id("frpc"), Some(&prompt)),
             PasswordSource::Prompt,
             "frpc's password came from the prompt"
         );
-        assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), retyped);
-        assert_eq!(*stated.asked.lock().unwrap(), ["alice", "alice"], "{retyped}");
+        assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), next, "{retyped}");
+        assert_eq!(stated.asked.lock().unwrap().len(), asks, "{retyped}");
     }
 }
 
@@ -270,16 +277,16 @@ fn a_refused_logon_forgets_only_the_answer_its_write_passed() {
 #[skuld::test]
 fn daemons_given_one_wrong_answer_are_each_told_it_came_from_the_prompt() {
     let stated = Stated::answering(vec![Ok("typo".to_owned()), Ok("right".to_owned())]);
-    let prompt = Remembered::new(stated.clone());
+    let (prompt, ledger) = (Remembered::new(stated.clone()), Ledger::default());
     for daemon in ["frpc", "sshd"] {
         assert_eq!(
-            write(&prompt, r".\alice", &alice(), daemon, DaemonKind::Service),
+            write(&prompt, &ledger, r".\alice", &alice(), daemon, DaemonKind::Service),
             "typo"
         );
     }
 
-    assert_eq!(prompt.refused(&id("frpc")), PasswordSource::Prompt);
-    assert_eq!(prompt.refused(&id("sshd")), PasswordSource::Prompt);
+    assert_eq!(ledger.refused(&id("frpc"), Some(&prompt)), PasswordSource::Prompt);
+    assert_eq!(ledger.refused(&id("sshd"), Some(&prompt)), PasswordSource::Prompt);
     assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "right");
     assert_eq!(*stated.asked.lock().unwrap(), [r".\alice", "alice"]);
 }
@@ -289,11 +296,14 @@ fn daemons_given_one_wrong_answer_are_each_told_it_came_from_the_prompt() {
 #[skuld::test]
 fn a_refused_logon_of_the_variables_password_forgets_nothing() {
     let stated = Stated::answering(vec![Ok("typed".to_owned()), Ok("asked again".to_owned())]);
-    let prompt = Remembered::new(stated.clone());
-    assert_eq!(write(&prompt, "alice", &alice(), "nightly", DaemonKind::Task), "typed");
-    prompt.written(&id("nightly"), &Given::Variable("set".to_owned()));
+    let (prompt, ledger) = (Remembered::new(stated.clone()), Ledger::default());
+    assert_eq!(
+        write(&prompt, &ledger, "alice", &alice(), "nightly", DaemonKind::Task),
+        "typed"
+    );
+    ledger.written(&id("nightly"), Some(&Given::Variable("set".to_owned())));
 
-    assert_eq!(prompt.refused(&id("nightly")), PasswordSource::Variable);
+    assert_eq!(ledger.refused(&id("nightly"), Some(&prompt)), PasswordSource::Variable);
     assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "typed");
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }

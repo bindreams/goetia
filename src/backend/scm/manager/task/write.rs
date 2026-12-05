@@ -418,9 +418,7 @@ impl Scm {
             .map_err(|e| self.forgetting_rejected(password, e))?;
         Ok(match registered {
             Registration::Created => {
-                if let Some(given) = password {
-                    self.written(id, given);
-                }
+                self.written(id, password);
                 WriteOutcome::Done
             }
             Registration::Raced => WriteOutcome::Raced,
@@ -675,9 +673,7 @@ impl Scm {
                 .map_err(|e| self.forgetting_rejected(password.as_ref(), e))?;
             return match registered {
                 Registration::Created => {
-                    if let Some(given) = &password {
-                        self.written(id, given);
-                    }
+                    self.written(id, password.as_ref());
                     Ok(())
                 }
                 Registration::Raced => Err(Error::NotInstalled { id: id.to_string() }),

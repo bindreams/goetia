@@ -3291,6 +3291,75 @@ fn only_a_landed_write_records_the_password_it_passed() {
     fake.finish();
 }
 
+/// A manager with nobody to ask (a non-interactive run, a library's `Scm::new()`) still records that a landed write
+/// passed the variable's password, so a refused logon names the variable.
+#[skuld::test]
+fn a_landed_write_records_the_variable_without_a_prompt() {
+    let (_dir, runs) = made_records();
+    let spec = task_spec_as(User::Id(AccountId::Sid(ALICE.to_owned())), Some("30 3 * * *"));
+    let fake = Fake::new();
+    fake.on_register(Ok(Registration::Created));
+    let mgr = scm(&fake).without_password_prompt(PromptAbsence::NoPrompt);
+
+    mgr.task_write_with(
+        &spec,
+        &definition(&spec),
+        None,
+        &runs,
+        &mut Running(vec![]),
+        prepared(process_user_sid(), Some("secret")),
+    )
+    .unwrap();
+
+    assert_eq!(mgr.password_refused(&id()), PasswordSource::Variable);
+    fake.finish();
+}
+
+/// A landed write that passed no password (the daemon now runs as an account that needs none) leaves nothing of the
+/// one an earlier write passed: a refused logon after it is not the variable's. For an install and for an `enable`.
+#[skuld::test]
+fn a_landed_write_with_no_password_clears_what_an_earlier_one_passed() {
+    let (_dir, runs) = made_records();
+    let spec = task_spec_as(User::Id(AccountId::Sid(ALICE.to_owned())), Some("30 3 * * *"));
+    let fake = Fake::new();
+    for _ in 0..4 {
+        fake.on_register(Ok(Registration::Created));
+    }
+    let mgr = scm(&fake);
+    let install = |password: Option<&str>| {
+        let principal = if password.is_some() {
+            process_user_sid()
+        } else {
+            users()
+        };
+        mgr.task_write_with(
+            &spec,
+            &definition(&spec),
+            None,
+            &runs,
+            &mut Running(vec![]),
+            prepared(principal, password),
+        )
+        .unwrap();
+    };
+
+    install(Some("secret"));
+    install(None);
+    assert_eq!(mgr.password_refused(&id()), PasswordSource::Earlier, "after an install");
+
+    install(Some("secret"));
+    mgr.task_set_armed_with(
+        &snapshot_of(&as_service("LocalService"), false),
+        true,
+        &runs,
+        sid_of_account,
+        |_, _| panic!("a service account is asked no password"),
+    )
+    .unwrap();
+    assert_eq!(mgr.password_refused(&id()), PasswordSource::Earlier, "after an enable");
+    fake.finish();
+}
+
 /// [`a_rejected_password_is_asked_again_at_the_next_install_of_its_account`] for `enable`, whose password is asked
 /// as the manager asks it. Only the enable that landed passed its answer to the task.
 #[skuld::test]

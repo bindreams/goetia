@@ -1105,7 +1105,7 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
 }
 
 /// A password the account rejects names what works: when the variable gave it, the variable is wrong; when the prompt
-/// did, the account's next daemon asks again. A service that cannot log on may have causes other than its password,
+/// did, the command gives it no more, though an answer typed since may stand. A service that cannot log on may have causes other than its password,
 /// and keeps the password it was installed with, so it is installed again to change it; when this command wrote it
 /// from the variable, the variable may be what is wrong.
 #[skuld::test]
@@ -1129,8 +1129,9 @@ fn report_of_a_rejected_password_names_what_works() {
         ),
         (
             task(true),
-            "failed to register the task `nightly`: wrong password. The next daemon of this account asks for its \
-             password again; to retry this one, run the command again.",
+            "failed to register the task `nightly`: wrong password. The account rejects the password typed for it at \
+             this command's prompt, which the command no longer gives the account's daemons; to retry this one, run \
+             the command again.",
         ),
         (
             service(PasswordSource::Earlier),

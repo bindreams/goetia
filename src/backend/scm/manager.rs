@@ -181,6 +181,8 @@ pub struct Scm {
     tasks: Box<dyn TaskApi>,
     /// Who is asked for a password the variable does not give ([`identity::Remembered`]), or why nobody is.
     prompt: std::result::Result<identity::Remembered, PromptAbsence>,
+    /// What each daemon's latest landed write passed as its password.
+    ledger: identity::Ledger,
 }
 
 impl Scm {
@@ -193,6 +195,7 @@ impl Scm {
             folders: FolderCheck::new(CheckPermissions::Enable),
             tasks: Box::new(Com),
             prompt: Err(PromptAbsence::NoPrompt),
+            ledger: identity::Ledger::default(),
         }
     }
 
@@ -206,6 +209,7 @@ impl Scm {
             folders: FolderCheck::new(check),
             tasks: Box::new(Com),
             prompt: Err(PromptAbsence::NoPrompt),
+            ledger: identity::Ledger::default(),
         }
     }
 
@@ -237,16 +241,14 @@ impl Scm {
     }
 
     /// The password of real user `account`, whose SID `sid` gives, for a write of daemon `id` of `kind`
-    /// ([`identity::password`]). The write tells the prompt once it lands ([`Self::written`]).
+    /// ([`identity::password`]). The write records it once it lands ([`Self::written`]).
     fn password(&self, id: &Id, kind: DaemonKind, account: &str, sid: impl FnOnce() -> Result<Sid>) -> Result<Given> {
         identity::password(self.prompt.as_ref().map_err(|absence| *absence), account, id, kind, sid)
     }
 
-    /// Tells the prompt that a write of daemon `id` that passed `given` landed ([`identity::Remembered::written`]).
-    fn written(&self, id: &Id, given: &Given) {
-        if let Ok(prompt) = self.prompt.as_ref() {
-            prompt.written(id, given);
-        }
+    /// Records that a write of daemon `id` that passed `given`, or no password, landed ([`identity::Ledger::written`]).
+    fn written(&self, id: &Id, given: Option<&Given>) {
+        self.ledger.written(id, given);
     }
 
     /// `e`, the error of a write that passed `given`, if a password. A [`Error::TaskPasswordRejected`] says whether
@@ -262,13 +264,10 @@ impl Scm {
         }
     }
 
-    /// After daemon `id`'s account refused to log on with the password its latest write passed: what gave it, the
-    /// prompt's answer forgotten if it is still the account's ([`identity::Remembered::refused`]). Nothing is looked
-    /// up.
+    /// After daemon `id`'s account refused to log on with the password its latest landed write passed: what gave it,
+    /// the prompt's answer forgotten ([`identity::Ledger::refused`]). Nothing is looked up.
     fn password_refused(&self, id: &Id) -> PasswordSource {
-        self.prompt
-            .as_ref()
-            .map_or(PasswordSource::Earlier, |prompt| prompt.refused(id))
+        self.ledger.refused(id, self.prompt.as_ref().ok())
     }
 
     /// [`Self::ask_ahead`] for an install of `spec` as `desired`, for the account `desired` runs as when it needs a
@@ -1466,15 +1465,15 @@ fn written_user(user: &User) -> Option<identity::Written<'_>> {
 /// ([`Backend::ensure_beside`]). `Parameters` follows a create immediately, minimizing the window in which a crash
 /// leaves a service with no marker; the order and the failure states are in [`writes_after_service`]. An update
 /// restates the start type the service has, rather than resetting it; see `service_info`. `written` is what
-/// [`written_user`] says of the account's spec value. `passed` hears of the password the service was written with,
-/// once it was ([`apply_gated`]).
+/// [`written_user`] says of the account's spec value. `passed` hears of the password the service was written with, or
+/// that it was written with none, once it was ([`apply_gated`]).
 fn apply(
     spec: &DaemonSpec,
     reg: &ScmRegistration,
     written: Option<identity::Written>,
     installed: Option<&ScmSnapshot>,
     password: Password<'_>,
-    passed: &dyn Fn(&Given),
+    passed: &dyn Fn(Option<&Given>),
 ) -> Result<()> {
     let gated = service_gate(reg, written, password)?;
     let mut before = None;
@@ -1636,8 +1635,8 @@ fn service_run(id: &Id) -> Result<default_log::Run> {
         .map_err(|e| to_error(&format!("query status for `{id}`"), e))
 }
 
-/// The service itself, written once [`service_gate`] has seen to what it needs: `password` is what it
-/// returned, which `passed` hears of once the service is created or changed, before the writes that follow. `was_set`
+/// The service itself, written once [`service_gate`] has seen to what it needs: `password` is what it returned, which
+/// `passed` hears of, `None` too, once the service is created or changed, before the writes that follow. `was_set`
 /// says that the service it replaces was a plain one, whose pre-shutdown time goetia set
 /// ([`generate::preshutdown_to_write`]).
 fn apply_gated(
@@ -1645,7 +1644,7 @@ fn apply_gated(
     password: Option<&Given>,
     create: bool,
     was_set: bool,
-    passed: impl FnOnce(&Given),
+    passed: impl FnOnce(Option<&Given>),
 ) -> Result<()> {
     let logon = || password.map(|given| given.password().to_owned());
     let service = if create {
@@ -1668,9 +1667,7 @@ fn apply_gated(
             .map_err(|e| to_error(&format!("update service `{}`", reg.name), e))?;
         service
     };
-    if let Some(given) = password {
-        passed(given);
-    }
+    passed(password);
     for write in writes_after_service(generate::preshutdown_to_write(reg.preshutdown, was_set), create) {
         match write {
             Write::Preshutdown(preshutdown) => service

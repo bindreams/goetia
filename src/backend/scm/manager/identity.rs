@@ -40,7 +40,7 @@ use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 mod remembered;
 #[cfg(test)]
 pub(in crate::backend::scm) use remembered::remembered_tests::Stated;
-pub(in crate::backend::scm) use remembered::{Answer, Remembered};
+pub(in crate::backend::scm) use remembered::{Answer, Ledger, Remembered};
 
 // resolve =============================================================================================================
 

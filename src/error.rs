@@ -287,8 +287,8 @@ pub enum Error {
     NotADirectory { path: PathBuf },
 
     /// Task Scheduler refused to register `task` because the user name or password of its account is wrong
-    /// (`ERROR_LOGON_FAILURE`). `asks_again`: the prompt gave the password, and asks for it again at the account's
-    /// next daemon; otherwise `GOETIA_SERVICE_PASSWORD` gave it.
+    /// (`ERROR_LOGON_FAILURE`). `asks_again`: the prompt gave the password, which the command no longer gives the
+    /// account's daemons (it asks again unless an answer was typed since); otherwise `GOETIA_SERVICE_PASSWORD` gave it.
     #[error("failed to register the task `{task}`")]
     TaskPasswordRejected {
         task: String,
@@ -1197,7 +1197,8 @@ impl Error {
                  the command again.",
             ),
             Error::TaskPasswordRejected { asks_again: true, .. } => Some(
-                "The next daemon of this account asks for its password again; to retry this one, run the command again.",
+                "The account rejects the password typed for it at this command's prompt, which the command no longer \
+                 gives the account's daemons; to retry this one, run the command again.",
             ),
             Error::ServiceLogonFailed {
                 password: PasswordSource::Earlier,
