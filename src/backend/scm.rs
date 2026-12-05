@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 pub(crate) mod default_log;
+#[cfg(windows)]
+pub(crate) mod dir;
 pub mod exit_status;
 #[cfg(windows)]
 pub(crate) mod folder;

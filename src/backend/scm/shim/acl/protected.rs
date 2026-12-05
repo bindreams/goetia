@@ -5,7 +5,9 @@
 //! and execute; the DACL is protected, so nothing it would inherit is added. A folder has the same,
 //! inherited by what is made in it. `Descriptor` holds them as SDDL, the one place the spec's
 //! permissions are written down, and [`is_as_wanted`] compares what a file has with them.
-//! `Descriptor` also makes the folders, never adopting one that exists (`Descriptor::create_each`).
+//! `Descriptor` also makes the folders, never adopting one that exists (`Descriptor::create_each`), and never
+//! through a link but one the permission check judged or, with nothing judged, one the caller vouches for
+//! (`Descriptor::create_each`).
 //! The folder of the default logs and the logs in it are protected too: SYSTEM and Administrators alone,
 //! and on a log an entry for the account the shim runs as that lets it append and nothing else.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -52,15 +54,16 @@ mod system {
         SetKernelObjectSecurity,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        OPEN_ALWAYS, READ_CONTROL, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
+        CREATE_NEW, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS, READ_CONTROL,
+        SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
     };
 
-    use super::super::{ObjectKind, ObjectSecurity, system::describe};
+    use super::super::{Judged, ObjectKind, ObjectSecurity, system::describe};
+    use crate::backend::scm::dir::ParentDir;
     use crate::backend::scm::sid::{Sid, try_sid_display};
     use crate::backend::scm::wide::wide_null;
-    use crate::error::{Error, Result};
+    use crate::error::{Error, OwnFolderKind, Result};
 
     /// Administrators own it; SYSTEM (`SY`) and Administrators (`BA`) have full control (`FA`),
     /// Everyone (`WD`) read and execute (`FR`, `FX`); `P` stops inheritance.
@@ -73,10 +76,6 @@ mod system {
     /// for administrators, and the lock's owner check would then refuse a lock another goetia made.
     /// Naming `BA` needs it enabled in the creator's token.
     const LOCK: &str = "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)";
-
-    /// What names only the owner: Administrators own it, and the DACL is left for what it is made in to
-    /// inherit. Naming `BA` needs it enabled in the creator's token, like [`LOCK`].
-    const INHERITING: &str = "O:BA";
 
     /// The folder of the shims' default logs: Administrators own it; SYSTEM and Administrators have full
     /// control of it and of what is made in it, and nobody else any right, so nobody else can list it,
@@ -110,13 +109,6 @@ mod system {
             Self::from_sddl(LOCK)
         }
 
-        /// The permissions of the folder that holds goetia's own folders under `%ProgramData%`:
-        /// Administrators own it and it inherits what `%ProgramData%` gives, as the services' logs
-        /// folder under it always has.
-        pub(crate) fn for_goetia() -> Result<Self> {
-            Self::from_sddl(INHERITING)
-        }
-
         /// The permissions of a task's run-record directory: Administrators own it; SYSTEM and
         /// Administrators have full control of it and of what is made in it; each of `principals`, the accounts the
         /// task runs as, may read, write, run and delete the files made in it (`0x1300af`: not change
@@ -128,7 +120,7 @@ mod system {
         /// it cannot make the directory READONLY, which would keep an elevated removal from deleting it.
         /// Only SYSTEM and Administrators can delete, or delete-pend, the directory. It still has
         /// `ADD_FILE`, which is all it takes to make the directory a mount point: no mask closes that,
-        /// and the elevated side never follows one (`scm::runs::dir`). **The masks cover the
+        /// and the elevated side never follows one (`scm::dir`). **The masks cover the
         /// directory and the files the account did not create.** A file the account creates is granted
         /// what its creating open asks for, whatever the masks say (there is no entry to check yet), so
         /// the handle of that open is as capable as the open asked it to be; goetia's own creating opens
@@ -265,23 +257,42 @@ mod system {
             Ok(unsafe { File::from_raw_handle(handle) })
         }
 
-        /// Creates the folder `path`, whose parent exists, with this descriptor.
-        pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
-            let wide = wide_null(path)?;
-            let attributes = self.attributes();
-            // SAFETY: `wide` is NUL-terminated and `attributes` points at `self.raw`, which is live
-            // for the call.
-            if unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+        /// Creates the folder `path` with this descriptor in its parent, which this command made just before: the
+        /// step of [`Descriptor::create_each`] after the first. The parent is opened without following a link and
+        /// refused if it is one ([`OwnFolderKind::JustMade`]); the folder is made relative to that handle
+        /// ([`ParentDir::create`]). One that exists is [`Error::AlreadyExists`].
+        pub(in crate::backend::scm) fn create_in_made(&self, path: &Path) -> Result<()> {
+            self.create_under(path, |parent| ParentDir::open_own(parent, OwnFolderKind::JustMade))
         }
 
-        /// Creates each of `paths` in order, as folders with this descriptor, each with a call that
-        /// fails when it exists, so that goetia never adopts a folder it did not make: see [`created`].
-        pub(crate) fn create_each(&self, paths: &[PathBuf]) -> Result<()> {
-            for path in paths {
-                self.create_dir(path).map_err(|e| created(path, e))?;
+        /// Creates the folder `path` with this descriptor in its parent, opened by `open`.
+        fn create_under(&self, path: &Path, open: impl FnOnce(&Path) -> Result<ParentDir>) -> Result<()> {
+            let absolute = std::path::absolute(path).map_err(|e| Error::os_at("create", path, e))?;
+            let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+                return Err(Error::os_at(
+                    "create",
+                    &absolute,
+                    io::Error::new(io::ErrorKind::InvalidInput, "it has no folder to be made in"),
+                ));
+            };
+            open(parent)?.create(name, self)
+        }
+
+        /// Creates each of `paths`, the missing folders of one path outermost first ([`missing_components`]), as
+        /// folders with this descriptor, each with a call that fails when it exists, so that goetia never adopts a
+        /// folder it did not make: see [`appeared`]. The first is made in the folder `parent` says the permission
+        /// check judged, through the links it judged and no other, and with nothing judged where its path leads
+        /// ([`ParentDir::open_judged`]); each other in the folder made before it ([`Descriptor::create_in_made`]). A
+        /// folder to make one in that is not the one judged is [`Error::FolderNotAsJudged`], and one goetia made that
+        /// is a link [`Error::OwnFolderLink`].
+        pub(crate) fn create_each(&self, paths: &[PathBuf], parent: &Judged) -> Result<()> {
+            let Some((first, rest)) = paths.split_first() else {
+                return Ok(());
+            };
+            self.create_under(first, |at| ParentDir::open_judged(at, parent))
+                .map_err(appeared)?;
+            for path in rest {
+                self.create_in_made(path).map_err(appeared)?;
             }
             Ok(())
         }
@@ -350,23 +361,21 @@ mod system {
         Ok(missing)
     }
 
-    /// The error for `error`, from creating `path`, which was found missing. A folder that exists
-    /// now was made by someone else since, and goetia cannot tell a hostile one from another's (a
-    /// non-administrator can add folders under `C:\` and `%ProgramData%`, and could leave a link): it
-    /// is refused.
-    pub(super) fn created(path: &Path, error: io::Error) -> Error {
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            return Error::os_at("create", path, error);
-        }
+    /// The error for `error`, from creating a folder that was found missing. A folder that exists now
+    /// ([`Error::AlreadyExists`]) was made by someone else since, and goetia cannot tell a hostile one from
+    /// another's (a non-administrator can add folders under `C:\` and `%ProgramData%`, and could leave a link): it
+    /// is refused. Any other error is itself.
+    pub(super) fn appeared(error: Error) -> Error {
+        let Error::AlreadyExists { path } = &error else {
+            return error;
+        };
         Error::Step {
             what: format!(
                 "refusing `{}`: it appeared after goetia found it missing, so goetia did not make it and cannot \
                  vouch for it",
                 path.display()
             ),
-            source: Box::new(Error::AlreadyExists {
-                path: path.to_path_buf(),
-            }),
+            source: Box::new(error),
         }
     }
 
