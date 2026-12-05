@@ -1569,12 +1569,13 @@ Each account is asked once per command, and its answer goes to every daemon and 
 command that runs as it: `install --enable` of a task asks once, and `enable` of two tasks that run as
 different users asks for each user's password. `alice`, `.\alice` and `HOST\alice` are one account. A
 password Task Scheduler refuses as wrong fails that task. SCM does not check a service's password when the
-service is installed: a wrong one fails every start of the service, `install --start`'s included. When
-Task Scheduler rejects a password typed at the prompt, or a service cannot start because its account could
-not log on with one, the account's next daemon asks for the password again. When goetia cannot tell which
-account it was, every account's next daemon asks. A password from `GOETIA_SERVICE_PASSWORD` is read from
-the variable again. A service keeps the password it was installed with, and an install that finds the
-service up to date writes none, so uninstall the service and install it again to give it the right one.
+service is installed: a wrong one fails every start of the service, `install --start`'s included. Each
+time Task Scheduler refuses a task's password, or a service cannot start because its account could not log
+on, goetia forgets the password typed at the prompt for that account, and the account's next daemon in the
+command asks for it again. When goetia cannot tell which account refused, it forgets every account's typed
+password. A password from `GOETIA_SERVICE_PASSWORD` is read from the variable again. A service keeps the
+password it was installed with, and an install that finds the service up to date writes none, so
+uninstall the service and install it again to give it the right one.
 `install` asks only when it will change the daemon, and while it holds nothing another goetia command on
 the machine waits for, so that nothing waits while you type. It reads what is installed first: a daemon
 that is up to date, or a conflict without `--force`, asks nothing, and a read that fails asks. If

@@ -902,6 +902,38 @@ fn as_user(spec: DaemonSpec, user: User) -> DaemonSpec {
     }
 }
 
+/// A refusal whose account names no one (it no longer exists) forgets every answer: the account that refused cannot
+/// be told, so each account is asked again.
+#[skuld::test]
+fn a_refusal_whose_account_is_gone_forgets_every_answer() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let host = command(r"C:\app\app.exe");
+    let (provider, _) = FakeProvider::new(host.clone(), host);
+    let prompt = identity::Stated::answering(
+        ["alice's", "bob's", "alice's again", "bob's again"]
+            .into_iter()
+            .map(|answer| Ok(answer.to_owned()))
+            .collect(),
+    );
+    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());
+    let id = Id::try_from("frpc").unwrap();
+    let password = |account: &str, rid: u32| {
+        let sid = crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, rid]);
+        mgr.password(&id, DaemonKind::Service, account, || Ok(sid)).unwrap()
+    };
+    assert_eq!(password("alice", 1001), "alice's");
+    assert_eq!(password("bob", 1002), "bob's");
+
+    mgr.forget_refused(|| Ok(None));
+
+    assert_eq!(password("alice", 1001), "alice's again");
+    assert_eq!(password("bob", 1002), "bob's again");
+    assert_eq!(*prompt.asked.lock().unwrap(), ["alice", "bob", "alice", "bob"]);
+}
+
 /// With a prompt there to ask, an install of a daemon whose account needs no password reads nothing ahead and asks
 /// nobody: LocalSystem, a built-in or a virtual account, as a `protocol: native` or a `protocol: plain` service, and a
 /// task of a built-in.

@@ -1334,7 +1334,8 @@ fn registered_account_sid(cfg: &ServiceConfig) -> Result<Option<Sid>> {
     }
 }
 
-/// [`registered_account_sid`] of service `id` as SCM has it configured now.
+/// [`registered_account_sid`] of service `id` as SCM has it configured now. Its `None` (a deleted account) names no
+/// account that refused, so [`Scm::forget_refused`] forgets every answer.
 fn configured_account_sid(id: &Id) -> Result<Option<Sid>> {
     let (_scm, service) = open_existing(id, "read the account of", ServiceAccess::QUERY_CONFIG)?;
     let cfg = service

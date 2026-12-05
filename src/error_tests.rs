@@ -1123,7 +1123,8 @@ fn report_of_a_rejected_password_names_what_works() {
             task,
             "failed to register the task `nightly`: wrong password. The account rejected the password. If the \
              password came from GOETIA_SERVICE_PASSWORD, set the variable to the account's password; if it was typed \
-             at the prompt, the next ask for this account asks again. Run the command again to retry this task.",
+             at the prompt, this account's next daemon in this command asks for it again. Run the command again to \
+             retry this task.",
         ),
         (
             service,
@@ -1131,7 +1132,7 @@ fn report_of_a_rejected_password_names_what_works() {
              wrong, or the account may lack the right to log on as a service or be disabled, locked out or expired. \
              A service keeps the password it was installed with: if that is wrong, uninstall the daemon and install \
              it again with the right one. If the password came from GOETIA_SERVICE_PASSWORD, correct the variable \
-             first; if it was typed at the prompt, the account's next daemon asks for it again.",
+             first; if it was typed at the prompt, this account's next daemon in this command asks for it again.",
         ),
     ] {
         assert_eq!(rejected.report().to_string(), said, "{rejected:?}");
