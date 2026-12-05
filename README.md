@@ -1537,7 +1537,9 @@ attributes, which while the folder is empty makes it a junction; or can change
 the attributes of, or add an entry to, a junction or a directory symlink on the
 way, either of which retargets it. The right to add to a folder further up, or
 to change its attributes, is accepted: that folder holds the next one on the
-way, so it is never empty. Every `protocol: plain` install verifies the file against its
+way, so it is never empty. A volume root as the shim's own folder is refused
+where other accounts may add entries to it, as Authenticated Users may to a
+stock `C:\` or `D:\`: choose a folder of its own. Every `protocol: plain` install verifies the file against its
 name and repairs it, also when the service is already up to date. Goetia
 versions on one machine each register their own file, and none deletes a file
 another service still uses.
@@ -1586,11 +1588,13 @@ does not talk to SCM. It writes one record of how each run ended
 to `%ProgramData%\Goetia\runs\<id>`, where `run` and `stop` read it (`status`
 reads Task Scheduler, not these), and a later run prunes the older records.
 `uninstall` reads them while it stops the runs, then removes them. An elevated
-`install` makes `%ProgramData%\Goetia` and `Goetia\runs` with the shim folder's
-permissions and `Goetia\logs` for SYSTEM and Administrators alone, judges each
-with the shim folder's permission check, and refuses one that is there and is
-not as it makes it, never repairing it: delete it by hand and run `install`
-again.
+`install` of a daemon that runs under the host makes `%ProgramData%\Goetia` with
+the shim folder's permissions and `Goetia\logs` for SYSTEM and Administrators
+alone, and judges each with the shim folder's permission check. An `install` of a
+task also makes `Goetia\runs` with the shim folder's permissions; the permission
+check does not judge it, and it is held only to how `install` makes it. One of
+these that is there and is not as `install` makes it is refused, never repaired:
+delete it by hand and run `install` again.
 
 ### Shipping the shim from a library
 

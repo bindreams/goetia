@@ -219,8 +219,9 @@ const FILE_TAMPERING: [(u32, &str); 4] = [
 /// documentation. Each object is judged by its own kind: a file by [`FILE_TAMPERING`], a folder by
 /// [`DIRECTORY_TAMPERING`], the folder goetia writes into by [`TARGET_FOLDER_TAMPERING`], a link by
 /// [`LINK_TAMPERING`]. The folders are judged before any file, since a file inherits what its folder grants and the
-/// folder is what to fix; each kind in the order of `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for
-/// the shim's own folders. An `OWNER RIGHTS` entry grants the object's owner, so it is trusted where the owner is.
+/// folder is what to fix; each kind in the order of `chain`. `daemon` is the daemon's account, trusted beside the
+/// fixed three; `None` for the shim's own folders. An `OWNER RIGHTS` entry grants the object's owner, so it is
+/// trusted where the owner is.
 pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::result::Result<(), Unsafe> {
     let trusted = |sid: &Sid| is_trusted(sid) || daemon == Some(sid);
     let folders = chain.iter().filter(|object| object.kind.is_folder());

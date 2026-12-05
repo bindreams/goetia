@@ -139,8 +139,8 @@ pub(super) enum DeleteOutcome {
     /// Windows refused the delete for a reason that is no handle: a permission, say.
     Failed(io::Error),
     /// The directory is a link now: its account made it a mount point after it was opened (see the
-    /// [module's note](crate::backend::scm::dir)). What is left to do is to delete the link ([`Dir::remove`]); no listing
-    /// taken before holds anything of it.
+    /// [module's note](crate::backend::scm::dir)). What is left to do is to delete the link ([`Dir::remove`]); no
+    /// listing taken before holds anything of it.
     Linked,
 }
 
