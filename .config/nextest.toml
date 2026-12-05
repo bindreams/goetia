@@ -13,7 +13,8 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 status-level = "skip"
 final-status-level = "skip"
 
-# TEMPORARY measurement for fix/launchd-calendar-hang: the probe waits past a timer's first fire.
+# The calendar test waits for a timer's real fire: up to four minutes from its start (a lead of at most
+# three, then the minute the fire names).
 [[profile.ci.overrides]]
-filter = 'test(=calendar::next_run_is_the_earliest_fire_launchd_registered)'
+filter = 'test(=calendar::next_run_is_when_launchd_runs_the_job)'
 slow-timeout = { period = "60s", terminate-after = 10 }

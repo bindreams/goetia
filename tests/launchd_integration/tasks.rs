@@ -49,7 +49,7 @@ fn timer_of(id: &str) -> String {
 }
 
 /// How many times launchd has started the job `label`.
-fn runs_of(label: &str) -> u64 {
+pub(crate) fn runs_of(label: &str) -> u64 {
     let printed = print_job(label).stdout;
     print_field(&printed, "runs = ")
         .and_then(|runs| runs.parse().ok())
