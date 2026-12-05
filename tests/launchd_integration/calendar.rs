@@ -32,7 +32,19 @@ pub(crate) fn registered_fires(label: &str, count: usize, zone: &TimeZone, after
         .to_zoned(TimeZone::UTC)
         .strftime("%Y-%m-%d %H:%M:%S%z")
         .to_string();
+    // TEMPORARY diagnostics for fix/launchd-calendar-hang.
+    let began = std::time::Instant::now();
+    let mut polls = 0u64;
+    let mut dumped = false;
     loop {
+        polls += 1;
+        let loud = polls <= 3 || polls.is_multiple_of(25);
+        if loud {
+            eprintln!(
+                "DIAG {label} poll {polls} begins at {:.1}s",
+                began.elapsed().as_secs_f64()
+            );
+        }
         let shown = cmd::run(
             "log",
             &[
@@ -62,8 +74,19 @@ pub(crate) fn registered_fires(label: &str, count: usize, zone: &TimeZone, after
             fires.len() <= count,
             "more entries registered than `print` lists:\n{shown}"
         );
+        if loud {
+            eprintln!(
+                "DIAG {label} poll {polls} ends at {:.1}s with {} entries",
+                began.elapsed().as_secs_f64(),
+                fires.len()
+            );
+        }
         if fires.len() == count {
             return fires.into_values().collect();
+        }
+        if !dumped && began.elapsed() >= std::time::Duration::from_secs(30) {
+            dumped = true;
+            crate::calendar_probe::diag_dump(label, &start, &fires.keys().cloned().collect());
         }
     }
 }

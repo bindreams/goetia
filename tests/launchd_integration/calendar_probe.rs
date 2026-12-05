@@ -153,3 +153,73 @@ fn probe_stream_against_log_show(#[fixture(launchd_group)] _group: &Group) {
         markers.len()
     );
 }
+
+/// What the store and launchd hold when the `Registered` lines of `label` stall.
+pub(crate) fn diag_dump(label: &str, start: &str, seen: &BTreeSet<String>) {
+    eprintln!("DIAG DUMP {label} since {start}: {} entries seen", seen.len());
+    let printed = print_job(label).stdout;
+    let marker = format!("{label}.");
+    let listed: BTreeSet<String> = printed
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(marker.as_str()))
+        .filter_map(|rest| rest.split_once(" => ").map(|(id, _)| id.to_string()))
+        .collect();
+    let missing: Vec<&String> = listed.difference(seen).collect();
+    eprintln!(
+        "DIAG listed ids {}, missing {}: {missing:?}",
+        listed.len(),
+        missing.len()
+    );
+    let uea = cmd::run("launchctl", &["print", "system/com.apple.UserEventAgent-System"]).stdout;
+    for line in uea
+        .lines()
+        .filter(|l| l.contains("pid =") || l.contains("state =") || l.contains("runs ="))
+    {
+        eprintln!("DIAG uea {}", line.trim());
+    }
+    let queries = [
+        ("uea", "process == \"UserEventAgent\"".to_string()),
+        ("label", format!("eventMessage CONTAINS \"{label}\"")),
+        (
+            "loss",
+            "process == \"logd\" OR eventMessage CONTAINS[c] \"quarantin\" OR eventMessage CONTAINS[c] \"dropped\""
+                .to_string(),
+        ),
+    ];
+    for (name, predicate) in queries {
+        let shown = cmd::run(
+            "log",
+            &[
+                "show",
+                "--info",
+                "--debug",
+                "--style",
+                "compact",
+                "--start",
+                start,
+                "--predicate",
+                &predicate,
+            ],
+        );
+        let lines: Vec<&str> = shown.stdout.lines().collect();
+        let registered = lines
+            .iter()
+            .filter(|l| l.contains(&format!("Registered StartCalendarInterval: {label}.")))
+            .count();
+        eprintln!(
+            "DIAG query {name}: exit {:?}, {} lines, {registered} Registered lines of the label",
+            shown.code,
+            lines.len()
+        );
+        for line in lines
+            .iter()
+            .filter(|l| !l.contains(&format!("Registered StartCalendarInterval: {label}.")))
+            .take(150)
+        {
+            eprintln!("DIAG {name} | {}", line.chars().take(300).collect::<String>());
+        }
+        for line in shown.stderr.lines().take(20) {
+            eprintln!("DIAG {name} stderr | {line}");
+        }
+    }
+}

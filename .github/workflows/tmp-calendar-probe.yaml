@@ -31,12 +31,12 @@ jobs:
           run() { # run <flood> <filter>
             sudo --preserve-env=GOETIA_TEST_LAUNCHD_CONSENT PROBE_FLOOD="$1" \
               "$nextest" nextest run --archive-file nextest-archive.tar.zst --profile ci --no-capture \
-              -E "binary(launchd_integration) & test(/$2/)" 2>&1 | grep -E 'PROBE|PASS|FAIL|TIMEOUT|panicked'
+              -E "binary(launchd_integration) & test(/$2/)" 2>&1 | grep -E 'PROBE|DIAG|PASS|FAIL|TIMEOUT|panicked'
           }
-          for i in $(seq 1 3); do echo "=== fixed test pass $i"; run 0 next_run_is_the_earliest_fire_launchd_registered; done
-          echo "=== the Registered lines' type, subsystem and category"
-          sudo log show --last 15m --info --debug --style ndjson             --predicate 'eventMessage BEGINSWITH "Registered StartCalendarInterval: goetia-test-"' | head -3
-          echo "=== the same, without --info --debug"
-          sudo log show --last 15m --style compact             --predicate 'eventMessage BEGINSWITH "Registered StartCalendarInterval: goetia-test-"' | head -4
-          echo "=== log config"
-          sudo log config --status
+          for i in $(seq 1 60); do echo "=== probe pass $i"; run 0 probe_stream_against_log_show; done
+          for i in $(seq 1 60); do echo "=== fixed test pass $i"; run 0 next_run_is_the_earliest_fire_launchd_registered; done
+          for i in $(seq 1 2); do
+            echo "=== whole launchd binary, pass $i"
+            sudo --preserve-env=GOETIA_TEST_LAUNCHD_CONSENT               "$nextest" nextest run --archive-file nextest-archive.tar.zst --profile ci -E "binary(launchd_integration)"               > "whole-$i.log" 2>&1
+            grep -E "TIMEOUT|FAIL|DIAG|PROBE|calendar" "whole-$i.log"
+          done
