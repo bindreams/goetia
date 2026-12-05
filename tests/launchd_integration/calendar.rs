@@ -19,6 +19,8 @@ use crate::support::{self, Group, launchd_group, wait};
 use crate::tasks::runs_of;
 
 const MINUTE: Duration = Duration::from_secs(60);
+/// The least lead from planning to the first fire: a margin for launchd to arm the timer.
+const LEAD_FLOOR: Duration = Duration::from_secs(120);
 
 /// When the job's run began, by the second its command wrote to `ran`; `None` while `ran` holds no whole
 /// line.
@@ -61,18 +63,25 @@ struct Armed {
     ran: PathBuf,
 }
 
-/// Plans a timer whose earliest entry is `first`, installs and enables it, and reads its `next_run`.
-/// `None` when setup reached `first`: the attempt cannot tell when launchd armed the timer, so it is
-/// uninstalled and says how long setup took.
-fn arm(mgr: &Launchd, zone: &TimeZone) -> Option<Armed> {
+/// How one call of [`arm`] went.
+enum ArmOutcome {
+    Armed(Armed),
+    /// Setup reached the first fire and `next_run` named a later entry. The attempt is uninstalled; the
+    /// next one plans with this lead.
+    Replan(Duration),
+}
+
+/// Plans a timer whose earliest entry is `first`, the first whole minute more than `min_lead` ahead,
+/// installs and enables it, and reads its `next_run`. Panics if status returned before `first` with a
+/// `next_run` other than `first`.
+fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
     let id = support::random_test_id();
     let task_id = id_of(&id);
     let timer = format!("{id}@timer");
 
-    // The earliest entry is the start of a minute 120 to 180 s ahead: a margin for launchd to arm the
-    // timer.
     let now = Timestamp::now();
-    let first = Timestamp::from_second((now.as_second() + 120) / 60 * 60 + 60).expect("a time");
+    let ahead = now.checked_add(min_lead).expect("a time");
+    let first = Timestamp::from_second(ahead.as_second() / 60 * 60 + 60).expect("a time");
     let lead = Duration::try_from(first.duration_since(now)).expect("a fire ahead");
     let local = first.to_zoned(zone.clone());
     let list = |base: i8, step: i8, n: i8, modulo: i8| {
@@ -100,23 +109,29 @@ fn arm(mgr: &Launchd, zone: &TimeZone) -> Option<Armed> {
         .next_run
         .unwrap_or_else(|| panic!("an armed timer has a next run: {status:?}"));
 
-    if returned >= first {
-        eprintln!(
-            "{timer}: setup took {:.1?} against a lead of {lead:.1?}, reaching the first fire {first}; planning again",
-            returned.duration_since(now).unsigned_abs(),
+    // `next_run` is the first entry strictly after goetia read the time. Naming `first`, it was computed
+    // before `first` and after enable returned, so the wait holds whenever status returned. A status that
+    // returned before `first` must name it.
+    if at(next_run) != first {
+        assert!(
+            returned >= first,
+            "{timer}: next_run {} is not the first fire {first} of `{schedule}`; the lead was {lead:.1?}, enable returned {} it, status returned {} it",
+            at(next_run),
+            relative(enabled, first),
+            relative(returned, first),
         );
-        return None;
+        // Twice the setup, so a slow machine converges on a lead it fits instead of drawing again.
+        let setup = returned.duration_since(now).unsigned_abs();
+        let next_lead = (setup * 2).max(LEAD_FLOOR);
+        eprintln!(
+            "{timer}: setup took {setup:.1?} against a lead of {lead:.1?}: enable returned {} the first fire {first}, status returned {} it, naming next_run {}. Planning again with a lead of at least {next_lead:.1?}; the test re-plans until a setup fits or it is killed, and outside the `ci` profile nothing else bounds it",
+            relative(enabled, first),
+            relative(returned, first),
+            at(next_run),
+        );
+        return ArmOutcome::Replan(next_lead);
     }
-    // goetia computed `next_run` before `first`, so `first` is the entry it must name. Waiting for any
-    // other could also outlast the test's kill.
-    assert!(
-        at(next_run) == first,
-        "{timer}: next_run {} is not the first fire {first} of `{schedule}`; the lead was {lead:.1?}, enable returned {} it, status returned {} it",
-        at(next_run),
-        relative(enabled, first),
-        relative(returned, first),
-    );
-    Some(Armed {
+    ArmOutcome::Armed(Armed {
         _guard: guard,
         _dir: dir,
         id,
@@ -137,9 +152,11 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
     let zone = system_zone().expect("the system time zone");
     // A slow machine re-plans until one setup fits in its lead; the test's kill bounds a machine that
     // never does.
+    let mut lead = LEAD_FLOOR;
     let armed = loop {
-        if let Some(armed) = arm(&mgr, &zone) {
-            break armed;
+        match arm(&mgr, &zone, lead) {
+            ArmOutcome::Armed(armed) => break armed,
+            ArmOutcome::Replan(next) => lead = next,
         }
     };
     let Armed {
