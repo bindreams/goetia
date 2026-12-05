@@ -134,7 +134,7 @@ use crate::backend::scm::instance::TaskAccount;
 use crate::backend::scm::kill::system::Held;
 use crate::backend::scm::kill::{HeldProcess, HoldOutcome, hold_if_possible};
 use crate::backend::scm::parameters::Parameters;
-use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, check_log};
+use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, check_log, refuse_host_link};
 use crate::backend::scm::shim::embedded::{ShimFile, folder_in, shim_file};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::shim::marker;
@@ -382,7 +382,7 @@ impl Scm {
         // and makes no folder. Always judged, whatever `folders` is: no caller guarantees them.
         let judge = FolderCheck::new(CheckPermissions::Enable);
         let program_data = program_data()?;
-        make_goetia_folders(&program_data, |path| judge.check(path))?;
+        make_goetia_folders(&program_data, |path| judge.judge(path))?;
         default_log::refuse_logs_in_folder(&program_data, &spec.common().id, spec.common().logs.as_deref())?;
         if let Some(logs) = spec.common().logs.as_deref() {
             check_log(&spec.common().id, logs, daemon()?.sid(), account)?;
@@ -391,6 +391,7 @@ impl Scm {
         let provided = shim.provide(&self.folders)?;
         let provided = confirm_provided(rendered, provided)?;
         require_absolute(&provided.exe)?;
+        refuse_host_link(&provided.exe)?;
         self.folders.check(&provided.exe)?;
         marker::verify(&provided.exe)?;
         Ok(lock)

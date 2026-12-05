@@ -50,7 +50,6 @@
 //! install of any daemon that runs through the shim host begins (a service or a task, a change between
 //! them included) and by [`Runs::ensure_roots`].
 
-pub(in crate::backend::scm) mod dir;
 mod files;
 
 use std::collections::BTreeSet;
@@ -65,12 +64,12 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
 use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
-use self::dir::{Dir, SHARE_ALL};
 use self::files::DeleteOutcome;
+use super::dir::{Dir, ParentDir, SHARE_ALL};
 use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
-use super::shim::acl::{Descriptor, FolderCheck};
+use super::shim::acl::{Descriptor, FolderCheck, Judged};
 use super::sid::{Sid, distinct};
-use crate::error::{Error, Result};
+use crate::error::{Error, OwnFolderKind, Result};
 use crate::spec::Id;
 
 use super::instance::InstanceId;
@@ -404,15 +403,15 @@ impl Runs {
     /// does (`%ProgramData%` lets any user create a folder in it). None is ever adopted or repaired:
     ///
     /// - `Goetia` and `Goetia\logs` are [`make_goetia_folders`](super::folder::make_goetia_folders)'s, judged
-    ///   by `folders`: one that is missing is made, one that is there must pass over its whole chain or it is
-    ///   refused ([`Error::FolderUnsafe`]), and one that appears after it was found missing is refused too.
-    /// - `runs` that is missing is made with [`Descriptor::for_folder`]. One that is there must be as
-    ///   that is (owner, protection and entries), or it is refused ([`Error::FolderNotAsMade`]); so is
-    ///   `logs`, which [`make_goetia_folders`](super::folder::make_goetia_folders) makes protected.
+    ///   by `folders`: one that is missing is made; one that is there is held to how it is made first, and refused
+    ///   when it is not as made ([`Error::FolderNotAsMade`]), then must pass over its whole chain or it is refused
+    ///   ([`Error::FolderUnsafe`]); one that appears after it was found missing is refused too.
+    /// - `runs` that is missing is made with [`Descriptor::for_folder`], in `Goetia` as `folders` judged it. One that
+    ///   is there must be as that is (owner, protection and entries), or it is refused ([`Error::FolderNotAsMade`]).
     ///
     /// Call it before [`Runs::ensure`] on every write of a task, since a reinstall may find them gone.
     pub(crate) fn ensure_roots(&self, folders: &FolderCheck) -> Result<()> {
-        self.roots(|path| folders.check(path), Making::Make).map(drop)
+        self.roots(|path| folders.judge(path), Making::Make).map(drop)
     }
 
     /// [`Runs::ensure_roots`] making nothing, for a caller that only reads records and must not read them under
@@ -422,7 +421,7 @@ impl Runs {
     /// is [`FolderOutcome::Foreign`], and nothing is judged. When both are goetia's, the verdict is the one
     /// `ensure_roots` reaches, with the same error (`judge` judges each folder), and every error is returned: the
     /// chain is goetia's own. `logs`, which holds no records, is not judged.
-    pub(crate) fn judge_roots(&self, judge: impl Fn(&Path) -> Result<()>) -> Result<FolderOutcome> {
+    pub(crate) fn judge_roots(&self, judge: impl Fn(&Path) -> Result<Judged>) -> Result<FolderOutcome> {
         self.roots(judge, Making::Nothing)
     }
 
@@ -442,7 +441,7 @@ impl Runs {
     /// The one judgement of the folders above the directory, which `making` says makes what is missing or not. Under
     /// [`Making::Nothing`] whose they are is read first, and a missing or foreign `Goetia` or `runs` is judged not at
     /// all: a trusted `Goetia` with no `runs` is `Absent` without `Goetia` being judged.
-    fn roots(&self, judge: impl Fn(&Path) -> Result<()>, making: Making) -> Result<FolderOutcome> {
+    fn roots(&self, judge: impl Fn(&Path) -> Result<Judged>, making: Making) -> Result<FolderOutcome> {
         if making == Making::Nothing {
             match self.ownership()? {
                 FolderOwnership::Missing => return Ok(FolderOutcome::Absent),
@@ -450,10 +449,10 @@ impl Runs {
                 FolderOwnership::Goetias => {}
             }
         }
-        if goetia_folders(self.program_data(), judge, making)? == FolderOutcome::Absent {
+        if goetia_folders(self.program_data(), &judge, making)? == FolderOutcome::Absent {
             return Ok(FolderOutcome::Absent);
         }
-        ensure_as_made(&self.root, &Descriptor::for_folder()?, making)
+        ensure_as_made(&self.root, &Descriptor::for_folder()?, making, &judge)
     }
 
     pub(crate) fn program_data(&self) -> &Path {
@@ -467,30 +466,42 @@ impl Runs {
     /// the task, so that a reinstall that changes the account can still write.
     ///
     /// A directory that is there and is a link (the account can make one: see the module's note) is
-    /// refused ([`io::ErrorKind::NotADirectory`]) and nothing is written to what it points to; the
-    /// uninstall removes it ([`Runs::remove_all`]).
+    /// [`Error::RecordsDirLink`] and nothing is written to what it points to; the uninstall removes it
+    /// ([`Runs::remove_all`]). `runs` that is a link is [`Error::OwnFolderLink`] of [`OwnFolderKind::Runs`].
     ///
     /// It also takes away a removal's marker that an uninstall left when it died ([`Runs::remove_all`]), and the
     /// one an account change placed ([`Runs::close`]) once it has deleted the old registration: the task is
     /// installed again, and its `run` must not back off.
-    pub(crate) fn ensure(&self, principals: &[Sid]) -> io::Result<()> {
-        let permissions = Descriptor::for_runs(&distinct(principals)).map_err(io::Error::other)?;
-        match permissions.create_dir(&self.dir) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                permissions.set_dacl_of(Dir::open_for_dacl(&self.dir)?.file())
-            }
+    pub(crate) fn ensure(&self, principals: &[Sid]) -> Result<()> {
+        let permissions = Descriptor::for_runs(&distinct(principals))?;
+        let made = ParentDir::open_own(&self.root, OwnFolderKind::Runs)
+            .and_then(|runs| runs.create(OsStr::new(&self.id), &permissions));
+        match made {
+            Err(Error::AlreadyExists { .. }) => Dir::open_for_dacl(&self.dir).and_then(|dir| {
+                permissions
+                    .set_dacl_of(dir.file())
+                    .map_err(|e| Error::os_at("set the permissions of", &self.dir, e))
+            }),
             made => made,
         }?;
         self.reopen()
+            .map_err(|e| Error::os("take the removal's marker away", e))
     }
 
-    /// Read-only: refuses what [`Runs::ensure`] would refuse of an existing directory (a link: NotADirectory). A
-    /// missing directory passes; so does a permissions write that later fails.
-    pub(crate) fn check_directory(&self) -> io::Result<()> {
-        match Dir::open(&self.dir) {
+    /// Read-only: refuses a link as [`Runs::ensure`] does, at `runs` ([`Error::OwnFolderLink`]) and at the directory
+    /// ([`Error::RecordsDirLink`]). A missing `runs` or directory passes; so does a permissions write that later fails.
+    pub(crate) fn check_directory(&self) -> Result<()> {
+        match Dir::open_even_if_link(&self.root) {
+            Ok(runs) if runs.is_link() => return Err(runs.own_link_refusal(OwnFolderKind::Runs)),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(Error::os_at("open", &self.root, e)),
+        }
+        match Dir::open_even_if_link(&self.dir) {
+            Ok(dir) if dir.is_link() => Err(dir.link_refusal()),
             Ok(_) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
+            Err(e) => Err(Error::os(format!("use the run records of `{}`", self.id), e)),
         }
     }
 
@@ -671,7 +682,7 @@ impl Runs {
     fn has_directory(&self) -> bool {
         let name = self.dir.file_name().expect("the directory has a name");
         match Dir::open(&self.root) {
-            Ok(root) => match root.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0) {
+            Ok(root) => match root.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0, None) {
                 Ok(_) => true,
                 Err(status) => !files::is_gone(status),
             },

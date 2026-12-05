@@ -34,7 +34,7 @@ use crate::backend::scm::manager::{
     registered_account_sid, registry, service_gate, written_user,
 };
 use crate::backend::scm::runs::{Runs, unfinished_change};
-use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck};
+use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, Judged};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::sid::{Sid, distinct, sid_from_parts};
 use crate::backend::scm::task_xml::{TaskXml, Token, builtin_sid};
@@ -421,11 +421,9 @@ enum Registering {
 
 /// The record directory of `id` with permissions that name `accounts`. Nothing is read back.
 fn run_records(id: &Id, runs: &Runs, accounts: &[Sid]) -> Result<()> {
-    runs.ensure(accounts).map_err(|e| {
-        Error::os(
-            format!("make the run records of `{id}` writable by {}", whose(accounts)),
-            e,
-        )
+    runs.ensure(accounts).map_err(|e| Error::Step {
+        what: format!("make the run records of `{id}` writable by {}", whose(accounts)),
+        source: Box::new(e),
     })
 }
 
@@ -475,11 +473,11 @@ fn whose(accounts: &[Sid]) -> &'static str {
 /// failure of the judgement fails the install.
 pub(in crate::backend::scm) fn refuse_held_records_at(id: &Id) -> Result<()> {
     let folders = FolderCheck::new(CheckPermissions::Enable);
-    refuse_held_records_in(&program_data()?, id, |path| folders.check(path))
+    refuse_held_records_in(&program_data()?, id, |path| folders.judge(path))
 }
 
 /// [`refuse_held_records_at`] under `program_data`, whose folders `judge` judges.
-fn refuse_held_records_in(program_data: &Path, id: &Id, judge: impl Fn(&Path) -> Result<()>) -> Result<()> {
+fn refuse_held_records_in(program_data: &Path, id: &Id, judge: impl Fn(&Path) -> Result<Judged>) -> Result<()> {
     let runs = Runs::of(program_data, id);
     match runs.judge_roots(judge) {
         Ok(FolderOutcome::Present) => refuse_held_records(id, &runs),
@@ -516,8 +514,7 @@ fn task_records(id: &Id, runs: &Runs, principal: &Sid, kept_log: &[Sid]) -> Resu
 /// ([`default_log::check`]). An account change calls it first, before anything is sent: the delete of the old task
 /// would otherwise leave nothing at the id.
 fn check_records(id: &Id, runs: &Runs) -> Result<()> {
-    runs.check_directory()
-        .map_err(|e| Error::os(format!("use the run records of `{id}`"), e))?;
+    runs.check_directory()?;
     default_log::check(runs.program_data(), id)
 }
 

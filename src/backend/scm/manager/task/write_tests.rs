@@ -18,8 +18,8 @@ use crate::backend::scm::instance::InstanceId;
 use crate::backend::scm::manager::identity::account_name_of_sid;
 use crate::backend::scm::manager::task::api::{Instance, Registration};
 use crate::backend::scm::manager::task::fake::{Call, Fake};
-use crate::backend::scm::shim::acl::acl_tests::windows::junction;
-use crate::backend::scm::shim::acl::read_object;
+use crate::backend::scm::shim::acl::acl_tests::windows::{junction, open_to_everyone};
+use crate::backend::scm::shim::acl::{display_path, read_object, refuse_host_link};
 use crate::backend::scm::sid::{Sid, sid_display, sid_from_parts, system};
 use crate::backend::scm::test_support::{
     TASK_TOKEN, Undeletable, delete_pending, make_mount_point, registered_task, registered_task_with, task_host,
@@ -28,6 +28,7 @@ use crate::backend::scm::test_support::{
 use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
 use crate::elevation::test_support::process_user_sid;
+use crate::error::OwnFolderKind;
 use crate::manager::State;
 use crate::spec::{AccountId, DaemonKind, User};
 use crate::testing::groups::{Group, scm_group};
@@ -225,7 +226,7 @@ fn held_records_are_refused_and_free_or_missing_ones_are_not() {
 
 /// A judge of the chain that fails (here with a sharing violation, which passes), for a test that shows whether the
 /// chain was judged at all.
-fn failing_judge(path: &Path) -> Result<()> {
+fn failing_judge(path: &Path) -> Result<Judged> {
     Err(Error::os_at(
         "read the permissions of",
         path,
@@ -264,7 +265,7 @@ fn a_service_create_goes_on_over_a_dangling_junction_at_goetia() {
     drop(gone);
     let folders = FolderCheck::new(CheckPermissions::Enable);
 
-    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path)).expect("a link at `Goetia` is not goetia's");
+    refuse_held_records_in(dir.path(), &id(), |path| folders.judge(path)).expect("a link at `Goetia` is not goetia's");
 }
 
 /// `runs` that is a link under goetia's own `Goetia` is not goetia's either: the install goes on and the chain is not
@@ -272,7 +273,7 @@ fn a_service_create_goes_on_over_a_dangling_junction_at_goetia() {
 #[skuld::test]
 fn a_service_create_goes_on_over_a_runs_folder_that_is_a_link(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
-    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(Judged::Unjudged)).unwrap();
     let gone = tempfile::tempdir().unwrap();
     junction(&dir.path().join("Goetia").join("runs"), gone.path());
     drop(gone);
@@ -353,16 +354,237 @@ fn a_service_create_over_judged_folders_with_a_held_pin_is_refused(#[fixture(scm
     let runs = Runs::of(dir.path(), &id());
     runs.ensure_roots(&folders).unwrap();
     runs.ensure(&[system()]).unwrap();
-    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path)).expect("no pin is held");
+    refuse_held_records_in(dir.path(), &id(), |path| folders.judge(path)).expect("no pin is held");
 
     let pin = runs.hold().unwrap();
     let Err(Error::RunRecordsHeld { pin: named, .. }) =
-        refuse_held_records_in(dir.path(), &id(), |path| folders.check(path))
+        refuse_held_records_in(dir.path(), &id(), |path| folders.judge(path))
     else {
         panic!("a pin holds the records in judged folders")
     };
     assert_eq!(named.parent(), Some(records_dir(&dir).as_path()));
     drop(pin);
+}
+
+/// `runs` that became a link after the folders above the task's directory were seen to refuses the install as a link
+/// in a folder goetia made: nothing is sent to Task Scheduler and nothing is made where the link leads.
+#[skuld::test]
+fn an_install_over_a_runs_folder_that_became_a_link_is_refused_as_goetias_folder_link() {
+    let (dir, runs) = records();
+    let runs_folder = dir.path().join("Goetia").join("runs");
+    std::fs::create_dir(dir.path().join("Goetia")).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    junction(&runs_folder, target.path());
+    let spec = task_spec(Some("30 3 * * *"));
+    let fake = Fake::new();
+
+    let failed = scm(&fake)
+        .task_write_with(
+            &spec,
+            &definition(&spec),
+            None,
+            &runs,
+            &mut Running(vec![]),
+            prepared(system(), None),
+        )
+        .unwrap_err();
+
+    assert!(
+        crate::error::error_tests::finds_error(
+            &failed,
+            |e| matches!(e, Error::OwnFolderLink { path, kind: OwnFolderKind::Runs } if *path == runs_folder)
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(fake.calls(), [], "nothing is sent to Task Scheduler");
+    assert_eq!(
+        std::fs::read_dir(target.path()).unwrap().count(),
+        0,
+        "nothing is made where `runs` leads"
+    );
+    fake.finish();
+}
+
+// a link, by each path that finds it ----------------------------------------------------------------------------------
+
+/// What a row's path did under its root (kept until the row is checked), the refusal it should be (variant and
+/// fields) and that refusal's words.
+type Refused = (TempDir, Result<()>, Error, String);
+
+/// A row: the path that finds the link, and what it does under a fresh root.
+type Row = (&'static str, fn() -> Refused);
+
+/// A link where goetia expects one of its own folders, or the service host, is refused as that folder's link by each
+/// path that is a row: one variant and one wording per folder, whose way out is that folder's. The refusal is the
+/// innermost goetia error of what the path returns under the steps that wrap it.
+///
+/// Not rows, filed after the line: a `runs` link that `Dir::remove`, `Runs::has_directory` or the marker's delete
+/// finds is refused in the records directory's words; and the paths that report a records-directory link as an I/O
+/// error carry no variant: `Runs::write`, `Runs::pin`, `Runs::hold_with`, `files::delete`, and `Dir::open_error` on
+/// `STATUS_REPARSE_POINT_NOT_RESOLVED`.
+#[skuld::test]
+fn a_link_is_refused_as_the_folder_it_stands_at_by_each_path() {
+    let rows: [Row; 7] = [
+        ("records directory, by an install", records_by_install),
+        ("records directory, by an account change", records_by_account_change),
+        ("`runs`, by an install", runs_by_install),
+        ("`runs`, by an account change", runs_by_account_change),
+        ("a folder goetia just made, by the next create", just_made_by_create),
+        ("the folder a first folder is made in, judged", judged_parent_by_create),
+        ("the service host, by its refusal", host_by_refusal),
+    ];
+
+    let failed: Vec<String> = rows
+        .into_iter()
+        .filter_map(|(row, refuse)| {
+            let (_root, result, expected, message) = refuse();
+            let Err(error) = result else {
+                return Some(format!("{row}: let through"));
+            };
+            let refusal = refusal_of(&error);
+            let (variant, words) = (format!("{refusal:?}"), refusal.to_string());
+            (variant != format!("{expected:?}") || words != message)
+                .then(|| format!("{row}: {variant}\n  said: {words}\n  want: {expected:?}\n  said: {message}"))
+        })
+        .collect();
+
+    assert!(failed.is_empty(), "rows that failed:\n{}", failed.join("\n"));
+}
+
+/// The first goetia error of `error`'s chain that is not an [`Error::Step`]: the refusal a step carries.
+fn refusal_of(error: &Error) -> &Error {
+    crate::error::find(error, &|e| {
+        e.downcast_ref::<Error>().filter(|e| !matches!(e, Error::Step { .. }))
+    })
+    .expect("a step carries an error")
+}
+
+/// [`made_records`] with the task's directory a junction to an empty folder.
+fn linked_records() -> (TempDir, Runs) {
+    let (dir, runs) = made_records();
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::remove_dir(runs.dir()).unwrap();
+    junction(runs.dir(), &target);
+    (dir, runs)
+}
+
+/// What a link at the records directory is, and says.
+fn records_link(runs: &Runs) -> (Error, String) {
+    let path = runs.dir().to_path_buf();
+    let message = format!(
+        "{} is a link, which goetia did not make; uninstalling the task removes it",
+        path.display()
+    );
+    (Error::RecordsDirLink { path }, message)
+}
+
+fn records_by_install() -> Refused {
+    let (root, runs) = linked_records();
+    let (expected, message) = records_link(&runs);
+    let result = run_records(&id(), &runs, &[process_user_sid()]);
+    (root, result, expected, message)
+}
+
+fn records_by_account_change() -> Refused {
+    let (root, runs) = linked_records();
+    let (expected, message) = records_link(&runs);
+    (root, check_records(&id(), &runs), expected, message)
+}
+
+/// [`made_records`] with `runs` a junction to an empty folder.
+fn linked_runs() -> (TempDir, Runs) {
+    let (dir, runs) = made_records();
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let runs_folder = runs.dir().parent().unwrap();
+    std::fs::remove_dir_all(runs_folder).unwrap();
+    junction(runs_folder, &target);
+    (dir, runs)
+}
+
+/// What a link at `runs` is, and says.
+fn runs_link(runs: &Runs) -> (Error, String) {
+    let path = runs.dir().parent().unwrap().to_path_buf();
+    let message = format!(
+        "refusing to make a folder in {}: it is a link, which goetia did not make; delete the link and reinstall \
+         every task",
+        path.display()
+    );
+    let expected = Error::OwnFolderLink {
+        path,
+        kind: OwnFolderKind::Runs,
+    };
+    (expected, message)
+}
+
+fn runs_by_install() -> Refused {
+    let (root, runs) = linked_runs();
+    let (expected, message) = runs_link(&runs);
+    let result = run_records(&id(), &runs, &[process_user_sid()]);
+    (root, result, expected, message)
+}
+
+fn runs_by_account_change() -> Refused {
+    let (root, runs) = linked_runs();
+    let (expected, message) = runs_link(&runs);
+    (root, check_records(&id(), &runs), expected, message)
+}
+
+fn just_made_by_create() -> Refused {
+    let root = tempfile::tempdir().unwrap();
+    let made = root.path().join("made");
+    let target = root.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    junction(&made, &target);
+    let message = format!(
+        "refusing to make a folder in {}: it is a link, which goetia did not make; delete the link (goetia makes the \
+         folder again) and run the command again",
+        made.display()
+    );
+    let result = open_to_everyone().create_in_made(&made.join("next"));
+    let expected = Error::OwnFolderLink {
+        path: made,
+        kind: OwnFolderKind::JustMade,
+    };
+    (root, result, expected, message)
+}
+
+fn judged_parent_by_create() -> Refused {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("parent");
+    std::fs::create_dir(&parent).unwrap();
+    let judged = parent.canonicalize().unwrap();
+    let target = root.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    make_mount_point(&parent, &target);
+    let shown = display_path(&judged);
+    let message = format!(
+        "refusing to make a folder in {}: it is not the folder goetia checked, {}; it, or a link on the way to it, \
+         changed since. Install again to check it as it is now",
+        parent.display(),
+        shown.display()
+    );
+    let result = open_to_everyone().create_each(&[parent.join("made")], &Judged::At(judged));
+    let expected = Error::FolderNotAsJudged {
+        path: parent,
+        judged: shown,
+    };
+    (root, result, expected, message)
+}
+
+fn host_by_refusal() -> Refused {
+    let root = tempfile::tempdir().unwrap();
+    let host = root.path().join("host.exe");
+    let target = root.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    junction(&host, &target);
+    let message = format!(
+        "refusing the service host {}: it is a link; register the file it leads to",
+        host.display()
+    );
+    let result = refuse_host_link(&host);
+    (root, result, Error::ShimHostLink { path: host }, message)
 }
 
 /// Once the run is over and its pin is gone, the install goes on as it does over any leftover records: it creates
@@ -1790,35 +2012,59 @@ fn unjudgeable_pin_fails_the_change_before_the_delete() {
 }
 
 /// What the records' creation would refuse is refused before anything is sent to Task Scheduler, and before the
-/// marker, which the refusal would otherwise have to take away: a link where the task's directory should be, and
-/// at its default log's name a directory, a link and a delete that is pending. The old task is not disabled, so
+/// marker, which the refusal would otherwise have to take away: a link where the task's directory or `runs` should be,
+/// and at its default log's name a directory, a link and a delete that is pending. The old task is not disabled, so
 /// no scheduled run in the window is skipped. Each refusal says what it is: no other case's words are in it.
 #[skuld::test]
 fn what_the_records_will_refuse_is_refused_before_the_delete() {
     let old = as_service("LocalService");
     let new = as_service("NetworkService");
-    let says = [
-        "is a link, which goetia did not make; uninstalling the task removes it",
-        "is a directory, which goetia did not make",
-        "is a link, which goetia did not make; delete it and install the daemon again",
-        "is being deleted while something still has it open",
+    /// Whether the error is the case's refusal, under the case's records `dir`.
+    type Is = fn(&Error, &TempDir) -> bool;
+    let cases: [(&str, &str, Is); 5] = [
+        (
+            "a link at the records directory",
+            "is a link, which goetia did not make; uninstalling the task removes it",
+            |e, dir| matches!(e, Error::RecordsDirLink { path } if *path == records_dir(dir)),
+        ),
+        (
+            "a link at runs",
+            "is a link, which goetia did not make; delete the link and reinstall every task",
+            |e, dir| {
+                matches!(e, Error::OwnFolderLink { path, kind: OwnFolderKind::Runs }
+                    if path == records_dir(dir).parent().unwrap())
+            },
+        ),
+        (
+            "a directory at the log",
+            "is a directory, which goetia did not make",
+            |e, _| matches!(e, Error::Os { .. }),
+        ),
+        (
+            "a link at the log",
+            "is a link, which goetia did not make; delete it and install the daemon again",
+            |e, _| matches!(e, Error::Os { .. }),
+        ),
+        (
+            "a delete pending at the log",
+            "is being deleted while something still has it open",
+            |e, _| matches!(e, Error::Os { .. }),
+        ),
     ];
-    for (what, own) in [
-        "a link at runs",
-        "a directory at the log",
-        "a link at the log",
-        "a delete pending at the log",
-    ]
-    .into_iter()
-    .zip(says)
-    {
+    let says = cases.map(|(_, own, _)| own);
+    for (what, own, is_refusal) in cases {
         let (dir, runs) = made_records();
         let target = tempfile::tempdir().unwrap();
         let mut _pending = None;
         match what {
-            "a link at runs" => {
+            "a link at the records directory" => {
                 std::fs::remove_dir(records_dir(&dir)).unwrap();
                 junction(&records_dir(&dir), target.path());
+            }
+            "a link at runs" => {
+                let runs_folder = records_dir(&dir).parent().unwrap().to_path_buf();
+                std::fs::remove_dir_all(&runs_folder).unwrap();
+                junction(&runs_folder, target.path());
             }
             "a directory at the log" => {
                 std::fs::remove_file(default_log(&dir)).unwrap();
@@ -1847,7 +2093,7 @@ fn what_the_records_will_refuse_is_refused_before_the_delete() {
             )
             .unwrap_err();
 
-        assert!(matches!(failed, Error::Os { .. }), "{what}: {failed:?}");
+        assert!(is_refusal(&failed, &dir), "{what}: {failed:?}");
         let report = failed.report().to_string();
         for phrase in says {
             assert_eq!(report.contains(phrase), phrase == own, "{what}: `{phrase}` in {report}");

@@ -1532,7 +1532,14 @@ created with a protected DACL: SYSTEM and Administrators have full control,
 Everyone read and execute. `install` refuses, before writing anything, if
 an account other than SYSTEM, Administrators or TrustedInstaller owns the folder
 or any ancestor, or can change its permissions or owner, rename it, or delete
-files in it. Every `protocol: plain` install verifies the file against its
+files in it; can add a file or folder to the shim's own folder, or change its
+attributes, which while the folder is empty makes it a junction; or can change
+the attributes of, or add an entry to, a junction or a directory symlink on the
+way, either of which retargets it. The right to add to a folder further up, or
+to change its attributes, is accepted: that folder holds the next one on the
+way, so it is never empty. A volume root as the shim's own folder is refused
+where other accounts may add entries to it, as Authenticated Users may to a
+stock `C:\` or `D:\`: choose a folder of its own. Every `protocol: plain` install verifies the file against its
 name and repairs it, also when the service is already up to date. Goetia
 versions on one machine each register their own file, and none deletes a file
 another service still uses.
@@ -1581,11 +1588,13 @@ does not talk to SCM. It writes one record of how each run ended
 to `%ProgramData%\Goetia\runs\<id>`, where `run` and `stop` read it (`status`
 reads Task Scheduler, not these), and a later run prunes the older records.
 `uninstall` reads them while it stops the runs, then removes them. An elevated
-`install` makes `%ProgramData%\Goetia`, `Goetia\logs` and `Goetia\runs` with the
-shim folder's permission check, and refuses one an account other than SYSTEM,
-Administrators or TrustedInstaller can change, never repairing it: a
-`%ProgramData%\Goetia` that an earlier goetia left to a non-administrator is
-deleted, or given to Administrators, by hand.
+`install` of a daemon that runs under the host makes `%ProgramData%\Goetia` with
+the shim folder's permissions and `Goetia\logs` for SYSTEM and Administrators
+alone, and judges each with the shim folder's permission check. An `install` of a
+task also makes `Goetia\runs` with the shim folder's permissions; the permission
+check does not judge it, and it is held only to how `install` makes it. One of
+these that is there and is not as `install` makes it is refused, never repaired:
+delete it by hand and run `install` again.
 
 ### Shipping the shim from a library
 
@@ -1595,9 +1604,16 @@ provider given to `Scm::with_shim`. `Scm::new()` has none: installing a
 `protocol: plain` daemon through it fails with "no shim provider configured",
 while `status`, `list`, `protocol: native` installs and `uninstall` work.
 `CheckPermissions::Disable` turns off only the permission check, of the host's
-folder and of the host file; the marker check, which requires the file to
-contain goetia's host code of the same version as the library, and the file
-verification always run. The check is the manager's alone: a sweep checks the
+folder and of the host file, which no other account may write, delete,
+re-permission, take over or change the attributes of (with that right it could
+make the file a link to another program); the marker check, which requires the
+file to contain goetia's host code of the same version as the library, and the
+file verification always run. So does the refusal of a host that is itself a
+link of any kind (register the file it leads to), that is missing, or whose type
+cannot be read.
+With the check off, the caller vouches for the links on the way to the host's
+folder too, and a missing folder is made where its path leads, links included.
+The check is the manager's alone: a sweep checks the
 folder it deletes in with it too.
 
 Any program that ships a stock shim adds one file, `src/bin/goetia-shim.rs`:
@@ -1912,11 +1928,12 @@ under `C:\` or `%ProgramData%` does not pass either: it inherits rights for othe
 `install` are not judged, except that the shim refuses a link at the log's name each time it opens the log. To
 use goetia's own log instead, remove `logs:`.
 
-Goetia before this change left `%ProgramData%\Goetia\logs` readable by every
-user, and `goetia daemon install` refuses a folder it did not make this way. To
-upgrade, stop the services an earlier goetia installed, delete
-`%ProgramData%\Goetia\logs` (keep any log you want first), and run
-`goetia daemon install` for each daemon again.
+A `%ProgramData%\Goetia` made by an earlier goetia inherits what
+`%ProgramData%` gives, so every user can add to it, and goetia refuses it, as it
+does a `Goetia\logs` that every user can read. To upgrade, stop the services and
+tasks an earlier goetia installed, delete `%ProgramData%\Goetia` (keep any log
+you want from `logs` first), and run `goetia daemon install` for each daemon
+again.
 
 `sc query` shows the difference between your command failing and the shim
 failing:

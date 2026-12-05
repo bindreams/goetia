@@ -16,7 +16,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::*;
 use crate::backend::scm::shim::acl::acl_tests::windows::junction;
-use crate::backend::scm::shim::acl::{Ace, CheckPermissions, ObjectSecurity, is_as_wanted, read_object};
+use crate::backend::scm::shim::acl::{Ace, CheckPermissions, Judged, ObjectSecurity, is_as_wanted, read_object};
 use crate::backend::scm::sid::{administrators, sid_from_parts, system};
 use crate::backend::scm::test_support::{
     Undeletable, delete_pending, directory_delete_pending, directory_held_open, directory_with_a_file, make_mount_point,
@@ -105,6 +105,7 @@ fn pin_held_with_write_dac(runs: &Runs, path: &Path) -> fs::File {
             0,
             FILE_CREATE,
             FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE,
+            None,
         )
         .unwrap()
 }
@@ -1984,7 +1985,7 @@ fn a_directory_with_a_held_pin_cannot_be_renamed_away() {
 
 // a link where the directory should be ================================================================================
 
-/// What the task's account can make of its empty directory (see the note of `runs::dir`): a junction to a
+/// What the task's account can make of its empty directory (see the note of `scm::dir`): a junction to a
 /// folder it cannot reach. The target is another task's
 /// records directory, with a record in it and a file that is no record. The task's own empty directory is
 /// replaced by the junction, as the account does it. Returns the target's `Runs`, and its temporary
@@ -2078,8 +2079,8 @@ fn a_link_whose_target_is_gone_is_records_to_remove_and_is_removed() {
     assert!(fs::symlink_metadata(&runs.dir).is_err(), "the dangling link is gone");
 }
 
-/// An install finding a link where the directory should be refuses it and rewrites nothing it points to;
-/// the uninstall that follows removes it.
+/// An install finding a link where the directory should be refuses it as a link at the records directory, and
+/// rewrites nothing it points to; the uninstall that follows removes it.
 #[skuld::test]
 fn ensure_refuses_a_link_and_leaves_what_it_points_to_alone() {
     let (_dir, runs) = fixture();
@@ -2088,10 +2089,9 @@ fn ensure_refuses_a_link_and_leaves_what_it_points_to_alone() {
 
     let refused = runs.ensure(&[process_user_sid()]).unwrap_err();
 
-    assert_eq!(refused.kind(), io::ErrorKind::NotADirectory);
     assert!(
-        refused.to_string().contains(&runs.dir.display().to_string()),
-        "{refused}"
+        matches!(&refused, Error::RecordsDirLink { path } if *path == runs.dir),
+        "{refused:?}"
     );
     assert_eq!(
         entries_of(&target.dir),
@@ -2120,7 +2120,10 @@ fn check_directory_passes_what_ensure_would_not_refuse_and_refuses_a_link() {
     let (_link_dir, linking) = fixture();
     let (_target_dir, target) = linked(&linking);
     let refused = linking.check_directory().unwrap_err();
-    assert_eq!(refused.kind(), io::ErrorKind::NotADirectory);
+    assert!(
+        matches!(&refused, Error::RecordsDirLink { path } if *path == linking.dir),
+        "{refused:?}"
+    );
     assert!(target_is_untouched(&target));
 }
 
@@ -2416,11 +2419,11 @@ fn disabled() -> FolderCheck {
     FolderCheck::new(CheckPermissions::Disable)
 }
 
-/// A `Goetia` folder that was there before goetia made one is refused when an account that is not
-/// trusted owns it (the folder here is the test account's own), and nothing is made in it: a
-/// standard user can create it in `%ProgramData%`, and put a link in it.
+/// A `Goetia` folder that was there before goetia made one is refused as not as goetia makes it when an
+/// account that is not trusted owns it (the folder here is the test account's own), and nothing is made in
+/// it: a standard user can create it in `%ProgramData%`, and put a link in it.
 #[skuld::test]
-fn a_goetia_folder_that_is_there_and_is_not_safe_is_refused_and_left_alone() {
+fn a_goetia_folder_that_is_there_and_is_not_as_made_is_refused_and_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let goetia = dir.path().join("Goetia");
@@ -2428,7 +2431,7 @@ fn a_goetia_folder_that_is_there_and_is_not_safe_is_refused_and_left_alone() {
 
     let refused = runs.ensure_roots(&enabled()).unwrap_err();
 
-    let Error::FolderUnsafe { path, .. } = &refused else {
+    let Error::FolderNotAsMade { path } = &refused else {
         panic!("expected a refusal, got {refused:?}");
     };
     assert_eq!(path, &goetia);
@@ -2447,7 +2450,7 @@ fn a_runs_folder_that_is_there_and_is_not_as_wanted_is_refused_and_left_alone(#[
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let root = dir.path().join("Goetia").join("runs");
-    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(Judged::Unjudged)).unwrap();
     fs::create_dir(&root).unwrap();
 
     let refused = runs.ensure_roots(&disabled()).unwrap_err();
@@ -2461,26 +2464,15 @@ fn a_runs_folder_that_is_there_and_is_not_as_wanted_is_refused_and_left_alone(#[
 
 /// Making the folders names Administrators as their owner, which only an elevated token may.
 #[skuld::test]
-fn the_folders_are_made_goetia_inheriting_and_runs_as_wanted_and_a_second_call_adopts_them(
-    #[fixture(scm_group)] _group: &Group,
-) {
+fn the_folders_are_made_as_wanted_and_a_second_call_adopts_them(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let goetia = dir.path().join("Goetia");
 
     runs.ensure_roots(&disabled()).unwrap();
 
-    let made = security_of(&goetia);
-    assert_eq!(
-        made.owner,
-        administrators(),
-        "named, whatever the creator's own default"
-    );
-    assert!(
-        !made.protected,
-        "it inherits what %ProgramData% gives, as the services' logs folder does"
-    );
     let wanted = Descriptor::for_folder().unwrap().wanted().unwrap();
+    assert!(is_as_wanted(&security_of(&goetia), &wanted));
     assert!(is_as_wanted(&security_of(&goetia.join("runs")), &wanted));
     runs.ensure_roots(&disabled()).unwrap();
 }
@@ -2492,14 +2484,14 @@ fn judging_the_roots_makes_nothing_and_reports_what_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
 
-    let judged = runs.judge_roots(|_| Ok(())).unwrap();
+    let judged = runs.judge_roots(|_| Ok(Judged::Unjudged)).unwrap();
 
     assert_eq!(judged, FolderOutcome::Absent);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "nothing was made");
 }
 
 /// A judge that fails the test: the folders it is handed are not to be judged.
-fn no_judge(path: &Path) -> Result<()> {
+fn no_judge(path: &Path) -> Result<Judged> {
     panic!("{} was judged", path.display())
 }
 
@@ -2516,7 +2508,7 @@ fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
     assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign);
     let refused = runs.ensure_roots(&enabled()).unwrap_err();
     assert!(
-        matches!(&refused, Error::FolderUnsafe { path, .. } if path == &goetia),
+        matches!(&refused, Error::FolderNotAsMade { path } if path == &goetia),
         "{refused:?}"
     );
     assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
@@ -2544,19 +2536,19 @@ fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
 fn judging_the_roots_reads_runs_from_itself_and_refuses_one_not_as_made(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
-    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(Judged::Unjudged)).unwrap();
     let target = tempfile::tempdir().unwrap();
     junction(&runs.root, target.path());
     assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign, "a link");
     fs::remove_dir(&runs.root).unwrap();
 
     // Owned by Administrators, as goetia's is, but inheriting where goetia's is protected.
-    Descriptor::for_goetia()
+    Descriptor::from_sddl("O:BA")
         .unwrap()
-        .create_each(std::slice::from_ref(&runs.root))
+        .create_each(std::slice::from_ref(&runs.root), &Judged::Unjudged)
         .unwrap();
     for refused in [
-        runs.judge_roots(|_| Ok(())).unwrap_err(),
+        runs.judge_roots(|_| Ok(Judged::Unjudged)).unwrap_err(),
         runs.ensure_roots(&disabled()).unwrap_err(),
     ] {
         assert!(
@@ -2575,13 +2567,13 @@ fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made(#[fixture(scm
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let goetia = dir.path().join("Goetia");
-    Descriptor::for_goetia()
+    Descriptor::for_folder()
         .unwrap()
-        .create_each(std::slice::from_ref(&goetia))
+        .create_each(std::slice::from_ref(&goetia), &Judged::Unjudged)
         .unwrap();
     Descriptor::for_folder()
         .unwrap()
-        .create_each(std::slice::from_ref(&runs.root))
+        .create_each(std::slice::from_ref(&runs.root), &Judged::Unjudged)
         .unwrap();
     let logs = goetia.join("logs");
     fs::create_dir(&logs).unwrap();
@@ -2590,7 +2582,7 @@ fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made(#[fixture(scm
     let judged = runs
         .judge_roots(|path| {
             judged_paths.borrow_mut().push(path.to_path_buf());
-            Ok(())
+            Ok(Judged::Unjudged)
         })
         .unwrap();
 
