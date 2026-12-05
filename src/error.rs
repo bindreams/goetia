@@ -223,8 +223,7 @@ pub enum Error {
         kind: crate::spec::DaemonKind,
     },
 
-    /// The person asked for a real account's password interrupted the prompt (Ctrl+C): the whole command stops
-    /// ([`interrupted`](Error::interrupted)).
+    /// The person asked for a real account's password interrupted the prompt (Ctrl+C): the whole command stops.
     #[error("the prompt for the password of {kind} account `{account}` was interrupted, so the command stopped")]
     PromptInterrupted {
         account: String,
