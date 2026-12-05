@@ -15,8 +15,8 @@
 //! itself. Its listing is empty and every open relative to it, a create too, fails with
 //! `STATUS_REPARSE_POINT_NOT_RESOLVED`, so nothing reaches the target; [`Dir::open_error`] reads that status
 //! as a link, except on a directory nothing judged ([`Judged::Unjudged`]), where it stays Windows' error
-//! (`ERROR_CANT_RESOLVE_FILENAME`, 1921). Every child is opened relative to the handle by its bare name ([`Dir::open_in`]), which does
-//! not follow a link either. There is no operation on a child by its path.
+//! (`ERROR_CANT_RESOLVE_FILENAME`, 1921). Every child is opened relative to the handle by its bare name
+//! ([`Dir::open_in`]), which does not follow a link either. There is no operation on a child by its path.
 //!
 //! The handle is opened without `DELETE`: one with it stopped the account's rename of a record on
 //! windows-2022. The directory is deleted through a second handle opened relative to its parent
