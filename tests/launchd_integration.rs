@@ -15,11 +15,6 @@ mod support;
 #[path = "launchd_integration/calendar.rs"]
 mod calendar;
 
-// TEMPORARY measurement for fix/launchd-calendar-hang.
-#[cfg(target_os = "macos")]
-#[path = "launchd_integration/calendar_probe.rs"]
-mod calendar_probe;
-
 #[cfg(all(target_os = "macos", feature = "cli"))]
 #[path = "launchd_integration/demonstration.rs"]
 mod demonstration;

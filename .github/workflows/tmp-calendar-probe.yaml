@@ -10,7 +10,11 @@ permissions:
 jobs:
   probe:
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -21,22 +25,27 @@ jobs:
         with:
           tool: cargo-nextest@0.9.149
       - run: cargo nextest archive --locked --archive-file nextest-archive.tar.zst
-      - name: Probe passes
+      - name: Full-suite passes
         shell: bash
         env:
+          GOETIA_TEST_SCM_CONSENT: "1"
+          GOETIA_TEST_SYSTEMD_CONSENT: "1"
           GOETIA_TEST_LAUNCHD_CONSENT: "1"
         run: |
           set -uo pipefail
           nextest="$(command -v cargo-nextest)"
-          run() { # run <flood> <filter>
-            sudo --preserve-env=GOETIA_TEST_LAUNCHD_CONSENT PROBE_FLOOD="$1" \
-              "$nextest" nextest run --archive-file nextest-archive.tar.zst --profile ci --no-capture \
-              -E "binary(launchd_integration) & test(/$2/)" 2>&1 | grep -E 'PROBE|DIAG|PASS|FAIL|TIMEOUT|panicked'
-          }
-          for i in $(seq 1 60); do echo "=== probe pass $i"; run 0 probe_stream_against_log_show; done
-          for i in $(seq 1 60); do echo "=== fixed test pass $i"; run 0 next_run_is_the_earliest_fire_launchd_registered; done
-          for i in $(seq 1 2); do
-            echo "=== whole launchd binary, pass $i"
-            sudo --preserve-env=GOETIA_TEST_LAUNCHD_CONSENT               "$nextest" nextest run --archive-file nextest-archive.tar.zst --profile ci -E "binary(launchd_integration)"               > "whole-$i.log" 2>&1
-            grep -E "TIMEOUT|FAIL|DIAG|PROBE|calendar" "whole-$i.log"
+          sw_vers
+          mkdir -p probe-logs
+          for i in $(seq 1 11); do
+            echo "=== full-suite pass $i, $(date -u +%H:%M:%S)"
+            sudo --preserve-env=GOETIA_TEST_SCM_CONSENT,GOETIA_TEST_SYSTEMD_CONSENT,GOETIA_TEST_LAUNCHD_CONSENT \
+              "$nextest" nextest run --archive-file nextest-archive.tar.zst --profile ci --no-tests fail --no-capture \
+              > "probe-logs/pass-$i.log" 2>&1
+            echo "nextest exit $?"
+            grep -aE "MEASURE|TIMEOUT|FAIL \[|Summary" "probe-logs/pass-$i.log"
           done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: probe-logs-${{ matrix.leg }}
+          path: probe-logs/
