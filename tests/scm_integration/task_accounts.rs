@@ -331,7 +331,8 @@ fn a_real_users_service_is_registered_with_the_prompts_answer(#[fixture(scm_grou
         let base = support::base_fields(id.as_str(), vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()]);
         let spec = ServiceSpec::new(ServiceFields {
             common: DaemonFields {
-                user: User::Name(user.name().to_owned()),
+                // `.\`: a bare name is not qualified yet (SCM error 1057).
+                user: User::Name(format!(r".\{}", user.name())),
                 ..base.common
             },
             protocol,
