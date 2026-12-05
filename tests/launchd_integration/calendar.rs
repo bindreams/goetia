@@ -58,26 +58,22 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
 
     // The earliest entry is the start of a minute 120 to 180 s ahead: a margin for launchd to arm the
     // timer. An arm that comes later misses it, the job runs at a later entry, and the test fails.
-    let planned = Instant::now();
     let now = Timestamp::now();
     let first = Timestamp::from_second((now.as_second() + 120) / 60 * 60 + 60).expect("a time");
     let lead = Duration::try_from(first.duration_since(now)).expect("a fire ahead");
-    let local = first.to_zoned(zone.clone());
-    let list =
-        |base: i32, step: i32, n: i32, modulo: i32| (0..n).map(|k| (base + step * k) % modulo).collect::<Vec<_>>();
-    let minutes = list(i32::from(local.minute()), 15, 4, 60);
-    let hours = list(i32::from(local.hour()), 1, 9, 24);
-    let weekdays = list(i32::from(local.weekday().to_sunday_zero_offset()), 1, 5, 7);
-    let join = |values: &[i32]| values.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
-    let schedule = format!("{} {} * * {}", join(&minutes), join(&hours), join(&weekdays));
-    let is_entry = |time: Timestamp| {
-        let local = time.to_zoned(zone.clone());
-        local.second() == 0
-            && local.subsec_nanosecond() == 0
-            && minutes.contains(&i32::from(local.minute()))
-            && hours.contains(&i32::from(local.hour()))
-            && weekdays.contains(&i32::from(local.weekday().to_sunday_zero_offset()))
+    let local = first.to_zoned(zone);
+    let list = |base: i8, step: i8, n: i8, modulo: i8| {
+        (0..n)
+            .map(|k| ((base + step * k) % modulo).to_string())
+            .collect::<Vec<_>>()
+            .join(",")
     };
+    let schedule = format!(
+        "{} {} * * {}",
+        list(local.minute(), 15, 4, 60),
+        list(local.hour(), 1, 9, 24),
+        list(local.weekday().to_sunday_zero_offset(), 1, 5, 7),
+    );
     let dir = tempfile::tempdir().expect("tempdir");
     let ran = dir.path().join("ran");
     let mut command = sh(r#"date +%s >> "$1""#);
@@ -86,25 +82,19 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
     mgr.enable(&task_id).expect("enable");
     let enabled = Timestamp::now();
     let status = task_status(&mgr, &task_id);
+    let returned = Timestamp::now();
     let next_run = status
         .next_run
         .unwrap_or_else(|| panic!("an armed timer has a next run: {status:?}"));
 
-    // `next_run` is `first` unless setup reached `first`; then it is a later entry, 15 minutes or more on,
-    // and waiting for it outlasts the test's kill. Any other `next_run` is a defect.
-    if at(next_run) != first {
-        let setup = planned.elapsed();
-        if at(next_run) > first && is_entry(at(next_run)) && setup >= lead {
-            panic!(
-                "{timer}: setup (install, enable, status) took {setup:.1?}, past the {lead:.1?} lead to the first fire {first} of `{schedule}`, so next_run {} is a later entry. The lead is too short for this machine; not a launchd or goetia defect",
-                at(next_run),
-            );
-        }
-        panic!(
-            "{timer}: next_run {} is not the first fire {first} of `{schedule}`, {setup:.1?} into a {lead:.1?} lead",
-            at(next_run),
-        );
-    }
+    // Waiting for any `next_run` but `first` could outlast the test's kill.
+    assert!(
+        at(next_run) == first,
+        "{timer}: next_run {} is not the first fire {first} of `{schedule}`; the lead was {lead:.1?}, enable returned {} it, status returned {} it. If status returned after `first`, a later entry is expected and the lead is too short for this machine",
+        at(next_run),
+        relative(enabled, first),
+        relative(returned, first),
+    );
     let listed = print_job(&timer).stdout.matches("descriptor = ").count();
     assert_eq!(
         listed, 180,
