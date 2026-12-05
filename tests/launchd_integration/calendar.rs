@@ -39,6 +39,13 @@ fn at(time: SystemTime) -> Timestamp {
     Timestamp::try_from(time).expect("a time jiff holds")
 }
 
+/// How far `time` lies from `first`, such as "12.3s before".
+fn relative(time: Timestamp, first: Timestamp) -> String {
+    let gap = first.duration_since(time);
+    let side = if gap.is_negative() { "after" } else { "before" };
+    format!("{:.1?} {side}", gap.unsigned_abs())
+}
+
 /// `next_run` of a timer with 180 entries (four minutes, nine hours, five weekdays) is when launchd runs
 /// the job: its run begins in the minute `next_run` names.
 #[skuld::test]
@@ -52,44 +59,49 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
     // The earliest entry is the start of a minute 120 to 180 s ahead: a margin for launchd to arm the
     // timer. An arm that comes later misses it, the job runs at a later entry, and the test fails.
     let planned = Instant::now();
-    let now = Timestamp::now().as_second();
-    let first = Timestamp::from_second((now + 120) / 60 * 60 + 60).expect("a time");
-    let lead = Duration::from_secs(u64::try_from(first.as_second() - now).expect("a fire ahead"));
-    let local = first.to_zoned(zone);
-    let list = |base: i32, step: i32, n: i32, modulo: i32| {
-        (0..n)
-            .map(|k| ((base + step * k) % modulo).to_string())
-            .collect::<Vec<_>>()
-            .join(",")
+    let now = Timestamp::now();
+    let first = Timestamp::from_second((now.as_second() + 120) / 60 * 60 + 60).expect("a time");
+    let lead = Duration::try_from(first.duration_since(now)).expect("a fire ahead");
+    let local = first.to_zoned(zone.clone());
+    let list =
+        |base: i32, step: i32, n: i32, modulo: i32| (0..n).map(|k| (base + step * k) % modulo).collect::<Vec<_>>();
+    let minutes = list(i32::from(local.minute()), 15, 4, 60);
+    let hours = list(i32::from(local.hour()), 1, 9, 24);
+    let weekdays = list(i32::from(local.weekday().to_sunday_zero_offset()), 1, 5, 7);
+    let join = |values: &[i32]| values.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+    let schedule = format!("{} {} * * {}", join(&minutes), join(&hours), join(&weekdays));
+    let is_entry = |time: Timestamp| {
+        let local = time.to_zoned(zone.clone());
+        local.second() == 0
+            && local.subsec_nanosecond() == 0
+            && minutes.contains(&i32::from(local.minute()))
+            && hours.contains(&i32::from(local.hour()))
+            && weekdays.contains(&i32::from(local.weekday().to_sunday_zero_offset()))
     };
-    let schedule = format!(
-        "{} {} * * {}",
-        list(i32::from(local.minute()), 15, 4, 60),
-        list(i32::from(local.hour()), 1, 9, 24),
-        list(i32::from(local.weekday().to_sunday_zero_offset()), 1, 5, 7),
-    );
     let dir = tempfile::tempdir().expect("tempdir");
     let ran = dir.path().join("ran");
     let mut command = sh(r#"date +%s >> "$1""#);
     command.extend(["sh".to_string(), ran.to_str().expect("a UTF-8 temp path").to_string()]);
     let _guard = Guard::install(&mgr, &task(&id, command, Some(&schedule)));
     mgr.enable(&task_id).expect("enable");
+    let enabled = Timestamp::now();
     let status = task_status(&mgr, &task_id);
     let next_run = status
         .next_run
         .unwrap_or_else(|| panic!("an armed timer has a next run: {status:?}"));
 
-    // Any other `next_run` is an entry 15 minutes or more later, and waiting for it outlasts the test's kill.
+    // `next_run` is `first` unless setup reached `first`; then it is a later entry, 15 minutes or more on,
+    // and waiting for it outlasts the test's kill. Any other `next_run` is a defect.
     if at(next_run) != first {
         let setup = planned.elapsed();
-        if setup >= lead {
+        if at(next_run) > first && is_entry(at(next_run)) && setup >= lead {
             panic!(
-                "{timer}: setup (install, enable, status) took {setup:.1?}, past the {lead:?} lead to the first fire {first} of `{schedule}`, so next_run {} is a later entry. The lead is too short for this machine; not a launchd or goetia defect",
+                "{timer}: setup (install, enable, status) took {setup:.1?}, past the {lead:.1?} lead to the first fire {first} of `{schedule}`, so next_run {} is a later entry. The lead is too short for this machine; not a launchd or goetia defect",
                 at(next_run),
             );
         }
         panic!(
-            "{timer}: next_run {} is not the first fire {first} of `{schedule}`, {setup:.1?} into a {lead:?} lead",
+            "{timer}: next_run {} is not the first fire {first} of `{schedule}`, {setup:.1?} into a {lead:.1?} lead",
             at(next_run),
         );
     }
@@ -118,8 +130,9 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
     });
     let Some(began) = began else {
         panic!(
-            "{timer}: the job did not run in the minute of next_run {} (first fire {first} of `{schedule}`; waited {:.1?}); `launchctl print`: job state {:?}, runs: timer {}, job {}",
+            "{timer}: the job did not run in the minute of next_run {} (first fire {first} of `{schedule}`; enable returned {} it; waited {:.1?}); `launchctl print`: job state {:?}, runs: timer {}, job {}",
             at(next_run),
+            relative(enabled, first),
             waiting.elapsed(),
             state.flatten(),
             runs_of(&timer),
@@ -128,8 +141,9 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
     };
     assert!(
         (next_run..end).contains(&began),
-        "{timer}: the job's run began at {}, not in the minute of next_run {} (first fire {first} of `{schedule}`)",
+        "{timer}: the job's run began at {}, not in the minute of next_run {} (first fire {first} of `{schedule}`; enable returned {} it)",
         at(began),
         at(next_run),
+        relative(enabled, first),
     );
 }
