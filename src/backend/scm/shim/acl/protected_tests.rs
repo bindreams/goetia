@@ -358,7 +358,7 @@ mod windows {
         );
     }
 
-    // through a link ------------------------------------------------------------------------------------------------
+    // through a link --------------------------------------------------------------------------------------------------
 
     /// What making a symlink takes, which a row that cannot make one says.
     const SYMLINK_NEEDS: &str = "creating a symlink needs Windows Developer Mode or an elevated token";
