@@ -77,10 +77,12 @@ enum Answer {
 /// What a [`Stated`] prompt was asked: the account, its SID, the daemon and its kind.
 type Asked = (String, Sid, String, DaemonKind);
 
-/// A prompt that answers as the test states and records each request it was asked.
+/// A prompt that answers as the test states and records each request it was asked. A clone shares the record, so a
+/// test keeps one after a [`Remembered`] takes another.
+#[derive(Clone)]
 struct Stated {
     answer: Answer,
-    asked: std::sync::Mutex<Vec<Asked>>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<Asked>>>,
 }
 
 impl Stated {
@@ -144,8 +146,15 @@ fn given_for_alice(
     prompt: std::result::Result<&Stated, PromptAbsence>,
 ) -> Result<Given> {
     let id = nightly();
-    let prompt = prompt.map(|prompt| prompt as &dyn PasswordPrompt);
-    password_from(var, prompt, "alice", &id, DaemonKind::Task, || Ok(alices_sid()))
+    let prompt = prompt.map(|prompt| Remembered::new(prompt.clone()));
+    password_from(
+        var,
+        prompt.as_ref().map_err(|absence| *absence),
+        "alice",
+        &id,
+        DaemonKind::Task,
+        || Ok(alices_sid()),
+    )
 }
 
 /// [`given_for_alice`]'s password.
@@ -179,7 +188,7 @@ fn without_the_variable_the_prompt_is_asked_for_the_account_and_its_answer_is_th
     let prompt = Stated::new(Answer::Typed("typed"));
     assert!(matches!(
         given_for_alice(Err(std::env::VarError::NotPresent), Ok(&prompt)),
-        Ok(Given::Prompt { sid, password }) if sid == alices_sid() && password == "typed"
+        Ok(Given::Prompt { answer, password }) if answer.sid == alices_sid() && password == "typed"
     ));
     assert_eq!(prompt.asked(), [asked_for_alice()]);
 }
@@ -189,9 +198,10 @@ fn without_the_variable_the_prompt_is_asked_for_the_account_and_its_answer_is_th
 #[skuld::test]
 fn the_sid_is_looked_up_only_to_ask() {
     let id = nightly();
-    let prompt = Stated::new(Answer::Typed("typed"));
+    let stated = Stated::new(Answer::Typed("typed"));
+    let prompt = Remembered::new(stated.clone());
     for (var, prompt) in [
-        (Ok("hunter2".to_owned()), Ok(&prompt as &dyn PasswordPrompt)),
+        (Ok("hunter2".to_owned()), Ok(&prompt)),
         (Err(not_unicode()), Ok(&prompt)),
         (Err(std::env::VarError::NotPresent), Err(PromptAbsence::Declined)),
     ] {
@@ -213,7 +223,7 @@ fn the_sid_is_looked_up_only_to_ask() {
         matches!(&failed, Err(Error::Os { what, .. }) if what == "resolve SID"),
         "{failed:?}"
     );
-    assert_eq!(prompt.asked(), []);
+    assert_eq!(stated.asked(), []);
 }
 
 #[skuld::test]

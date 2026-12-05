@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
-use goetia::error::Error;
+use goetia::error::{Error, PasswordSource};
 use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State, Step};
 use goetia::shim::CheckPermissions;
 use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
@@ -449,7 +449,7 @@ fn a_service_whose_start_refuses_the_password_fails_and_the_next_install_asks_ag
     let refused = sequence.start(&typo, Budget::Unbounded);
     drop(sequence);
     assert!(
-        matches!(&refused, Err(e) if matches!(e.cause(), Error::ServiceLogonFailed { asks_again: true, .. })),
+        matches!(&refused, Err(e) if matches!(e.cause(), Error::ServiceLogonFailed { password: PasswordSource::Prompt, .. })),
         "{refused:?}"
     );
 

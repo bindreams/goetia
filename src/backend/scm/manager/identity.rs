@@ -38,9 +38,9 @@ use crate::error::{BoxError, Error, PromptAbsence, Result};
 use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
 mod remembered;
-pub(in crate::backend::scm) use remembered::Remembered;
 #[cfg(test)]
 pub(in crate::backend::scm) use remembered::remembered_tests::Stated;
+pub(in crate::backend::scm) use remembered::{Answer, Remembered};
 
 // resolve =============================================================================================================
 
@@ -123,19 +123,35 @@ pub trait PasswordPrompt: Send + Sync {
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String>;
 }
 
-/// Who answers for a password the variable does not give: a prompt, or why there is none.
-pub type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>;
+/// Who answers for a password the variable does not give: the manager's prompt, or why there is none.
+pub(in crate::backend::scm) type Prompt<'a> = std::result::Result<&'a Remembered, PromptAbsence>;
 
 /// A password for a write, and who gave it.
-pub enum Given {
+pub(in crate::backend::scm) enum Given {
     /// `GOETIA_SERVICE_PASSWORD`'s.
     Variable(String),
-    /// The prompt's answer for the account whose SID is `sid`.
-    Prompt { sid: Sid, password: String },
+    /// The prompt's `answer`.
+    Prompt { answer: Answer, password: String },
+}
+
+/// Who gave the password, never the password.
+impl std::fmt::Debug for Given {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Given::Variable(_) => f.write_str("Variable"),
+            Given::Prompt { answer, .. } => f.debug_struct("Prompt").field("answer", answer).finish_non_exhaustive(),
+        }
+    }
 }
 
 impl Given {
-    pub fn into_password(self) -> String {
+    pub(in crate::backend::scm) fn password(&self) -> &str {
+        match self {
+            Given::Variable(password) | Given::Prompt { password, .. } => password,
+        }
+    }
+
+    pub(in crate::backend::scm) fn into_password(self) -> String {
         match self {
             Given::Variable(password) | Given::Prompt { password, .. } => password,
         }
@@ -151,7 +167,7 @@ impl Given {
 /// A variable that is set but not valid Unicode (Windows variables are UTF-16 and can carry unpaired
 /// surrogates) is [`Error::InvalidPassword`], and nothing is asked: it is set, and downgrading it to "no
 /// password" would report a cause that is not the real one.
-pub fn password(
+pub(in crate::backend::scm) fn password(
     prompt: Prompt<'_>,
     account: &str,
     id: &Id,
@@ -201,16 +217,12 @@ fn password_from(
     match var {
         Ok(v) => Ok(Given::Variable(v)),
         Err(std::env::VarError::NotPresent) => match prompt {
-            Ok(prompt) => {
-                let sid = sid()?;
-                let password = prompt.ask(&PasswordRequest {
-                    account,
-                    sid: &sid,
-                    id,
-                    kind,
-                })?;
-                Ok(Given::Prompt { sid, password })
-            }
+            Ok(prompt) => prompt.given(&PasswordRequest {
+                account,
+                sid: &sid()?,
+                id,
+                kind,
+            }),
             Err(absence) => Err(Error::PasswordRequired {
                 account: account.to_owned(),
                 kind,

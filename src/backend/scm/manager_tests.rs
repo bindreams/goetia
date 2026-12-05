@@ -2018,7 +2018,7 @@ fn a_service_is_known_to_have_had_its_preshutdown_time_set_only_by_a_blob_that_s
 /// are refused by `identity::require_user_account` alone; see `identity_tests.rs`.
 #[skuld::test]
 fn apply_refuses_an_account_that_is_no_user_before_the_password() {
-    let no_password = |account: &str, _sid: &[u8]| -> Result<String> {
+    let no_password = |account: &str, _sid: &[u8]| -> Result<Given> {
         Err(Error::PasswordRequired {
             account: account.to_owned(),
             kind: DaemonKind::Service,
@@ -2036,6 +2036,7 @@ fn apply_refuses_an_account_that_is_no_user_before_the_password() {
             Some(identity::Written::Name(name)),
             None,
             Password::Read(&no_password),
+            &|_| panic!("no password was read"),
         )
         .expect_err(name);
         assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");

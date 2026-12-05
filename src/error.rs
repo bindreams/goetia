@@ -299,12 +299,12 @@ pub enum Error {
 
     /// SCM refused to start `service` because its account could not log on (`ERROR_SERVICE_LOGON_FAILED`): a wrong
     /// password, which SCM takes at the install without checking it, or an account that lacks the right to log on as a
-    /// service or is disabled, locked out or expired. `asks_again`: the service's write in this command passed the
-    /// prompt's answer, which the command no longer gives the account's daemons.
+    /// service or is disabled, locked out or expired. `password`: what gave the password the service's latest write in
+    /// this command passed, if one did.
     #[error("failed to start the service `{service}`")]
     ServiceLogonFailed {
         service: String,
-        asks_again: bool,
+        password: PasswordSource,
         #[source]
         source: BoxError,
     },
@@ -1199,12 +1199,27 @@ impl Error {
             Error::TaskPasswordRejected { asks_again: true, .. } => Some(
                 "The next daemon of this account asks for its password again; to retry this one, run the command again.",
             ),
-            Error::ServiceLogonFailed { asks_again: false, .. } => Some(
+            Error::ServiceLogonFailed {
+                password: PasswordSource::Earlier,
+                ..
+            } => Some(
                 "The account could not log on: its password may be wrong, or it may lack the right to log on as a \
                  service or be disabled, locked out or expired. The service logs on with the password it was installed \
                  with; if that is wrong, uninstall the daemon and install it again with the right one.",
             ),
-            Error::ServiceLogonFailed { asks_again: true, .. } => Some(
+            Error::ServiceLogonFailed {
+                password: PasswordSource::Variable,
+                ..
+            } => Some(
+                "The account could not log on: GOETIA_SERVICE_PASSWORD may hold a password the account rejects, or the \
+                 account may lack the right to log on as a service or be disabled, locked out or expired. The service \
+                 logs on with the password this command wrote from the variable; if that is wrong, set the variable to \
+                 the account's password, uninstall the daemon and install it again.",
+            ),
+            Error::ServiceLogonFailed {
+                password: PasswordSource::Prompt,
+                ..
+            } => Some(
                 "The account could not log on: its password may be wrong, or it may lack the right to log on as a \
                  service or be disabled, locked out or expired. The service logs on with the password typed for it at \
                  this command's prompt, which the command no longer gives the account's daemons; if that is wrong, \
@@ -1554,6 +1569,18 @@ impl fmt::Display for FolderRole {
             }
         }
     }
+}
+
+/// What gave the password a service logs on with, for [`Error::ServiceLogonFailed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordSource {
+    /// No write of this command passed one: the service has the one an earlier install gave it.
+    Earlier,
+    /// `GOETIA_SERVICE_PASSWORD`, which this command's latest write of the service passed.
+    Variable,
+    /// The prompt's answer, which this command's latest write of the service passed. The command no longer gives it
+    /// the account's daemons.
+    Prompt,
 }
 
 /// Why nobody was asked for the password of [`Error::PasswordRequired`].

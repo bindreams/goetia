@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::backend::scm::sid::{Sid, sid_from_parts};
-use crate::error::Error;
+use crate::error::{Error, PasswordSource};
 use crate::spec::{DaemonKind, Id};
 
 fn id(name: &str) -> Id {
@@ -169,7 +169,8 @@ fn an_interrupted_prompt_fails_every_later_ask_of_any_account() {
 
 /// An error of a library's prompt that is not one of a prompt's own (a cancel, a failure to ask, an interrupt) is
 /// reported as it is, at that ask and every later one for the account: its class, and so its exit code and remedy,
-/// survive. A later ask's error names its own request around it, since the error was made for the first.
+/// survive. A later ask for another daemon names its own request around it, since the error was made for the first;
+/// a later ask for the same daemon (the install's write after its ask ahead) has nothing to add.
 #[skuld::test]
 fn an_error_of_another_class_is_reported_as_it_is() {
     let other = || Error::StopActionUnreadable {
@@ -182,72 +183,86 @@ fn an_error_of_another_class_is_reported_as_it_is() {
     let prompt = Remembered::new(stated.clone());
 
     let first = ask(&prompt, "alice", &alice(), "nightly").unwrap_err();
-    assert!(
-        matches!(first.unkept(), Error::StopActionUnreadable { id, .. } if id == "nightly"),
-        "{first:?}"
-    );
+    let again = ask(&prompt, "alice", &alice(), "nightly").unwrap_err();
+    for err in [&first, &again] {
+        assert!(
+            matches!(err, Error::Kept(_))
+                && matches!(err.unkept(), Error::StopActionUnreadable { id, .. } if id == "nightly"),
+            "{err:?}"
+        );
+    }
     let later = ask(&prompt, "alice", &alice(), "weekly").unwrap_err();
     let Error::Step { what, source } = &later else {
         panic!("{later:?}")
     };
     assert_eq!(
         what,
-        "no password of task account `alice` for `weekly`, whose ask failed earlier"
+        "no password of task account `alice` for `weekly`: the account's ask failed earlier"
     );
     assert!(
         matches!(source.unkept(), Error::StopActionUnreadable { id, .. } if id == "nightly"),
         "{later:?}"
     );
-    for err in [&first, &later] {
+    for err in [&first, &again, &later] {
         assert_eq!(err.cause().remedy(), other().remedy(), "{err:?}");
         assert_eq!(err.cause().is_indeterminate(), other().is_indeterminate(), "{err:?}");
     }
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
 
-/// Records that daemon `daemon`'s write passed `password`, which the prompt gave for the account whose SID is `sid`.
-fn written(prompt: &Remembered, daemon: &str, sid: &Sid, password: &str) {
-    let given = Given::Prompt {
-        sid: sid.clone(),
-        password: password.to_owned(),
-    };
+/// Asks `prompt` for the password of `account`, whose SID is `sid`, for daemon `daemon` of `kind`, and records that
+/// the daemon's write passed it; the password.
+fn write(prompt: &Remembered, account: &str, sid: &Sid, daemon: &str, kind: DaemonKind) -> String {
+    let given = prompt
+        .given(&PasswordRequest {
+            account,
+            sid,
+            id: &id(daemon),
+            kind,
+        })
+        .unwrap();
     prompt.written(&id(daemon), &given);
+    given.into_password()
 }
 
-/// An answer asked for ahead of an install that then wrote nothing (it found the daemon up to date) was given to no
-/// write: a refused logon of that daemon is not the prompt's, and its account's answer stays.
+/// An answer asked for ahead of an install that then wrote nothing (it found the daemon up to date, or its write
+/// failed) was given to no write: a refused logon of that daemon is not the prompt's, and its account's answer stays.
 #[skuld::test]
 fn an_answer_no_write_passed_is_not_forgotten() {
     let stated = Stated::answering(vec![Ok("right".to_owned()), Ok("asked again".to_owned())]);
     let prompt = Remembered::new(stated.clone());
     assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "right");
 
-    assert!(!prompt.refused(&id("nightly")));
+    assert_eq!(prompt.refused(&id("nightly")), PasswordSource::Earlier);
     assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "right");
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
 
 /// A refused logon forgets only the answer its daemon's write passed: an answer typed for the account since (after
-/// another daemon's write was rejected) stays for the account's next daemon.
+/// another daemon's write was rejected) stays for the account's next daemon, even when it is the same text.
 #[skuld::test]
 fn a_refused_logon_forgets_only_the_answer_its_write_passed() {
-    let stated = Stated::answering(vec![
-        Ok("typo".to_owned()),
-        Ok("right".to_owned()),
-        Ok("asked again".to_owned()),
-    ]);
-    let prompt = Remembered::new(stated.clone());
-    for daemon in ["frpc", "nightly"] {
-        assert_eq!(ask(&prompt, "alice", &alice(), daemon).unwrap(), "typo");
-        written(&prompt, daemon, &alice(), "typo");
-    }
-    assert!(prompt.refused(&id("nightly")));
-    assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "right");
-    written(&prompt, "weekly", &alice(), "right");
+    for retyped in ["right", "typo"] {
+        let stated = Stated::answering(vec![
+            Ok("typo".to_owned()),
+            Ok(retyped.to_owned()),
+            Ok("asked again".to_owned()),
+        ]);
+        let prompt = Remembered::new(stated.clone());
+        for daemon in ["frpc", "nightly"] {
+            assert_eq!(write(&prompt, "alice", &alice(), daemon, DaemonKind::Task), "typo");
+        }
+        assert_eq!(prompt.refused(&id("nightly")), PasswordSource::Prompt);
+        assert_eq!(write(&prompt, "alice", &alice(), "weekly", DaemonKind::Task), retyped);
 
-    assert!(prompt.refused(&id("frpc")), "frpc's password came from the prompt");
-    assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), "right");
-    assert_eq!(*stated.asked.lock().unwrap(), ["alice", "alice"]);
+        assert_eq!(
+            prompt.refused(&id("frpc")),
+            PasswordSource::Prompt,
+            "frpc's password came from the prompt"
+        );
+        assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), retyped);
+        assert_eq!(*stated.asked.lock().unwrap(), ["alice", "alice"], "{retyped}");
+    }
 }
 
 /// Daemons whose writes passed the same wrong answer are each told it came from the prompt, whichever is refused
@@ -258,29 +273,52 @@ fn daemons_given_one_wrong_answer_are_each_told_it_came_from_the_prompt() {
     let prompt = Remembered::new(stated.clone());
     for daemon in ["frpc", "sshd"] {
         assert_eq!(
-            ask_for(&prompt, r".\alice", &alice(), daemon, DaemonKind::Service).unwrap(),
+            write(&prompt, r".\alice", &alice(), daemon, DaemonKind::Service),
             "typo"
         );
-        written(&prompt, daemon, &alice(), "typo");
     }
 
-    assert!(prompt.refused(&id("frpc")));
-    assert!(prompt.refused(&id("sshd")));
+    assert_eq!(prompt.refused(&id("frpc")), PasswordSource::Prompt);
+    assert_eq!(prompt.refused(&id("sshd")), PasswordSource::Prompt);
     assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "right");
     assert_eq!(*stated.asked.lock().unwrap(), [r".\alice", "alice"]);
 }
 
-/// A daemon whose latest write passed the variable's password is not told the prompt gave it, and its refused logon
-/// forgets nothing, even when an earlier write of it passed the prompt's answer.
+/// A daemon whose latest write passed the variable's password is told so, and its refused logon forgets nothing,
+/// even when an earlier write of it passed the prompt's answer.
 #[skuld::test]
 fn a_refused_logon_of_the_variables_password_forgets_nothing() {
     let stated = Stated::answering(vec![Ok("typed".to_owned()), Ok("asked again".to_owned())]);
     let prompt = Remembered::new(stated.clone());
-    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "typed");
-    written(&prompt, "nightly", &alice(), "typed");
+    assert_eq!(write(&prompt, "alice", &alice(), "nightly", DaemonKind::Task), "typed");
     prompt.written(&id("nightly"), &Given::Variable("set".to_owned()));
 
-    assert!(!prompt.refused(&id("nightly")));
+    assert_eq!(prompt.refused(&id("nightly")), PasswordSource::Variable);
     assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "typed");
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
+}
+
+/// A write rejected for the prompt's answer forgets it, if it is still the account's, and says the prompt gave it; one
+/// rejected for the variable's forgets nothing.
+#[skuld::test]
+fn a_rejected_write_forgets_the_answer_it_passed() {
+    let stated = Stated::answering(vec![Ok("typo".to_owned()), Ok("right".to_owned())]);
+    let prompt = Remembered::new(stated.clone());
+    let (sid, nightly) = (alice(), id("nightly"));
+    let typo = prompt
+        .given(&PasswordRequest {
+            account: "alice",
+            sid: &sid,
+            id: &nightly,
+            kind: DaemonKind::Task,
+        })
+        .unwrap();
+
+    assert!(!prompt.rejected(&Given::Variable("set".to_owned())));
+    assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "typo");
+    assert!(prompt.rejected(&typo));
+    assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "right");
+    assert!(prompt.rejected(&typo), "a stale answer is still the prompt's");
+    assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), "right");
+    assert_eq!(*stated.asked.lock().unwrap(), ["alice", "alice"]);
 }
