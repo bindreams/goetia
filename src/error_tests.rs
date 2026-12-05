@@ -1043,8 +1043,7 @@ fn report_of_a_missing_password() {
             .report()
             .to_string(),
             format!(
-                "{noun} account `DOM\\bob` needs a password (it is not LocalSystem/LocalService/NetworkService, nor \
-                 an `NT SERVICE\\`/`NT AUTHORITY\\` account); set GOETIA_SERVICE_PASSWORD and run the command again"
+                "{noun} account `DOM\\bob` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again"
             )
         );
     }

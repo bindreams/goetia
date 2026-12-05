@@ -204,10 +204,7 @@ pub enum Error {
 
     /// A real account needs a password that was not given: to install, and for a task, to `enable` and
     /// `disable` it too, which register it again. `kind` is what the account runs.
-    #[error(
-        "{kind} account `{account}` needs a password (it is not LocalSystem/LocalService/NetworkService, nor an \
-         `NT SERVICE\\`/`NT AUTHORITY\\` account); set GOETIA_SERVICE_PASSWORD and run the command again"
-    )]
+    #[error("{kind} account `{account}` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again")]
     PasswordRequired {
         account: String,
         kind: crate::spec::DaemonKind,
