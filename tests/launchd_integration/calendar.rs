@@ -1,5 +1,7 @@
 //! A calendar timer against launchd's own run of its job. launchd reports no next fire, so goetia computes
-//! `next_run`, and the job must run in the minute it names.
+//! `next_run`, and the job must run in the minute it names. `next_run`'s search across days, weekdays and
+//! DST is tested in `src/backend/launchd/next_tests.rs` against launchd's measured behaviour; this test
+//! pins agreement with real launchd for the first fire.
 
 use std::io;
 use std::path::Path;
@@ -10,7 +12,7 @@ use goetia::manager::ServiceManager as _;
 use goetia::testing::{system_zone, task};
 use jiff::Timestamp;
 
-use crate::launchd::{Guard, print_field, print_job};
+use crate::launchd::{Guard, holds_a_run, print_field, print_job};
 use crate::support::tasks::{id_of, sh, task_status};
 use crate::support::{self, Group, launchd_group, wait};
 use crate::tasks::runs_of;
@@ -49,7 +51,10 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
 
     // The earliest entry is the start of a minute 120 to 180 s ahead: a margin for launchd to arm the
     // timer. An arm that comes later misses it, the job runs at a later entry, and the test fails.
-    let first = Timestamp::from_second((Timestamp::now().as_second() + 120) / 60 * 60 + 60).expect("a time");
+    let planned = Instant::now();
+    let now = Timestamp::now().as_second();
+    let first = Timestamp::from_second((now + 120) / 60 * 60 + 60).expect("a time");
+    let lead = Duration::from_secs(u64::try_from(first.as_second() - now).expect("a fire ahead"));
     let local = first.to_zoned(zone);
     let list = |base: i32, step: i32, n: i32, modulo: i32| {
         (0..n)
@@ -65,42 +70,65 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
     );
     let dir = tempfile::tempdir().expect("tempdir");
     let ran = dir.path().join("ran");
-    let _guard = Guard::install(
-        &mgr,
-        &task(&id, sh(&format!("date +%s >> '{}'", ran.display())), Some(&schedule)),
-    );
+    let mut command = sh(r#"date +%s >> "$1""#);
+    command.extend(["sh".to_string(), ran.to_str().expect("a UTF-8 temp path").to_string()]);
+    let _guard = Guard::install(&mgr, &task(&id, command, Some(&schedule)));
     mgr.enable(&task_id).expect("enable");
     let status = task_status(&mgr, &task_id);
     let next_run = status
         .next_run
         .unwrap_or_else(|| panic!("an armed timer has a next run: {status:?}"));
 
+    // Any other `next_run` is an entry 15 minutes or more later, and waiting for it outlasts the test's kill.
+    if at(next_run) != first {
+        let setup = planned.elapsed();
+        if setup >= lead {
+            panic!(
+                "{timer}: setup (install, enable, status) took {setup:.1?}, past the {lead:?} lead to the first fire {first} of `{schedule}`, so next_run {} is a later entry. The lead is too short for this machine; not a launchd or goetia defect",
+                at(next_run),
+            );
+        }
+        panic!(
+            "{timer}: next_run {} is not the first fire {first} of `{schedule}`, {setup:.1?} into a {lead:?} lead",
+            at(next_run),
+        );
+    }
+    let listed = print_job(&timer).stdout.matches("descriptor = ").count();
+    assert_eq!(
+        listed, 180,
+        "{timer}: `launchctl print` lists the entries of `{schedule}`"
+    );
+
     // The run is launchd's, not ours, so the wait has a failure bound: the end of the minute `next_run`
-    // names. Past it, the wait goes on only while `print` shows the job in a run, which writes its line.
+    // names. Past it, the wait goes on only while `print` shows the job holding a run, which writes its
+    // line; any other state, or none, ends it.
     let end = next_run + MINUTE;
     let waiting = Instant::now();
     let mut began = None;
+    let mut state = None;
     wait::until_paced(Duration::from_millis(100), || {
         // `print` is read before the file: a run it shows ended had written its line by then.
-        let idle = (SystemTime::now() >= end).then(|| {
+        let in_run = (SystemTime::now() >= end).then(|| {
             let printed = print_job(&id).stdout;
-            matches!(print_field(&printed, "state = "), Some("not running" | "exited"))
+            state = Some(print_field(&printed, "state = ").map(str::to_string));
+            holds_a_run(&printed)
         });
         began = started(&ran);
-        began.is_some() || idle == Some(true)
+        began.is_some() || in_run == Some(false)
     });
     let Some(began) = began else {
         panic!(
-            "{timer}: the job did not run in the minute of next_run {} (waited {:.1?}); `launchctl print` runs: timer {}, job {}",
+            "{timer}: the job did not run in the minute of next_run {} (first fire {first} of `{schedule}`; waited {:.1?}); `launchctl print`: job state {:?}, runs: timer {}, job {}",
             at(next_run),
             waiting.elapsed(),
+            state.flatten(),
             runs_of(&timer),
             runs_of(&id),
         );
     };
     assert!(
         (next_run..end).contains(&began),
-        "{timer}: the job's run began at {}, not in the minute of next_run {}",
+        "{timer}: the job's run began at {}, not in the minute of next_run {} (first fire {first} of `{schedule}`)",
         at(began),
         at(next_run),
     );
