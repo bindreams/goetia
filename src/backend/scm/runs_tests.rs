@@ -2079,8 +2079,8 @@ fn a_link_whose_target_is_gone_is_records_to_remove_and_is_removed() {
     assert!(fs::symlink_metadata(&runs.dir).is_err(), "the dangling link is gone");
 }
 
-/// An install finding a link where the directory should be refuses it, naming it once, and rewrites nothing it
-/// points to; the uninstall that follows removes it.
+/// An install finding a link where the directory should be refuses it as a link at the records directory, and
+/// rewrites nothing it points to; the uninstall that follows removes it.
 #[skuld::test]
 fn ensure_refuses_a_link_and_leaves_what_it_points_to_alone() {
     let (_dir, runs) = fixture();
@@ -2089,12 +2089,9 @@ fn ensure_refuses_a_link_and_leaves_what_it_points_to_alone() {
 
     let refused = runs.ensure(&[process_user_sid()]).unwrap_err();
 
-    assert_eq!(
-        refused.report().to_string(),
-        format!(
-            "{} is a link, which goetia did not make; uninstalling the task removes it",
-            runs.dir.display()
-        )
+    assert!(
+        matches!(&refused, Error::RecordsDirLink { path } if *path == runs.dir),
+        "{refused:?}"
     );
     assert_eq!(
         entries_of(&target.dir),

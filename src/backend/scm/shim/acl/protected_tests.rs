@@ -130,7 +130,7 @@ mod windows {
     use crate::backend::scm::sid::sid_display;
     use crate::backend::scm::test_support::{NarrowedDacl, make_mount_point};
     use crate::elevation::test_support::{ThreadTokenReset, process_user_sid, restricted_token_copy};
-    use crate::error::Error;
+    use crate::error::{Error, OwnFolderKind};
     use crate::testing::groups::{Group, scm_group};
 
     const INHERIT_ONLY: u8 = 0x08;
@@ -513,7 +513,13 @@ mod windows {
                     (Refusal::Checked, Error::FolderNotAsJudged { path, judged }) => {
                         *path == parent && *judged == checked_at
                     }
-                    (Refusal::Own, Error::OwnFolderLink { path }) => *path == parent,
+                    (
+                        Refusal::Own,
+                        Error::OwnFolderLink {
+                            path,
+                            kind: OwnFolderKind::JustMade,
+                        },
+                    ) => *path == parent,
                     _ => false,
                 };
                 let untouched = !made.exists()
@@ -667,8 +673,8 @@ mod windows {
             let held = ParentDir::open_judged(&parent, &judged).unwrap();
 
             make_mount_point(&parent, target.path());
-            let refused = open_to_everyone()
-                .create_in(&held, std::ffi::OsStr::new("made"))
+            let refused = held
+                .create(std::ffi::OsStr::new("made"), &open_to_everyone())
                 .unwrap_err();
 
             if judge {

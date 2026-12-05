@@ -5,8 +5,8 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, PutBackFound, RunReading, SharedError,
-    VersionReading,
+    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderKind, PutBackFound, RunReading,
+    SharedError, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
@@ -221,7 +221,11 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             path: PathBuf::new(),
             judged: PathBuf::new(),
         },
-        Error::OwnFolderLink { path: PathBuf::new() },
+        Error::OwnFolderLink {
+            path: PathBuf::new(),
+            kind: OwnFolderKind::Runs,
+        },
+        Error::RecordsDirLink { path: PathBuf::new() },
         Error::TaskFolderKept {
             task: String::new(),
             folder: String::new(),
@@ -1218,14 +1222,40 @@ fn report_of_a_folder_not_as_judged_names_both_paths_and_the_way_out() {
 }
 
 #[skuld::test]
-fn report_of_a_link_at_goetias_own_folder_names_it_and_the_way_out() {
+fn report_of_a_link_at_a_folder_goetia_just_made_names_it_and_the_way_out() {
     let e = Error::OwnFolderLink {
-        path: PathBuf::from(r"C:\p\runs"),
+        path: PathBuf::from(r"C:\p\shims"),
+        kind: OwnFolderKind::JustMade,
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing to make a folder in C:\\p\\runs: it is a link, which goetia did not make; delete the link (goetia \
+        "refusing to make a folder in C:\\p\\shims: it is a link, which goetia did not make; delete the link (goetia \
          makes the folder again) and run the command again"
+    );
+}
+
+/// `runs` holds every task's records directory, so running one task's install again leaves the others without one.
+#[skuld::test]
+fn report_of_a_link_at_runs_says_to_reinstall_every_task() {
+    let e = Error::OwnFolderLink {
+        path: PathBuf::from(r"C:\p\runs"),
+        kind: OwnFolderKind::Runs,
+    };
+    assert_eq!(
+        e.report().to_string(),
+        "refusing to make a folder in C:\\p\\runs: it is a link, which goetia did not make; delete the link and \
+         reinstall every task"
+    );
+}
+
+#[skuld::test]
+fn report_of_a_link_at_a_tasks_records_directory_names_it_and_the_way_out() {
+    let e = Error::RecordsDirLink {
+        path: PathBuf::from(r"C:\p\runs\task"),
+    };
+    assert_eq!(
+        e.report().to_string(),
+        r"C:\p\runs\task is a link, which goetia did not make; uninstalling the task removes it"
     );
 }
 

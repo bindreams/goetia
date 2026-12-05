@@ -65,11 +65,11 @@ use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
 use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
 use self::files::DeleteOutcome;
-use super::dir::{Dir, SHARE_ALL};
+use super::dir::{Dir, ParentDir, SHARE_ALL};
 use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
 use super::shim::acl::{Descriptor, FolderCheck, Judged};
 use super::sid::{Sid, distinct};
-use crate::error::{Error, Result};
+use crate::error::{Error, OwnFolderKind, Result};
 use crate::spec::Id;
 
 use super::instance::InstanceId;
@@ -466,15 +466,17 @@ impl Runs {
     /// the task, so that a reinstall that changes the account can still write.
     ///
     /// A directory that is there and is a link (the account can make one: see the module's note) is
-    /// refused (an [`io::ErrorKind::NotADirectory`] under the error) and nothing is written to what it points to; the
-    /// uninstall removes it ([`Runs::remove_all`]). `runs` that is a link is [`Error::OwnFolderLink`].
+    /// [`Error::RecordsDirLink`] and nothing is written to what it points to; the uninstall removes it
+    /// ([`Runs::remove_all`]). `runs` that is a link is [`Error::OwnFolderLink`] of [`OwnFolderKind::Runs`].
     ///
     /// It also takes away a removal's marker that an uninstall left when it died ([`Runs::remove_all`]), and the
     /// one an account change placed ([`Runs::close`]) once it has deleted the old registration: the task is
     /// installed again, and its `run` must not back off.
     pub(crate) fn ensure(&self, principals: &[Sid]) -> Result<()> {
         let permissions = Descriptor::for_runs(&distinct(principals))?;
-        match permissions.create_dir(&self.dir) {
+        let made = ParentDir::open_own(&self.root, OwnFolderKind::Runs)
+            .and_then(|runs| runs.create(OsStr::new(&self.id), &permissions));
+        match made {
             Err(Error::AlreadyExists { .. }) => Dir::open_for_dacl(&self.dir).and_then(|dir| {
                 permissions
                     .set_dacl_of(dir.file())
@@ -486,8 +488,9 @@ impl Runs {
             .map_err(|e| Error::os("take the removal's marker away", e))
     }
 
-    /// Read-only: refuses what [`Runs::ensure`] would refuse of an existing directory (a link: NotADirectory). A
-    /// missing directory passes; so does a permissions write that later fails.
+    /// Read-only: refuses a link, which [`Runs::ensure`] refuses as [`Error::RecordsDirLink`], as an
+    /// [`io::ErrorKind::NotADirectory`] in the same words. A missing directory passes; so does a permissions write
+    /// that later fails.
     pub(crate) fn check_directory(&self) -> io::Result<()> {
         match Dir::open(&self.dir) {
             Ok(_) => Ok(()),

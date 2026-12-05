@@ -309,13 +309,21 @@ pub enum Error {
     )]
     FolderNotAsJudged { path: PathBuf, judged: PathBuf },
 
-    /// A folder goetia made, and was to make a folder in, is a link. Nothing was made. No OS call failed.
+    /// A folder goetia made, and was to make a folder in, is a link. `kind` says which folder, and so what deleting
+    /// the link takes with it. Nothing was made. No OS call failed.
     #[error(
-        "refusing to make a folder in {}: it is a link, which goetia did not make; delete the link (goetia makes the \
-         folder again) and run the command again",
+        "refusing to make a folder in {}: it is a link, which goetia did not make; {kind}",
         path.display()
     )]
-    OwnFolderLink { path: PathBuf },
+    OwnFolderLink { path: PathBuf, kind: OwnFolderKind },
+
+    /// A task's records directory is a link, which the task's account can make. Nothing was written where it leads.
+    /// No OS call failed.
+    #[error(
+        "{} is a link, which goetia did not make; uninstalling the task removes it",
+        path.display()
+    )]
+    RecordsDirLink { path: PathBuf },
 
     /// A file that is to be the shim host has no goetia version marker: it is not a service host
     /// built from this library. No OS call failed.
@@ -973,6 +981,7 @@ impl Error {
             | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
             | Error::OwnFolderLink { .. }
+            | Error::RecordsDirLink { .. }
             | Error::ShimMarkerMissing { .. }
             | Error::ShimMarkerVersion { .. }
             | Error::NoShimProvider
@@ -1195,6 +1204,7 @@ impl Error {
             | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
             | Error::OwnFolderLink { .. }
+            | Error::RecordsDirLink { .. }
             | Error::ShimMarkerMissing { .. }
             | Error::ShimMarkerVersion { .. }
             | Error::NoShimProvider
@@ -1397,6 +1407,26 @@ pub enum FolderRole {
         /// What was refused, which decides what to do instead.
         refused: LogRefusal,
     },
+}
+
+/// Which folder goetia made [`Error::OwnFolderLink`] found to be a link. Its `Display` is the way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnFolderKind {
+    /// `runs`, which holds every task's records directory: deleting the link leaves each task without one until it is
+    /// installed again.
+    Runs,
+    /// A folder this command made, one of a chain of missing folders, to make the next in: running the command again
+    /// makes it again.
+    JustMade,
+}
+
+impl fmt::Display for OwnFolderKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            OwnFolderKind::Runs => "delete the link and reinstall every task",
+            OwnFolderKind::JustMade => "delete the link (goetia makes the folder again) and run the command again",
+        })
+    }
 }
 
 /// What of a daemon's own `logs:` path [`Error::FolderUnsafe`] refused, which decides what to do instead.

@@ -36,7 +36,7 @@ pub(crate) use system::{DEFAULT_LOG_ACCESS, Descriptor, missing_components};
 
 #[cfg(windows)]
 mod system {
-    use std::ffi::{OsStr, c_void};
+    use std::ffi::c_void;
     use std::fs::{self, File};
     use std::io;
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
@@ -63,7 +63,7 @@ mod system {
     use crate::backend::scm::dir::ParentDir;
     use crate::backend::scm::sid::{Sid, try_sid_display};
     use crate::backend::scm::wide::wide_null;
-    use crate::error::{Error, Result};
+    use crate::error::{Error, OwnFolderKind, Result};
 
     /// Administrators own it; SYSTEM (`SY`) and Administrators (`BA`) have full control (`FA`),
     /// Everyone (`WD`) read and execute (`FR`, `FX`); `P` stops inheritance.
@@ -257,11 +257,12 @@ mod system {
             Ok(unsafe { File::from_raw_handle(handle) })
         }
 
-        /// Creates the folder `path` in a folder goetia made, with this descriptor. The parent is opened without
-        /// following a link and refused if it is one ([`ParentDir::open_own`]); the folder is made relative to
-        /// that handle ([`Descriptor::create_in`]). One that exists is [`Error::AlreadyExists`].
+        /// Creates the folder `path` in a folder this command made just before ([`OwnFolderKind::JustMade`]), with
+        /// this descriptor. The parent is opened without following a link and refused if it is one
+        /// ([`ParentDir::open_own`]); the folder is made relative to that handle ([`ParentDir::create`]). One that
+        /// exists is [`Error::AlreadyExists`].
         pub(crate) fn create_dir(&self, path: &Path) -> Result<()> {
-            self.create_under(path, ParentDir::open_own)
+            self.create_under(path, |parent| ParentDir::open_own(parent, OwnFolderKind::JustMade))
         }
 
         /// [`Descriptor::create_dir`] of `path`, whose parent is opened by `open`.
@@ -274,14 +275,7 @@ mod system {
                     io::Error::new(io::ErrorKind::InvalidInput, "it has no folder to be made in"),
                 ));
             };
-            self.create_in(&open(parent)?, name)
-        }
-
-        /// Creates the folder `name` in `parent` with this descriptor, relative to `parent`'s handle, which needs
-        /// no access of its own (measured). A `parent` that has become a mount point or another link since it
-        /// was opened is refused, and nothing is made where it leads ([`ParentDir::create`]).
-        pub(in crate::backend::scm) fn create_in(&self, parent: &ParentDir, name: &OsStr) -> Result<()> {
-            parent.create(name, self)
+            open(parent)?.create(name, self)
         }
 
         /// Creates each of `paths`, the missing folders of one path outermost first ([`missing_components`]), as

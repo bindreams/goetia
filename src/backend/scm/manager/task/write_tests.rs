@@ -28,6 +28,7 @@ use crate::backend::scm::test_support::{
 use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
 use crate::elevation::test_support::process_user_sid;
+use crate::error::OwnFolderKind;
 use crate::manager::State;
 use crate::spec::{AccountId, DaemonKind, User};
 use crate::testing::groups::{Group, scm_group};
@@ -391,7 +392,7 @@ fn an_install_over_a_runs_folder_that_became_a_link_is_refused_as_goetias_folder
     assert!(
         crate::error::error_tests::finds_error(
             &failed,
-            |e| matches!(e, Error::OwnFolderLink { path } if *path == runs_folder)
+            |e| matches!(e, Error::OwnFolderLink { path, kind: OwnFolderKind::Runs } if *path == runs_folder)
         ),
         "{failed:?}"
     );

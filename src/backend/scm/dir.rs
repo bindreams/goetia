@@ -54,7 +54,7 @@ use windows_sys::Win32::System::WindowsProgramming::RtlFreeUnicodeString;
 use crate::backend::scm::link::is_link;
 use crate::backend::scm::shim::acl::{Descriptor, Judged, display_path, file_id};
 use crate::backend::scm::wide::wide_null;
-use crate::error::Error;
+use crate::error::{Error, OwnFolderKind};
 
 /// What every handle `Dir` opens shares: all of it. A holder that shared less would make
 /// another party's open, the account's or the removal's, a sharing violation of its own.
@@ -104,13 +104,17 @@ impl Dir {
         Self::open_with(path, ACCESS)?.not_a_link()
     }
 
-    /// [`Dir::open`] for a handle that will also write the directory's permissions. A failed open names `path`; the
-    /// link refusal, whose words name it already, is [`Error::RawOs`].
+    /// [`Dir::open`] of a task's records directory, for a handle that will also write its permissions. A link is
+    /// [`Error::RecordsDirLink`].
     pub(super) fn open_for_dacl(path: &Path) -> crate::error::Result<Dir> {
-        Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL)
-            .map_err(|e| Error::os_at("open", path, e))?
-            .not_a_link()
-            .map_err(|os| Error::RawOs { os })
+        let dir =
+            Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL).map_err(|e| Error::os_at("open", path, e))?;
+        if dir.link {
+            return Err(Error::RecordsDirLink {
+                path: path.to_path_buf(),
+            });
+        }
+        Ok(dir)
     }
 
     /// Opens `path`, which may be a link: the handle is on the link itself ([`Dir::is_link`]), never on what
@@ -300,8 +304,7 @@ impl Dir {
     }
 }
 
-/// A directory held to make folders in, relative to its handle
-/// ([`Descriptor::create_in`](crate::backend::scm::shim::acl::Descriptor::create_in)), and what it was opened as,
+/// A directory held to make folders in, relative to its handle ([`ParentDir::create`]), and what it was opened as,
 /// which says what a link found there is.
 pub(in crate::backend::scm) struct ParentDir {
     dir: Dir,
@@ -310,8 +313,8 @@ pub(in crate::backend::scm) struct ParentDir {
 
 /// What a [`ParentDir`] was opened as.
 enum Opened {
-    /// A folder goetia made: a link there is not goetia's ([`Error::OwnFolderLink`]).
-    Own,
+    /// A folder goetia made, of this kind: a link there is not goetia's ([`Error::OwnFolderLink`]).
+    Own(OwnFolderKind),
     /// The folder the permission check judged at this final path: one that is not, or that became a link, is refused
     /// ([`Error::FolderNotAsJudged`]).
     Judged(PathBuf),
@@ -348,18 +351,19 @@ impl ParentDir {
         Ok(ParentDir { dir, opened })
     }
 
-    /// Opens the directory `path`, a folder goetia made, without following a link, and refuses one
+    /// Opens the directory `path`, a folder goetia made of `kind`, without following a link, and refuses one
     /// ([`Error::OwnFolderLink`]). The handle asks only to read the attributes, which tell a link.
-    pub(in crate::backend::scm) fn open_own(path: &Path) -> crate::error::Result<ParentDir> {
+    pub(in crate::backend::scm) fn open_own(path: &Path, kind: OwnFolderKind) -> crate::error::Result<ParentDir> {
         let dir = Dir::open_with(path, FILE_READ_ATTRIBUTES).map_err(|e| Error::os_at("open", path, e))?;
         if dir.is_link() {
             return Err(Error::OwnFolderLink {
                 path: path.to_path_buf(),
+                kind,
             });
         }
         Ok(ParentDir {
             dir,
-            opened: Opened::Own,
+            opened: Opened::Own(kind),
         })
     }
 
@@ -387,14 +391,16 @@ impl ParentDir {
         let made = self.dir.path.join(name);
         let path = self.dir.path.clone();
         match &self.opened {
-            Opened::Own if status == STATUS_REPARSE_POINT_NOT_RESOLVED => return Error::OwnFolderLink { path },
+            Opened::Own(kind) if status == STATUS_REPARSE_POINT_NOT_RESOLVED => {
+                return Error::OwnFolderLink { path, kind: *kind };
+            }
             Opened::Judged(at) if status == STATUS_REPARSE_POINT_NOT_RESOLVED => {
                 return Error::FolderNotAsJudged {
                     path,
                     judged: display_path(at),
                 };
             }
-            Opened::Own | Opened::Judged(_) | Opened::Unjudged => {}
+            Opened::Own(_) | Opened::Judged(_) | Opened::Unjudged => {}
         }
         let e = io_error(status);
         if e.kind() == io::ErrorKind::AlreadyExists {
