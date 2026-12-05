@@ -114,10 +114,10 @@ pub trait PasswordPrompt: Send + Sync {
     fn absence(&self) -> Option<PromptAbsence>;
 
     /// The password of `request.account`, called only when [`Self::absence`] is `None`. Called before
-    /// anything of the daemon is written, and more than once for one account: an install asks before it
-    /// takes the install lock and again at each write (a retry, `install --enable`), and a command may name
+    /// anything of the daemon is written, and more than once for one account: an install asks while it
+    /// holds no install lock and again at each write (a retry, `install --enable`), and a command may name
     /// several daemons. A prompt answers an account it has answered before without asking again, or the
-    /// install waits for the person under the lock.
+    /// install waits for the person under the lock (a task's or a `protocol: plain` service's).
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String>;
 }
 
@@ -137,8 +137,9 @@ pub fn password(prompt: Option<&dyn PasswordPrompt>, request: &PasswordRequest<'
 /// writes take the answer again without asking. Only when the variable is unset and `prompt` can ask, `writes` says
 /// whether the install will write, and only then does `user` look the account up; it is asked for only when it is
 /// a user. An install that writes nothing needs no password. A password that is missing or not valid Unicode, and
-/// an account that the lookup refuses (none by that name, no user), are reported by the write. Fails when `writes`,
-/// the lookup or the prompt does.
+/// an account that the lookup refuses (none by that name, no user), are reported by the write. A `writes` that fails
+/// counts as a write: it reads without the lock, and the read under it reports. Fails when the lookup or the prompt
+/// does.
 pub fn ask_ahead<T>(
     prompt: &dyn PasswordPrompt,
     request: &PasswordRequest<'_>,
@@ -187,7 +188,9 @@ fn ask_ahead_from<T>(
     if !matches!(var, Err(std::env::VarError::NotPresent)) || prompt.absence().is_some() {
         return Ok(());
     }
-    if !writes()? {
+    // Read without the lock, so another install may be mid-change: an error asks, and the read under the lock
+    // decides and reports.
+    if !writes().unwrap_or(true) {
         return Ok(());
     }
     match user() {

@@ -186,8 +186,22 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
         "the conflict names the old SID: {artifact_diff}"
     );
 
-    // The forced install writes over the conflict, so it asks for the password, and before the install lock: before
-    // the provider's `sweep`, its first call under the lock.
+    // The forced install writes over the conflict, with the password from the variable and the standalone provider.
+    let forced = as_user("install-force", id, &account, &host, &command);
+    assert_succeeded("install --force", &forced);
+    let outcome = String::from_utf8_lossy(&forced.stdout);
+    assert!(
+        outcome.starts_with("OK Update"),
+        "the forced install changed the registration, it did not find it up to date: {outcome}"
+    );
+    assert_principal(id, &new_sid);
+
+    // Once more, in this process with the variable unset: the forced install asks for the password, and before the
+    // install lock: before the provider's `sweep`, its first call under the lock.
+    support::cmd::run("net.exe", &["user", &account, "/delete"]).expect_ok();
+    support::cmd::run("net.exe", &["user", &account, PASSWORD, "/add"]).expect_ok();
+    let third_sid = shown_sid(&sid_for_account_name(&account).expect("the SID of the third account"));
+    assert_ne!(new_sid, third_sid, "precondition: the account was created again");
     let shim = goetia::testing::command(host.shim_path());
     let (provider, calls) = FakeProvider::new(shim.clone(), shim);
     let forced = Scm::with_shim(provider, CheckPermissions::Disable)
@@ -204,17 +218,23 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
         at("ask").is_some() && at("ask") < at("sweep"),
         "asked before the lock: {calls:?}"
     );
-    let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &format!(r"\Goetia\{id}"), "/xml"]).expect_ok();
-    assert!(
-        stored.stdout.contains(&format!("<UserId>{new_sid}</UserId>")),
-        "the registration's principal is the new account's SID: {}",
-        stored.stdout
-    );
+    assert_principal(id, &third_sid);
     let exit = mgr
         .run(id, &mut Vec::new())
         .unwrap_or_else(|e| panic!("run as the new {account}: {}", e.report()));
     assert_eq!(exit, Exit::Code(0), "the task of the new account ran");
     listener.accept("the new user's program to have run");
+}
+
+/// Asserts that the task `id` is registered to run as the account of SID `sid` (`S-1-5-...`).
+#[track_caller]
+fn assert_principal(id: &Id, sid: &str) {
+    let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &format!(r"\Goetia\{id}"), "/xml"]).expect_ok();
+    assert!(
+        stored.stdout.contains(&format!("<UserId>{sid}</UserId>")),
+        "the registration's principal is the account's new SID {sid}: {}",
+        stored.stdout
+    );
 }
 
 /// An install that finds a real user's task up to date reads no password (the task is not registered again) and
@@ -250,6 +270,37 @@ fn an_up_to_date_install_of_a_real_users_task_needs_no_password_and_grants_the_b
         .install(&spec, false)
         .unwrap_or_else(|e| panic!("an up-to-date install that may ask: {}", e.report()));
     assert!(matches!(asking, Outcome::UpToDate), "{asking:?}");
+}
+
+/// A real user's task whose `logs:` is in goetia's log folder is refused before the password is asked: the person
+/// types nothing for an install that cannot go ahead.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_real_users_task_with_logs_in_goetias_log_folder_is_refused_without_asking(#[fixture(scm_group)] _group: &Group) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so an install that needs one asks the prompt"
+    );
+    // Declared first, so the account goes after the task.
+    let user = LocalUserGuard::create_random();
+    let guard = TaskGuard::new();
+    let id = &guard.id;
+    let logs = support::shim_default_log(&support::program_data(), id.as_str());
+    let spec = task_spec(
+        id,
+        vec![support::current_exe_str()],
+        Some(SCHEDULE),
+        User::Name(user.name().to_owned()),
+        Some(&logs),
+    );
+
+    let refused = support::stock_shim_manager()
+        .with_password_prompt(NeverAsked)
+        .install(&spec, false)
+        .expect_err("a `logs:` in the logs folder");
+
+    let said = refused.report().to_string();
+    assert!(said.contains("is inside goetia's own log folder"), "{said}");
+    assert!(!task_exists(id), "no task was registered");
 }
 
 /// `NT SERVICE\<name>` is a virtual account, and Task Scheduler would run a task registered with one as

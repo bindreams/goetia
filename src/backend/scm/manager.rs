@@ -206,11 +206,12 @@ impl Scm {
 
     /// This manager, asking `prompt` for a real account's password when `GOETIA_SERVICE_PASSWORD` is
     /// unset: to install a daemon that runs as one, and to `enable` and `disable` such a task, which
-    /// register it again. An install asks before it takes the install lock, and only when a read of what is
-    /// installed, made then, finds it will write: an up-to-date install asks nothing. A change that races the
-    /// install can make it write after all, and it then asks under the lock, where every other install on the
-    /// machine waits for the answer. Without a prompt, or when it does not ask, the write is refused with
-    /// [`Error::PasswordRequired`].
+    /// register it again. An install asks while it holds no install lock, and only when a read of what is
+    /// installed, made then, finds it will write or fails: an up-to-date install asks nothing. A change that
+    /// races the install can make it write after all, and it then asks at the write. For a task or a
+    /// `protocol: plain` service that is under the install lock, where every other install that takes it (a
+    /// task's or a `protocol: plain` service's) waits for the answer; a `protocol: native` service takes no
+    /// lock. Without a prompt, or when it does not ask, the write is refused with [`Error::PasswordRequired`].
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
             prompt: Some(Box::new(prompt)),
@@ -223,14 +224,14 @@ impl Scm {
         identity::password(self.prompt.as_deref(), &PasswordRequest { account, id, kind })
     }
 
-    /// Asks the prompt for the password of `account`, which daemon `id` of `kind` runs as, before an install
-    /// takes the install lock, so that no install on the machine waits while a person types: the writes ask
+    /// Asks the prompt for the password of `account`, which daemon `id` of `kind` runs as, while an install
+    /// holds no install lock, so that no install on the machine waits while a person types: the writes ask
     /// again, and the prompt answers from what was typed ([`PasswordPrompt::ask`]). Asks only when the install
-    /// will write, as `writes` reads it then, outside the lock ([`identity::ask_ahead`]). A change that races
-    /// the install can make its read under the lock find a write after all, and that write then asks under
-    /// the lock, where every other install on the machine waits for the answer. `account` is `None` for one
-    /// that needs no password, and `written` is how the spec names it. Nothing is read or looked up without a
-    /// prompt.
+    /// will write, or when that read fails, as `writes` reads it then, outside the lock ([`identity::ask_ahead`]).
+    /// A change that races the install can make its read under the lock find a write after all, and that write
+    /// then asks: for a task or a `protocol: plain` service under the lock, where every other install that takes
+    /// it waits for the answer (a `protocol: native` service takes none). `account` is `None` for one that needs
+    /// no password, and `written` is how the spec names it. Nothing is read or looked up without a prompt.
     fn ask_ahead(
         &self,
         id: &Id,
@@ -387,59 +388,51 @@ impl InstalledService for WindowsSnapshot {
 
 /// The service half of every verb: what the Windows backend does for an id the SCM holds.
 impl Scm {
-    /// For `protocol: plain`: the install flow has rendered the definition already, so every refusal
-    /// `render_for_install` can make (the previewed host's path, an account, `restart: always`)
-    /// has come before the lock is taken or the provider writes. The lock is taken and the files
-    /// nothing references are swept (by the provider, in a folder that exists and passes the folder check: see
-    /// [`sweep_folder`]), and then the host is provided and checked before anything is
-    /// read: `provide` must return the host `desired` registers (the flow's render, from the
-    /// provider's `preview`: a sibling shim upgraded while the install waited on the lock
-    /// would otherwise register a file that was never placed), an absolute path that passes the
-    /// folder check (which walks it and its ancestors), to a file carrying this library's marker. A
-    /// sweep that cannot read what is referenced or cannot delete a file does not fail the install:
-    /// the file is not what the install needs, and the next sweep finds it. `protocol: native` has no
-    /// host, so nothing is held or checked: its preconditions are `apply`'s, before any write.
-    fn service_begin_install(&self, spec: &DaemonSpec, desired: &ScmRegistration) -> Result<Option<InstallLock>> {
-        if !generate::hosted(spec) {
-            return Ok(None);
-        }
-        let written = written_user(&spec.common().user);
-        self.begin_hosted_install(
-            HostCommand {
-                exe: desired.executable.clone(),
-                args: desired.arguments.clone(),
-            },
-            spec,
-            desired.account.as_deref().unwrap_or("LocalSystem"),
-            || service_account(desired, written),
-        )
-        .map(Some)
-    }
-
-    /// What an install of a daemon that runs under the shim host does first, for a service and a task
-    /// alike: see [`Self::service_begin_install`]. `rendered` is the host the definition names. A `logs:` of
-    /// `spec` in goetia's logs folder is refused here, for every install, up to date or not: see
-    /// [`default_log::refuse_logs_in_folder`]. So is one that others can change the path of, or whose folder is
-    /// missing: see [`check_log`], which `daemon` serves with the account the daemon runs as, and `account` names
-    /// as the install registers it. `daemon` is called only for a `logs:`, and is a lookup that changes nothing.
-    fn begin_hosted_install(
+    /// What an install of a daemon that runs under the shim host refuses before the password is asked, for a service
+    /// (`protocol: plain`) and a task alike: a manager with no provider ([`Error::NoShimProvider`]), a `logs:` of
+    /// `spec` in goetia's logs folder ([`default_log::refuse_logs_in_folder`]), and one that others can change the
+    /// path of or whose folder is missing ([`check_log`], which `daemon` serves with the account the daemon runs as,
+    /// and `account` names as the install registers it). Each is refused for every install, up to date or not.
+    /// goetia's folders are made first, under the install lock, which is let go after: the logs folder is what the
+    /// first refusal compares with, and of two installs that made it at once one would refuse the other's. `daemon` is
+    /// called only for a `logs:`, and is a lookup that changes nothing.
+    fn refuse_hosted(
         &self,
-        rendered: HostCommand,
         spec: &DaemonSpec,
         account: &str,
         daemon: impl FnOnce() -> Result<identity::DaemonAccount>,
-    ) -> Result<InstallLock> {
-        let shim = self.provider()?;
-        let lock = InstallLock::acquire()?;
-        // Made here, by an elevated process, for the shim to write in: it runs as the daemon's account
-        // and makes no folder. Always judged, whatever `folders` is: no caller guarantees them.
-        let judge = FolderCheck::new(CheckPermissions::Enable);
+    ) -> Result<()> {
+        self.provider()?;
         let program_data = program_data()?;
-        make_goetia_folders(&program_data, |path| judge.check(path))?;
+        {
+            let _lock = InstallLock::acquire()?;
+            // Made here, by an elevated process, for the shim to write in: it runs as the daemon's account
+            // and makes no folder. Always judged, whatever `folders` is: no caller guarantees them.
+            let judge = FolderCheck::new(CheckPermissions::Enable);
+            make_goetia_folders(&program_data, |path| judge.check(path))?;
+        }
         default_log::refuse_logs_in_folder(&program_data, &spec.common().id, spec.common().logs.as_deref())?;
         if let Some(logs) = spec.common().logs.as_deref() {
             check_log(&spec.common().id, logs, daemon()?.sid(), account)?;
         }
+        Ok(())
+    }
+
+    /// The install lock of a daemon that runs under the shim host, after [`Self::refuse_hosted`] and the password.
+    /// The install flow has rendered the definition already, so every refusal `render_for_install` can make (the
+    /// previewed host's path, an account, `restart: always`) has come before the lock is taken or the provider
+    /// writes. The lock is taken and the files nothing references are swept (by the provider, in a folder that
+    /// exists and passes the folder check: see [`sweep_folder`]), and then the host is provided and checked before
+    /// anything is read: `provide` must return `rendered`, the host the definition registers (the flow's render,
+    /// from the provider's `preview`: a sibling shim upgraded while the install waited on the lock would otherwise
+    /// register a file that was never placed), an absolute path that passes the folder check (which walks it and
+    /// its ancestors), to a file carrying this library's marker. A sweep that cannot read what is referenced or
+    /// cannot delete a file does not fail the install: the file is not what the install needs, and the next sweep
+    /// finds it. `protocol: native` has no host, so nothing is held or checked: its preconditions are `apply`'s,
+    /// before any write.
+    fn begin_hosted_install(&self, rendered: HostCommand) -> Result<InstallLock> {
+        let shim = self.provider()?;
+        let lock = InstallLock::acquire()?;
         self.sweep_before_install(shim);
         let provided = shim.provide(&self.folders)?;
         let provided = confirm_provided(rendered, provided)?;
@@ -744,20 +737,32 @@ impl Backend for Scm {
         match desired {
             WindowsDefinition::Service(desired) => {
                 let account = desired.account.as_deref();
+                let hosted = generate::hosted(spec);
+                if hosted {
+                    let registered = account.unwrap_or("LocalSystem");
+                    self.refuse_hosted(spec, registered, || service_account(desired, written))?;
+                }
                 let real = account.filter(|account| generate::account_needs_password(Some(account)));
                 self.ask_ahead(id, DaemonKind::Service, real, written, writes)?;
-                self.service_begin_install(spec, desired)
+                if !hosted {
+                    return Ok(None);
+                }
+                let host = HostCommand {
+                    exe: desired.executable.clone(),
+                    args: desired.arguments.clone(),
+                };
+                self.begin_hosted_install(host).map(Some)
             }
             WindowsDefinition::Task(desired) => {
                 let account = desired.account();
+                let (TaskAccount::Service(name) | TaskAccount::User(name)) = &account;
+                self.refuse_hosted(spec, name, || task::task_account(&account, written))?;
                 let real = match &account {
                     TaskAccount::User(name) => Some(name.as_str()),
                     TaskAccount::Service(_) => None,
                 };
                 self.ask_ahead(id, DaemonKind::Task, real, written, writes)?;
-                let (TaskAccount::Service(name) | TaskAccount::User(name)) = &account;
-                self.begin_hosted_install(desired.host(), spec, name, || task::task_account(&account, written))
-                    .map(Some)
+                self.begin_hosted_install(desired.host()).map(Some)
             }
         }
     }

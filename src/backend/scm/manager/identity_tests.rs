@@ -241,7 +241,7 @@ fn ahead_of_an_install_the_prompt_is_asked_only_for_a_write() {
         (unset(), declined, writes, user, false, false, false, false),
         (unset(), no_console, writes, user, false, false, false, false),
         (unset(), typed, Plan::WritesNothing, user, true, false, false, false),
-        (unset(), typed, Plan::Fails, user, true, false, false, true),
+        (unset(), typed, Plan::Fails, user, true, true, true, false),
         (unset(), typed, writes, Lookup::NoUser, true, true, false, false),
         (unset(), typed, writes, Lookup::Fails, true, true, false, true),
         (unset(), typed, writes, user, true, true, true, false),
