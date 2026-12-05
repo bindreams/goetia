@@ -68,10 +68,10 @@ fn file(path: &str, owner: Sid, dacl: Vec<Ace>) -> ObjectSecurity {
     }
 }
 
-/// `object`, as the folder a daemon's own log is made in.
-fn log_folder(path: &str, owner: Sid, dacl: Vec<Ace>) -> ObjectSecurity {
+/// `object`, as the folder goetia writes into: the folder a chain's target is or is in, or a daemon's own log's.
+fn target_folder(path: &str, owner: Sid, dacl: Vec<Ace>) -> ObjectSecurity {
     ObjectSecurity {
-        kind: ObjectKind::LogFolder,
+        kind: ObjectKind::TargetFolder,
         ..object(path, owner, dacl)
     }
 }
@@ -139,7 +139,7 @@ fn stock_program_files() -> ObjectSecurity {
 
 /// The folder a provider creates: SYSTEM and Administrators full control, Everyone read and execute.
 fn protected_target() -> ObjectSecurity {
-    object(
+    target_folder(
         r"C:\Program Files\Goetia",
         administrators(),
         vec![
@@ -163,32 +163,127 @@ fn the_stock_program_files_chain_is_accepted() {
     assert!(verdict(&stock_chain(), None).is_ok());
 }
 
+/// `C:\ProgramData` as a stock Windows install has it: `Users` may add files and folders to it and change its
+/// attributes and extended attributes (`icacls`: `(CI)(WD,AD,WEA,WA)`). It holds the system's own folders, so the
+/// right to change its attributes cannot make it a junction.
+fn stock_program_data() -> ObjectSecurity {
+    object(
+        r"C:\ProgramData",
+        system(),
+        vec![
+            allow(system(), FULL, OI_CI),
+            allow(administrators(), FULL, OI_CI),
+            allow(creator_owner(), FULL, OI_CI_IO),
+            allow(users(), READ_EXECUTE, OI_CI),
+            allow(
+                users(),
+                FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES,
+                CONTAINER_INHERIT,
+            ),
+        ],
+    )
+}
+
+/// `C:\ProgramData\Goetia` as an install makes it, as an object of `kind` (the target folder, or one further up).
+fn made_goetia(kind: ObjectKind) -> ObjectSecurity {
+    ObjectSecurity {
+        kind,
+        ..object(
+            r"C:\ProgramData\Goetia",
+            administrators(),
+            vec![
+                allow(system(), FULL, OI_CI),
+                allow(administrators(), FULL, OI_CI),
+                allow(everyone(), READ_EXECUTE, OI_CI),
+            ],
+        )
+    }
+}
+
+/// What every hosted install judges: `Goetia` as it makes it, and `logs` in it, in the stock `%ProgramData%`, whose
+/// rights for `Users` to add to it and change its attributes count only on the folder goetia writes into.
+#[skuld::test]
+fn a_protected_folder_in_the_stock_program_data_is_accepted() {
+    let logs = target_folder(
+        r"C:\ProgramData\Goetia\logs",
+        administrators(),
+        vec![allow(system(), FULL, OI_CI), allow(administrators(), FULL, OI_CI)],
+    );
+    let goetia = made_goetia(ObjectKind::Folder);
+    assert!(verdict(&[logs, goetia, stock_program_data(), stock_root()], None).is_ok());
+    let goetia = made_goetia(ObjectKind::TargetFolder);
+    assert!(verdict(&[goetia, stock_program_data(), stock_root()], None).is_ok());
+}
+
+/// While it is empty, an account with any one of these rights on `Goetia` (or a provider's folder) can make it a
+/// junction, and what goetia then makes in it lands where that account chose (measured: `FSCTL_SET_REPARSE_POINT`
+/// through a handle with that right alone).
+#[skuld::test]
+fn an_empty_target_folder_refuses_each_right_that_makes_it_a_junction() {
+    let cases = [
+        (FILE_ADD_FILE, ADD_ENTRIES_TO),
+        (FILE_ADD_SUBDIRECTORY, ADD_ENTRIES_TO),
+        (FILE_WRITE_ATTRIBUTES, MAKE_A_JUNCTION_OF),
+    ];
+    for (mask, right) in cases {
+        let mut goetia = made_goetia(ObjectKind::TargetFolder);
+        goetia.dacl.as_mut().unwrap().push(allow(users(), mask, 0));
+
+        let refusal = refused(&[goetia, stock_program_data(), stock_root()]);
+        assert_eq!(
+            (refusal.right, refusal.account, refusal.path),
+            (right, users(), PathBuf::from(r"C:\ProgramData\Goetia")),
+            "{mask:#x}"
+        );
+    }
+}
+
 #[skuld::test]
 fn a_target_that_is_an_existing_stock_folder_is_judged_as_one() {
     assert!(verdict(&[stock_program_files(), stock_root()], None).is_ok());
 }
 
+/// A provider's folder (a caller chooses where) in which `Users` may add files is refused; the same entry on a folder
+/// further up, which holds the next folder on the way, is accepted.
 #[skuld::test]
-fn an_account_that_may_only_add_files_is_accepted() {
+fn an_account_that_may_add_files_is_refused_in_the_target_folder_and_accepted_further_up() {
+    let add = allow(users(), FILE_ADD_FILE | FILE_APPEND_DATA, OI_CI);
     let mut chain = stock_chain();
-    chain[0]
-        .dacl
-        .as_mut()
-        .unwrap()
-        .push(allow(users(), FILE_ADD_FILE | FILE_APPEND_DATA, OI_CI));
+    chain[1].dacl.as_mut().unwrap().push(add.clone());
     assert!(verdict(&chain, None).is_ok());
+
+    chain[0].dacl.as_mut().unwrap().push(add);
+    let refusal = refused(&chain);
+    assert_eq!(
+        (refusal.right, refusal.account, refusal.path),
+        (ADD_ENTRIES_TO, users(), PathBuf::from(r"C:\Program Files\Goetia"))
+    );
 }
 
+/// Generic write maps to rights that change neither permissions, owner nor the entries, so a folder further up
+/// accepts it; it holds the rights to add an entry and to change attributes, which the target folder refuses.
 #[skuld::test]
-fn an_untrusted_account_with_only_generic_write_is_accepted() {
-    // Generic write maps to rights that change neither permissions, owner nor the entries.
+fn generic_write_is_accepted_further_up_and_refused_in_the_target_folder() {
+    let write = allow(users(), GENERIC_WRITE, OI_CI);
     let mut chain = stock_chain();
-    chain[0]
-        .dacl
-        .as_mut()
-        .unwrap()
-        .push(allow(users(), GENERIC_WRITE, OI_CI));
+    chain[1].dacl.as_mut().unwrap().push(write.clone());
     assert!(verdict(&chain, None).is_ok());
+
+    chain[0].dacl.as_mut().unwrap().push(write);
+    assert_eq!(refused(&chain).path, PathBuf::from(r"C:\Program Files\Goetia"));
+}
+
+/// The folder that holds the host is where its DLLs are looked for first: an account that may add a file there
+/// chooses code the host loads.
+#[skuld::test]
+fn the_folder_that_holds_the_host_refuses_an_account_that_may_add_files() {
+    let mut chain = stock_host_chain();
+    chain[1].dacl.as_mut().unwrap().push(allow(users(), FILE_ADD_FILE, 0));
+    let refusal = refused(&chain);
+    assert_eq!(
+        (refusal.right, refusal.path),
+        (ADD_ENTRIES_TO, PathBuf::from(r"C:\Program Files\Goetia"))
+    );
 }
 
 #[skuld::test]
@@ -217,17 +312,34 @@ fn each_right_that_changes_a_file_is_refused_with_its_own_wording() {
     }
 }
 
-/// Extended attributes and timestamps are not what a process is made of, and neither changes the
-/// file's contents or who may change them.
+/// Extended attributes are not what a process is made of, and do not change the file's contents or who may change
+/// them.
 #[skuld::test]
-fn a_file_whose_extended_attributes_and_attributes_alone_can_be_written_is_accepted() {
+fn a_host_file_whose_extended_attributes_alone_can_be_written_is_accepted() {
+    let mut chain = stock_host_chain();
+    chain[0].dacl.as_mut().unwrap().push(allow(users(), FILE_WRITE_EA, 0));
+    assert!(verdict(&chain, None).is_ok());
+}
+
+/// The right to change a host file's attributes lets its holder set a reparse point on it, making it a link to
+/// another program; no stock install grants it.
+#[skuld::test]
+fn a_host_file_refuses_the_right_to_change_its_attributes() {
     let mut chain = stock_host_chain();
     chain[0]
         .dacl
         .as_mut()
         .unwrap()
-        .push(allow(users(), FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES, 0));
-    assert!(verdict(&chain, None).is_ok());
+        .push(allow(users(), FILE_WRITE_ATTRIBUTES, 0));
+    let refusal = refused(&chain);
+    assert_eq!(
+        (refusal.right, refusal.account, refusal.path),
+        (
+            MAKE_A_LINK_OF,
+            users(),
+            PathBuf::from(r"C:\Program Files\Goetia\goetia-shim.exe")
+        )
+    );
 }
 
 #[skuld::test]
@@ -287,7 +399,8 @@ fn a_host_file_is_reported_when_every_folder_is_safe() {
 }
 
 /// A link to a file is judged as a file, and so is the file it leads to; the folders on the way are
-/// judged as folders.
+/// judged as folders. `FolderCheck::check` reads this chain of a host link that a provider checks itself; an install
+/// refuses the link before it checks the host (`refuse_host_link`).
 #[skuld::test]
 fn a_file_the_chain_reaches_through_a_link_is_judged_as_a_file() {
     let link = file(r"C:\Goetia\host.exe", administrators(), vec![allow(system(), FULL, 0)]);
@@ -460,6 +573,7 @@ fn the_masks_and_phrases_are_these_literals() {
     assert_eq!(WRITE_TO, "write to");
     assert_eq!(ADD_ENTRIES_TO, "add entries to");
     assert_eq!(MAKE_A_JUNCTION_OF, "make a junction of");
+    assert_eq!(MAKE_A_LINK_OF, "make a link of");
     assert_eq!(FILE_ADD_FILE, 0x2);
     assert_eq!(FILE_ADD_SUBDIRECTORY, 0x4);
 }
@@ -484,7 +598,7 @@ fn the_nearest_object_to_the_target_is_reported_first() {
 /// `C:\Logs\app` as an administrator makes it for a daemon: nobody but SYSTEM and Administrators holds
 /// anything, and what is made in it inherits that.
 fn stock_log_folder() -> ObjectSecurity {
-    log_folder(
+    target_folder(
         r"C:\Logs\app",
         administrators(),
         vec![allow(system(), FULL, OI_CI), allow(administrators(), FULL, OI_CI)],
@@ -606,11 +720,12 @@ fn a_log_folder_is_judged_with_the_folders_before_the_file() {
     assert_eq!(refused_by(&chain, Some(&daemon())).path, PathBuf::from(r"C:\Logs\app"));
 }
 
-/// The right to change a folder's attributes is enough to make the log's folder a junction while it is empty
-/// (measured: `FSCTL_SET_REPARSE_POINT` through a handle with only that right); its extended attributes are not.
-/// A folder above holds what is below it, and a folder that holds an entry cannot be made one.
+/// The right to change a folder's attributes is enough to make the folder goetia writes into (here a log's) a junction
+/// while it is empty (measured: `FSCTL_SET_REPARSE_POINT` through a handle with only that right); its extended
+/// attributes are not. A folder further up holds the next folder on the way, and a folder that holds an entry cannot
+/// be made one.
 #[skuld::test]
-fn a_log_folder_refuses_the_right_to_change_its_attributes_and_no_other_folder_does() {
+fn a_target_folder_refuses_the_right_to_change_its_attributes_and_no_folder_further_up_does() {
     let mut chain = log_chain();
     chain[0]
         .dacl
@@ -655,28 +770,55 @@ fn an_owner_rights_entry_is_trusted_where_the_objects_owner_is() {
     assert_eq!((refusal.right, refusal.account), (OWN, users()));
 }
 
-/// A link on the way to a daemon's log is refused for each right that retargets it; on the way to the shim's own
-/// folders it is judged as any folder.
+/// `C:\Goetia`, a junction an administrator made, granting `Users` `mask` on itself.
+fn link_granting_users(mask: u32) -> ObjectSecurity {
+    ObjectSecurity {
+        kind: ObjectKind::Link,
+        ..object(
+            r"C:\Goetia",
+            administrators(),
+            vec![allow(system(), FULL, 0), allow(users(), mask, 0)],
+        )
+    }
+}
+
+/// A link on the way to a daemon's log is refused for each right that retargets it.
 #[skuld::test]
 fn a_link_on_the_way_to_a_daemons_log_refuses_the_rights_that_retarget_it() {
     for mask in [FILE_WRITE_ATTRIBUTES, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY] {
         let mut chain = log_chain();
-        let mut link = object(
-            r"C:\Logs",
-            administrators(),
-            vec![allow(system(), FULL, 0), allow(users(), mask, 0)],
-        );
-        link.kind = ObjectKind::Link;
-        chain.insert(1, link);
+        chain.insert(1, link_granting_users(mask));
 
-        assert!(verdict(&chain[1..], None).is_ok(), "{mask:#x}");
         let refusal = refused_by(&chain, Some(&daemon()));
         assert_eq!(
             (refusal.right, refusal.account, refusal.path),
-            (RETARGET, users(), PathBuf::from(r"C:\Logs")),
+            (RETARGET, users(), PathBuf::from(r"C:\Goetia")),
             "{mask:#x}"
         );
     }
+}
+
+/// A link on the way to the shim's own folders is refused for each right that retargets it, as on the way to a
+/// daemon's log: whoever holds one chooses where the folder is.
+#[skuld::test]
+fn a_link_on_the_way_to_the_shims_own_folders_refuses_the_rights_that_retarget_it() {
+    for mask in [FILE_WRITE_ATTRIBUTES, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY] {
+        let chain = [protected_target(), link_granting_users(mask), stock_root()];
+
+        let refusal = refused(&chain);
+        assert_eq!(
+            (refusal.right, refusal.account, refusal.path),
+            (RETARGET, users(), PathBuf::from(r"C:\Goetia")),
+            "{mask:#x}"
+        );
+    }
+}
+
+/// A link only trusted accounts can change passes on the way to the shim's own folders.
+#[skuld::test]
+fn a_link_nobody_else_can_retarget_is_accepted_on_the_way_to_the_shims_own_folders() {
+    let chain = [protected_target(), link_granting_users(READ_EXECUTE), stock_root()];
+    assert!(verdict(&chain, None).is_ok());
 }
 
 fn refused_by(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> Unsafe {
@@ -700,13 +842,16 @@ pub(in crate::backend::scm) mod windows {
         FolderCheck::new(CheckPermissions::Enable)
     }
 
-    /// A new folder in `parent`, which everyone has full control of (inherited by what is made in
-    /// it). Returns its final path.
+    /// Everyone has full control, inherited; no owner is named, so an unelevated token can make a folder with it.
+    pub(in crate::backend::scm) fn open_to_everyone() -> Descriptor {
+        Descriptor::from_sddl("D:P(A;OICI;FA;;;WD)").unwrap()
+    }
+
+    /// A new folder in `parent`, made with [`open_to_everyone`]. Returns its final path.
     fn world_writable_folder(parent: &Path) -> PathBuf {
         let folder = parent.join("open");
-        Descriptor::from_sddl("D:P(A;OICI;FA;;;WD)")
-            .unwrap()
-            .create_dir(&folder)
+        open_to_everyone()
+            .create_each(std::slice::from_ref(&folder), &Judged::Unjudged)
             .unwrap();
         folder.canonicalize().unwrap()
     }
@@ -774,11 +919,16 @@ pub(in crate::backend::scm) mod windows {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().canonicalize().unwrap().join("host.exe");
         std::fs::write(&exe, b"x").unwrap();
-        let chain = read_chain(&exe).unwrap();
+        let chain = read_chain(&exe).unwrap().0;
         assert_eq!(chain[0].path, display_path(&exe));
         assert_eq!(chain[0].kind, ObjectKind::File);
+        assert_eq!(
+            (&chain[1].path, chain[1].kind),
+            (&display_path(exe.parent().unwrap()), ObjectKind::TargetFolder),
+            "the file's folder is the one goetia writes into"
+        );
         assert!(
-            chain[1..].iter().all(|object| object.kind == ObjectKind::Folder),
+            chain[2..].iter().all(|object| object.kind == ObjectKind::Folder),
             "{chain:?}"
         );
     }
@@ -801,11 +951,12 @@ pub(in crate::backend::scm) mod windows {
     fn the_chain_of_a_directory_runs_from_it_to_the_volume_root() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().canonicalize().unwrap();
-        let chain = read_chain(&target).unwrap();
+        let chain = read_chain(&target).unwrap().0;
         let paths: Vec<&Path> = chain.iter().map(|o| o.path.as_path()).collect();
         let want: Vec<PathBuf> = target.ancestors().map(display_path).collect();
         assert_eq!(paths, want.iter().map(PathBuf::as_path).collect::<Vec<_>>());
-        assert!(chain.iter().all(|object| object.kind == ObjectKind::Folder));
+        assert_eq!(chain[0].kind, ObjectKind::TargetFolder);
+        assert!(chain[1..].iter().all(|object| object.kind == ObjectKind::Folder));
         for object in &chain {
             assert!(!object.owner.is_empty(), "{}", object.path.display());
             crate::testing::shown_sid(&object.owner);
@@ -816,8 +967,41 @@ pub(in crate::backend::scm) mod windows {
     fn a_missing_target_is_represented_by_its_first_existing_ancestor() {
         let dir = tempfile::tempdir().unwrap();
         let existing = dir.path().canonicalize().unwrap();
-        let chain = read_chain(&existing.join("a").join("b")).unwrap();
+        let (chain, judged) = read_chain(&existing.join("a").join("b")).unwrap();
         assert_eq!(chain[0].path, display_path(&existing));
+        assert_eq!(judged, existing, "judged where the folder is made");
+        // The ancestor is not the folder goetia writes into: goetia makes that in it, so it then holds it.
+        assert!(
+            chain.iter().all(|object| object.kind == ObjectKind::Folder),
+            "{chain:?}"
+        );
+    }
+
+    /// A target that is a link is judged as a link, and the folder goetia writes into is the one it leads to.
+    #[skuld::test]
+    fn the_target_folder_of_a_link_is_where_it_leads() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let real = root.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.join("link");
+        junction(&link, &real);
+
+        let (chain, judged) = read_chain(&link).unwrap();
+        assert_eq!(judged, real.canonicalize().unwrap(), "judged where the link leads");
+        let kinds: Vec<(&Path, ObjectKind)> = chain.iter().map(|o| (o.path.as_path(), o.kind)).collect();
+        assert_eq!(
+            kinds[..2],
+            [
+                (display_path(&link).as_path(), ObjectKind::Link),
+                (display_path(&real).as_path(), ObjectKind::TargetFolder)
+            ],
+            "{kinds:?}"
+        );
+        assert!(
+            kinds[2..].iter().all(|(_, kind)| *kind == ObjectKind::Folder),
+            "{kinds:?}"
+        );
     }
 
     /// A junction (no privilege needed, unlike a symlink) at `link` to the existing `target`.
@@ -829,6 +1013,41 @@ pub(in crate::backend::scm) mod windows {
             .output()
             .unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
+    }
+
+    /// A host reached through a junction to its folder: the host is the file, the junction a link, the folder it
+    /// leads to the one folder goetia writes into, and every other object a folder.
+    #[skuld::test]
+    fn the_chain_of_a_host_in_a_junctioned_folder_reads_the_junction_as_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let real = root.join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("host.exe"), b"MZ").unwrap();
+        let through = root.join("through");
+        junction(&through, &real);
+
+        let chain = read_chain(&through.join("host.exe")).unwrap().0;
+
+        let kinds: Vec<(&Path, ObjectKind)> = chain.iter().map(|o| (o.path.as_path(), o.kind)).collect();
+        assert_eq!(kinds[0].1, ObjectKind::File, "{kinds:?}");
+        for (path, kind) in &kinds[1..] {
+            let wanted = if *path == display_path(&through) {
+                ObjectKind::Link
+            } else if *path == display_path(&real) {
+                ObjectKind::TargetFolder
+            } else {
+                ObjectKind::Folder
+            };
+            assert_eq!(*kind, wanted, "{}: {kinds:?}", path.display());
+        }
+        for held in [&through, &real] {
+            assert!(
+                kinds.iter().any(|(path, _)| *path == display_path(held)),
+                "{} missing from {kinds:?}",
+                held.display()
+            );
+        }
     }
 
     /// A directory symlink at `link`, which takes Developer Mode or an elevated token.
@@ -850,7 +1069,7 @@ pub(in crate::backend::scm) mod windows {
         let link = root.join("link");
         junction(&link, &real);
 
-        let paths = labels(&read_chain(&link).unwrap());
+        let paths = labels(&read_chain(&link).unwrap().0);
         assert!(paths.contains(&display_path(&link)), "{paths:?}");
         assert!(paths.contains(&display_path(&real)), "{paths:?}");
         let mut unique = paths.clone();
@@ -874,7 +1093,7 @@ pub(in crate::backend::scm) mod windows {
         let outer = root.join("outer");
         junction(&outer, &middle);
 
-        let paths = labels(&read_chain(&outer).unwrap());
+        let paths = labels(&read_chain(&outer).unwrap().0);
         for held in [&outer, &middle, &inner, &real, &root] {
             assert!(
                 paths.contains(&display_path(held)),
@@ -897,7 +1116,7 @@ pub(in crate::backend::scm) mod windows {
 
         // A loop has no final path, so the read fails; what matters is that the walk ended.
         let outcome = read_chain(&a);
-        assert!(outcome.is_err(), "{:?}", outcome.map(|c| labels(&c)));
+        assert!(outcome.is_err(), "{:?}", outcome.map(|(chain, _)| labels(&chain)));
     }
 
     #[skuld::test]
@@ -911,7 +1130,7 @@ pub(in crate::backend::scm) mod windows {
         let link = root.join("link");
         symlink(&odd, &link);
 
-        let paths = labels(&read_chain(&link).unwrap());
+        let paths = labels(&read_chain(&link).unwrap().0);
         assert!(paths.contains(&display_path(&odd)), "{paths:?}");
     }
 
@@ -935,7 +1154,7 @@ pub(in crate::backend::scm) mod windows {
 
         // An object is labelled by the first spelling it was reached by.
         let given = sublink.join("link");
-        let paths = labels(&read_chain(&given).unwrap());
+        let paths = labels(&read_chain(&given).unwrap().0);
         for held in [&given, &sublink, &foo, &last] {
             assert!(
                 paths.contains(&display_path(held)),
@@ -999,7 +1218,7 @@ pub(in crate::backend::scm) mod windows {
         let root = dir.path().canonicalize().unwrap();
         let lower = PathBuf::from(display_path(&root).to_string_lossy().to_lowercase());
 
-        let paths = labels(&read_chain(&lower).unwrap());
+        let paths = labels(&read_chain(&lower).unwrap().0);
         let mut folded: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
         folded.sort();
         let before = folded.len();
@@ -1173,8 +1392,14 @@ pub(in crate::backend::scm) mod windows {
     fn a_nul_in_a_path_is_refused_for_a_directory_and_a_file() {
         let descriptor = Descriptor::from_sddl("D:P(A;;GA;;;WD)").unwrap();
 
-        let dir = descriptor.create_dir(Path::new("a\0b")).unwrap_err();
-        assert_eq!(dir.kind(), io::ErrorKind::InvalidInput);
+        let dir = descriptor
+            .create_each(&[PathBuf::from("a\0b")], &Judged::Unjudged)
+            .unwrap_err();
+        let crate::error::Error::Os { source, .. } = &dir else {
+            panic!("expected the create's error, got {dir:?}");
+        };
+        let source = source.downcast_ref::<io::Error>().expect("an I/O error");
+        assert_eq!(source.kind(), io::ErrorKind::InvalidInput);
         let file = descriptor.create_file(Path::new("a\0b")).unwrap_err();
         assert_eq!(file.kind(), io::ErrorKind::InvalidInput);
     }

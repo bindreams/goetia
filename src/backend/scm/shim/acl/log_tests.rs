@@ -37,7 +37,10 @@ fn make_folder(parent: &Path, name: &str, extra: &str) -> PathBuf {
         sid_display(&daemon())
     );
     let folder = parent.join(name);
-    Descriptor::from_sddl(&sddl).unwrap().create_dir(&folder).unwrap();
+    Descriptor::from_sddl(&sddl)
+        .unwrap()
+        .create_each(std::slice::from_ref(&folder), &Judged::Unjudged)
+        .unwrap();
     folder.canonicalize().unwrap()
 }
 
@@ -139,7 +142,7 @@ fn an_account_that_adds_entries_above_the_logs_folder_is_accepted(#[fixture(temp
     );
     Descriptor::from_sddl(&loose)
         .unwrap()
-        .create_dir(&outer.join("loose"))
+        .create_each(&[outer.join("loose")], &Judged::Unjudged)
         .unwrap();
     let folder = make_folder(&outer.join("loose"), "app", "");
 
@@ -265,7 +268,10 @@ fn a_refusal_of_what_is_there_names_it_and_prints_no_command(#[fixture(temp_dir)
         "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{})(A;;0x10000;;;BU)",
         sid_display(&daemon())
     );
-    Descriptor::from_sddl(&sddl).unwrap().create_dir(&outer).unwrap();
+    Descriptor::from_sddl(&sddl)
+        .unwrap()
+        .create_each(std::slice::from_ref(&outer), &Judged::Unjudged)
+        .unwrap();
     let below_outer = make_folder(&outer, "app", "");
     // A link on the way that users may retarget.
     let link = root.join("to-safe");
@@ -474,7 +480,10 @@ fn a_missing_folder_in_one_another_account_can_change_is_refused_for_that_folder
         "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{})(A;;0x40000;;;BU)",
         sid_display(&daemon())
     );
-    Descriptor::from_sddl(&sddl).unwrap().create_dir(&loose).unwrap();
+    Descriptor::from_sddl(&sddl)
+        .unwrap()
+        .create_each(std::slice::from_ref(&loose), &Judged::Unjudged)
+        .unwrap();
     let link = root.join("to-safe");
     junction(&link, &make_folder(&root, "safe", ""));
     let sddl = format!(
@@ -767,7 +776,7 @@ fn folder_with(dacl: Vec<Ace>) -> ObjectSecurity {
         path: PathBuf::from(r"C:\Logs\app"),
         owner: administrators(),
         protected: true,
-        kind: ObjectKind::LogFolder,
+        kind: ObjectKind::TargetFolder,
         dacl: Some(dacl),
     }
 }

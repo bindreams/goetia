@@ -58,7 +58,7 @@ mod stock {
     use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles;
 
     use super::super::acl::{
-        Descriptor, FolderCheck, ObjectSecurity, is_as_wanted, is_unreadable, missing_components, read_object,
+        Descriptor, FolderCheck, Judged, ObjectSecurity, is_as_wanted, is_unreadable, missing_components, read_object,
         require_acls_under,
     };
     use super::super::marker::read_retrying;
@@ -122,7 +122,7 @@ mod stock {
         /// each set the other's fresh file aside.
         fn provide(&self, folders: &FolderCheck) -> Result<HostCommand> {
             let image = self.image()?;
-            provide_in(&self.dir()?, image, folders)
+            provide_in(&self.dir()?, image, &|path| folders.judge(path))
         }
 
         /// `dir`, or the default folder. With a relative `dir` it is [`Error::ShimPathRelative`].
@@ -172,7 +172,7 @@ mod stock {
 
         fn provide(&self, folders: &FolderCheck) -> Result<HostCommand> {
             let bytes = self.read()?;
-            provide_in(&folder_in(None)?, &Image::new(&bytes), folders)
+            provide_in(&folder_in(None)?, &Image::new(&bytes), &|path| folders.judge(path))
         }
 
         /// The default folder, which does not depend on the sibling.
@@ -263,18 +263,23 @@ mod stock {
 
     // Provisioning ====================================================================================================
 
-    /// The core of every `provide`: the file for `image` in `dir`, checked, written or repaired.
-    fn provide_in(dir: &Path, image: &Image<'_>, folders: &FolderCheck) -> Result<HostCommand> {
+    /// The core of every `provide`: the file for `image` in `dir`, checked, written or repaired. `judge` is the
+    /// provider's [`FolderCheck::judge`].
+    pub(super) fn provide_in(
+        dir: &Path,
+        image: &Image<'_>,
+        judge: &impl Fn(&Path) -> Result<Judged>,
+    ) -> Result<HostCommand> {
         let command = preview_in(dir, image);
         // Before anything is created, so that a folder under an unsafe ancestor is refused without
         // a trace. For a folder that does not exist this judges its first existing ancestor alone.
-        folders.check(dir)?;
+        let judged = judge(dir)?;
         require_acls_under(dir)?;
-        create_missing(dir)?;
+        create_missing(dir, &judged)?;
         // After: the folder itself, which a non-administrator could have made just before this
         // process did (`create_missing` refuses that) or been left with its ancestor's permissions.
         // Nothing reads, writes, renames or deletes in `dir` before this.
-        folders.check(dir)?;
+        judge(dir)?;
         let file = Descriptor::for_file()?;
         match inspect(&command.exe, image, &file.wanted()?)? {
             Existing::Good => {}
@@ -288,13 +293,13 @@ mod stock {
     }
 
     /// Creates the folders of `dir` that do not exist, outermost first, with the permissions of a
-    /// shim folder.
-    fn create_missing(dir: &Path) -> Result<()> {
+    /// shim folder, the first in the folder `judged` says the check judged.
+    fn create_missing(dir: &Path, judged: &Judged) -> Result<()> {
         let missing = missing_components(dir)?;
         if missing.is_empty() {
             return Ok(());
         }
-        Descriptor::for_folder()?.create_each(&missing)
+        Descriptor::for_folder()?.create_each(&missing, judged)
     }
 
     /// What `inspect` found at the file's path.

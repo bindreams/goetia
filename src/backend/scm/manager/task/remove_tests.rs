@@ -926,7 +926,10 @@ fn an_absent_id_uninstall_acts_through_no_goetia_folder_that_is_a_link() {
 #[skuld::test]
 fn an_absent_id_uninstall_acts_through_no_runs_folder_that_is_a_link(#[fixture(scm_group)] _group: &Group) {
     let (dir, target, file) = scratch_with_a_target();
-    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| {
+        Ok(crate::backend::scm::shim::acl::Judged::Unjudged)
+    })
+    .unwrap();
     crate::backend::scm::shim::acl::acl_tests::windows::junction(
         &dir.path().join("Goetia").join("runs"),
         &target.path().join("runs"),
