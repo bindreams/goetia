@@ -7,15 +7,15 @@ use super::{PasswordPrompt, PasswordRequest};
 use crate::backend::scm::sid::Sid;
 use crate::error::{Error, Result, SharedError};
 
-/// `P`, asked at most once per account, by the SID [`PasswordRequest::sid`] carries: a later ask for the account
+/// A prompt asked at most once per account, by the SID [`PasswordRequest::sid`] carries: a later ask for the account
 /// (another daemon, another spelling, the install's write after its ask before the lock) takes the first one's
 /// outcome without asking, and an error says it of the later request's own account and kind. An interrupt
 /// ([`Error::PromptInterrupted`]) is the command's: every later ask, for any account, fails with it and nothing more
-/// is asked.
+/// is asked. An answer the account's write found wrong is [forgotten](Remembered::forget).
 ///
 /// Asks wait for one another: the lock is held across `P`'s ask, so an account is never asked twice at once.
-pub(in crate::backend::scm) struct Remembered<P> {
-    inner: P,
+pub(in crate::backend::scm) struct Remembered {
+    inner: Box<dyn PasswordPrompt>,
     memo: Mutex<Memo>,
 }
 
@@ -63,18 +63,28 @@ impl Outcome {
     }
 }
 
-impl<P> Remembered<P> {
-    pub(in crate::backend::scm) fn new(inner: P) -> Self {
+impl Remembered {
+    pub(in crate::backend::scm) fn new(inner: impl PasswordPrompt + 'static) -> Self {
         Self {
-            inner,
+            inner: Box::new(inner),
             memo: Mutex::default(),
         }
     }
+
+    /// Forgets the outcome of the ask for the account of `sid`, so that the next ask for it asks again: what a write
+    /// whose password Task Scheduler rejected does.
+    pub(in crate::backend::scm) fn forget(&self, sid: &[u8]) {
+        self.memo().asked.remove(sid);
+    }
+
+    fn memo(&self) -> std::sync::MutexGuard<'_, Memo> {
+        self.memo.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-impl<P: PasswordPrompt> PasswordPrompt for Remembered<P> {
+impl PasswordPrompt for Remembered {
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
-        let mut memo = self.memo.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut memo = self.memo();
         let interrupted = || Error::PromptInterrupted {
             account: request.account.to_owned(),
             kind: request.kind,
@@ -99,4 +109,4 @@ impl<P: PasswordPrompt> PasswordPrompt for Remembered<P> {
 
 #[cfg(test)]
 #[path = "remembered_tests.rs"]
-mod remembered_tests;
+pub(in crate::backend::scm) mod remembered_tests;

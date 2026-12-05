@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::backend::scm::sid::{Sid, sid_from_parts};
@@ -17,22 +17,24 @@ fn bob() -> Sid {
     sid_from_parts(5, &[21, 1, 2, 3, 1002])
 }
 
-/// A prompt that gives the answers the test states, in order, and records the account of each ask.
-struct Stated {
-    answers: Mutex<Vec<Result<String>>>,
-    asked: Mutex<Vec<String>>,
+/// A prompt that gives the answers the test states, in order, and records the account of each ask. A clone shares
+/// both, so a test keeps one after a manager takes another.
+#[derive(Clone)]
+pub(in crate::backend::scm) struct Stated {
+    answers: Arc<Mutex<Vec<Result<String>>>>,
+    pub(in crate::backend::scm) asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl Stated {
-    fn answering(answers: Vec<Result<String>>) -> Self {
+    pub(in crate::backend::scm) fn answering(answers: Vec<Result<String>>) -> Self {
         Self {
-            answers: Mutex::new(answers),
-            asked: Mutex::default(),
+            answers: Arc::new(Mutex::new(answers)),
+            asked: Arc::default(),
         }
     }
 }
 
-impl PasswordPrompt for &Stated {
+impl PasswordPrompt for Stated {
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
         self.asked.lock().unwrap().push(request.account.to_owned());
         self.answers.lock().unwrap().remove(0)
@@ -59,7 +61,7 @@ fn ask_for(prompt: &dyn PasswordPrompt, account: &str, sid: &Sid, daemon: &str, 
 #[skuld::test]
 fn each_account_is_asked_once_for_its_own_password() {
     let stated = Stated::answering(vec![Ok("alice's".to_owned()), Ok("bob's".to_owned())]);
-    let prompt = Remembered::new(&stated);
+    let prompt = Remembered::new(stated.clone());
 
     assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "alice's");
     assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), "bob's");
@@ -77,7 +79,7 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
         kind: DaemonKind::Task,
     };
     let stated = Stated::answering(vec![Err(cancelled), Ok("bob's".to_owned())]);
-    let prompt = Remembered::new(&stated);
+    let prompt = Remembered::new(stated.clone());
 
     for daemon in ["nightly", "weekly"] {
         let err = ask(&prompt, "alice", &alice(), daemon).unwrap_err();
@@ -99,7 +101,7 @@ fn a_replayed_cancel_names_the_later_request() {
         kind: DaemonKind::Task,
     };
     let stated = Stated::answering(vec![Err(cancelled)]);
-    let prompt = Remembered::new(&stated);
+    let prompt = Remembered::new(stated.clone());
 
     ask(&prompt, "alice", &alice(), "nightly").unwrap_err();
     let err = ask_for(&prompt, r".\alice", &alice(), "frpc", DaemonKind::Service).unwrap_err();
@@ -120,7 +122,7 @@ fn a_failed_prompt_is_reported_with_its_cause_every_time() {
         source: Box::new(std::io::Error::other("the console went away")),
     };
     let stated = Stated::answering(vec![Err(failed), Ok("bob's".to_owned())]);
-    let prompt = Remembered::new(&stated);
+    let prompt = Remembered::new(stated.clone());
 
     for (account, kind, named) in [
         ("alice", DaemonKind::Task, "task account `alice`"),
@@ -148,7 +150,7 @@ fn an_interrupted_prompt_fails_every_later_ask_of_any_account() {
         kind: DaemonKind::Task,
     };
     let stated = Stated::answering(vec![Err(interrupted)]);
-    let prompt = Remembered::new(&stated);
+    let prompt = Remembered::new(stated.clone());
 
     for (account, sid, kind) in [
         ("alice", alice(), DaemonKind::Task),

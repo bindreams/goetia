@@ -76,7 +76,8 @@ pub(crate) trait TaskApi: Send + Sync {
 
     /// Registers the task `xml` describes as `who`. `update` replaces an existing task, and a create
     /// leaves one alone ([`Registration::Raced`]). `password` is for a [`TaskAccount::User`] only;
-    /// `None` keeps the credentials a task being updated has stored. A create makes `\Goetia` first.
+    /// `None` keeps the credentials a task being updated has stored; a `password` Task Scheduler finds wrong is
+    /// [`Error::TaskPasswordRejected`]. A create makes `\Goetia` first.
     fn register(
         &self,
         path: &TaskPath,

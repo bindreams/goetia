@@ -60,13 +60,15 @@ impl Drop for LocalUserGuard {
     }
 }
 
-/// A prompt that answers [`LocalUserGuard::PASSWORD`] and records each ask as `"ask"` in a call list, such as a
+/// A prompt that answers [`LocalUserGuard::PASSWORD`] (after the answers [`Self::answering_first`] states) and records each ask as `"ask"` in a call list, such as a
 /// `FakeProvider`'s, so the list shows when it was asked among the install's steps. The manager asks it once per
 /// account.
 pub struct RecordingPrompt {
     calls: Arc<Mutex<Vec<&'static str>>>,
     /// The SID of the account of each ask, in order.
     asked: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The answers given before [`LocalUserGuard::PASSWORD`], in order.
+    first: Mutex<Vec<&'static str>>,
 }
 
 impl RecordingPrompt {
@@ -74,6 +76,15 @@ impl RecordingPrompt {
         Self {
             calls: Arc::clone(calls),
             asked: Arc::default(),
+            first: Mutex::default(),
+        }
+    }
+
+    /// This prompt, giving `answers` before [`LocalUserGuard::PASSWORD`].
+    pub fn answering_first(self, answers: &[&'static str]) -> Self {
+        Self {
+            first: Mutex::new(answers.to_vec()),
+            ..self
         }
     }
 
@@ -87,7 +98,13 @@ impl PasswordPrompt for RecordingPrompt {
     fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
         self.asked.lock().unwrap().push(request.sid.to_vec());
         self.calls.lock().unwrap().push("ask");
-        Ok(LocalUserGuard::PASSWORD.to_owned())
+        let mut first = self.first.lock().unwrap();
+        let answer = if first.is_empty() {
+            LocalUserGuard::PASSWORD
+        } else {
+            first.remove(0)
+        };
+        Ok(answer.to_owned())
     }
 }
 

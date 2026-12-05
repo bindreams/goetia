@@ -39,6 +39,8 @@ use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
 mod remembered;
 pub(in crate::backend::scm) use remembered::Remembered;
+#[cfg(test)]
+pub(in crate::backend::scm) use remembered::remembered_tests::Stated;
 
 // resolve =============================================================================================================
 

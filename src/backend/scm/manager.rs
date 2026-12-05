@@ -175,7 +175,7 @@ pub struct Scm {
     /// Task Scheduler: the real one, unless an in-crate test put a [`TaskApi`] in its place.
     tasks: Box<dyn TaskApi>,
     /// Who is asked for a password the variable does not give ([`identity::Remembered`]), or why nobody is.
-    prompt: std::result::Result<Box<dyn PasswordPrompt>, PromptAbsence>,
+    prompt: std::result::Result<identity::Remembered, PromptAbsence>,
 }
 
 impl Scm {
@@ -212,10 +212,11 @@ impl Scm {
     /// lock. Every goetia command that takes that lock (an install of a task or a `protocol: plain` service, a
     /// `protocol: native` service that replaces a task, an uninstall) waits while a prompt is open under it.
     /// A manager with no prompt refuses such a write with [`Error::PasswordRequired`]. `prompt` is asked once per
-    /// account; after a [`Error::PromptInterrupted`], never again.
+    /// account, and again after Task Scheduler rejects its answer ([`Error::TaskPasswordRejected`]); after a
+    /// [`Error::PromptInterrupted`], never again.
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
-            prompt: Ok(Box::new(identity::Remembered::new(prompt))),
+            prompt: Ok(identity::Remembered::new(prompt)),
             ..self
         }
     }
@@ -233,12 +234,33 @@ impl Scm {
     /// ([`identity::password`]).
     fn password(&self, id: &Id, kind: DaemonKind, account: &str, sid: impl FnOnce() -> Result<Sid>) -> Result<String> {
         identity::password(
-            self.prompt.as_deref().map_err(|absence| *absence),
+            self.prompt
+                .as_ref()
+                .map(|prompt| prompt as &dyn PasswordPrompt)
+                .map_err(|absence| *absence),
             account,
             id,
             kind,
             sid,
         )
+    }
+
+    /// `e`, a write's error. When it is [`Error::TaskPasswordRejected`], the prompt asks again for the password of the
+    /// account `sid` gives, which is called for only when there is a prompt; a `sid` that fails is reported after `e`.
+    fn forgetting_rejected(&self, e: Error, sid: impl FnOnce() -> Result<Sid>) -> Error {
+        let (Error::TaskPasswordRejected { .. }, Ok(prompt)) = (&e, &self.prompt) else {
+            return e;
+        };
+        match sid() {
+            Ok(sid) => {
+                prompt.forget(&sid);
+                e
+            }
+            Err(lookup) => Error::Both {
+                first: Box::new(e),
+                then: Box::new(lookup),
+            },
+        }
     }
 
     /// [`Self::ask_ahead`] for an install of `spec` as `desired`, for the account `desired` runs as when it needs a
@@ -280,7 +302,7 @@ impl Scm {
         written: Option<identity::Written<'_>>,
         writes: impl FnOnce() -> Result<bool>,
     ) -> Result<()> {
-        let (Ok(prompt), Some(account)) = (self.prompt.as_deref(), account) else {
+        let (Ok(prompt), Some(account)) = (self.prompt.as_ref(), account) else {
             return Ok(());
         };
         identity::ask_ahead(prompt, account, id, kind, writes, || {

@@ -1567,7 +1567,8 @@ On Linux and macOS nothing is asked and the flags change nothing.
 
 Each account is asked once per command, and its answer goes to every daemon and every write of the
 command that runs as it: `install --enable` of a task asks once, and `enable` of two tasks that run as
-different users asks for each user's password. `alice`, `.\alice` and `HOST\alice` are one account.
+different users asks for each user's password. `alice`, `.\alice` and `HOST\alice` are one account. A
+password Task Scheduler refuses as wrong fails that task, and the next daemon of the account asks again.
 `install` asks only when it will change the daemon, and while it holds nothing another goetia command on
 the machine waits for, so that nothing waits while you type. It reads what is installed first: a daemon
 that is up to date, or a conflict without `--force`, asks nothing, and a read that fails asks. If

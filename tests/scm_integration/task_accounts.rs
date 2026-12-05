@@ -314,6 +314,49 @@ fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(
     }
 }
 
+/// Task Scheduler refuses a wrong password, which fails that task's install with nothing registered; the manager
+/// then asks again for the next task of the account, which installs with the new answer.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_rejected_password_fails_its_install_and_the_next_install_asks_again(#[fixture(scm_group)] _group: &Group) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so each write asks the prompt"
+    );
+    // Declared first, so the account goes after the tasks, whose logon it is.
+    let user = LocalUserGuard::create_random();
+    let (typo, retyped) = (test_id(), test_id());
+    let host = ServiceAccountHost::new(&typo);
+    let _guards = [ServiceGuard::new(typo.as_str()), ServiceGuard::new(retyped.as_str())];
+    let prompt = RecordingPrompt::new(&Arc::default()).answering_first(&["not the password"]);
+    let asked = prompt.asked();
+    let mgr = host.manager().with_password_prompt(prompt);
+    let spec = |id: &Id| {
+        let command = vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()];
+        task_spec(id, command, Some(SCHEDULE), User::Name(user.name().to_owned()), None)
+    };
+
+    let refused = mgr.install(&spec(&typo), false);
+    assert!(
+        matches!(&refused, Err(e) if matches!(e.cause(), Error::TaskPasswordRejected { .. })),
+        "{refused:?}"
+    );
+    assert!(!task_exists(&typo), "a refused registration leaves no task");
+
+    let installed = mgr
+        .install(&spec(&retyped), false)
+        .unwrap_or_else(|e| panic!("install after the rejection: {}", e.report()));
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [user.sid(), user.sid()],
+        "asked again after the rejection"
+    );
+    assert_principal(&retyped, &shown_sid(&user.sid()));
+
+    mgr.uninstall(&retyped, RunInFlight::Stop)
+        .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
+}
+
 /// With the variable unset, a real user's service, `protocol: native` and `protocol: plain`, installs through the
 /// prompt: it is asked once, for that user, and the service is registered to run as the user.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]

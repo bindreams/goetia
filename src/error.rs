@@ -286,6 +286,15 @@ pub enum Error {
     )]
     NotADirectory { path: PathBuf },
 
+    /// Task Scheduler refused to register `task` because the user name or password of its account is wrong
+    /// (`ERROR_LOGON_FAILURE`). The manager asks for that account's password again at its next write.
+    #[error("failed to register the task `{task}`")]
+    TaskPasswordRejected {
+        task: String,
+        #[source]
+        source: BoxError,
+    },
+
     /// Task Scheduler deleted a task, and the folder it was in, left empty, could not be removed. The
     /// task is gone; only the empty folder is left.
     #[error("the task `{task}` is deleted, but its empty folder `{folder}` could not be removed")]
@@ -1006,6 +1015,7 @@ impl Error {
             | Error::NotADirectory { .. }
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
+            | Error::TaskPasswordRejected { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
@@ -1245,6 +1255,7 @@ impl Error {
             | Error::NotADirectory { .. }
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
+            | Error::TaskPasswordRejected { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }

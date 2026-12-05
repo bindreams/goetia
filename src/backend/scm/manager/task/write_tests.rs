@@ -3188,6 +3188,98 @@ fn enable_of_a_real_user_task_registers_it_again_with_its_password() {
     assert!(update);
 }
 
+/// What Task Scheduler answers a registration whose password is wrong.
+fn rejected() -> Error {
+    Error::TaskPasswordRejected {
+        task: PATH.to_owned(),
+        source: Box::new(std::io::Error::other("The user name or password is incorrect.")),
+    }
+}
+
+/// The passwords the fake's registrations were given, in order.
+fn registered_passwords(fake: &Fake) -> Vec<Option<String>> {
+    fake.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::Register { password, .. } => Some(password),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A password Task Scheduler rejects fails its install, and the next install as that account asks again and
+/// registers with the new answer: a typo is not kept for the rest of the command.
+#[skuld::test]
+fn a_rejected_password_is_asked_again_at_the_next_install_of_its_account() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let (_dir, runs) = made_records();
+    let spec = task_spec_as(User::Id(AccountId::Sid(ALICE.to_owned())), Some("30 3 * * *"));
+    // The records are narrowed to the principal, so it is this process's account, which can still reach them.
+    let alice = process_user_sid();
+    let fake = Fake::new();
+    fake.on_register(Err(rejected()));
+    fake.on_register(Ok(Registration::Created));
+    let prompt = identity::Stated::answering(vec![Ok("typo".to_owned()), Ok("right".to_owned())]);
+    let mgr = scm(&fake).with_password_prompt(prompt.clone());
+    let install = || {
+        mgr.task_write_with(&spec, &definition(&spec), None, &runs, &mut Running(vec![]), |_| {
+            Ok(Prepared {
+                principal: alice.clone(),
+                password: Some(mgr.password(&id(), DaemonKind::Task, ALICE, || Ok(alice.clone()))?),
+            })
+        })
+    };
+
+    let first = install();
+    assert!(matches!(first, Err(Error::TaskPasswordRejected { .. })), "{first:?}");
+    install().unwrap();
+
+    assert_eq!(*prompt.asked.lock().unwrap(), [ALICE, ALICE]);
+    assert_eq!(
+        registered_passwords(&fake),
+        [Some("typo".to_owned()), Some("right".to_owned())]
+    );
+    fake.finish();
+}
+
+/// [`a_rejected_password_is_asked_again_at_the_next_install_of_its_account`] for `enable`, whose password is asked
+/// as the manager asks it.
+#[skuld::test]
+fn a_rejected_password_is_asked_again_at_the_next_enable_of_its_account() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let (_, snapshot) = user_task(ALICE, ALICE, false);
+    let fake = Fake::new();
+    for registered in [Err(rejected()), Ok(Registration::Created)] {
+        fake.on_get(Ok(Some(snapshot.registered().clone())));
+        fake.on_register(registered);
+    }
+    let prompt = identity::Stated::answering(vec![Ok("typo".to_owned()), Ok("right".to_owned())]);
+    let mgr = scm(&fake).with_password_prompt(prompt.clone());
+    let (_dir, runs) = records();
+    let enable = || {
+        mgr.task_set_armed_with(&snapshot, true, &runs, sid_of_account, |account, written| {
+            mgr.password(&id(), DaemonKind::Task, account, || sid_of_account(account, written))
+        })
+    };
+
+    let first = enable();
+    assert!(matches!(first, Err(Error::TaskPasswordRejected { .. })), "{first:?}");
+    enable().unwrap();
+
+    assert_eq!(*prompt.asked.lock().unwrap(), [ALICE, ALICE]);
+    assert_eq!(
+        registered_passwords(&fake),
+        [Some("typo".to_owned()), Some("right".to_owned())]
+    );
+    fake.finish();
+}
+
 /// `enable` and `disable` ask for the account as the blob's spec wrote it, so that its SID is found as the install
 /// found it: a `user.name` is a name even when it reads as a SID string. A task registered again under its principal
 /// has no spec to say, and the principal is taken as Task Scheduler stores it.
