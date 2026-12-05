@@ -991,6 +991,31 @@ pub(in crate::backend::scm) mod windows {
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
     }
 
+    /// A host file that is a link to a file is refused, naming the link, whatever the file it leads to is; under
+    /// `Disable` nothing is read. A host reached through a link to its folder is no link itself, and is judged.
+    #[skuld::test]
+    fn a_host_file_that_is_a_link_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let host = root.join("host.exe");
+        std::fs::write(&host, b"MZ").unwrap();
+        let link = root.join("link.exe");
+        std::os::windows::fs::symlink_file(&host, &link)
+            .expect("creating a symlink needs Windows Developer Mode or an elevated token");
+        let through = root.join("through");
+        junction(&through, &root);
+
+        let refused = enabled().check(&link).unwrap_err();
+
+        assert!(
+            matches!(&refused, Error::ShimHostLink { path } if path == &link),
+            "{refused:?}"
+        );
+        assert!(disabled().check(&link).is_ok());
+        let judged = enabled().check(&through.join("host.exe")).unwrap_err();
+        assert!(matches!(judged, Error::FolderUnsafe { .. }), "{judged:?}");
+    }
+
     /// A directory symlink at `link`, which takes Developer Mode or an elevated token.
     fn symlink(target: &Path, link: &Path) {
         std::os::windows::fs::symlink_dir(target, link)

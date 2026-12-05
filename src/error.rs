@@ -358,6 +358,14 @@ pub enum Error {
     #[error("the shim provider named {}, which is not an absolute path", path.display())]
     ShimPathRelative { path: PathBuf },
 
+    /// The service host a shim provider placed is a link to a file. Goetia registers the file itself, not a name
+    /// that leads to it. No OS call failed.
+    #[error(
+        "refusing the service host {}: it is a link; register the file it leads to",
+        path.display()
+    )]
+    ShimHostLink { path: PathBuf },
+
     /// `EmbeddedStockShim` holds no bytes: the program was built without the stock shim. No OS
     /// call failed.
     #[error("built without a stock shim: GOETIA_SHIM_EXE was not set under the goetia-shim feature")]
@@ -945,6 +953,7 @@ impl Error {
             | Error::NoShimProvider
             | Error::ShimHostMismatch { .. }
             | Error::ShimPathRelative { .. }
+            | Error::ShimHostLink { .. }
             | Error::ShimNotEmbedded
             | Error::SiblingShimMissing { .. }
             | Error::ShimLockForeign { .. }
@@ -1163,6 +1172,7 @@ impl Error {
             | Error::NoShimProvider
             | Error::ShimHostMismatch { .. }
             | Error::ShimPathRelative { .. }
+            | Error::ShimHostLink { .. }
             | Error::ShimNotEmbedded
             | Error::SiblingShimMissing { .. }
             | Error::ShimLockForeign { .. }

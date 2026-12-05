@@ -16,7 +16,8 @@
 //!   `WRITE_OWNER`, `DELETE` or, on a directory, `FILE_DELETE_CHILD`, or, on a file,
 //!   `FILE_WRITE_DATA` or `FILE_APPEND_DATA`, after generic rights are mapped, refuses. A file's
 //!   extended attributes and attributes (`FILE_WRITE_EA`, `FILE_WRITE_ATTRIBUTES`) change neither
-//!   what it runs nor who may change it, so they are accepted. Inherit-only ACEs grant nothing here;
+//!   its contents nor who may change it, so they are accepted. A host file that is a link to a file is
+//!   refused before anything is judged (`FolderCheck::check`). Inherit-only ACEs grant nothing here;
 //! - on the folder goetia writes into ([`ObjectKind::TargetFolder`]: the target, the folder the target file is in,
 //!   or a daemon's own log's), so does one granting `FILE_ADD_FILE`, `FILE_ADD_SUBDIRECTORY` or
 //!   `FILE_WRITE_ATTRIBUTES`: while the folder is empty any one of them makes it a junction, and an added file can
@@ -306,12 +307,14 @@ impl FolderCheck {
     }
 
     /// `Ok` under [`Disable`](CheckPermissions::Disable), without reading anything. Otherwise
-    /// reads `path`, a folder or a host file, which need not exist (its first existing ancestor
-    /// stands for it), and every ancestor, and refuses with [`Error::FolderUnsafe`] naming the
-    /// first object and account found to be unsafe. A file is refused too when an untrusted account
-    /// can write to it, change its permissions, take it over or delete it; a link at `path` is read
-    /// as itself, and so is what it leads to. An object that cannot be read is an error, never a
-    /// pass.
+    /// reads `path`, a folder or a host file, and every ancestor, and refuses with [`Error::FolderUnsafe`]
+    /// naming the first object and account found to be unsafe. A file is refused too when an untrusted
+    /// account can write to it, change its permissions, take it over or delete it. A host file that is a
+    /// link to a file is refused as one ([`Error::ShimHostLink`]); a folder link at `path` is read as
+    /// itself, and so is what it leads to. An object that cannot be read is an error, never a pass.
+    ///
+    /// A folder need not exist: its first existing ancestor stands for it, as a folder further up. A host
+    /// file is checked once it exists: a missing one is taken for a folder.
     ///
     /// - A "link" is any name-surrogate reparse point (what [`std::fs::FileType::is_symlink`]
     ///   reports), so WSL and container links count as well as symlinks and junctions.
@@ -319,8 +322,15 @@ impl FolderCheck {
     /// - Any other reparse point (a cloud-sync placeholder, say) is judged by its own owner and
     ///   DACL; what a filter driver supplies behind it is not consulted.
     pub fn check(&self, path: &Path) -> Result<()> {
+        use std::os::windows::fs::FileTypeExt as _;
+
         if self.mode == CheckPermissions::Disable {
             return Ok(());
+        }
+        if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink_file()) {
+            return Err(Error::ShimHostLink {
+                path: path.to_path_buf(),
+            });
         }
         verdict(&system::read_chain(path)?, None).map_err(Unsafe::into_error)
     }
