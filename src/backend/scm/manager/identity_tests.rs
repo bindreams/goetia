@@ -77,12 +77,10 @@ enum Answer {
 /// What a [`Stated`] prompt was asked: the account, its SID, the daemon and its kind.
 type Asked = (String, Sid, String, DaemonKind);
 
-/// A prompt that answers as the test states and records each request it was asked. A clone shares the record, so a
-/// test keeps one after a [`Remembered`] takes another.
-#[derive(Clone)]
+/// A prompt that answers as the test states and records each request it was asked.
 struct Stated {
     answer: Answer,
-    asked: std::sync::Arc<std::sync::Mutex<Vec<Asked>>>,
+    asked: std::sync::Mutex<Vec<Asked>>,
 }
 
 impl Stated {
@@ -139,30 +137,14 @@ fn asked_for_alice() -> Asked {
     ("alice".to_owned(), alices_sid(), "nightly".to_owned(), DaemonKind::Task)
 }
 
-/// The password of alice, and who gave it, for task `nightly`, over `var`, asking `prompt`. Her SID is looked up only
-/// to ask.
-fn given_for_alice(
-    var: std::result::Result<String, std::env::VarError>,
-    prompt: std::result::Result<&Stated, PromptAbsence>,
-) -> Result<Given> {
-    let id = nightly();
-    let prompt = prompt.map(|prompt| Remembered::new(prompt.clone()));
-    password_from(
-        var,
-        prompt.as_ref().map_err(|absence| *absence),
-        "alice",
-        &id,
-        DaemonKind::Task,
-        || Ok(alices_sid()),
-    )
-}
-
-/// [`given_for_alice`]'s password.
+/// The password of alice, for task `nightly`, over `var`, asking `prompt`. Her SID is looked up only to ask.
 fn password_of_alice(
     var: std::result::Result<String, std::env::VarError>,
     prompt: std::result::Result<&Stated, PromptAbsence>,
 ) -> Result<String> {
-    given_for_alice(var, prompt).map(Given::into_password)
+    let id = nightly();
+    let prompt = prompt.map(|prompt| prompt as &dyn PasswordPrompt);
+    password_from(var, prompt, "alice", &id, DaemonKind::Task, || Ok(alices_sid()))
 }
 
 fn not_unicode() -> std::env::VarError {
@@ -174,22 +156,21 @@ fn not_unicode() -> std::env::VarError {
 #[skuld::test]
 fn the_variable_is_the_password_and_the_prompt_is_not_asked() {
     let prompt = Stated::new(Answer::Typed("typed"));
-    assert!(matches!(
-        given_for_alice(Ok("hunter2".to_string()), Ok(&prompt)),
-        Ok(Given::Variable(password)) if password == "hunter2"
-    ));
+    assert_eq!(
+        password_of_alice(Ok("hunter2".to_string()), Ok(&prompt)).unwrap(),
+        "hunter2"
+    );
     assert_eq!(prompt.asked(), [], "the variable takes precedence");
 }
 
-/// The prompt is asked for the account by its SID, which the caller found, and its answer is the password, given
-/// with that SID.
+/// The prompt is asked for the account by its SID, which the caller found, and its answer is the password.
 #[skuld::test]
 fn without_the_variable_the_prompt_is_asked_for_the_account_and_its_answer_is_the_password() {
     let prompt = Stated::new(Answer::Typed("typed"));
-    assert!(matches!(
-        given_for_alice(Err(std::env::VarError::NotPresent), Ok(&prompt)),
-        Ok(Given::Prompt { answer, password }) if answer.sid == alices_sid() && password == "typed"
-    ));
+    assert_eq!(
+        password_of_alice(Err(std::env::VarError::NotPresent), Ok(&prompt)).unwrap(),
+        "typed"
+    );
     assert_eq!(prompt.asked(), [asked_for_alice()]);
 }
 
@@ -198,10 +179,9 @@ fn without_the_variable_the_prompt_is_asked_for_the_account_and_its_answer_is_th
 #[skuld::test]
 fn the_sid_is_looked_up_only_to_ask() {
     let id = nightly();
-    let stated = Stated::new(Answer::Typed("typed"));
-    let prompt = Remembered::new(stated.clone());
+    let prompt = Stated::new(Answer::Typed("typed"));
     for (var, prompt) in [
-        (Ok("hunter2".to_owned()), Ok(&prompt)),
+        (Ok("hunter2".to_owned()), Ok(&prompt as &dyn PasswordPrompt)),
         (Err(not_unicode()), Ok(&prompt)),
         (Err(std::env::VarError::NotPresent), Err(PromptAbsence::Declined)),
     ] {
@@ -217,13 +197,12 @@ fn the_sid_is_looked_up_only_to_ask() {
         &id,
         DaemonKind::Task,
         || Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
-    )
-    .map(Given::into_password);
+    );
     assert!(
         matches!(&failed, Err(Error::Os { what, .. }) if what == "resolve SID"),
         "{failed:?}"
     );
-    assert_eq!(stated.asked(), []);
+    assert_eq!(prompt.asked(), []);
 }
 
 #[skuld::test]

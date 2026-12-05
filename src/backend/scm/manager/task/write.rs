@@ -28,7 +28,7 @@ use crate::backend::scm::default_log::{self, Naming, Step};
 use crate::backend::scm::folder::{FolderOutcome, program_data};
 use crate::backend::scm::generate::{self, ScmRegistration, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
-use crate::backend::scm::manager::identity::{self, DaemonAccount, Given, Right, Written};
+use crate::backend::scm::manager::identity::{self, DaemonAccount, Right, Written};
 use crate::backend::scm::manager::{
     Password, Scm, ScmSnapshot, accounts_kept_before_change, apply_gated, make_default_log, registered_account,
     registered_account_sid, registry, service_gate, written_user,
@@ -49,7 +49,7 @@ pub(super) struct Prepared {
     /// The account the task, and so its shim, runs as: the record directory names it.
     pub principal: Sid,
     /// What a registration logs on with: a real user's password.
-    pub password: Option<Given>,
+    pub password: Option<String>,
 }
 
 /// The SID of one of the three well-known accounts a task can run as without a password
@@ -83,7 +83,7 @@ pub(in crate::backend::scm) fn task_account(
 /// The password a registration of a task that runs as `account` logs on with: a real user's, which
 /// `read` gives for the user's name ([`Scm::password`]); never any for a service account, so that a value
 /// left over from installing another daemon cannot reach a built-in account, which Windows refuses one for.
-pub(super) fn password_of(account: &TaskAccount, read: impl FnOnce(&str) -> Result<Given>) -> Result<Option<Given>> {
+pub(super) fn password_of(account: &TaskAccount, read: impl FnOnce(&str) -> Result<String>) -> Result<Option<String>> {
     match account {
         TaskAccount::Service(_) => Ok(None),
         TaskAccount::User(name) => read(name).map(Some),
@@ -98,7 +98,7 @@ pub(crate) fn registration_password(id: &Id, stored: &StoredAccount, spec: &Daem
         StoredAccount::Blob(account) => (account, written_user(&spec.common().user)),
         StoredAccount::Principal(account) => (account, None),
     };
-    let given = password_of(account, |name| {
+    password_of(account, |name| {
         identity::password(
             Err(crate::error::PromptAbsence::NoPrompt),
             name,
@@ -106,8 +106,7 @@ pub(crate) fn registration_password(id: &Id, stored: &StoredAccount, spec: &Daem
             DaemonKind::Task,
             || sid_of_account(name, written),
         )
-    })?;
-    Ok(given.map(Given::into_password))
+    })
 }
 
 /// The record directory of task `id` under `program_data`, with the folders above it seen to
@@ -405,22 +404,18 @@ impl Scm {
             Registering::Create { armed } => (armed, Token::fresh(), false),
             Registering::Update { armed, token } => (armed, token.unwrap_or_else(Token::fresh), true),
         };
-        let password = prepared.password.as_ref();
         let registered = self
             .tasks
             .register(
                 &TaskPath::of(id),
                 &definition.to_xml(armed, &token),
                 &definition.account(),
-                password.map(Given::password),
+                prepared.password.as_deref(),
                 update,
             )
-            .map_err(|e| self.forgetting_rejected(password, e))?;
+            .map_err(|e| self.forgetting_rejected(e, || Ok(prepared.principal.clone())))?;
         Ok(match registered {
-            Registration::Created => {
-                self.written(id, password);
-                WriteOutcome::Done
-            }
+            Registration::Created => WriteOutcome::Done,
             Registration::Raced => WriteOutcome::Raced,
         })
     }
@@ -639,7 +634,7 @@ impl Scm {
         armed: bool,
         runs: &Runs,
         lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
-        mut password: impl FnMut(&str, Option<Written<'_>>) -> Result<Given>,
+        mut password: impl FnMut(&str, Option<Written<'_>>) -> Result<String>,
     ) -> Result<()> {
         let id = snapshot.id();
         let verb = if armed { "enable" } else { "disable" };
@@ -663,19 +658,15 @@ impl Scm {
             }
             let registered = self
                 .tasks
-                .register(
-                    &TaskPath::of(id),
-                    &xml,
-                    &account,
-                    password.as_ref().map(Given::password),
-                    true,
-                )
-                .map_err(|e| self.forgetting_rejected(password.as_ref(), e))?;
+                .register(&TaskPath::of(id), &xml, &account, password.as_deref(), true)
+                .map_err(|e| {
+                    self.forgetting_rejected(e, || {
+                        let (TaskAccount::User(name) | TaskAccount::Service(name)) = &account;
+                        lookup(name, written)
+                    })
+                })?;
             return match registered {
-                Registration::Created => {
-                    self.written(id, password.as_ref());
-                    Ok(())
-                }
+                Registration::Created => Ok(()),
                 Registration::Raced => Err(Error::NotInstalled { id: id.to_string() }),
             };
         }
@@ -768,9 +759,7 @@ impl Scm {
             &mut System,
             || service_gate(definition, written, Password::Read(&password)),
             |gated| {
-                apply_gated(definition, gated.password.as_ref(), true, false, |given| {
-                    self.written(&spec.common().id, given)
-                })?;
+                apply_gated(definition, gated.password, true, false)?;
                 make_default_log(spec, &gated.account, &[], Step::Narrow)?;
                 Ok(WriteOutcome::Done)
             },

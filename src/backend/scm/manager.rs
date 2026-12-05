@@ -97,7 +97,6 @@
 pub(in crate::backend::scm) mod identity;
 pub(in crate::backend::scm) mod registry;
 pub(crate) mod task;
-use identity::Given;
 #[cfg(all(test, feature = "cli"))]
 pub(crate) use identity::account_name_of_sid;
 #[cfg(any(test, feature = "testing"))]
@@ -159,9 +158,7 @@ use crate::backend::{
 };
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{
-    Error, PasswordSource, PromptAbsence, Reason, Result, carried_composite, os_error_in, target_failed,
-};
+use crate::error::{Error, PromptAbsence, Reason, Result, carried_composite, os_error_in, target_failed};
 use crate::manager::budget::{self, Deadline};
 use crate::manager::{Budget, DaemonStatus, Installed, RunInFlight, State, Status, Step};
 use crate::shim::HostCommand;
@@ -169,10 +166,10 @@ use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, Protocol, User};
 
 // Scm =================================================================================================================
 
-/// The Windows service manager. Holds no state of its own — every operation opens exactly the
-/// SCM/registry handles it needs and closes them again — only the source of `protocol: plain`
-/// services' host, the check on the folder it lives in, the boundary to Task Scheduler, and who is
-/// asked for a password the variable does not give.
+/// The Windows service manager. Every operation opens exactly the SCM/registry handles it needs and
+/// closes them again. It holds the source of `protocol: plain` services' host, the check on the folder
+/// it lives in, the boundary to Task Scheduler, and who is asked for a password the variable does not
+/// give, with that prompt's answers.
 pub struct Scm {
     /// `None` for [`Scm::new`]: no host to provide, and no files of the manager's own to sweep.
     shim: Option<Box<dyn ShimProvider>>,
@@ -181,8 +178,6 @@ pub struct Scm {
     tasks: Box<dyn TaskApi>,
     /// Who is asked for a password the variable does not give ([`identity::Remembered`]), or why nobody is.
     prompt: std::result::Result<identity::Remembered, PromptAbsence>,
-    /// What each daemon's latest landed write passed as its password.
-    ledger: identity::Ledger,
 }
 
 impl Scm {
@@ -195,7 +190,6 @@ impl Scm {
             folders: FolderCheck::new(CheckPermissions::Enable),
             tasks: Box::new(Com),
             prompt: Err(PromptAbsence::NoPrompt),
-            ledger: identity::Ledger::default(),
         }
     }
 
@@ -209,7 +203,6 @@ impl Scm {
             folders: FolderCheck::new(check),
             tasks: Box::new(Com),
             prompt: Err(PromptAbsence::NoPrompt),
-            ledger: identity::Ledger::default(),
         }
     }
 
@@ -221,9 +214,10 @@ impl Scm {
     /// lock. Every goetia command that takes that lock (an install of a task or a `protocol: plain` service, a
     /// `protocol: native` service that replaces a task, an uninstall) waits while a prompt is open under it.
     /// A manager with no prompt refuses such a write with [`Error::PasswordRequired`]. `prompt` is asked once per
-    /// account, and again after Task Scheduler rejects its answer ([`Error::TaskPasswordRejected`]) or SCM refuses a
-    /// start of a service this manager wrote with it ([`Error::ServiceLogonFailed`]); after a
-    /// [`Error::PromptInterrupted`], never again.
+    /// account, and again after Task Scheduler rejects the account's password ([`Error::TaskPasswordRejected`]) or SCM
+    /// refuses a start of a service that runs as it ([`Error::ServiceLogonFailed`]); after a
+    /// [`Error::PromptInterrupted`], never again. The answers stay in memory for the manager's life, so a manager with
+    /// a prompt is made for one command.
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
             prompt: Ok(identity::Remembered::new(prompt)),
@@ -240,34 +234,40 @@ impl Scm {
         }
     }
 
-    /// The password of real user `account`, whose SID `sid` gives, for a write of daemon `id` of `kind`
-    /// ([`identity::password`]). The write records it once it lands ([`Self::written`]).
-    fn password(&self, id: &Id, kind: DaemonKind, account: &str, sid: impl FnOnce() -> Result<Sid>) -> Result<Given> {
-        identity::password(self.prompt.as_ref().map_err(|absence| *absence), account, id, kind, sid)
+    /// The password of real user `account`, whose SID `sid` gives, for daemon `id` of `kind`
+    /// ([`identity::password`]).
+    fn password(&self, id: &Id, kind: DaemonKind, account: &str, sid: impl FnOnce() -> Result<Sid>) -> Result<String> {
+        identity::password(
+            self.prompt
+                .as_ref()
+                .map(|prompt| prompt as &dyn PasswordPrompt)
+                .map_err(|absence| *absence),
+            account,
+            id,
+            kind,
+            sid,
+        )
     }
 
-    /// Records that a write of daemon `id` that passed `given`, or no password, landed ([`identity::Ledger::written`]).
-    fn written(&self, id: &Id, given: Option<&Given>) {
-        self.ledger.written(id, given);
-    }
-
-    /// `e`, the error of a write that passed `given`, if a password. A [`Error::TaskPasswordRejected`] says whether
-    /// the prompt gave it, and so asks again ([`identity::Remembered::rejected`]).
-    fn forgetting_rejected(&self, given: Option<&Given>, e: Error) -> Error {
-        match e {
-            Error::TaskPasswordRejected { task, source, .. } => Error::TaskPasswordRejected {
-                task,
-                asks_again: given.is_some_and(|given| self.prompt.as_ref().is_ok_and(|prompt| prompt.rejected(given))),
-                source,
-            },
-            e => e,
+    /// `e`, a write's error. A [`Error::TaskPasswordRejected`] forgets the answer of the account `sid` gives
+    /// ([`Self::forget_refused`]).
+    fn forgetting_rejected(&self, e: Error, sid: impl FnOnce() -> Result<Sid>) -> Error {
+        if matches!(e, Error::TaskPasswordRejected { .. }) {
+            self.forget_refused(sid);
         }
+        e
     }
 
-    /// After daemon `id`'s account refused to log on with the password its latest landed write passed: what gave it,
-    /// the prompt's answer forgotten ([`identity::Ledger::refused`]). Nothing is looked up.
-    fn password_refused(&self, id: &Id) -> PasswordSource {
-        self.ledger.refused(id, self.prompt.as_ref().ok())
+    /// After an account refused to log on with a password: the prompt forgets its answer for the account `sid` gives,
+    /// so that the account's next ask asks again ([`identity::Remembered::forget`]). `sid` is called for only when
+    /// there is a prompt; when it fails, every answer is forgotten.
+    fn forget_refused(&self, sid: impl FnOnce() -> Result<Sid>) {
+        if let Ok(prompt) = &self.prompt {
+            match sid() {
+                Ok(sid) => prompt.forget(&sid),
+                Err(_) => prompt.forget_every(),
+            }
+        }
     }
 
     /// [`Self::ask_ahead`] for an install of `spec` as `desired`, for the account `desired` runs as when it needs a
@@ -584,7 +584,6 @@ impl Scm {
             written_user(&spec.common().user),
             snapshot,
             Password::Read(&password),
-            &|given| self.written(&spec.common().id, given),
         )?;
         Ok(WriteOutcome::Done)
     }
@@ -713,7 +712,7 @@ impl Scm {
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
             .map_err(|e| Error::os(format!("open `{id}` to start it"), e))?;
         start_on(&mut actor, &id, budget, deadline, &answer, || {
-            self.password_refused(&id)
+            self.forget_refused(|| configured_account_sid(&id))
         })
     }
 
@@ -724,7 +723,7 @@ impl Scm {
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
             .map_err(|e| Error::os(format!("open `{id}` to start it"), e))?;
-        start_after_stop_on(&mut actor, &id, || self.password_refused(&id))
+        start_after_stop_on(&mut actor, &id, || self.forget_refused(|| configured_account_sid(&id)))
     }
 
     /// With a wait, holds the service's process before the STOP, and once SCM reports the service
@@ -1150,15 +1149,15 @@ pub(crate) fn read_spec_blob(id: &str) -> Result<Option<Blob>> {
 
 /// The wait of `start` once SCM is open: a request alone without a budget to wait with, otherwise
 /// [`start_via_notify`](super::wait::start_via_notify) in the vocabulary `answer` ([`runs_a_shim`])
-/// gives it. A start SCM refuses because the account cannot log on is [`Error::ServiceLogonFailed`], whose
-/// `password` `refused` gives ([`Scm::password_refused`]).
+/// gives it. A start SCM refuses because the account cannot log on is [`Error::ServiceLogonFailed`], after
+/// `refused`, which forgets the prompt's answer for the account ([`Scm::forget_refused`]).
 pub(super) fn start_on<A: super::wait::ScmActor>(
     actor: &mut A,
     id: &Id,
     budget: Budget,
     deadline: Deadline,
     answer: &ShimAnswer,
-    refused: impl FnOnce() -> PasswordSource,
+    refused: impl FnOnce(),
 ) -> Result<()> {
     if !budget.waits() {
         // Request-only: `StartServiceW` and return, arming no wait at
@@ -1185,17 +1184,17 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
 pub(super) fn start_after_stop_on<A: super::wait::ScmActor>(
     actor: &mut A,
     id: &Id,
-    refused: impl FnOnce() -> PasswordSource,
+    refused: impl FnOnce(),
 ) -> Result<()> {
     super::wait::request_start_after_stop(actor).map_err(|e| start_refused(id, e, refused))
 }
 
 /// The error of `start` for `e`, the start's ([`start_on`]).
-fn start_refused(id: &Id, e: std::io::Error, refused: impl FnOnce() -> PasswordSource) -> Error {
+fn start_refused(id: &Id, e: std::io::Error, refused: impl FnOnce()) -> Error {
     if e.raw_os_error() == Some(ERROR_SERVICE_LOGON_FAILED as i32) {
+        refused();
         Error::ServiceLogonFailed {
             service: id.to_string(),
-            password: refused(),
             source: Box::new(e),
         }
     } else {
@@ -1334,6 +1333,15 @@ fn registered_account_sid(cfg: &ServiceConfig) -> Result<Option<Sid>> {
     }
 }
 
+/// The SID of the account service `id` is configured with now, read from SCM.
+fn configured_account_sid(id: &Id) -> Result<Sid> {
+    let (_scm, service) = open_existing(id, "read the account of", ServiceAccess::QUERY_CONFIG)?;
+    let cfg = service
+        .query_config()
+        .map_err(|e| to_error(&format!("query configuration for `{id}`"), e))?;
+    identity::service_account_sid(registered_account(&cfg).as_deref(), None)
+}
+
 fn read_failure_actions(service: &Service, name: &str) -> Result<Option<GenFailureActions>> {
     let on_non_crash_failures = service
         .get_failure_actions_on_non_crash_failures()
@@ -1465,15 +1473,13 @@ fn written_user(user: &User) -> Option<identity::Written<'_>> {
 /// ([`Backend::ensure_beside`]). `Parameters` follows a create immediately, minimizing the window in which a crash
 /// leaves a service with no marker; the order and the failure states are in [`writes_after_service`]. An update
 /// restates the start type the service has, rather than resetting it; see `service_info`. `written` is what
-/// [`written_user`] says of the account's spec value. `passed` hears of the password the service was written with, or
-/// that it was written with none, once it was ([`apply_gated`]).
+/// [`written_user`] says of the account's spec value.
 fn apply(
     spec: &DaemonSpec,
     reg: &ScmRegistration,
     written: Option<identity::Written>,
     installed: Option<&ScmSnapshot>,
     password: Password<'_>,
-    passed: &dyn Fn(Option<&Given>),
 ) -> Result<()> {
     let gated = service_gate(reg, written, password)?;
     let mut before = None;
@@ -1494,13 +1500,7 @@ fn apply(
         let change = make_default_log(spec, &gated.account, before.as_slice(), step)?;
         after = change.map_or(default_log::Step::Narrow, |change| change.step_after());
     }
-    apply_gated(
-        reg,
-        gated.password.as_ref(),
-        installed.is_none(),
-        preshutdown_was_set(installed),
-        passed,
-    )?;
+    apply_gated(reg, gated.password, installed.is_none(), preshutdown_was_set(installed))?;
     make_default_log(spec, &gated.account, before.as_slice(), after).map(drop)
 }
 
@@ -1540,7 +1540,7 @@ fn accounts_kept_before_change(
 
 struct Gated {
     /// What `CreateServiceW` and `ChangeServiceConfigW` log on with: a real user's password.
-    password: Option<Given>,
+    password: Option<String>,
     /// The SID of the account the service runs as, which the daemon's default log names: for a real user, the one
     /// the gate checked and granted the logon right to.
     account: Sid,
@@ -1550,7 +1550,7 @@ struct Gated {
 /// the account's of that name and SID ([`Scm::password`]), `Unneeded` when the daemon is already registered.
 #[derive(Clone, Copy)]
 enum Password<'a> {
-    Read(&'a dyn Fn(&str, &[u8]) -> Result<Given>),
+    Read(&'a dyn Fn(&str, &[u8]) -> Result<String>),
     Unneeded,
 }
 
@@ -1635,21 +1635,13 @@ fn service_run(id: &Id) -> Result<default_log::Run> {
         .map_err(|e| to_error(&format!("query status for `{id}`"), e))
 }
 
-/// The service itself, written once [`service_gate`] has seen to what it needs: `password` is what it returned, which
-/// `passed` hears of, `None` too, once the service is created or changed, before the writes that follow. `was_set`
-/// says that the service it replaces was a plain one, whose pre-shutdown time goetia set
+/// The service itself, written once [`service_gate`] has seen to what it needs: `password` is what it
+/// returned. `was_set` says that the service it replaces was a plain one, whose pre-shutdown time goetia set
 /// ([`generate::preshutdown_to_write`]).
-fn apply_gated(
-    reg: &ScmRegistration,
-    password: Option<&Given>,
-    create: bool,
-    was_set: bool,
-    passed: impl FnOnce(Option<&Given>),
-) -> Result<()> {
-    let logon = || password.map(|given| given.password().to_owned());
+fn apply_gated(reg: &ScmRegistration, password: Option<String>, create: bool, was_set: bool) -> Result<()> {
     let service = if create {
         let scm = open_scm(ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
-        let info = service_info(reg, logon(), None);
+        let info = service_info(reg, password, None);
         scm.create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG)
             .map_err(|e| to_error(&format!("create service `{}`", reg.name), e))?
     } else {
@@ -1661,13 +1653,12 @@ fn apply_gated(
             .query_config()
             .map_err(|e| to_error(&format!("query configuration for `{}` to update it", reg.name), e))?
             .start_type;
-        let info = service_info(reg, logon(), Some(current_start_type));
+        let info = service_info(reg, password, Some(current_start_type));
         service
             .change_config(&info)
             .map_err(|e| to_error(&format!("update service `{}`", reg.name), e))?;
         service
     };
-    passed(password);
     for write in writes_after_service(generate::preshutdown_to_write(reg.preshutdown, was_set), create) {
         match write {
             Write::Preshutdown(preshutdown) => service

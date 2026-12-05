@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::backend::scm::sid::{Sid, sid_from_parts};
-use crate::error::{Error, PasswordSource};
+use crate::error::Error;
 use crate::spec::{DaemonKind, Id};
 
 fn id(name: &str) -> Id {
@@ -210,125 +210,49 @@ fn an_error_of_another_class_is_reported_as_it_is() {
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
 
-/// Asks `prompt` for the password of `account`, whose SID is `sid`, for daemon `daemon` of `kind`, and records in
-/// `ledger` that the daemon's write passed it; the password.
-fn write(prompt: &Remembered, ledger: &Ledger, account: &str, sid: &Sid, daemon: &str, kind: DaemonKind) -> String {
-    let given = prompt
-        .given(&PasswordRequest {
-            account,
-            sid,
-            id: &id(daemon),
-            kind,
-        })
-        .unwrap();
-    ledger.written(&id(daemon), Some(&given));
-    given.into_password()
-}
-
-/// An answer asked for ahead of an install that then wrote nothing (it found the daemon up to date, or its write
-/// failed) was given to no write: a refused logon of that daemon is not the prompt's, and its account's answer stays.
+/// An account that refused its answer is asked again at its next ask; another account keeps its answer.
 #[skuld::test]
-fn an_answer_no_write_passed_is_not_forgotten() {
-    let stated = Stated::answering(vec![Ok("right".to_owned()), Ok("asked again".to_owned())]);
-    let (prompt, ledger) = (Remembered::new(stated.clone()), Ledger::default());
-    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "right");
-
-    assert_eq!(ledger.refused(&id("nightly"), Some(&prompt)), PasswordSource::Earlier);
-    assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "right");
-    assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
-}
-
-/// A refused logon forgets only the answer its daemon's write passed: an answer typed for the account since (after
-/// another daemon's write was rejected) stays for the account's next daemon. One typed since with the same text is the
-/// same wrong password, and is forgotten too.
-#[skuld::test]
-fn a_refused_logon_forgets_only_the_answer_its_write_passed() {
-    for (retyped, next, asks) in [("right", "right", 2), ("typo", "asked again", 3)] {
-        let stated = Stated::answering(vec![
-            Ok("typo".to_owned()),
-            Ok(retyped.to_owned()),
-            Ok("asked again".to_owned()),
-        ]);
-        let (prompt, ledger) = (Remembered::new(stated.clone()), Ledger::default());
-        for daemon in ["frpc", "nightly"] {
-            assert_eq!(
-                write(&prompt, &ledger, "alice", &alice(), daemon, DaemonKind::Task),
-                "typo"
-            );
-        }
-        assert_eq!(ledger.refused(&id("nightly"), Some(&prompt)), PasswordSource::Prompt);
-        assert_eq!(
-            write(&prompt, &ledger, "alice", &alice(), "weekly", DaemonKind::Task),
-            retyped
-        );
-
-        assert_eq!(
-            ledger.refused(&id("frpc"), Some(&prompt)),
-            PasswordSource::Prompt,
-            "frpc's password came from the prompt"
-        );
-        assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), next, "{retyped}");
-        assert_eq!(stated.asked.lock().unwrap().len(), asks, "{retyped}");
-    }
-}
-
-/// Daemons whose writes passed the same wrong answer are each told it came from the prompt, whichever is refused
-/// first; the account is asked again after.
-#[skuld::test]
-fn daemons_given_one_wrong_answer_are_each_told_it_came_from_the_prompt() {
-    let stated = Stated::answering(vec![Ok("typo".to_owned()), Ok("right".to_owned())]);
-    let (prompt, ledger) = (Remembered::new(stated.clone()), Ledger::default());
-    for daemon in ["frpc", "sshd"] {
-        assert_eq!(
-            write(&prompt, &ledger, r".\alice", &alice(), daemon, DaemonKind::Service),
-            "typo"
-        );
-    }
-
-    assert_eq!(ledger.refused(&id("frpc"), Some(&prompt)), PasswordSource::Prompt);
-    assert_eq!(ledger.refused(&id("sshd"), Some(&prompt)), PasswordSource::Prompt);
-    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "right");
-    assert_eq!(*stated.asked.lock().unwrap(), [r".\alice", "alice"]);
-}
-
-/// A daemon whose latest write passed the variable's password is told so, and its refused logon forgets nothing,
-/// even when an earlier write of it passed the prompt's answer.
-#[skuld::test]
-fn a_refused_logon_of_the_variables_password_forgets_nothing() {
-    let stated = Stated::answering(vec![Ok("typed".to_owned()), Ok("asked again".to_owned())]);
-    let (prompt, ledger) = (Remembered::new(stated.clone()), Ledger::default());
-    assert_eq!(
-        write(&prompt, &ledger, "alice", &alice(), "nightly", DaemonKind::Task),
-        "typed"
-    );
-    ledger.written(&id("nightly"), Some(&Given::Variable("set".to_owned())));
-
-    assert_eq!(ledger.refused(&id("nightly"), Some(&prompt)), PasswordSource::Variable);
-    assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "typed");
-    assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
-}
-
-/// A write rejected for the prompt's answer forgets it, if it is still the account's, and says the prompt gave it; one
-/// rejected for the variable's forgets nothing.
-#[skuld::test]
-fn a_rejected_write_forgets_the_answer_it_passed() {
-    let stated = Stated::answering(vec![Ok("typo".to_owned()), Ok("right".to_owned())]);
+fn a_forgotten_account_is_asked_again_and_the_others_are_not() {
+    let stated = Stated::answering(vec![
+        Ok("typo".to_owned()),
+        Ok("bob's".to_owned()),
+        Ok("right".to_owned()),
+    ]);
     let prompt = Remembered::new(stated.clone());
-    let (sid, nightly) = (alice(), id("nightly"));
-    let typo = prompt
-        .given(&PasswordRequest {
-            account: "alice",
-            sid: &sid,
-            id: &nightly,
-            kind: DaemonKind::Task,
-        })
-        .unwrap();
+    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "typo");
+    assert_eq!(ask(&prompt, "bob", &bob(), "nightly").unwrap(), "bob's");
 
-    assert!(!prompt.rejected(&Given::Variable("set".to_owned())));
-    assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "typo");
-    assert!(prompt.rejected(&typo));
-    assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "right");
-    assert!(prompt.rejected(&typo), "a stale answer is still the prompt's");
+    prompt.forget(&alice());
+    assert_eq!(ask(&prompt, r".lice", &alice(), "weekly").unwrap(), "right");
     assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), "right");
-    assert_eq!(*stated.asked.lock().unwrap(), ["alice", "alice"]);
+    assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), "bob's");
+    assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob", r".lice"]);
+}
+
+/// Forgetting every answer asks each account again, and does not lift an interrupt: the command stays stopped.
+#[skuld::test]
+fn forgetting_every_answer_asks_each_account_again_but_an_interrupt_stays() {
+    let stated = Stated::answering(vec![
+        Ok("alice's".to_owned()),
+        Ok("bob's".to_owned()),
+        Ok("alice's again".to_owned()),
+        Ok("bob's again".to_owned()),
+    ]);
+    let prompt = Remembered::new(stated.clone());
+    ask(&prompt, "alice", &alice(), "nightly").unwrap();
+    ask(&prompt, "bob", &bob(), "nightly").unwrap();
+
+    prompt.forget_every();
+    assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "alice's again");
+    assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), "bob's again");
+    assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob", "alice", "bob"]);
+
+    let interrupted = Error::PromptInterrupted {
+        account: "alice".to_owned(),
+        kind: DaemonKind::Task,
+    };
+    let stopped = Remembered::new(Stated::answering(vec![Err(interrupted)]));
+    assert!(ask(&stopped, "alice", &alice(), "nightly").unwrap_err().interrupted());
+    stopped.forget_every();
+    assert!(ask(&stopped, "bob", &bob(), "nightly").unwrap_err().interrupted());
 }

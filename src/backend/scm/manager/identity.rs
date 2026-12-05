@@ -38,9 +38,9 @@ use crate::error::{BoxError, Error, PromptAbsence, Result};
 use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
 mod remembered;
+pub(in crate::backend::scm) use remembered::Remembered;
 #[cfg(test)]
 pub(in crate::backend::scm) use remembered::remembered_tests::Stated;
-pub(in crate::backend::scm) use remembered::{Answer, Ledger, Remembered};
 
 // resolve =============================================================================================================
 
@@ -123,57 +123,25 @@ pub trait PasswordPrompt: Send + Sync {
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String>;
 }
 
-/// Who answers for a password the variable does not give: the manager's prompt, or why there is none.
-pub(in crate::backend::scm) type Prompt<'a> = std::result::Result<&'a Remembered, PromptAbsence>;
-
-/// A password for a write, and who gave it.
-pub(in crate::backend::scm) enum Given {
-    /// `GOETIA_SERVICE_PASSWORD`'s.
-    Variable(String),
-    /// The prompt's `answer`.
-    Prompt { answer: Answer, password: String },
-}
-
-/// Who gave the password, never the password.
-impl std::fmt::Debug for Given {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Given::Variable(_) => f.write_str("Variable"),
-            Given::Prompt { answer, .. } => f.debug_struct("Prompt").field("answer", answer).finish_non_exhaustive(),
-        }
-    }
-}
-
-impl Given {
-    pub(in crate::backend::scm) fn password(&self) -> &str {
-        match self {
-            Given::Variable(password) | Given::Prompt { password, .. } => password,
-        }
-    }
-
-    pub(in crate::backend::scm) fn into_password(self) -> String {
-        match self {
-            Given::Variable(password) | Given::Prompt { password, .. } => password,
-        }
-    }
-}
+/// Who answers for a password the variable does not give: a prompt, or why there is none.
+pub type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>;
 
 /// The password of real user `account`, which daemon `id` of `kind` runs as: `GOETIA_SERVICE_PASSWORD`, read fresh
 /// at every write so a rotated password takes effect without a process restart, else `prompt`'s answer, asked with
-/// the account's SID, which `sid` gives and is called for only then; the [`Given`] says which.
-/// [`Error::PasswordRequired`] when neither gives one. A password is never read from `goetia.yaml`, and built-in and
-/// virtual accounts are never given one: the caller does not ask for theirs.
+/// the account's SID, which `sid` gives and is called for only then. [`Error::PasswordRequired`] when neither gives
+/// one. A password is never read from `goetia.yaml`, and built-in and virtual accounts are never given one: the
+/// caller does not ask for theirs.
 ///
 /// A variable that is set but not valid Unicode (Windows variables are UTF-16 and can carry unpaired
 /// surrogates) is [`Error::InvalidPassword`], and nothing is asked: it is set, and downgrading it to "no
 /// password" would report a cause that is not the real one.
-pub(in crate::backend::scm) fn password(
+pub fn password(
     prompt: Prompt<'_>,
     account: &str,
     id: &Id,
     kind: DaemonKind,
     sid: impl FnOnce() -> Result<Sid>,
-) -> Result<Given> {
+) -> Result<String> {
     password_from(std::env::var(PASSWORD_VARIABLE), prompt, account, id, kind, sid)
 }
 
@@ -213,11 +181,11 @@ fn password_from(
     id: &Id,
     kind: DaemonKind,
     sid: impl FnOnce() -> Result<Sid>,
-) -> Result<Given> {
+) -> Result<String> {
     match var {
-        Ok(v) => Ok(Given::Variable(v)),
+        Ok(v) => Ok(v),
         Err(std::env::VarError::NotPresent) => match prompt {
-            Ok(prompt) => prompt.given(&PasswordRequest {
+            Ok(prompt) => prompt.ask(&PasswordRequest {
                 account,
                 sid: &sid()?,
                 id,

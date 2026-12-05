@@ -3604,47 +3604,38 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
 
 /// The `refused` of a `start_on` whose start is not refused for a logon: it is never called.
 #[cfg(windows)]
-fn never_refused() -> crate::error::PasswordSource {
-    panic!("only a start refused for a logon tells the prompt its password was refused")
+fn never_refused() {
+    panic!("only a start refused for a logon forgets the prompt's answer")
 }
 
 /// A start Windows refuses because the account cannot log on (`ERROR_SERVICE_LOGON_FAILED`, which a wrong password
-/// gives) is `Error::ServiceLogonFailed`, whether the start waits or not. It tells the prompt once, and says what gave
-/// the password as the prompt answers. Another refusal tells it nothing.
+/// gives) is `Error::ServiceLogonFailed`, whether the start waits or not, and forgets the prompt's answer once.
+/// Another refusal forgets nothing.
 #[cfg(windows)]
 #[skuld::test]
 fn a_start_refused_for_a_logon_is_a_logon_failure() {
     use crate::backend::scm::manager::{shim_answer, start_on};
     use crate::backend::scm::test_support::blob_of;
-    use crate::error::{Error, PasswordSource};
+    use crate::error::Error;
     use crate::spec::Id;
 
     let id = Id::try_from("frpc").unwrap();
     let blob = blob_of(Protocol::Plain);
     for budget in [Budget::Immediate, Budget::Unbounded] {
-        for asked in [
-            PasswordSource::Earlier,
-            PasswordSource::Variable,
-            PasswordSource::Prompt,
-        ] {
-            let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
-            let mut fake = FakeScm::new([]).rejecting_start(1069);
-            let told = std::cell::Cell::new(0);
-
-            let err = start_on(&mut fake, &id, budget, unbounded(), &answer, || {
-                told.set(told.get() + 1);
-                asked
-            })
-            .unwrap_err();
-
-            assert!(
-                matches!(&err, Error::ServiceLogonFailed { service, password, .. }
-                    if service == "frpc" && *password == asked),
-                "{budget:?}, {asked:?}: {err:?}"
-            );
-            assert_eq!(told.get(), 1, "{budget:?}, {asked:?}");
-        }
         let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
+        let mut fake = FakeScm::new([]).rejecting_start(1069);
+        let forgot = std::cell::Cell::new(0);
+
+        let err = start_on(&mut fake, &id, budget, unbounded(), &answer, || {
+            forgot.set(forgot.get() + 1)
+        })
+        .unwrap_err();
+
+        assert!(
+            matches!(&err, Error::ServiceLogonFailed { service, .. } if service == "frpc"),
+            "{budget:?}: {err:?}"
+        );
+        assert_eq!(forgot.get(), 1, "{budget:?}");
         let mut disabled = FakeScm::new([]).rejecting_start(1058);
         let err = start_on(&mut disabled, &id, budget, unbounded(), &answer, never_refused).unwrap_err();
         assert!(!matches!(err, Error::ServiceLogonFailed { .. }), "{budget:?}: {err:?}");
@@ -3652,36 +3643,25 @@ fn a_start_refused_for_a_logon_is_a_logon_failure() {
 }
 
 /// `restart --timeout 0`'s start, refused because the account cannot log on, is `Error::ServiceLogonFailed` as
-/// `start`'s is, and tells the prompt as it does; another refusal tells it nothing.
+/// `start`'s is, and forgets the prompt's answer as it does; another refusal forgets nothing.
 #[cfg(windows)]
 #[skuld::test]
 fn a_restarts_start_refused_for_a_logon_is_a_logon_failure() {
     use crate::backend::scm::manager::start_after_stop_on;
-    use crate::error::{Error, PasswordSource};
+    use crate::error::Error;
     use crate::spec::Id;
 
     let id = Id::try_from("frpc").unwrap();
-    for asked in [
-        PasswordSource::Earlier,
-        PasswordSource::Variable,
-        PasswordSource::Prompt,
-    ] {
-        let mut fake = FakeScm::new([]).rejecting_start(1069);
-        let told = std::cell::Cell::new(0);
+    let mut fake = FakeScm::new([]).rejecting_start(1069);
+    let forgot = std::cell::Cell::new(0);
 
-        let err = start_after_stop_on(&mut fake, &id, || {
-            told.set(told.get() + 1);
-            asked
-        })
-        .unwrap_err();
+    let err = start_after_stop_on(&mut fake, &id, || forgot.set(forgot.get() + 1)).unwrap_err();
 
-        assert!(
-            matches!(&err, Error::ServiceLogonFailed { service, password, .. }
-                if service == "frpc" && *password == asked),
-            "{asked:?}: {err:?}"
-        );
-        assert_eq!(told.get(), 1, "{asked:?}");
-    }
+    assert!(
+        matches!(&err, Error::ServiceLogonFailed { service, .. } if service == "frpc"),
+        "{err:?}"
+    );
+    assert_eq!(forgot.get(), 1);
     let mut disabled = FakeScm::new([]).rejecting_start(1058);
     let err = start_after_stop_on(&mut disabled, &id, never_refused).unwrap_err();
     assert!(

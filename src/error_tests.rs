@@ -5,8 +5,8 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderKind, PasswordSource, PromptAbsence,
-    PutBackFound, RunReading, SharedError, VersionReading,
+    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderKind, PromptAbsence, PutBackFound,
+    RunReading, SharedError, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
@@ -1104,57 +1104,35 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
     }
 }
 
-/// A password the account rejects names what works: when the variable gave it, the variable is wrong; when the prompt
-/// did, the command gives it no more, though an answer typed since may stand. A service that cannot log on may have causes other than its password,
-/// and keeps the password it was installed with, so it is installed again to change it; when this command wrote it
-/// from the variable, the variable may be what is wrong.
+/// A password the account rejects names what the person does for each place it may have come from. A service that
+/// cannot log on may have causes other than its password, and keeps the password it was installed with, so it is
+/// installed again to change it.
 #[skuld::test]
 fn report_of_a_rejected_password_names_what_works() {
     let source = |text: &str| -> BoxError { Box::new(std::io::Error::other(text.to_owned())) };
-    let task = |asks_again| Error::TaskPasswordRejected {
+    let task = Error::TaskPasswordRejected {
         task: "nightly".to_owned(),
-        asks_again,
         source: source("wrong password"),
     };
-    let service = |password| Error::ServiceLogonFailed {
+    let service = Error::ServiceLogonFailed {
         service: "frpc".to_owned(),
-        password,
         source: source("logon failure"),
     };
     for (rejected, said) in [
         (
-            task(false),
-            "failed to register the task `nightly`: wrong password. GOETIA_SERVICE_PASSWORD holds a password the \
-             account rejects: set it to the account's password and run the command again.",
+            task,
+            "failed to register the task `nightly`: wrong password. The account rejected the password, and the task \
+             was not changed. If the password came from GOETIA_SERVICE_PASSWORD, set the variable to the account's \
+             password; if it was typed at the prompt, the next ask for this account asks again. Run the command again \
+             to retry this task.",
         ),
         (
-            task(true),
-            "failed to register the task `nightly`: wrong password. The account rejects the password typed for it at \
-             this command's prompt, which the command no longer gives the account's daemons; to retry this one, run \
-             the command again.",
-        ),
-        (
-            service(PasswordSource::Earlier),
-            "failed to start the service `frpc`: logon failure. The account could not log on: its password may be \
-             wrong, or it may lack the right to log on as a service or be disabled, locked out or expired. The \
-             service logs on with the password it was installed with; if that is wrong, uninstall the daemon and \
-             install it again with the right one.",
-        ),
-        (
-            service(PasswordSource::Variable),
-            "failed to start the service `frpc`: logon failure. The account could not log on: GOETIA_SERVICE_PASSWORD \
-             may hold a password the account rejects, or the account may lack the right to log on as a service or be \
-             disabled, locked out or expired. The service logs on with the password this command wrote from the \
-             variable; if that is wrong, set the variable to the account's password, uninstall the daemon and install \
-             it again.",
-        ),
-        (
-            service(PasswordSource::Prompt),
-            "failed to start the service `frpc`: logon failure. The account could not log on: its password may be \
-             wrong, or it may lack the right to log on as a service or be disabled, locked out or expired. The \
-             service logs on with the password typed for it at this command's prompt, which the command no longer \
-             gives the account's daemons; if that is wrong, uninstall the daemon and install it again with the \
-             right one.",
+            service,
+            "failed to start the service `frpc`: logon failure. The account could not log on: the password may be \
+             wrong, or the account may lack the right to log on as a service or be disabled, locked out or expired. \
+             A service keeps the password it was installed with: if that is wrong, uninstall the daemon and install \
+             it again with the right one. If the password came from GOETIA_SERVICE_PASSWORD, correct the variable \
+             first.",
         ),
     ] {
         assert_eq!(rejected.report().to_string(), said, "{rejected:?}");

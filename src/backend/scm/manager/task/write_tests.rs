@@ -28,7 +28,7 @@ use crate::backend::scm::test_support::{
 use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
 use crate::elevation::test_support::process_user_sid;
-use crate::error::{OwnFolderKind, PasswordSource, PromptAbsence};
+use crate::error::{OwnFolderKind, PromptAbsence};
 use crate::manager::State;
 use crate::spec::{AccountId, DaemonKind, User};
 use crate::testing::groups::{Group, scm_group};
@@ -91,7 +91,7 @@ fn records_dir(dir: &TempDir) -> PathBuf {
 
 /// What the machine holds for a task that runs as `principal`, with the password given.
 fn prepared(principal: Sid, password: Option<&str>) -> impl FnOnce(&TaskAccount) -> Result<Prepared> {
-    let password = password.map(|password| Given::Variable(password.to_owned()));
+    let password = password.map(str::to_owned);
     move |_| Ok(Prepared { principal, password })
 }
 
@@ -2679,7 +2679,7 @@ fn the_error_of_the_record_directory_counts_the_accounts_once_each() {
 // Before any write ====================================================================================================
 
 /// The password reader of a run that has none for `account`.
-fn no_password(account: &str) -> Result<Given> {
+fn no_password(account: &str) -> Result<String> {
     Err(Error::PasswordRequired {
         account: account.to_owned(),
         kind: DaemonKind::Task,
@@ -2699,17 +2699,15 @@ fn a_real_account_needs_its_password_and_a_service_account_is_never_given_one() 
         "{error:?}"
     );
     assert_eq!(
-        password_of(&user, |name| Ok(Given::Variable(format!("secret of {name}"))))
+        password_of(&user, |name| Ok(format!("secret of {name}")))
             .unwrap()
-            .map(Given::into_password)
             .as_deref(),
         Some("secret of alice")
     );
     assert!(password_of(&user, |_| Err(Error::InvalidPassword { variable: "V".into() })).is_err());
-    assert!(
-        password_of(&root(), |_| panic!("a service account reads no password"))
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        password_of(&root(), |_| panic!("a service account reads no password")).unwrap(),
+        None
     );
 }
 
@@ -2768,7 +2766,7 @@ fn install_of_a_real_user_task_grants_the_batch_right_before_the_first_write() {
                 granted.set(true);
                 Ok(Prepared {
                     principal: process_user_sid(),
-                    password: Some(Given::Variable("secret".to_owned())),
+                    password: Some("secret".to_owned()),
                 })
             },
         )
@@ -3172,9 +3170,7 @@ fn enable_of_a_real_user_task_registers_it_again_with_its_password() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, true, &runs, sid_of_account, |_, _| {
-            Ok(Given::Variable("secret".to_owned()))
-        })
+        .task_set_armed_with(&snapshot, true, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
         .unwrap();
 
     let calls = fake.calls();
@@ -3196,7 +3192,6 @@ fn enable_of_a_real_user_task_registers_it_again_with_its_password() {
 fn rejected() -> Error {
     Error::TaskPasswordRejected {
         task: PATH.to_owned(),
-        asks_again: false,
         source: Box::new(std::io::Error::other("The user name or password is incorrect.")),
     }
 }
@@ -3239,10 +3234,7 @@ fn a_rejected_password_is_asked_again_at_the_next_install_of_its_account() {
     };
 
     let first = install();
-    assert!(
-        matches!(first, Err(Error::TaskPasswordRejected { asks_again: true, .. })),
-        "{first:?}"
-    );
+    assert!(matches!(first, Err(Error::TaskPasswordRejected { .. })), "{first:?}");
     install().unwrap();
 
     assert_eq!(*prompt.asked.lock().unwrap(), [ALICE, ALICE]);
@@ -3253,115 +3245,8 @@ fn a_rejected_password_is_asked_again_at_the_next_install_of_its_account() {
     fake.finish();
 }
 
-/// Only a write that landed passed its password to its daemon. One that fails after the password was read passed it
-/// to none: a refused logon of the daemon later is not the prompt's answer, and the answer stays for the account. The
-/// install that lands then makes it the prompt's.
-#[skuld::test]
-fn only_a_landed_write_records_the_password_it_passed() {
-    assert!(
-        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
-        "this test needs GOETIA_SERVICE_PASSWORD unset"
-    );
-    let (_dir, runs) = made_records();
-    let spec = task_spec_as(User::Id(AccountId::Sid(ALICE.to_owned())), Some("30 3 * * *"));
-    let alice = process_user_sid();
-    let fake = Fake::new();
-    fake.on_register(Err(Error::os(
-        "register",
-        std::io::Error::other("the service went away"),
-    )));
-    fake.on_register(Ok(Registration::Created));
-    let prompt = identity::Stated::answering(vec![Ok("typed".to_owned())]);
-    let mgr = scm(&fake).with_password_prompt(prompt.clone());
-    let install = || {
-        mgr.task_write_with(&spec, &definition(&spec), None, &runs, &mut Running(vec![]), |_| {
-            Ok(Prepared {
-                principal: alice.clone(),
-                password: Some(mgr.password(&id(), DaemonKind::Task, ALICE, || Ok(alice.clone()))?),
-            })
-        })
-    };
-
-    install().unwrap_err();
-    assert_eq!(mgr.password_refused(&id()), PasswordSource::Earlier);
-    install().unwrap();
-    assert_eq!(mgr.password_refused(&id()), PasswordSource::Prompt);
-
-    assert_eq!(*prompt.asked.lock().unwrap(), [ALICE]);
-    fake.finish();
-}
-
-/// A manager with nobody to ask (a non-interactive run, a library's `Scm::new()`) still records that a landed write
-/// passed the variable's password, so a refused logon names the variable.
-#[skuld::test]
-fn a_landed_write_records_the_variable_without_a_prompt() {
-    let (_dir, runs) = made_records();
-    let spec = task_spec_as(User::Id(AccountId::Sid(ALICE.to_owned())), Some("30 3 * * *"));
-    let fake = Fake::new();
-    fake.on_register(Ok(Registration::Created));
-    let mgr = scm(&fake).without_password_prompt(PromptAbsence::NoPrompt);
-
-    mgr.task_write_with(
-        &spec,
-        &definition(&spec),
-        None,
-        &runs,
-        &mut Running(vec![]),
-        prepared(process_user_sid(), Some("secret")),
-    )
-    .unwrap();
-
-    assert_eq!(mgr.password_refused(&id()), PasswordSource::Variable);
-    fake.finish();
-}
-
-/// A landed write that passed no password (the daemon now runs as an account that needs none) leaves nothing of the
-/// one an earlier write passed: a refused logon after it is not the variable's. For an install and for an `enable`.
-#[skuld::test]
-fn a_landed_write_with_no_password_clears_what_an_earlier_one_passed() {
-    let (_dir, runs) = made_records();
-    let spec = task_spec_as(User::Id(AccountId::Sid(ALICE.to_owned())), Some("30 3 * * *"));
-    let fake = Fake::new();
-    for _ in 0..4 {
-        fake.on_register(Ok(Registration::Created));
-    }
-    let mgr = scm(&fake);
-    let install = |password: Option<&str>| {
-        let principal = if password.is_some() {
-            process_user_sid()
-        } else {
-            users()
-        };
-        mgr.task_write_with(
-            &spec,
-            &definition(&spec),
-            None,
-            &runs,
-            &mut Running(vec![]),
-            prepared(principal, password),
-        )
-        .unwrap();
-    };
-
-    install(Some("secret"));
-    install(None);
-    assert_eq!(mgr.password_refused(&id()), PasswordSource::Earlier, "after an install");
-
-    install(Some("secret"));
-    mgr.task_set_armed_with(
-        &snapshot_of(&as_service("LocalService"), false),
-        true,
-        &runs,
-        sid_of_account,
-        |_, _| panic!("a service account is asked no password"),
-    )
-    .unwrap();
-    assert_eq!(mgr.password_refused(&id()), PasswordSource::Earlier, "after an enable");
-    fake.finish();
-}
-
 /// [`a_rejected_password_is_asked_again_at_the_next_install_of_its_account`] for `enable`, whose password is asked
-/// as the manager asks it. Only the enable that landed passed its answer to the task.
+/// as the manager asks it.
 #[skuld::test]
 fn a_rejected_password_is_asked_again_at_the_next_enable_of_its_account() {
     assert!(
@@ -3384,21 +3269,8 @@ fn a_rejected_password_is_asked_again_at_the_next_enable_of_its_account() {
     };
 
     let first = enable();
-    assert!(
-        matches!(first, Err(Error::TaskPasswordRejected { asks_again: true, .. })),
-        "{first:?}"
-    );
-    assert_eq!(
-        mgr.password_refused(&id()),
-        PasswordSource::Earlier,
-        "the rejected enable landed nothing"
-    );
+    assert!(matches!(first, Err(Error::TaskPasswordRejected { .. })), "{first:?}");
     enable().unwrap();
-    assert_eq!(
-        mgr.password_refused(&id()),
-        PasswordSource::Prompt,
-        "the enable that landed passed the answer"
-    );
 
     assert_eq!(*prompt.asked.lock().unwrap(), [ALICE, ALICE]);
     assert_eq!(
@@ -3408,15 +3280,26 @@ fn a_rejected_password_is_asked_again_at_the_next_enable_of_its_account() {
     fake.finish();
 }
 
-/// A password the variable gave, which the prompt never answered, is rejected as the variable's, and nothing is
-/// forgotten: the account is not looked up again, so a lookup that would fail now cannot add to the rejection.
+/// A rejected password whose account cannot be looked up again (the lookup fails now) is reported as the rejection
+/// alone, and every answer of the prompt is forgotten, since the one to forget cannot be told.
 #[skuld::test]
-fn a_rejected_password_the_prompt_did_not_give_is_the_variables_and_looks_nothing_up() {
+fn a_rejection_whose_account_lookup_fails_is_reported_alone_and_forgets_every_answer() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
     let (_, snapshot) = user_task(ALICE, ALICE, false);
     let fake = Fake::new();
     fake.on_get(Ok(Some(snapshot.registered().clone())));
     fake.on_register(Err(rejected()));
-    let mgr = scm(&fake).with_password_prompt(identity::Stated::answering(vec![]));
+    let prompt = identity::Stated::answering(vec![Ok("bob's".to_owned()), Ok("bob's again".to_owned())]);
+    let mgr = scm(&fake).with_password_prompt(prompt.clone());
+    let bob = sid_from_parts(5, &[21, 1, 2, 3, 1002]);
+    let ask_bob = || {
+        mgr.password(&id(), DaemonKind::Task, "bob", || Ok(bob.clone()))
+            .unwrap()
+    };
+    assert_eq!(ask_bob(), "bob's");
     let (_dir, runs) = records();
     let read = std::cell::Cell::new(false);
     let lookup = |account: &str, written: Option<Written<'_>>| {
@@ -3432,13 +3315,15 @@ fn a_rejected_password_the_prompt_did_not_give_is_the_variables_and_looks_nothin
 
     let refused = mgr.task_set_armed_with(&snapshot, true, &runs, lookup, |_, _| {
         read.set(true);
-        Ok(Given::Variable("typo".to_owned()))
+        Ok("typo".to_owned())
     });
 
     assert!(
-        matches!(refused, Err(Error::TaskPasswordRejected { asks_again: false, .. })),
+        matches!(refused, Err(Error::TaskPasswordRejected { .. })),
         "{refused:?}"
     );
+    assert_eq!(ask_bob(), "bob's again");
+    assert_eq!(*prompt.asked.lock().unwrap(), ["bob", "bob"]);
     fake.finish();
 }
 
@@ -3471,7 +3356,7 @@ fn arming_asks_for_the_account_as_its_spec_wrote_it() {
                         Some(Written::Sid(s)) => format!("{s} as user.id"),
                         None => format!("{account} as the principal"),
                     });
-                    Ok(Given::Variable("secret".to_owned()))
+                    Ok("secret".to_owned())
                 })
                 .unwrap();
 
@@ -3586,9 +3471,7 @@ fn enable_of_a_task_registered_for_the_sid_its_blobs_name_names_goes_through() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, true, &runs, sid_of_account, |_, _| {
-            Ok(Given::Variable("secret".to_owned()))
-        })
+        .task_set_armed_with(&snapshot, true, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
         .unwrap();
 
     assert!(registers_again_as(&fake.calls(), &account), "{:?}", fake.calls());
@@ -3615,9 +3498,7 @@ fn disable_of_a_task_whose_xml_has_no_action_goes_through() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, false, &runs, sid_of_account, |_, _| {
-            Ok(Given::Variable("secret".to_owned()))
-        })
+        .task_set_armed_with(&snapshot, false, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
         .unwrap();
 
     assert!(
@@ -3638,9 +3519,7 @@ fn disable_of_a_task_whose_blob_will_not_decode_goes_through() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, false, &runs, sid_of_account, |_, _| {
-            Ok(Given::Variable("secret".to_owned()))
-        })
+        .task_set_armed_with(&snapshot, false, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
         .unwrap();
 
     assert!(
@@ -3670,9 +3549,7 @@ fn arming_registers_the_task_as_it_stands_after_the_password_is_asked() {
         let (_dir, runs) = records();
 
         scm(&fake)
-            .task_set_armed_with(&snapshot, armed, &runs, sid_of_account, |_, _| {
-                Ok(Given::Variable("secret".to_owned()))
-            })
+            .task_set_armed_with(&snapshot, armed, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
             .unwrap();
 
         let calls = fake.calls();
@@ -3700,7 +3577,7 @@ fn arming_is_refused_under_a_marker_placed_while_the_password_is_asked() {
         let refused = scm(&fake)
             .task_set_armed_with(&snapshot, armed, &runs, sid_of_account, |_, _| {
                 runs.close().unwrap();
-                Ok(Given::Variable("secret".to_owned()))
+                Ok("secret".to_owned())
             })
             .unwrap_err();
 
