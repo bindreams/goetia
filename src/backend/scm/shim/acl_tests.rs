@@ -1390,7 +1390,11 @@ pub(in crate::backend::scm) mod windows {
         let descriptor = Descriptor::from_sddl("D:P(A;;GA;;;WD)").unwrap();
 
         let dir = descriptor.create_dir(Path::new("a\0b")).unwrap_err();
-        assert_eq!(dir.kind(), io::ErrorKind::InvalidInput);
+        let crate::error::Error::Os { source, .. } = &dir else {
+            panic!("expected the create's error, got {dir:?}");
+        };
+        let source = source.downcast_ref::<io::Error>().expect("an I/O error");
+        assert_eq!(source.kind(), io::ErrorKind::InvalidInput);
         let file = descriptor.create_file(Path::new("a\0b")).unwrap_err();
         assert_eq!(file.kind(), io::ErrorKind::InvalidInput);
     }

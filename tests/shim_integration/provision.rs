@@ -906,8 +906,8 @@ fn install_refuses_a_host_named_by_a_relative_path(#[fixture(scm_group)] _group:
 }
 
 /// A host the provider placed that is a link of any kind (a file symlink, a symlink flagged as a directory) is
-/// refused as a link, and one that is missing as a host whose type cannot be read, before anything is registered and
-/// with the permission check off. Making a symlink needs the elevated token these tests run with.
+/// refused as a link, and a missing one as missing, before anything is registered and with the permission check off.
+/// Making a symlink needs the elevated token these tests run with.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn install_refuses_a_host_that_is_a_link_or_missing(#[fixture(scm_group)] _group: &Group) {
     let dir = DirGuard::new(tempfile::tempdir().expect("tempdir").keep());
@@ -934,7 +934,7 @@ fn install_refuses_a_host_that_is_a_link_or_missing(#[fixture(scm_group)] _group
 
         let named = match &refused {
             Error::ShimHostLink { path } => host != &missing && path == host,
-            Error::Os { path: Some(path), .. } => host == &missing && path == host,
+            Error::ShimHostMissing { path } => host == &missing && path == host,
             _ => false,
         };
         assert!(named, "{}: {refused:?}", host.display());

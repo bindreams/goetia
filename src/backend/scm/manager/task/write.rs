@@ -421,11 +421,9 @@ enum Registering {
 
 /// The record directory of `id` with permissions that name `accounts`. Nothing is read back.
 fn run_records(id: &Id, runs: &Runs, accounts: &[Sid]) -> Result<()> {
-    runs.ensure(accounts).map_err(|e| {
-        Error::os(
-            format!("make the run records of `{id}` writable by {}", whose(accounts)),
-            e,
-        )
+    runs.ensure(accounts).map_err(|e| Error::Step {
+        what: format!("make the run records of `{id}` writable by {}", whose(accounts)),
+        source: Box::new(e),
     })
 }
 

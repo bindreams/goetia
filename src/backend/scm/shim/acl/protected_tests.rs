@@ -114,11 +114,11 @@ mod windows {
     use std::io;
     use std::path::Path;
 
-    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANT_RESOLVE_FILENAME};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_CANT_RESOLVE_FILENAME};
 
-    use super::super::system::created;
+    use super::super::system::appeared;
     use super::*;
-    use crate::backend::scm::dir::Dir;
+    use crate::backend::scm::dir::ParentDir;
     use crate::backend::scm::dir::dir_tests::link_target;
     use crate::backend::scm::folder::{Making, ensure_as_made};
     use crate::backend::scm::shim::acl::acl_tests::windows::junction;
@@ -300,8 +300,14 @@ mod windows {
     fn a_folder_that_appeared_after_it_was_found_missing_is_refused() {
         let path = Path::new(r"C:\Goetia");
 
-        let refused = created(path, io::Error::from_raw_os_error(ERROR_ALREADY_EXISTS as i32));
-        let failed = created(path, io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32));
+        let refused = appeared(Error::AlreadyExists {
+            path: path.to_path_buf(),
+        });
+        let failed = appeared(Error::os_at(
+            "create",
+            path,
+            io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32),
+        ));
 
         let Error::Step { what, source } = &refused else {
             panic!("expected a refusal, got {refused:?}");
@@ -343,7 +349,7 @@ mod windows {
     }
 
     /// The folder is made in its parent with the descriptor from the start, relative to the parent's handle, which
-    /// `Dir::open_own_to_make_in` opens without `FILE_ADD_SUBDIRECTORY`.
+    /// `ParentDir::open_own` opens without `FILE_ADD_SUBDIRECTORY`.
     #[skuld::test]
     fn a_folder_is_made_with_its_descriptor() {
         let dir = tempfile::tempdir().unwrap();
@@ -486,12 +492,7 @@ mod windows {
             }
             Position::Later => {
                 after_judgement();
-                // `create_dir` is an I/O call: a refusal is carried in its error.
-                let result = open_to_everyone().create_dir(&made).map_err(|e| {
-                    e.downcast::<Error>()
-                        .unwrap_or_else(|e| Error::os_at("create", &made, e))
-                });
-                (result, made.clone())
+                (open_to_everyone().create_dir(&made), made.clone())
             }
         };
         let led_to = target.path().join("made");
@@ -612,11 +613,8 @@ mod windows {
             (true, Err(e)) => Some(format!("refused: {}", said(&e))),
             (false, Ok(())) => Some("let through".into()),
             (false, Err(Error::ShimHostLink { path })) if path == host => None,
-            (false, Err(Error::Os { path: Some(path), .. }))
-                if matches!(kind, Host::Missing | Host::Unreadable) && path == host =>
-            {
-                None
-            }
+            (false, Err(Error::ShimHostMissing { path })) if kind == Host::Missing && path == host => None,
+            (false, Err(Error::Os { path: Some(path), .. })) if kind == Host::Unreadable && path == host => None,
             (false, Err(e)) => Some(format!("refused for another reason: {e:?}")),
         }
     }
@@ -645,7 +643,7 @@ mod windows {
             } else {
                 Judged::Unjudged
             };
-            let held = Dir::open_to_make_in(&parent, &judged).unwrap();
+            let held = ParentDir::open_judged(&parent, &judged).unwrap();
 
             make_mount_point(&parent, target.path());
             let refused = open_to_everyone()
@@ -653,13 +651,15 @@ mod windows {
                 .unwrap_err();
 
             if judge {
-                assert_eq!(refused.kind(), io::ErrorKind::NotADirectory, "{refused}");
-                assert!(refused.to_string().contains(&parent.display().to_string()), "{refused}");
+                assert!(
+                    matches!(&refused, Error::FolderNotAsJudged { path, .. } if *path == parent),
+                    "{refused:?}"
+                );
             } else {
                 assert_eq!(
                     refused.raw_os_error(),
                     Some(ERROR_CANT_RESOLVE_FILENAME as i32),
-                    "{refused}"
+                    "{refused:?}"
                 );
             }
             assert!(

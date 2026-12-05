@@ -217,6 +217,11 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             role: Box::new(FolderRole::Shim),
         },
         Error::FolderNotAsMade { path: PathBuf::new() },
+        Error::FolderNotAsJudged {
+            path: PathBuf::new(),
+            judged: PathBuf::new(),
+        },
+        Error::OwnFolderLink { path: PathBuf::new() },
         Error::TaskFolderKept {
             task: String::new(),
             folder: String::new(),
@@ -235,6 +240,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             }),
         },
         Error::SiblingShimMissing { path: PathBuf::new() },
+        Error::ShimHostMissing { path: PathBuf::new() },
         Error::ShimMarkerVersion {
             path: PathBuf::new(),
             found: String::new(),
@@ -1196,6 +1202,41 @@ fn report_of_a_folder_that_is_not_as_made_names_the_path_and_the_way_out() {
         "{text}"
     );
     assert!(text.ends_with("run the command again"), "{text}");
+}
+
+#[skuld::test]
+fn report_of_a_folder_not_as_judged_names_both_paths_and_the_way_out() {
+    let e = Error::FolderNotAsJudged {
+        path: PathBuf::from(r"C:\p\parent"),
+        judged: PathBuf::from(r"C:\q\checked"),
+    };
+    assert_eq!(
+        e.report().to_string(),
+        "refusing to make a folder in C:\\p\\parent: it is not the folder goetia checked, C:\\q\\checked; it, or a \
+         link on the way to it, changed since. Install again to check it as it is now"
+    );
+}
+
+#[skuld::test]
+fn report_of_a_link_at_goetias_own_folder_names_it() {
+    let e = Error::OwnFolderLink {
+        path: PathBuf::from(r"C:\p\runs"),
+    };
+    assert_eq!(
+        e.report().to_string(),
+        r"refusing to make a folder in C:\p\runs: it is a link, which goetia did not make"
+    );
+}
+
+#[skuld::test]
+fn report_of_a_missing_host_names_where_the_provider_placed_nothing() {
+    let e = Error::ShimHostMissing {
+        path: PathBuf::from(r"C:\p\host.exe"),
+    };
+    assert_eq!(
+        e.report().to_string(),
+        r"the shim provider placed no file at C:\p\host.exe, the service host it named"
+    );
 }
 
 #[skuld::test]

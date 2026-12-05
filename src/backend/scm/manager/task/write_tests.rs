@@ -365,6 +365,45 @@ fn a_service_create_over_judged_folders_with_a_held_pin_is_refused(#[fixture(scm
     drop(pin);
 }
 
+/// `runs` that became a link after the folders above the task's directory were seen to refuses the install as a link
+/// in a folder goetia made: nothing is sent to Task Scheduler and nothing is made where the link leads.
+#[skuld::test]
+fn an_install_over_a_runs_folder_that_became_a_link_is_refused_as_goetias_folder_link() {
+    let (dir, runs) = records();
+    let runs_folder = dir.path().join("Goetia").join("runs");
+    std::fs::create_dir(dir.path().join("Goetia")).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    junction(&runs_folder, target.path());
+    let spec = task_spec(Some("30 3 * * *"));
+    let fake = Fake::new();
+
+    let failed = scm(&fake)
+        .task_write_with(
+            &spec,
+            &definition(&spec),
+            None,
+            &runs,
+            &mut Running(vec![]),
+            prepared(system(), None),
+        )
+        .unwrap_err();
+
+    assert!(
+        crate::error::error_tests::finds_error(
+            &failed,
+            |e| matches!(e, Error::OwnFolderLink { path } if *path == runs_folder)
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(fake.calls(), [], "nothing is sent to Task Scheduler");
+    assert_eq!(
+        std::fs::read_dir(target.path()).unwrap().count(),
+        0,
+        "nothing is made where `runs` leads"
+    );
+    fake.finish();
+}
+
 /// Once the run is over and its pin is gone, the install goes on as it does over any leftover records: it creates
 /// the task, narrows the records and takes the marker away.
 #[skuld::test]

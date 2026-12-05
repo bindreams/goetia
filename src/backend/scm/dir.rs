@@ -1,8 +1,7 @@
 //! A directory as one handle that never follows a link, and everything done to what is in it through that
-//! handle: a task's records directory, and the folder goetia makes a folder in
-//! ([`Descriptor::create_dir`](crate::backend::scm::shim::acl::Descriptor::create_dir)). The exception is the
+//! handle: a task's records directory, and the folder goetia makes a folder in ([`ParentDir`]). The exception is the
 //! folder the first folder of a path is made in, opened following links and held to where the permission check
-//! judged they lead; with nothing judged, wherever they lead ([`Dir::open_to_make_in`]).
+//! judged they lead; with nothing judged, wherever they lead ([`ParentDir::open_judged`]).
 //!
 //! **The threat.** The account a task runs as holds `ADD_FILE` on its own empty directory, which is all it
 //! takes to make it a mount point to any folder (measured on windows-2022 and windows-2025); no permission
@@ -13,10 +12,11 @@
 //!
 //! Measured: a handle held while the account makes the directory a mount point stays on the directory
 //! itself. Its listing is empty and every open relative to it, a create too, fails with
-//! `STATUS_REPARSE_POINT_NOT_RESOLVED`, so nothing reaches the target; [`Dir::open_error`] reads that status
-//! as a link, except on a directory nothing judged ([`Judged::Unjudged`]), where it stays Windows' error
-//! (`ERROR_CANT_RESOLVE_FILENAME`, 1921). Every child is opened relative to the handle by its bare name
-//! ([`Dir::open_in`]), which does not follow a link either. There is no operation on a child by its path.
+//! `STATUS_REPARSE_POINT_NOT_RESOLVED`, so nothing reaches the target; [`Dir::open_error`] and
+//! [`ParentDir::create_error`] read that status as a link, except on a directory nothing judged
+//! ([`Judged::Unjudged`]), where it stays Windows' error (`ERROR_CANT_RESOLVE_FILENAME`, 1921). Every child is opened
+//! relative to the handle by its bare name ([`Dir::open_in`]), which does not follow a link either. There is no
+//! operation on a child by its path.
 //!
 //! The handle is opened without `DELETE`: one with it stopped the account's rename of a record on
 //! windows-2022. The directory is deleted through a second handle opened relative to its parent
@@ -94,20 +94,6 @@ pub(in crate::backend::scm) struct Dir {
     file: File,
     path: PathBuf,
     link: bool,
-    /// `None` for a directory nothing judged, to make a folder in ([`Judged::Unjudged`]): the caller vouches for it, and
-    /// one that became a link while held is told in Windows' words.
-    purpose: Option<Purpose>,
-}
-
-/// What goetia holds a directory for, which says what a link found there means to the person told of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Purpose {
-    /// A task's records, or a folder above them.
-    Records,
-    /// Making a folder in a folder goetia made.
-    MakingInOwn,
-    /// Making a folder in one the permission check judged at this final path.
-    MakingInJudged(PathBuf),
 }
 
 impl Dir {
@@ -115,48 +101,21 @@ impl Dir {
     /// a directory is not goetia's ([`ErrorKind::NotADirectory`](io::ErrorKind::NotADirectory)). A directory
     /// that is not there is [`NotFound`](io::ErrorKind::NotFound).
     pub(in crate::backend::scm) fn open(path: &Path) -> io::Result<Dir> {
-        Self::open_with(path, ACCESS, Purpose::Records)?.not_a_link()
-    }
-
-    /// Opens the directory `path`, following links, to make folders in it relative to the handle. One the permission
-    /// check judged [`At`](Judged::At) a final path must be the directory there, so one that became a link or leads
-    /// elsewhere since is refused ([`NotADirectory`](io::ErrorKind::NotADirectory)). One
-    /// [`Unjudged`](Judged::Unjudged) is the directory its path leads to, links included. The handle asks for
-    /// [`MAKE_IN`] alone.
-    pub(in crate::backend::scm) fn open_to_make_in(path: &Path, judged: &Judged) -> io::Result<Dir> {
-        let dir = Dir {
-            file: open_to_make(path)?,
-            path: path.to_path_buf(),
-            link: false,
-            purpose: match judged {
-                Judged::At(at) => Some(Purpose::MakingInJudged(at.clone())),
-                Judged::Unjudged => None,
-            },
-        };
-        match judged {
-            Judged::At(at) if final_path(&dir.file)? != *at => Err(dir.link_error()),
-            _ => Ok(dir),
-        }
-    }
-
-    /// [`Dir::open`] of a directory goetia made, to make folders in it relative to the handle: a link there is not
-    /// goetia's and is refused. The handle asks only to read the attributes, which tell a link.
-    pub(in crate::backend::scm) fn open_own_to_make_in(path: &Path) -> io::Result<Dir> {
-        Self::open_with(path, FILE_READ_ATTRIBUTES, Purpose::MakingInOwn)?.not_a_link()
+        Self::open_with(path, ACCESS)?.not_a_link()
     }
 
     /// [`Dir::open`] for a handle that will also write the directory's permissions.
     pub(super) fn open_for_dacl(path: &Path) -> io::Result<Dir> {
-        Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL, Purpose::Records)?.not_a_link()
+        Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL)?.not_a_link()
     }
 
     /// Opens `path`, which may be a link: the handle is on the link itself ([`Dir::is_link`]), never on what
     /// it points to. For the removal, which deletes a link, and for asking whether there is anything.
     pub(super) fn open_even_if_link(path: &Path) -> io::Result<Dir> {
-        Self::open_with(path, ACCESS, Purpose::Records)
+        Self::open_with(path, ACCESS)
     }
 
-    fn open_with(path: &Path, access: u32, purpose: Purpose) -> io::Result<Dir> {
+    fn open_with(path: &Path, access: u32) -> io::Result<Dir> {
         let file = OpenOptions::new()
             .access_mode(access)
             .share_mode(SHARE_ALL)
@@ -167,7 +126,6 @@ impl Dir {
             file,
             path: path.to_path_buf(),
             link,
-            purpose: Some(purpose),
         })
     }
 
@@ -176,12 +134,7 @@ impl Dir {
     /// data goetia has no reason to refuse.
     pub(super) fn from_open(file: File, path: PathBuf) -> io::Result<Dir> {
         let link = is_link(&file)?;
-        Ok(Dir {
-            file,
-            path,
-            link,
-            purpose: Some(Purpose::Records),
-        })
+        Ok(Dir { file, path, link })
     }
 
     fn not_a_link(self) -> io::Result<Dir> {
@@ -191,32 +144,16 @@ impl Dir {
         Ok(self)
     }
 
-    /// What goetia says of a directory that is a link where it made a directory, or that is not the one the
-    /// permission check judged, as [`NotADirectory`](io::ErrorKind::NotADirectory); of one nothing judged, what
-    /// Windows says of a link where none was expected. The refusal of a directory held to make a folder in carries
-    /// its [`Error`] ([`Error::OwnFolderLink`], [`Error::FolderNotAsJudged`]), which `io::Error::downcast` returns.
+    /// What goetia says of a task's records directory, or a folder above it, that is a link where goetia made a
+    /// directory, as [`NotADirectory`](io::ErrorKind::NotADirectory).
     pub(super) fn link_error(&self) -> io::Error {
-        let Some(purpose) = &self.purpose else {
-            return io_error(STATUS_REPARSE_POINT_NOT_RESOLVED);
-        };
-        let path = self.path.to_path_buf();
-        let refused = match purpose {
-            Purpose::Records => {
-                return io::Error::new(
-                    io::ErrorKind::NotADirectory,
-                    format!(
-                        "{} is a link, which goetia did not make; uninstalling the task removes it",
-                        path.display()
-                    ),
-                );
-            }
-            Purpose::MakingInOwn => Error::OwnFolderLink { path },
-            Purpose::MakingInJudged(at) => Error::FolderNotAsJudged {
-                path,
-                judged: display_path(at),
-            },
-        };
-        io::Error::new(io::ErrorKind::NotADirectory, refused)
+        io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!(
+                "{} is a link, which goetia did not make; uninstalling the task removes it",
+                self.path.display()
+            ),
+        )
     }
 
     /// The error of an [`open_in`](Dir::open_in) that failed with `status`: a directory that became a link
@@ -356,6 +293,99 @@ impl Dir {
             )));
         }
         delete_by_disposition(&second)
+    }
+}
+
+/// A directory held to make folders in, relative to its handle
+/// ([`Descriptor::create_in`](crate::backend::scm::shim::acl::Descriptor::create_in)), and what it was opened as,
+/// which says what a link found there is.
+pub(in crate::backend::scm) struct ParentDir {
+    dir: Dir,
+    opened: Opened,
+}
+
+/// What a [`ParentDir`] was opened as.
+enum Opened {
+    /// A folder goetia made: a link there is not goetia's ([`Error::OwnFolderLink`]).
+    Own,
+    /// The folder the permission check judged at this final path: one that is not, or that became a link, is refused
+    /// ([`Error::FolderNotAsJudged`]).
+    Judged(PathBuf),
+    /// A folder nothing judged ([`Judged::Unjudged`]): the caller vouches for it, and one that became a link while
+    /// held is told in Windows' words.
+    Unjudged,
+}
+
+impl ParentDir {
+    /// Opens the directory `path`, following links. One the permission check judged [`At`](Judged::At) a final path
+    /// must be the directory there, so one that became a link or leads elsewhere since is
+    /// [`Error::FolderNotAsJudged`]. One [`Unjudged`](Judged::Unjudged) is the directory its path leads to, links
+    /// included. The handle asks for [`MAKE_IN`] alone.
+    pub(in crate::backend::scm) fn open_judged(path: &Path, judged: &Judged) -> crate::error::Result<ParentDir> {
+        let file = open_to_make(path).map_err(|e| Error::os_at("open", path, e))?;
+        let opened = match judged {
+            Judged::At(at) => {
+                let final_at = final_path(&file).map_err(|e| Error::os_at("read the final path of", path, e))?;
+                if final_at != *at {
+                    return Err(Error::FolderNotAsJudged {
+                        path: path.to_path_buf(),
+                        judged: display_path(at),
+                    });
+                }
+                Opened::Judged(at.clone())
+            }
+            Judged::Unjudged => Opened::Unjudged,
+        };
+        let dir = Dir {
+            file,
+            path: path.to_path_buf(),
+            link: false,
+        };
+        Ok(ParentDir { dir, opened })
+    }
+
+    /// Opens the directory `path`, a folder goetia made, without following a link, and refuses one
+    /// ([`Error::OwnFolderLink`]). The handle asks only to read the attributes, which tell a link.
+    pub(in crate::backend::scm) fn open_own(path: &Path) -> crate::error::Result<ParentDir> {
+        let dir = Dir::open_with(path, FILE_READ_ATTRIBUTES).map_err(|e| Error::os_at("open", path, e))?;
+        if dir.is_link() {
+            return Err(Error::OwnFolderLink {
+                path: path.to_path_buf(),
+            });
+        }
+        Ok(ParentDir {
+            dir,
+            opened: Opened::Own,
+        })
+    }
+
+    /// The handle, to make a folder in relative to it.
+    pub(in crate::backend::scm) fn dir(&self) -> &Dir {
+        &self.dir
+    }
+
+    /// The error of the create of the folder `name` in this directory that failed with `status`. One that exists is
+    /// [`Error::AlreadyExists`]. A directory that became a link while held is refused as [`ParentDir::open_own`] and
+    /// [`ParentDir::open_judged`] refuse one, except one nothing judged, whose error is Windows'. Anything else is
+    /// what Windows calls it.
+    pub(in crate::backend::scm) fn create_error(&self, name: &OsStr, status: NTSTATUS) -> Error {
+        let made = self.dir.path.join(name);
+        let path = self.dir.path.clone();
+        match &self.opened {
+            Opened::Own if status == STATUS_REPARSE_POINT_NOT_RESOLVED => return Error::OwnFolderLink { path },
+            Opened::Judged(at) if status == STATUS_REPARSE_POINT_NOT_RESOLVED => {
+                return Error::FolderNotAsJudged {
+                    path,
+                    judged: display_path(at),
+                };
+            }
+            Opened::Own | Opened::Judged(_) | Opened::Unjudged => {}
+        }
+        let e = io_error(status);
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            return Error::AlreadyExists { path: made };
+        }
+        Error::os_at("create", made, e)
     }
 }
 

@@ -466,21 +466,22 @@ impl Runs {
     /// the task, so that a reinstall that changes the account can still write.
     ///
     /// A directory that is there and is a link (the account can make one: see the module's note) is
-    /// refused ([`io::ErrorKind::NotADirectory`]) and nothing is written to what it points to; the
-    /// uninstall removes it ([`Runs::remove_all`]).
+    /// refused (an [`io::ErrorKind::NotADirectory`] under the error) and nothing is written to what it points to; the
+    /// uninstall removes it ([`Runs::remove_all`]). `runs` that is a link is [`Error::OwnFolderLink`].
     ///
     /// It also takes away a removal's marker that an uninstall left when it died ([`Runs::remove_all`]), and the
     /// one an account change placed ([`Runs::close`]) once it has deleted the old registration: the task is
     /// installed again, and its `run` must not back off.
-    pub(crate) fn ensure(&self, principals: &[Sid]) -> io::Result<()> {
-        let permissions = Descriptor::for_runs(&distinct(principals)).map_err(io::Error::other)?;
+    pub(crate) fn ensure(&self, principals: &[Sid]) -> Result<()> {
+        let permissions = Descriptor::for_runs(&distinct(principals))?;
         match permissions.create_dir(&self.dir) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                permissions.set_dacl_of(Dir::open_for_dacl(&self.dir)?.file())
-            }
+            Err(Error::AlreadyExists { .. }) => Dir::open_for_dacl(&self.dir)
+                .and_then(|dir| permissions.set_dacl_of(dir.file()))
+                .map_err(|e| Error::os_at("set the permissions of", &self.dir, e)),
             made => made,
         }?;
         self.reopen()
+            .map_err(|e| Error::os("take the removal's marker away", e))
     }
 
     /// Read-only: refuses what [`Runs::ensure`] would refuse of an existing directory (a link: NotADirectory). A

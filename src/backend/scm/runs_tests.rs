@@ -2089,11 +2089,12 @@ fn ensure_refuses_a_link_and_leaves_what_it_points_to_alone() {
 
     let refused = runs.ensure(&[process_user_sid()]).unwrap_err();
 
-    assert_eq!(refused.kind(), io::ErrorKind::NotADirectory);
-    assert!(
-        refused.to_string().contains(&runs.dir.display().to_string()),
-        "{refused}"
-    );
+    let Error::Os { path, source, .. } = &refused else {
+        panic!("expected the refused permissions write, got {refused:?}");
+    };
+    assert_eq!(path.as_deref(), Some(runs.dir.as_path()));
+    let source = source.downcast_ref::<io::Error>().expect("an I/O error");
+    assert_eq!(source.kind(), io::ErrorKind::NotADirectory, "{source}");
     assert_eq!(
         entries_of(&target.dir),
         before,

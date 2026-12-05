@@ -62,7 +62,7 @@ mod system {
     use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_DIRECTORY_FILE};
 
     use super::super::{Judged, ObjectKind, ObjectSecurity, system::describe};
-    use crate::backend::scm::dir::{Dir, SHARE_ALL};
+    use crate::backend::scm::dir::{ParentDir, SHARE_ALL};
     use crate::backend::scm::sid::{Sid, try_sid_display};
     use crate::backend::scm::wide::wide_null;
     use crate::error::{Error, Result};
@@ -260,19 +260,20 @@ mod system {
         }
 
         /// Creates the folder `path` in a folder goetia made, with this descriptor. The parent is opened without
-        /// following a link and refused if it is one ([`Dir::open_own_to_make_in`]); the folder is made relative to
-        /// that handle ([`Descriptor::create_in`]). One that exists is [`AlreadyExists`](io::ErrorKind::AlreadyExists).
-        pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
-            self.create_under(path, Dir::open_own_to_make_in)
+        /// following a link and refused if it is one ([`ParentDir::open_own`]); the folder is made relative to
+        /// that handle ([`Descriptor::create_in`]). One that exists is [`Error::AlreadyExists`].
+        pub(crate) fn create_dir(&self, path: &Path) -> Result<()> {
+            self.create_under(path, ParentDir::open_own)
         }
 
         /// [`Descriptor::create_dir`] of `path`, whose parent is opened by `open`.
-        fn create_under(&self, path: &Path, open: impl FnOnce(&Path) -> io::Result<Dir>) -> io::Result<()> {
-            let path = std::path::absolute(path)?;
-            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("{} has no folder to be made in", path.display()),
+        fn create_under(&self, path: &Path, open: impl FnOnce(&Path) -> Result<ParentDir>) -> Result<()> {
+            let absolute = std::path::absolute(path).map_err(|e| Error::os_at("create", path, e))?;
+            let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+                return Err(Error::os_at(
+                    "create",
+                    &absolute,
+                    io::Error::new(io::ErrorKind::InvalidInput, "it has no folder to be made in"),
                 ));
             };
             self.create_in(&open(parent)?, name)
@@ -280,11 +281,10 @@ mod system {
 
         /// Creates the folder `name` in `parent` with this descriptor, relative to `parent`'s handle, which needs
         /// no access of its own (measured). A `parent` that has become a mount point or another link since it
-        /// was opened is refused, and nothing is made where it leads: as [`io::ErrorKind::NotADirectory`] carrying
-        /// the refusal (`Dir::link_error`), or, for a `parent` nothing judged ([`Judged::Unjudged`]), as Windows'
-        /// error (`ERROR_CANT_RESOLVE_FILENAME`, 1921).
-        pub(in crate::backend::scm) fn create_in(&self, parent: &Dir, name: &OsStr) -> io::Result<()> {
+        /// was opened is refused, and nothing is made where it leads ([`ParentDir::create_error`]).
+        pub(in crate::backend::scm) fn create_in(&self, parent: &ParentDir, name: &OsStr) -> Result<()> {
             parent
+                .dir()
                 .open_in(
                     name,
                     FILE_READ_ATTRIBUTES,
@@ -294,25 +294,24 @@ mod system {
                     Some(self),
                 )
                 .map(drop)
-                .map_err(|status| parent.open_error(status))
+                .map_err(|status| parent.create_error(name, status))
         }
 
         /// Creates each of `paths`, the missing folders of one path outermost first ([`missing_components`]), as
         /// folders with this descriptor, each with a call that fails when it exists, so that goetia never adopts a
-        /// folder it did not make: see [`created`]. The first is made in the folder `parent` says the permission
+        /// folder it did not make: see [`appeared`]. The first is made in the folder `parent` says the permission
         /// check judged, through the links it judged and no other, and with nothing judged where its path leads
-        /// ([`Dir::open_to_make_in`]); each other in the folder made before it ([`Descriptor::create_dir`]). A
+        /// ([`ParentDir::open_judged`]); each other in the folder made before it ([`Descriptor::create_dir`]). A
         /// folder to make one in that is not the one judged is [`Error::FolderNotAsJudged`], and one goetia made that
         /// is a link [`Error::OwnFolderLink`].
         pub(crate) fn create_each(&self, paths: &[PathBuf], parent: &Judged) -> Result<()> {
             let Some((first, rest)) = paths.split_first() else {
                 return Ok(());
             };
-            let failed = |path: &Path, e: io::Error| e.downcast::<Error>().unwrap_or_else(|e| created(path, e));
-            self.create_under(first, |at| Dir::open_to_make_in(at, parent))
-                .map_err(|e| failed(first, e))?;
+            self.create_under(first, |at| ParentDir::open_judged(at, parent))
+                .map_err(appeared)?;
             for path in rest {
-                self.create_dir(path).map_err(|e| failed(path, e))?;
+                self.create_dir(path).map_err(appeared)?;
             }
             Ok(())
         }
@@ -381,23 +380,21 @@ mod system {
         Ok(missing)
     }
 
-    /// The error for `error`, from creating `path`, which was found missing. A folder that exists
-    /// now was made by someone else since, and goetia cannot tell a hostile one from another's (a
-    /// non-administrator can add folders under `C:\` and `%ProgramData%`, and could leave a link): it
-    /// is refused.
-    pub(super) fn created(path: &Path, error: io::Error) -> Error {
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            return Error::os_at("create", path, error);
-        }
+    /// The error for `error`, from creating a folder that was found missing. A folder that exists now
+    /// ([`Error::AlreadyExists`]) was made by someone else since, and goetia cannot tell a hostile one from
+    /// another's (a non-administrator can add folders under `C:\` and `%ProgramData%`, and could leave a link): it
+    /// is refused. Any other error is itself.
+    pub(super) fn appeared(error: Error) -> Error {
+        let Error::AlreadyExists { path } = &error else {
+            return error;
+        };
         Error::Step {
             what: format!(
                 "refusing `{}`: it appeared after goetia found it missing, so goetia did not make it and cannot \
                  vouch for it",
                 path.display()
             ),
-            source: Box::new(Error::AlreadyExists {
-                path: path.to_path_buf(),
-            }),
+            source: Box::new(error),
         }
     }
 

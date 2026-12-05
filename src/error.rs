@@ -383,6 +383,10 @@ pub enum Error {
     )]
     ShimHostLink { path: PathBuf },
 
+    /// A shim provider named a service host at `path` and placed no file there. No OS call failed.
+    #[error("the shim provider placed no file at {}, the service host it named", path.display())]
+    ShimHostMissing { path: PathBuf },
+
     /// `EmbeddedStockShim` holds no bytes: the program was built without the stock shim. No OS
     /// call failed.
     #[error("built without a stock shim: GOETIA_SHIM_EXE was not set under the goetia-shim feature")]
@@ -973,6 +977,7 @@ impl Error {
             | Error::ShimHostMismatch { .. }
             | Error::ShimPathRelative { .. }
             | Error::ShimHostLink { .. }
+            | Error::ShimHostMissing { .. }
             | Error::ShimNotEmbedded
             | Error::SiblingShimMissing { .. }
             | Error::ShimLockForeign { .. }
@@ -1194,6 +1199,7 @@ impl Error {
             | Error::ShimHostMismatch { .. }
             | Error::ShimPathRelative { .. }
             | Error::ShimHostLink { .. }
+            | Error::ShimHostMissing { .. }
             | Error::ShimNotEmbedded
             | Error::SiblingShimMissing { .. }
             | Error::ShimLockForeign { .. }

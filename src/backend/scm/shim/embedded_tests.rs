@@ -39,14 +39,14 @@ fn shim_file_refuses_what_is_not_a_shim_name() {
 
 #[cfg(windows)]
 mod windows {
-    use std::cell::Cell;
+    use std::cell::RefCell;
     use std::io::{self, Cursor, Read, Write as _};
     use std::path::{Path, PathBuf};
 
     use super::stock::*;
     use super::*;
     use crate::backend::scm::dir::dir_tests::link_target;
-    use crate::backend::scm::shim::acl::{CheckPermissions, Descriptor, FolderCheck, Judged};
+    use crate::backend::scm::shim::acl::{CheckPermissions, Descriptor, FolderCheck, Judged, display_path, read_chain};
     use crate::backend::scm::test_support::make_mount_point;
     use crate::error::{Error, Result};
     use crate::shim::{HostCommand, ShimProvider};
@@ -359,26 +359,28 @@ mod windows {
     }
 
     /// The first missing folder of the shim's folder is made in the folder the judgement judged: a parent that became
-    /// a mount point after it is refused as not the folder judged, and nothing is made where it leads.
+    /// a mount point after it is refused as not the folder judged, naming the final path judged, and nothing is made
+    /// where it leads.
     #[skuld::test]
     fn provide_makes_no_folder_in_a_parent_that_became_a_mount_point_after_the_judgement() {
         let target = link_target();
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("parent");
         std::fs::create_dir(&parent).unwrap();
-        let checked = parent.canonicalize().unwrap();
-        let judged_once = Cell::new(false);
-        let judge = |_: &Path| -> Result<Judged> {
-            if !judged_once.replace(true) {
+        let judged_at = RefCell::new(None);
+        let judge = |path: &Path| -> Result<Judged> {
+            let at = read_chain(path)?.1;
+            if judged_at.replace(Some(at.clone())).is_none() {
                 make_mount_point(&parent, target.path());
             }
-            Ok(Judged::At(checked.clone()))
+            Ok(Judged::At(at))
         };
 
         let refused = provide_in(&parent.join("shims"), &Image::new(b"abc"), &judge).unwrap_err();
 
+        let judged = display_path(&judged_at.take().expect("the parent was judged"));
         assert!(
-            matches!(&refused, Error::FolderNotAsJudged { path, .. } if *path == parent),
+            matches!(&refused, Error::FolderNotAsJudged { path, judged: named } if *path == parent && *named == judged),
             "{refused:?}"
         );
         assert_eq!(
@@ -386,5 +388,20 @@ mod windows {
             1,
             "nothing was made where the mount point leads"
         );
+    }
+
+    /// The control of the test above: a parent that is as judged gets the shim's folder, and the shim in it. Naming
+    /// Administrators as the folder's owner needs an elevated token.
+    #[skuld::test]
+    fn provide_makes_the_folder_in_a_parent_that_is_as_judged(#[fixture(scm_group)] _group: &Group) {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let judge = |path: &Path| -> Result<Judged> { Ok(Judged::At(read_chain(path)?.1)) };
+
+        let command = provide_in(&parent.join("shims"), &Image::new(b"abc"), &judge).unwrap();
+
+        assert_eq!(command.exe.parent(), Some(parent.join("shims").as_path()));
+        assert!(command.exe.is_file(), "{}", command.exe.display());
     }
 }
