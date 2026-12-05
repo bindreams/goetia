@@ -18,7 +18,7 @@
 //!   whose target is a file) so does `FILE_WRITE_ATTRIBUTES`, which lets its holder set a reparse point on it and
 //!   make it a link to another program. A file's extended attributes (`FILE_WRITE_EA`) change neither its
 //!   contents nor who may change it, so they are accepted. A host that is itself a link is refused where it is
-//!   registered ([`refuse_host_link`]), not here. Inherit-only ACEs grant nothing here;
+//!   registered (`refuse_host_link`), not here. Inherit-only ACEs grant nothing here;
 //! - on the folder goetia writes into ([`ObjectKind::TargetFolder`]: the target, the folder the target file is in,
 //!   or a daemon's own log's), so does one granting `FILE_ADD_FILE`, `FILE_ADD_SUBDIRECTORY` or
 //!   `FILE_WRITE_ATTRIBUTES`: while the folder is empty any one of them makes it a junction, and an added file can
@@ -32,7 +32,7 @@
 //! holds an entry cannot be made a junction. A target that does not exist is not judged as the folder goetia writes
 //! into: its first existing ancestor stands for it, and goetia makes the target there. That ancestor may be empty and
 //! an account may make it a junction, but goetia makes the first missing folder relative to a handle on the folder
-//! the check judged ([`Judged`]): the handle follows links, and the folder it reaches must be the one at the final
+//! the check judged (`Judged`): the handle follows links, and the folder it reaches must be the one at the final
 //! path the check judged, so a junction made or retargeted since, or one made while the handle is held, is refused
 //! and nothing is made where it leads (`Descriptor::create_each`).
 //!
