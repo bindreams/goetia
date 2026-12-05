@@ -203,16 +203,16 @@ pub enum Error {
     InvalidPassword { variable: String },
 
     /// A real account needs a password that was not given: to install, and for a task, to `enable` and
-    /// `disable` it too, which register it again. `kind` is what the account runs. `can_ask` is whether the
-    /// command could have asked for it on a terminal (the CLI can; a library caller with no prompt cannot).
+    /// `disable` it too, which register it again. `kind` is what the account runs; `absence` is why nobody
+    /// was asked for it.
     #[error(
         "{kind} account `{account}` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again{}",
-        if *can_ask { ", or run it on a terminal to be asked for it" } else { "" }
+        how_to_be_asked(*absence)
     )]
     PasswordRequired {
         account: String,
         kind: crate::spec::DaemonKind,
-        can_ask: bool,
+        absence: PromptAbsence,
     },
 
     /// goetia cannot confirm the manager or its client is at least its floor; nothing was sent.
@@ -1394,6 +1394,26 @@ impl fmt::Display for FolderRole {
                 f.write_str(" remove `logs:` to use goetia's own log")
             }
         }
+    }
+}
+
+/// Why nobody was asked for the password of [`Error::PasswordRequired`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptAbsence {
+    /// The manager was given no prompt (a library caller).
+    NoPrompt,
+    /// The command was told not to ask: `--no-interactive`.
+    Declined,
+    /// The command had no console to ask on: stdin is not one, or stderr is not a terminal.
+    NoConsole,
+}
+
+/// [`Error::PasswordRequired`]'s second remedy, for `absence`, or nothing.
+fn how_to_be_asked(absence: PromptAbsence) -> &'static str {
+    match absence {
+        PromptAbsence::NoPrompt => "",
+        PromptAbsence::Declined => ", or run it with `--interactive` to be asked for it",
+        PromptAbsence::NoConsole => ", or run it from a console to be asked for it",
     }
 }
 

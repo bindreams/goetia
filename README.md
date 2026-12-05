@@ -1529,9 +1529,10 @@ registers it again. It never reads a password from `goetia.yaml`. The password c
 
 1. `GOETIA_SERVICE_PASSWORD`, when it is set. An empty value is the empty password, and a value that is
    not valid Unicode fails the command.
-2. A prompt on the terminal, when the command is interactive. It names the account and the daemon, and
-   draws one `*` for each character typed; Backspace deletes one. Enter on an empty line answers the
-   empty password. Ctrl+C, Esc or Ctrl+D cancels it.
+2. A prompt on the console, when the command asks (below). It names the account and the daemon, and
+   draws one `*` for each character typed; Backspace deletes one. An empty line is refused with "a
+   password is required" and the prompt stays open; `GOETIA_SERVICE_PASSWORD=` gives the empty
+   password. Ctrl+C, Esc or Ctrl+D cancels the prompt.
 3. Neither: the command fails before it changes anything, naming the account.
 
 ```console
@@ -1539,16 +1540,20 @@ $ goetia daemon install -f goetia.yaml
 ? Password of task account `alice` for `nightly`: ***
 ```
 
-`install`, `enable` and `disable` take `--interactive` and `--no-interactive`. With neither, the command
-is interactive when stdin and stderr are both terminals (the prompt is drawn on stderr). With
-`--interactive` and stdin redirected, the prompt still reads the keyboard of the console goetia runs in.
+`install`, `enable` and `disable` take `--interactive` and `--no-interactive`. With `--no-interactive`
+the command never asks. Otherwise it asks when stdin is a console and stderr a terminal (the prompt reads
+the console's keys and is drawn on stderr). mintty and other MSYS terminals give goetia a console
+unless their pseudo console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin
+redirected or such a pipe, nothing can be asked: a command that needs a password fails, `--interactive`
+or not, and says to set the variable or run the command from a console.
 On Linux and macOS nothing is asked and the flags change nothing.
 
-A command asks at most once and gives the answer to every daemon and every write in it that needs a
-password, as it gives the variable's one value: `install --enable` of a task asks once, and `enable` of
-two tasks that run as different users gives both the one answer.
-After a cancelled prompt, every daemon of the command that needs the password fails with nothing of it
-changed.
+Each account is asked once per command, and its answer goes to every daemon and every write of the
+command that runs as it: `install --enable` of a task asks once, and `enable` of two tasks that run as
+different users asks for each user's password. `alice`, `.\alice` and `HOST\alice` are one account.
+`install` asks before it waits for any other install on the machine, so that nothing waits while you
+type, and so it asks for a daemon that turns out to be up to date too. After a cancelled prompt, every
+daemon of the command that runs as that account fails with nothing of it changed.
 
 ## The service host on Windows
 

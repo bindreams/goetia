@@ -225,6 +225,10 @@ libsearch-guard.workspace = true
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
+# The CLI's tests make a named pipe as a mintty terminal hands one (`cli::password`).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Pipes"] }
+
 [[test]]
 name = "binary_hardening"
 path = "tests/binary_hardening.rs"

@@ -1,33 +1,38 @@
 use clap::Parser as _;
 
+use super::Asking;
 use crate::cli::Cli;
+use crate::error::PromptAbsence;
 
 fn parse(args: &[&str]) -> Cli {
     Cli::try_parse_from(args).unwrap_or_else(|e| panic!("parse {args:?}: {e}"))
 }
 
-/// Each command that can need a password takes the flags; with neither, it asks exactly when on a terminal.
+/// Each command that can need a password takes the flags. It asks only on a console: `--no-interactive` says
+/// it was told not to, and without a console it says it had none, `--interactive` or not.
 #[skuld::test]
-fn the_flags_decide_and_without_them_the_terminal_does() {
+fn the_flags_decide_and_only_a_console_is_asked_on() {
+    use Asking::{No, Yes};
+    use PromptAbsence::{Declined, NoConsole};
     for command in [
         &["goetia", "daemon", "install"][..],
         &["goetia", "daemon", "enable", "nightly"],
         &["goetia", "daemon", "disable", "nightly"],
     ] {
-        for terminal in [false, true] {
-            let with = |flag: Option<&str>| {
-                let args: Vec<&str> = command.iter().copied().chain(flag).collect();
-                parse(&args).interactive_on(terminal)
-            };
-            assert!(
-                with(Some("--interactive")),
-                "{command:?} --interactive, terminal {terminal}"
+        for (flag, console, asking) in [
+            (None, true, Yes),
+            (None, false, No(NoConsole)),
+            (Some("--interactive"), true, Yes),
+            (Some("--interactive"), false, No(NoConsole)),
+            (Some("--no-interactive"), true, No(Declined)),
+            (Some("--no-interactive"), false, No(Declined)),
+        ] {
+            let args: Vec<&str> = command.iter().copied().chain(flag).collect();
+            assert_eq!(
+                parse(&args).interactive_on(console),
+                asking,
+                "{args:?}, console {console}"
             );
-            assert!(
-                !with(Some("--no-interactive")),
-                "{command:?} --no-interactive, terminal {terminal}"
-            );
-            assert_eq!(with(None), terminal, "{command:?}, terminal {terminal}");
         }
     }
 }
@@ -48,6 +53,14 @@ fn the_flags_are_exclusive() {
 /// A command that never needs a password asks nothing, even on a terminal.
 #[skuld::test]
 fn a_command_with_nothing_to_ask_is_not_interactive() {
-    assert!(!parse(&["goetia", "daemon", "start", "nightly"]).interactive_on(true));
-    assert!(!parse(&["goetia", "daemon", "list"]).interactive_on(true));
+    for args in [
+        &["goetia", "daemon", "start", "nightly"][..],
+        &["goetia", "daemon", "list"],
+    ] {
+        assert_eq!(
+            parse(args).interactive_on(true),
+            Asking::No(PromptAbsence::Declined),
+            "{args:?}"
+        );
+    }
 }

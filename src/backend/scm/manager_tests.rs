@@ -10,6 +10,7 @@ use std::sync::Arc;
 use super::*;
 use crate::backend::scm::parameters::Stray;
 use crate::backend::scm::test_support::{SHIM_HEX, blob_of};
+use crate::error::PromptAbsence;
 use crate::manager::{RunInFlight, ServiceManager};
 use crate::shim::{CheckPermissions, HostCommand, SweepFailure};
 use crate::spec::{AccountId, DaemonFields, DaemonSpec, Restart, ServiceFields, ServiceSpec, User};
@@ -1872,7 +1873,7 @@ fn apply_refuses_an_account_that_is_no_user_before_the_password() {
         Err(Error::PasswordRequired {
             account: account.to_owned(),
             kind: DaemonKind::Service,
-            can_ask: false,
+            absence: PromptAbsence::NoPrompt,
         })
     };
     for name in [r"\", r".\", "Administrators", "Users", "goetia-no-such-account-7f3a"] {

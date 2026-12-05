@@ -34,7 +34,7 @@ use crate::backend::scm::generate::virtual_service_name;
 use crate::backend::scm::sid::{Sid, copy_sid, is_whole_sid, sid_display};
 use crate::backend::scm::task_xml::builtin_sid;
 use crate::backend::scm::wide::wide_null;
-use crate::error::{BoxError, Error, Result};
+use crate::error::{BoxError, Error, PromptAbsence, Result};
 use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
 // resolve =============================================================================================================
@@ -109,11 +109,12 @@ pub struct PasswordRequest<'a> {
 /// Asks a person for a real account's password when `GOETIA_SERVICE_PASSWORD` is unset; see
 /// [`Scm::with_password_prompt`](super::Scm::with_password_prompt).
 pub trait PasswordPrompt: Send + Sync {
-    /// The password of `request.account`, or `None` when this run cannot ask, which leaves the write
-    /// refused with [`Error::PasswordRequired`]. Called before anything of the daemon is written, once for
-    /// each write that needs a password: an install that retries, `install --enable` and a command naming
-    /// several daemons call it more than once.
-    fn ask(&self, request: &PasswordRequest<'_>) -> Result<Option<String>>;
+    /// The password of `request.account`, or [`Error::PasswordRequired`] naming why this run does not
+    /// ask. Called before anything of the daemon is written, and more than once for one account: an
+    /// install asks before it takes the install lock and again at each write (a retry, `install --enable`),
+    /// and a command may name several daemons. A prompt answers an account it has answered before without
+    /// asking again, or the install waits for the person under the lock.
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String>;
 }
 
 /// The password of the real user `request` names: `GOETIA_SERVICE_PASSWORD`, read fresh at every
@@ -128,6 +129,14 @@ pub fn password(prompt: Option<&dyn PasswordPrompt>, request: &PasswordRequest<'
     password_from(std::env::var(PASSWORD_VARIABLE), prompt, request)
 }
 
+/// Asks `prompt` for `request`'s password ahead of an install, as [`password`] would, so that the install's
+/// writes take the answer again without asking. Fails only when asking fails (a cancelled prompt): a password
+/// that is missing or not valid Unicode is reported by the write that needs it, and an install that writes
+/// nothing needs none.
+pub fn ask_ahead(prompt: &dyn PasswordPrompt, request: &PasswordRequest<'_>) -> Result<()> {
+    ask_ahead_from(std::env::var(PASSWORD_VARIABLE), prompt, request)
+}
+
 const PASSWORD_VARIABLE: &str = "GOETIA_SERVICE_PASSWORD";
 
 /// [`password`] over the variable's lookup `var`.
@@ -136,23 +145,30 @@ fn password_from(
     prompt: Option<&dyn PasswordPrompt>,
     request: &PasswordRequest<'_>,
 ) -> Result<String> {
-    match var {
-        Ok(v) => Ok(v),
-        Err(std::env::VarError::NotPresent) => {
-            let answer = match prompt {
-                Some(prompt) => prompt.ask(request)?,
-                None => None,
-            };
-            answer.ok_or_else(|| Error::PasswordRequired {
-                account: request.account.to_owned(),
-                kind: request.kind,
-                can_ask: prompt.is_some(),
-            })
-        }
+    match (var, prompt) {
+        (Ok(v), _) => Ok(v),
+        (Err(std::env::VarError::NotPresent), Some(prompt)) => prompt.ask(request),
+        (Err(std::env::VarError::NotPresent), None) => Err(Error::PasswordRequired {
+            account: request.account.to_owned(),
+            kind: request.kind,
+            absence: PromptAbsence::NoPrompt,
+        }),
         // The `VarError` is not the source: its `Display` quotes the value, which is the password.
-        Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidPassword {
+        (Err(std::env::VarError::NotUnicode(_)), _) => Err(Error::InvalidPassword {
             variable: PASSWORD_VARIABLE.to_string(),
         }),
+    }
+}
+
+/// [`ask_ahead`] over the variable's lookup `var`.
+fn ask_ahead_from(
+    var: std::result::Result<String, std::env::VarError>,
+    prompt: &dyn PasswordPrompt,
+    request: &PasswordRequest<'_>,
+) -> Result<()> {
+    match password_from(var, Some(prompt), request) {
+        Ok(_) | Err(Error::PasswordRequired { .. } | Error::InvalidPassword { .. }) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 

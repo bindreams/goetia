@@ -57,12 +57,12 @@ use crate::shim::{CheckPermissions, ShimProvider};
 
 /// The Windows manager whose `protocol: plain` services run the host `provider` supplies, with the
 /// folder permission check on. A real account's password not in `GOETIA_SERVICE_PASSWORD` is asked on the
-/// terminal when `interactive` ([`Cli::interactive`]), once for the command.
+/// console as `asking` says ([`Cli::interactive`]), once for each account.
 #[cfg(windows)]
-pub fn manager(provider: impl ShimProvider + 'static, interactive: bool) -> Result<Box<dyn ServiceManager>> {
+pub fn manager(provider: impl ShimProvider + 'static, asking: interactive::Asking) -> Result<Box<dyn ServiceManager>> {
     Ok(Box::new(
         crate::backend::scm::manager::Scm::with_shim(provider, CheckPermissions::Enable)
-            .with_password_prompt(password::Terminal::new(interactive)),
+            .with_password_prompt(password::Terminal::new(asking)),
     ))
 }
 
@@ -125,21 +125,21 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Whether this command may ask on the terminal: as its `--interactive`/`--no-interactive` say, or with
-    /// neither, when stdin and stderr are both terminals (the prompt is drawn on stderr). A command without
-    /// the flags has nothing to ask.
-    pub fn interactive(&self) -> bool {
-        use std::io::IsTerminal as _;
-        self.interactive_on(std::io::stdin().is_terminal() && std::io::stderr().is_terminal())
+    /// Whether this command asks on the console ([`InteractiveArgs::resolve`](interactive::InteractiveArgs::resolve)):
+    /// stdin must be a console, which the prompt reads, and stderr a terminal, where it is drawn. A command
+    /// without the flags has nothing to ask.
+    #[cfg(windows)]
+    pub fn interactive(&self) -> interactive::Asking {
+        self.interactive_on(password::console())
     }
 
-    /// [`Self::interactive`], where `terminal` says whether stdin and stderr are terminals.
-    fn interactive_on(&self, terminal: bool) -> bool {
+    /// [`Self::interactive`], where `console` says whether stdin is a console and stderr a terminal.
+    pub fn interactive_on(&self, console: bool) -> interactive::Asking {
         let Command::Daemon(cmd) = &self.command;
         match cmd {
             DaemonCommand::Install(install::Args { interactive, .. })
             | DaemonCommand::Enable(enable::Args { interactive, .. })
-            | DaemonCommand::Disable(disable::Args { interactive, .. }) => interactive.resolve(terminal),
+            | DaemonCommand::Disable(disable::Args { interactive, .. }) => interactive.resolve(console),
             DaemonCommand::Uninstall(_)
             | DaemonCommand::Start(_)
             | DaemonCommand::Stop(_)
@@ -149,7 +149,7 @@ impl Cli {
             | DaemonCommand::Status(_)
             | DaemonCommand::List
             | DaemonCommand::Show(_)
-            | DaemonCommand::Diff(_) => false,
+            | DaemonCommand::Diff(_) => interactive::Asking::No(crate::error::PromptAbsence::Declined),
         }
     }
 }

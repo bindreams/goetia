@@ -28,6 +28,7 @@ use crate::backend::scm::test_support::{
 use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
 use crate::elevation::test_support::process_user_sid;
+use crate::error::PromptAbsence;
 use crate::manager::State;
 use crate::spec::{AccountId, DaemonKind, User};
 use crate::testing::groups::{Group, scm_group};
@@ -2437,7 +2438,7 @@ fn no_password(account: &str) -> Result<String> {
     Err(Error::PasswordRequired {
         account: account.to_owned(),
         kind: DaemonKind::Task,
-        can_ask: false,
+        absence: PromptAbsence::NoPrompt,
     })
 }
 
@@ -3299,7 +3300,7 @@ fn a_gate_that_fails_leaves_the_task_untouched() {
                 Err(Error::PasswordRequired {
                     account: "alice".to_owned(),
                     kind: DaemonKind::Service,
-                    can_ask: false,
+                    absence: PromptAbsence::NoPrompt,
                 })
             },
             |()| -> Result<WriteOutcome> { panic!("no service is created") },

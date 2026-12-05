@@ -97,9 +97,11 @@
 pub(in crate::backend::scm) mod identity;
 pub(in crate::backend::scm) mod registry;
 pub(crate) mod task;
-pub use identity::{PasswordPrompt, PasswordRequest};
 #[cfg(any(test, feature = "testing"))]
-pub(crate) use identity::{service_account_sid, sid_for_account_name};
+pub(crate) use identity::service_account_sid;
+#[cfg(any(test, feature = "testing", feature = "cli"))]
+pub(crate) use identity::sid_for_account_name;
+pub use identity::{PasswordPrompt, PasswordRequest};
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use registry::{EVENT_SOURCE_KEY, EVENT_TYPES_SUPPORTED};
 
@@ -202,7 +204,8 @@ impl Scm {
 
     /// This manager, asking `prompt` for a real account's password when `GOETIA_SERVICE_PASSWORD` is
     /// unset: to install a daemon that runs as one, and to `enable` and `disable` such a task, which
-    /// register it again. Without a prompt, or when it answers `None`, the write is refused with
+    /// register it again. An install asks before it takes the install lock, even one that then finds the
+    /// daemon up to date. Without a prompt, or when it does not ask, the write is refused with
     /// [`Error::PasswordRequired`].
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
@@ -214,6 +217,27 @@ impl Scm {
     /// The password of real user `account` for daemon `id` of `kind` ([`identity::password`]).
     fn password(&self, id: &Id, kind: DaemonKind, account: &str) -> Result<String> {
         identity::password(self.prompt.as_deref(), &PasswordRequest { account, id, kind })
+    }
+
+    /// Asks the prompt for the password of `account`, which daemon `id` of `kind` runs as, before an install
+    /// takes the install lock, so that no install on the machine waits while a person types: the writes ask
+    /// again, and the prompt answers from what was typed ([`PasswordPrompt::ask`]). `account` is `None` for
+    /// one that needs no password. `daemon` looks it up, and an account that is no user is asked nothing: the
+    /// write refuses it. Nothing is looked up without a prompt.
+    fn ask_ahead(
+        &self,
+        id: &Id,
+        kind: DaemonKind,
+        account: Option<&str>,
+        daemon: impl FnOnce() -> Result<identity::DaemonAccount>,
+    ) -> Result<()> {
+        let (Some(prompt), Some(account)) = (self.prompt.as_deref(), account) else {
+            return Ok(());
+        };
+        match daemon()? {
+            identity::DaemonAccount::User(_) => identity::ask_ahead(prompt, &PasswordRequest { account, id, kind }),
+            identity::DaemonAccount::Service(_) => Ok(()),
+        }
     }
 
     /// This manager over `tasks` in place of the real Task Scheduler, for in-crate tests, as
@@ -708,15 +732,24 @@ impl Backend for Scm {
         desired: &WindowsDefinition,
         _reservation: &mut (),
     ) -> Result<Option<InstallLock>> {
+        let (id, written) = (&spec.common().id, written_user(&spec.common().user));
         match desired {
-            WindowsDefinition::Service(desired) => self.service_begin_install(spec, desired),
+            WindowsDefinition::Service(desired) => {
+                let account = desired.account.as_deref();
+                let real = account.filter(|account| generate::account_needs_password(Some(account)));
+                self.ask_ahead(id, DaemonKind::Service, real, || service_account(desired, written))?;
+                self.service_begin_install(spec, desired)
+            }
             WindowsDefinition::Task(desired) => {
                 let account = desired.account();
+                let real = match &account {
+                    TaskAccount::User(name) => Some(name.as_str()),
+                    TaskAccount::Service(_) => None,
+                };
+                self.ask_ahead(id, DaemonKind::Task, real, || task::task_account(&account, written))?;
                 let (TaskAccount::Service(name) | TaskAccount::User(name)) = &account;
-                self.begin_hosted_install(desired.host(), spec, name, || {
-                    task::task_account(&account, written_user(&spec.common().user))
-                })
-                .map(Some)
+                self.begin_hosted_install(desired.host(), spec, name, || task::task_account(&account, written))
+                    .map(Some)
             }
         }
     }

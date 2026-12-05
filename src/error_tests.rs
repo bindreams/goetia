@@ -5,8 +5,8 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, PutBackFound, RunReading, SharedError,
-    VersionReading,
+    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, PromptAbsence, PutBackFound, RunReading,
+    SharedError, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
@@ -183,7 +183,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::PasswordRequired {
             account: id(),
             kind: DaemonKind::Service,
-            can_ask: false,
+            absence: PromptAbsence::NoPrompt,
         },
         Error::UnsupportedManager {
             client: VersionReading::Major(241),
@@ -1040,7 +1040,7 @@ fn report_of_a_missing_password() {
             Error::PasswordRequired {
                 account: "DOM\\bob".to_string(),
                 kind,
-                can_ask: false,
+                absence: PromptAbsence::NoPrompt,
             }
             .report()
             .to_string(),
@@ -1051,20 +1051,31 @@ fn report_of_a_missing_password() {
     }
 }
 
-/// A command that could have asked for the password on a terminal says so.
+/// A command that did not ask says how to be asked: `--interactive` when it was told not to, a console when it
+/// had none.
 #[skuld::test]
-fn report_of_a_missing_password_that_could_be_asked_for() {
-    assert_eq!(
-        Error::PasswordRequired {
-            account: "DOM\\bob".to_string(),
-            kind: DaemonKind::Task,
-            can_ask: true,
-        }
-        .report()
-        .to_string(),
-        "task account `DOM\\bob` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again, or run it \
-         on a terminal to be asked for it"
-    );
+fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
+    for (absence, remedy) in [
+        (
+            PromptAbsence::Declined,
+            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it with `--interactive` to be asked for it",
+        ),
+        (
+            PromptAbsence::NoConsole,
+            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console to be asked for it",
+        ),
+    ] {
+        assert_eq!(
+            Error::PasswordRequired {
+                account: "DOM\\bob".to_string(),
+                kind: DaemonKind::Task,
+                absence,
+            }
+            .report()
+            .to_string(),
+            format!("task account `DOM\\bob` needs a password; {remedy}")
+        );
+    }
 }
 
 #[skuld::test]
