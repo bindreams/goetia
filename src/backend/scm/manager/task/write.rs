@@ -14,7 +14,7 @@
 //! and with the ones the blob's schedule compiles to when it has none; everything outside `<Triggers>` is
 //! the stored XML's, so a hand edit of it survives, and a hand-added trigger goes at `disable`.
 //! Re-registering a task that logs on with a
-//! password takes the password (M3): `enable` and `disable` of a real user's task read it as an install
+//! password takes the password: `enable` and `disable` of a real user's task read it as an install
 //! does ([`Scm::password`]).
 
 use std::path::Path;
@@ -89,17 +89,16 @@ pub(super) fn password_of(account: &TaskAccount, read: impl FnOnce(&str) -> Resu
     }
 }
 
-/// As above for task `id`, with the variable alone, for the test helper.
+/// [`password_of`] for task `id`, with the variable alone, for the test helper.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn registration_password(id: &Id, account: &TaskAccount) -> Result<Option<String>> {
     password_of(account, |name| {
         identity::password(
-            None,
-            &identity::PasswordRequest {
-                account: name,
-                id,
-                kind: DaemonKind::Task,
-            },
+            Err(crate::error::PromptAbsence::NoPrompt),
+            name,
+            id,
+            DaemonKind::Task,
+            || identity::sid_of_principal(name),
         )
     })
 }
@@ -130,7 +129,7 @@ pub(super) fn prepare(account: &TaskAccount, written: Option<Written<'_>>, reads
         DaemonAccount::Service(_) => None,
         DaemonAccount::User(user) => {
             let password = match reads {
-                Password::Read(read) => password_of(account, read)?,
+                Password::Read(read) => password_of(account, |name| read(name, user.sid()))?,
                 Password::Unneeded => None,
             };
             identity::grant_logon_right(user, Right::Batch)?;
@@ -205,7 +204,9 @@ impl Scm {
         snapshot: Option<&TaskSnapshot>,
     ) -> Result<WriteOutcome> {
         let runs = runs_for_write(&spec.common().id)?;
-        let password = |account: &str| self.password(&spec.common().id, DaemonKind::Task, account);
+        let password = |account: &str, sid: &[u8]| {
+            self.password(&spec.common().id, DaemonKind::Task, account, || Ok(sid.to_vec()))
+        };
         self.task_write_with(spec, definition, snapshot, &runs, &mut System, |account| {
             prepare(account, written_user(&spec.common().user), Password::Read(&password))
         })
@@ -596,14 +597,18 @@ impl Scm {
     pub(in crate::backend::scm) fn task_enable(&self, snapshot: &TaskSnapshot) -> Result<()> {
         let runs = Runs::of(&program_data()?, snapshot.id());
         self.task_set_armed_with(snapshot, true, &runs, |account| {
-            self.password(snapshot.id(), DaemonKind::Task, account)
+            self.password(snapshot.id(), DaemonKind::Task, account, || {
+                identity::sid_of_principal(account)
+            })
         })
     }
 
     pub(in crate::backend::scm) fn task_disable(&self, snapshot: &TaskSnapshot) -> Result<()> {
         let runs = Runs::of(&program_data()?, snapshot.id());
         self.task_set_armed_with(snapshot, false, &runs, |account| {
-            self.password(snapshot.id(), DaemonKind::Task, account)
+            self.password(snapshot.id(), DaemonKind::Task, account, || {
+                identity::sid_of_principal(account)
+            })
         })
     }
 
@@ -691,7 +696,9 @@ impl Scm {
         }
         let runs = Runs::of(&program_data()?, old.id());
         let written = written_user(&spec.common().user);
-        let password = |account: &str| self.password(&spec.common().id, DaemonKind::Service, account);
+        let password = |account: &str, sid: &[u8]| {
+            self.password(&spec.common().id, DaemonKind::Service, account, || Ok(sid.to_vec()))
+        };
         let wrote = self.retype_to_service_with(
             old,
             &runs,
@@ -747,7 +754,9 @@ impl Scm {
     ) -> Result<WriteOutcome> {
         debug_assert!(scope.is_some(), "a task's install holds the install lock");
         let runs = runs_for_write(&spec.common().id)?;
-        let password = |account: &str| self.password(&spec.common().id, DaemonKind::Task, account);
+        let password = |account: &str, sid: &[u8]| {
+            self.password(&spec.common().id, DaemonKind::Task, account, || Ok(sid.to_vec()))
+        };
         let wrote = self.retype_to_task_with(
             spec,
             definition,

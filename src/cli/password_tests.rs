@@ -10,8 +10,8 @@ use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 
 use super::{Terminal, is_console, message, prompt};
 use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest, account_name_of_sid, sid_for_account_name};
+use crate::backend::scm::sid::sid_display;
 use crate::backend::scm::wide::wide_null;
-use crate::cli::interactive::Asking;
 use crate::elevation::test_support::process_user_sid;
 use crate::error::{Error, PromptAbsence};
 use crate::spec::{DaemonKind, Id};
@@ -20,10 +20,18 @@ fn id(name: &str) -> Id {
     Id::try_from(name.to_string()).unwrap()
 }
 
+/// Asks `prompt` for the password of `account`, which daemon `daemon` runs as, with the account's SID as the caller
+/// found it: a SID string is this process's account.
 fn ask(prompt: &dyn PasswordPrompt, account: &str, daemon: &str) -> crate::Result<String> {
     let id = id(daemon);
+    let sid = if account.starts_with("S-1-") {
+        process_user_sid()
+    } else {
+        sid_for_account_name(account, None).expect("the account exists").0
+    };
     prompt.ask(&PasswordRequest {
         account,
+        sid: &sid,
         id: &id,
         kind: DaemonKind::Task,
     })
@@ -70,25 +78,11 @@ impl Typed {
     }
 }
 
-/// Without a console, or with `--no-interactive`, the prompt says why it never asks; on a console it asks.
-#[skuld::test]
-fn a_prompt_that_cannot_ask_says_why() {
-    for (asking, absence) in [
-        (Asking::No(PromptAbsence::Declined), Some(PromptAbsence::Declined)),
-        (Asking::No(PromptAbsence::NoConsole), Some(PromptAbsence::NoConsole)),
-        (Asking::Yes, None),
-    ] {
-        let typed = Typed::default();
-        let prompt = Terminal::with(asking, |message: &str| typed.type_in(message));
-        assert_eq!(prompt.absence(), absence);
-    }
-}
-
 #[skuld::test]
 fn on_a_console_the_answer_is_the_password_and_the_prompt_names_the_account_and_the_daemon() {
     let name = me();
     let typed = Typed::answering(vec![Ok("typed".to_owned())]);
-    let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
+    let prompt = Terminal::with(|message: &str| typed.type_in(message));
 
     assert_eq!(ask(&prompt, &name, "nightly").unwrap(), "typed");
     assert_eq!(
@@ -103,7 +97,7 @@ fn on_a_console_the_answer_is_the_password_and_the_prompt_names_the_account_and_
 fn each_account_is_asked_once_for_its_own_password() {
     let name = me();
     let typed = Typed::answering(vec![Ok("mine".to_owned()), Ok("system's".to_owned())]);
-    let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
+    let prompt = Terminal::with(|message: &str| typed.type_in(message));
 
     assert_eq!(ask(&prompt, &name, "nightly").unwrap(), "mine");
     assert_eq!(ask(&prompt, other(), "weekly").unwrap(), "system's");
@@ -112,30 +106,19 @@ fn each_account_is_asked_once_for_its_own_password() {
     assert_eq!(typed.asked().len(), 2, "{:?}", typed.asked());
 }
 
-/// `SYSTEM` and `NT AUTHORITY\SYSTEM` are one account: it is asked once.
+/// `SYSTEM` and `NT AUTHORITY\SYSTEM` are one account, by the SID the request carries: it is asked once.
 #[skuld::test]
 fn every_spelling_of_an_account_is_one_account() {
     let typed = Typed::answering(vec![Ok("typed".to_owned())]);
-    let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
+    let prompt = Terminal::with(|message: &str| typed.type_in(message));
 
     assert_eq!(ask(&prompt, "SYSTEM", "nightly").unwrap(), "typed");
     assert_eq!(ask(&prompt, r"NT AUTHORITY\SYSTEM", "weekly").unwrap(), "typed");
     assert_eq!(typed.asked().len(), 1, "{:?}", typed.asked());
 }
 
-/// An account that does not exist fails as its lookup does, and nothing is asked.
-#[skuld::test]
-fn an_account_that_does_not_exist_is_not_asked_for() {
-    let typed = Typed::default();
-    let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
-
-    let err = ask(&prompt, "goetia-no-such-account-7f3a", "nightly").unwrap_err();
-    assert!(err.to_string().contains("goetia-no-such-account-7f3a"), "{err}");
-    assert_eq!(typed.asked(), Vec::<String>::new());
-}
-
-/// Ctrl+C or Esc at the prompt fails the write that asked, and every later one for that account, asking
-/// nothing more; another account is still asked.
+/// Ctrl+C or Esc at the prompt fails the write that asked, and every later one for that account, as cancelled,
+/// asking nothing more; another account is still asked.
 #[skuld::test]
 fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
     let name = me();
@@ -144,14 +127,13 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
         inquire::InquireError::OperationCanceled,
     ] {
         let typed = Typed::answering(vec![Err(cancel), Ok("system's".to_owned())]);
-        let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
+        let prompt = Terminal::with(|message: &str| typed.type_in(message));
 
         for daemon in ["nightly", "weekly"] {
             let err = ask(&prompt, &name, daemon).unwrap_err();
-            assert!(matches!(err, Error::Os { .. }), "{err:?}");
-            assert_eq!(
-                err.report().to_string(),
-                format!("failed to ask for the password of task account `{name}`: the prompt was cancelled")
+            assert!(
+                matches!(&err, Error::PromptCancelled { account, kind: DaemonKind::Task } if *account == name),
+                "{err:?}"
             );
         }
         assert_eq!(ask(&prompt, other(), "nightly").unwrap(), "system's");
@@ -159,17 +141,54 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
     }
 }
 
-/// A prompt that cannot reach the console fails with the console's error.
+/// A prompt that finds no console to ask on is a password required for want of one, for that ask and every later
+/// one for the account.
 #[skuld::test]
-fn a_prompt_without_a_console_fails_with_why() {
+fn a_prompt_without_a_console_requires_the_password() {
     let name = me();
     let typed = Typed::answering(vec![Err(inquire::InquireError::NotTTY)]);
-    let prompt = Terminal::with(Asking::Yes, |message: &str| typed.type_in(message));
+    let prompt = Terminal::with(|message: &str| typed.type_in(message));
 
-    let err = ask(&prompt, &name, "nightly").unwrap_err();
+    for daemon in ["nightly", "weekly"] {
+        let err = ask(&prompt, &name, daemon).unwrap_err();
+        assert!(
+            matches!(&err, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: PromptAbsence::NoConsole } if *account == name),
+            "{err:?}"
+        );
+    }
+    assert_eq!(typed.asked().len(), 1);
+}
+
+/// Any other failure of the prompt is reported with its cause, for that ask and every later one for the account.
+#[skuld::test]
+fn a_failed_prompt_is_reported_with_its_cause_every_time() {
+    let name = me();
+    let typed = Typed::answering(vec![Err(inquire::InquireError::IO(std::io::Error::other(
+        "the console went away",
+    )))]);
+    let prompt = Terminal::with(|message: &str| typed.type_in(message));
+
+    for daemon in ["nightly", "weekly"] {
+        let err = ask(&prompt, &name, daemon).unwrap_err();
+        assert_eq!(
+            err.report().to_string(),
+            format!("failed to ask for the password of task account `{name}`: the console went away")
+        );
+    }
+    assert_eq!(typed.asked().len(), 1);
+}
+
+/// A task's `user.id` is registered as the SID string itself: the prompt asks for that account, named as written.
+#[skuld::test]
+fn an_account_given_as_a_sid_string_is_asked_for() {
+    let sid = sid_display(&process_user_sid());
+    let typed = Typed::answering(vec![Ok("typed".to_owned())]);
+    let prompt = Terminal::with(|message: &str| typed.type_in(message));
+
+    assert_eq!(ask(&prompt, &sid, "nightly").unwrap(), "typed");
     assert_eq!(
-        err.report().to_string(),
-        format!("failed to ask for the password of task account `{name}`: The input device is not a TTY")
+        typed.asked(),
+        [format!("Password of task account `{sid}` for `nightly`:")]
     );
 }
 
@@ -179,6 +198,7 @@ fn the_prompt_escapes_the_account() {
     let id = id("nightly");
     let shown = message(&PasswordRequest {
         account: "ali\u{1b}[2Jce",
+        sid: &process_user_sid(),
         id: &id,
         kind: DaemonKind::Task,
     });

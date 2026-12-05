@@ -5,14 +5,13 @@
 use std::collections::HashMap;
 use std::io::{self, IsTerminal as _};
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use inquire::error::{InquireError, InquireResult};
 use windows_sys::Win32::System::Console::GetConsoleMode;
 
-use super::interactive::Asking;
-use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest, sid_for_account_name};
-use crate::error::{Error, PromptAbsence, Result, escape};
+use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest};
+use crate::error::{Error, PromptAbsence, Result, SharedError, escape};
 
 /// Whether the command has a console to ask on: stdin is a console, which the prompt reads its keys from, and
 /// stderr a terminal, where it is drawn.
@@ -28,35 +27,38 @@ fn is_console(handle: BorrowedHandle<'_>) -> bool {
     unsafe { GetConsoleMode(handle.as_raw_handle(), &mut mode) != 0 }
 }
 
-/// Asks on the console as `asking` says, once per account: a later ask for the same account (an install's ask
-/// before its lock and its writes, `install --enable`, another daemon of the account) takes the first answer,
-/// and after a failed prompt fails the same way without asking again. Accounts are told apart by SID, so every
-/// spelling of one is one account. `type_in` shows the prompt and reads the line.
+/// Asks on the console, once per account: a later ask for the same account takes the first answer, and after a
+/// failed prompt fails the same way without asking again. Accounts are told apart by the SID the request carries,
+/// so every spelling of one is one account. `type_in` shows the prompt and reads the line.
 pub(crate) struct Terminal<T> {
-    asking: Asking,
     type_in: T,
     /// Each account's first ask, by SID.
     asked: Mutex<HashMap<Vec<u8>, Asked>>,
 }
 
+/// How an account's first ask went.
+#[derive(Clone)]
 enum Asked {
     Answer(String),
-    /// The prompt failed: the error's kind and text, to fail every later ask alike.
-    Failed(io::ErrorKind, String),
+    /// Ctrl+C or Esc.
+    Cancelled,
+    /// The prompt found no console to ask on.
+    NoConsole,
+    /// The prompt failed otherwise, with this cause.
+    Failed(SharedError),
 }
 
 impl Terminal<fn(&str) -> InquireResult<String>> {
-    /// The prompt of a command that asks as `asking` says.
-    pub(crate) fn new(asking: Asking) -> Self {
-        Self::with(asking, type_in)
+    /// The prompt of a command that asks on the console.
+    pub(crate) fn new() -> Self {
+        Self::with(type_in)
     }
 }
 
 impl<T> Terminal<T> {
     /// As [`Terminal::new`], with `type_in` in place of the console.
-    pub(crate) fn with(asking: Asking, type_in: T) -> Self {
+    pub(crate) fn with(type_in: T) -> Self {
         Self {
-            asking,
             type_in,
             asked: Mutex::default(),
         }
@@ -64,33 +66,27 @@ impl<T> Terminal<T> {
 }
 
 impl<T: Fn(&str) -> InquireResult<String> + Send + Sync> PasswordPrompt for Terminal<T> {
-    fn absence(&self) -> Option<PromptAbsence> {
-        match self.asking {
-            Asking::Yes => None,
-            Asking::No(absence) => Some(absence),
-        }
-    }
-
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
-        debug_assert!(self.absence().is_none(), "a prompt that cannot ask was asked");
-        let (sid, _) = sid_for_account_name(request.account, None)?;
         // Held across the prompt, so that a second ask waits for the first.
         let mut asked = self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let asked = asked
-            .entry(sid)
-            .or_insert_with(|| match (self.type_in)(&message(request)) {
-                Ok(password) => Asked::Answer(password),
-                Err(e) => {
-                    let e = failure(e);
-                    Asked::Failed(e.kind(), e.to_string())
-                }
-            });
+            .entry(request.sid.to_vec())
+            .or_insert_with(|| outcome((self.type_in)(&message(request))))
+            .clone();
+        let (account, kind) = (request.account.to_owned(), request.kind);
         match asked {
-            Asked::Answer(password) => Ok(password.clone()),
-            Asked::Failed(kind, text) => Err(Error::os(
-                format!("ask for the password of {} account `{}`", request.kind, request.account),
-                io::Error::new(*kind, text.clone()),
-            )),
+            Asked::Answer(password) => Ok(password),
+            Asked::Cancelled => Err(Error::PromptCancelled { account, kind }),
+            Asked::NoConsole => Err(Error::PasswordRequired {
+                account,
+                kind,
+                absence: PromptAbsence::NoConsole,
+            }),
+            Asked::Failed(cause) => Err(Error::Os {
+                what: format!("ask for the password of {kind} account `{account}`"),
+                path: None,
+                source: Box::new(cause),
+            }),
         }
     }
 }
@@ -105,14 +101,14 @@ fn message(request: &PasswordRequest<'_>) -> String {
     )
 }
 
-/// Why the prompt gave no password, as an I/O error: Ctrl+C and Esc cancel it.
-fn failure(e: InquireError) -> io::Error {
-    match e {
-        InquireError::OperationInterrupted | InquireError::OperationCanceled => {
-            io::Error::new(io::ErrorKind::Interrupted, "the prompt was cancelled")
-        }
-        InquireError::IO(e) => e,
-        other => io::Error::other(other.to_string()),
+/// How the prompt's `typed` answer went.
+fn outcome(typed: InquireResult<String>) -> Asked {
+    match typed {
+        Ok(password) => Asked::Answer(password),
+        Err(InquireError::OperationInterrupted | InquireError::OperationCanceled) => Asked::Cancelled,
+        Err(InquireError::NotTTY) => Asked::NoConsole,
+        Err(InquireError::IO(e)) => Asked::Failed(Arc::new(e)),
+        Err(other) => Asked::Failed(Arc::new(other)),
     }
 }
 

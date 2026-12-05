@@ -1635,6 +1635,67 @@ fn an_uninstall_takes_the_install_lock_before_it_reads_the_image() {
     );
 }
 
+/// A lock that records its taking as `"lock"` and its release as `"unlock"`.
+struct Held<'a>(&'a std::cell::RefCell<Vec<&'static str>>);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push("unlock");
+    }
+}
+
+/// A hosted install's steps up to its scope, in the order [`hosted_scope`] takes them, with the step named by
+/// `fails` failing. Returns what was done, in order, including the release of the lock it returns.
+fn hosted_steps(fails: Option<&'static str>) -> (Vec<&'static str>, bool) {
+    let done = std::cell::RefCell::new(vec![]);
+    let step = |name: &'static str| {
+        done.borrow_mut().push(name);
+        match fails == Some(name) {
+            true => Err(Error::os(name, std::io::Error::other("failed"))),
+            false => Ok(()),
+        }
+    };
+    let scope = hosted_scope(
+        || {
+            step("lock")?;
+            Ok(Held(&done))
+        },
+        || step("folders"),
+        || step("refuse"),
+        || step("ask"),
+        || step("provide"),
+    );
+    let ok = scope.is_ok();
+    drop(scope);
+    (done.into_inner(), ok)
+}
+
+/// A hosted install never asks for the password under the install lock: goetia's folders are made under it and it
+/// is let go before the refusals and the ask, then taken again for the rest of the install, which makes the folders
+/// again and provides the host under it. A failed step ends the install with every lock let go.
+#[skuld::test]
+fn a_hosted_install_asks_outside_the_install_lock() {
+    for (fails, done) in [
+        (
+            None,
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "provide", "unlock",
+            ][..],
+        ),
+        (Some("folders"), &["lock", "folders", "unlock"]),
+        (Some("refuse"), &["lock", "folders", "unlock", "refuse"]),
+        (Some("ask"), &["lock", "folders", "unlock", "refuse", "ask"]),
+        (
+            Some("provide"),
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "provide", "unlock",
+            ],
+        ),
+    ] {
+        assert_eq!(hosted_steps(fails), (done.to_vec(), fails.is_none()), "{fails:?} fails");
+    }
+}
+
 /// A host that could not be read is not "no shim": it is reported, and no process is held for it. A
 /// host that is not a shim file by name is neither held nor reported, and nothing of it is swept.
 #[skuld::test]
@@ -1876,7 +1937,7 @@ fn a_service_is_known_to_have_had_its_preshutdown_time_set_only_by_a_blob_that_s
 /// are refused by `identity::require_user_account` alone; see `identity_tests.rs`.
 #[skuld::test]
 fn apply_refuses_an_account_that_is_no_user_before_the_password() {
-    let no_password = |account: &str| -> Result<String> {
+    let no_password = |account: &str, _sid: &[u8]| -> Result<String> {
         Err(Error::PasswordRequired {
             account: account.to_owned(),
             kind: DaemonKind::Service,

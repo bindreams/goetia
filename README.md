@@ -1536,8 +1536,7 @@ registers it again. It never reads a password from `goetia.yaml`. The password c
 3. Neither: the command fails before it changes anything, naming the account.
 
 cmd and Windows PowerShell 5.1 cannot give a variable an empty value: `set GOETIA_SERVICE_PASSWORD=`
-and `$env:GOETIA_SERVICE_PASSWORD = ''` remove it (measured with Windows PowerShell 5.1.26100 on Windows 11
-24H2). PowerShell 7.6.10 and Git Bash (bash 5.2.37, Git for Windows 2.53.0) can. In PowerShell the value
+and `$env:GOETIA_SERVICE_PASSWORD = ''` remove it. PowerShell 7.6 and Git Bash can. In PowerShell the value
 stays set for the rest of the session, so remove it after the command:
 
 ```powershell
@@ -1555,12 +1554,12 @@ $ goetia daemon install -f goetia.yaml
 ? Password of task account `alice` for `nightly`: ***
 ```
 
-`install`, `enable` and `disable` take `--interactive` and `--no-interactive`. With `--no-interactive`
-the command never asks. Otherwise it asks when stdin is a console and stderr a terminal (the prompt reads
-the console's keys and is drawn on stderr). mintty and other MSYS terminals give goetia a console
-unless their pseudo console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin
-redirected or such a pipe, nothing can be asked: a command that needs a password fails, `--interactive`
-or not, and says to set the variable or run the command from a console.
+`install`, `enable` and `disable` take `--interactive` and `--no-interactive`. A command asks only when
+stdin is a console and stderr a terminal (the prompt reads the console's keys and is drawn on stderr), and
+then unless `--no-interactive`. mintty and other MSYS terminals give goetia a console unless their pseudo
+console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected or such a
+pipe, nothing can be asked: a command that needs a password fails, whatever the flags, and says to set the
+variable or run the command from a console.
 On Linux and macOS nothing is asked and the flags change nothing.
 
 Each account is asked once per command, and its answer goes to every daemon and every write of the

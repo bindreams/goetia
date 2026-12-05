@@ -215,6 +215,13 @@ pub enum Error {
         absence: PromptAbsence,
     },
 
+    /// The person asked for a real account's password cancelled the prompt (Ctrl+C or Esc).
+    #[error("the prompt for the password of {kind} account `{account}` was cancelled")]
+    PromptCancelled {
+        account: String,
+        kind: crate::spec::DaemonKind,
+    },
+
     /// goetia cannot confirm the manager or its client is at least its floor; nothing was sent.
     /// The sentences are written from what each source reported.
     #[error("{}", unsupported_manager(client, manager))]
@@ -932,6 +939,7 @@ impl Error {
             | Error::PutBackBlocked { .. }
             | Error::InvalidPassword { .. }
             | Error::PasswordRequired { .. }
+            | Error::PromptCancelled { .. }
             | Error::UnsupportedManager { .. }
             | Error::NotEnqueued { .. }
             | Error::IncompleteAnswer { .. }
@@ -1150,6 +1158,7 @@ impl Error {
             | Error::PutBackBlocked { .. }
             | Error::InvalidPassword { .. }
             | Error::PasswordRequired { .. }
+            | Error::PromptCancelled { .. }
             | Error::UnsupportedManager { .. }
             | Error::NotEnqueued { .. }
             | Error::IncompleteAnswer { .. }

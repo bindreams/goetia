@@ -2,13 +2,14 @@
 //! it), and the virtual service account no task can run as.
 
 use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
 
 use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
 use goetia::error::Error;
 use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State};
 use goetia::shim::CheckPermissions;
-use goetia::spec::{DaemonFields, DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
+use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
 use goetia::testing::{FakeProvider, shown_sid, sid_for_account_name, sid_of};
 
 use crate::fixture::FIXTURE;
@@ -235,6 +236,123 @@ fn assert_principal(id: &Id, sid: &str) {
         "the registration's principal is the account's new SID {sid}: {}",
         stored.stdout
     );
+}
+
+/// A manager over `host` that asks a [`RecordingPrompt`], and the SIDs of the accounts that prompt asked for.
+fn asking_manager(host: &ServiceAccountHost) -> (Scm, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let prompt = RecordingPrompt::new(&Arc::default());
+    let asked = prompt.asked();
+    (host.manager().with_password_prompt(prompt), asked)
+}
+
+/// With the variable unset, a real user's task, named by `user.name` or by `user.id` (the SID string, which the task
+/// is registered with as it is), installs through the prompt, and `enable` and `disable` register it again through
+/// it: each asks for that account and registers the task as it.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(scm_group)] _group: &Group) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so each write asks the prompt"
+    );
+    // Declared first, so the account goes after the tasks, whose logon it is.
+    let user = LocalUserGuard::create_random();
+    let sid = user.sid();
+    let shown = shown_sid(&sid);
+    for written in [
+        User::Name(user.name().to_owned()),
+        User::Id(AccountId::Sid(shown.clone())),
+    ] {
+        let id = &test_id();
+        let host = ServiceAccountHost::new(id);
+        let _guard = ServiceGuard::new(id.as_str());
+        let command = vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()];
+        let spec = task_spec(id, command, Some(SCHEDULE), written.clone(), None);
+
+        let (mgr, asked) = asking_manager(&host);
+        let installed = mgr
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("install as {written:?}: {}", e.report()));
+        assert!(matches!(installed, Outcome::Create), "{installed:?}");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            std::slice::from_ref(&sid),
+            "install of {written:?} asked for the user"
+        );
+        assert_principal(id, &shown);
+
+        let (mgr, asked) = asking_manager(&host);
+        mgr.enable(id)
+            .unwrap_or_else(|e| panic!("enable as {written:?}: {}", e.report()));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            std::slice::from_ref(&sid),
+            "enable of {written:?} asked for the user"
+        );
+        assert!(task_status(&mgr, id).common.enabled, "{written:?}");
+        assert_principal(id, &shown);
+
+        let (mgr, asked) = asking_manager(&host);
+        mgr.disable(id)
+            .unwrap_or_else(|e| panic!("disable as {written:?}: {}", e.report()));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            std::slice::from_ref(&sid),
+            "disable of {written:?} asked for the user"
+        );
+        assert!(!task_status(&mgr, id).common.enabled, "{written:?}");
+        assert_principal(id, &shown);
+
+        mgr.uninstall(id, RunInFlight::Stop)
+            .unwrap_or_else(|e| panic!("uninstall {written:?}: {}", e.report()));
+    }
+}
+
+/// With the variable unset, a real user's service, `protocol: native` and `protocol: plain`, installs through the
+/// prompt: it is asked once, for that user, and the service is registered to run as the user.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_real_users_service_is_registered_with_the_prompts_answer(#[fixture(scm_group)] _group: &Group) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so the install asks the prompt"
+    );
+    // Declared first, so the account goes after the services.
+    let user = LocalUserGuard::create_random();
+    for protocol in [Protocol::Native, Protocol::Plain] {
+        let id = &test_id();
+        let host = ServiceAccountHost::new(id);
+        let _guard = ServiceGuard::new(id.as_str());
+        let base = support::base_fields(id.as_str(), vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()]);
+        let spec = ServiceSpec::new(ServiceFields {
+            common: DaemonFields {
+                user: User::Name(user.name().to_owned()),
+                ..base.common
+            },
+            protocol,
+            ..base
+        })
+        .map(DaemonSpec::from)
+        .expect("a valid service");
+        let (mgr, asked) = asking_manager(&host);
+
+        let installed = mgr
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("install {protocol:?}: {}", e.report()));
+
+        assert!(matches!(installed, Outcome::Create), "{protocol:?}: {installed:?}");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [user.sid()],
+            "{protocol:?}: asked once, for the user"
+        );
+        let registered = crate::common::query_account_name(id.as_str()).expect("the service names an account");
+        assert_eq!(
+            sid_for_account_name(&registered).expect("the registered account resolves"),
+            user.sid(),
+            "{protocol:?}: the service runs as the user, not `{registered}`"
+        );
+        mgr.uninstall(id, RunInFlight::Stop)
+            .unwrap_or_else(|e| panic!("uninstall {protocol:?}: {}", e.report()));
+    }
 }
 
 /// An install that finds a real user's task up to date reads no password (the task is not registered again) and

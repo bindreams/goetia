@@ -60,10 +60,11 @@ use crate::shim::{CheckPermissions, ShimProvider};
 /// console as `asking` says ([`Cli::interactive`]), once for each account.
 #[cfg(windows)]
 pub fn manager(provider: impl ShimProvider + 'static, asking: interactive::Asking) -> Result<Box<dyn ServiceManager>> {
-    Ok(Box::new(
-        crate::backend::scm::manager::Scm::with_shim(provider, CheckPermissions::Enable)
-            .with_password_prompt(password::Terminal::new(asking)),
-    ))
+    let manager = crate::backend::scm::manager::Scm::with_shim(provider, CheckPermissions::Enable);
+    Ok(Box::new(match asking {
+        interactive::Asking::Yes => manager.with_password_prompt(password::Terminal::new()),
+        interactive::Asking::No(absence) => manager.without_password_prompt(absence),
+    }))
 }
 
 /// goetia.exe's own provider for a build without the stock shim embedded (`cargo install`): it
@@ -125,9 +126,8 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Whether this command asks on the console ([`InteractiveArgs::resolve`](interactive::InteractiveArgs::resolve)):
-    /// stdin must be a console, which the prompt reads, and stderr a terminal, where it is drawn. A command
-    /// without the flags has nothing to ask.
+    /// Whether this command asks on the console ([`InteractiveArgs::resolve`](interactive::InteractiveArgs::resolve)),
+    /// which `password::console` says it has. A command without the flags has nothing to ask.
     #[cfg(windows)]
     pub fn interactive(&self) -> interactive::Asking {
         self.interactive_on(password::console())

@@ -98,10 +98,12 @@ fn refused_input(action: String, cause: impl Into<BoxError>) -> Error {
 
 // password ============================================================================================================
 
-/// What a [`PasswordPrompt`] is asked for: the password of real user `account`, which daemon `id`, a `kind`,
-/// is about to be registered to run as. `account` is as goetia was given it, unescaped.
+/// What a [`PasswordPrompt`] is asked for: the password of real user `account`, whose SID is `sid`, which daemon
+/// `id`, a `kind`, is about to be registered to run as. `account` is as goetia was given it (a name, or a `user.id`
+/// SID string), unescaped; `sid` is the account's, so every spelling of one account has the same.
 pub struct PasswordRequest<'a> {
     pub account: &'a str,
+    pub sid: &'a [u8],
     pub id: &'a Id,
     pub kind: DaemonKind,
 }
@@ -109,45 +111,60 @@ pub struct PasswordRequest<'a> {
 /// Asks a person for a real account's password when `GOETIA_SERVICE_PASSWORD` is unset; see
 /// [`Scm::with_password_prompt`](super::Scm::with_password_prompt).
 pub trait PasswordPrompt: Send + Sync {
-    /// Why this prompt never asks, if it never does: the password is then required for that reason, and
-    /// nothing is read or looked up to ask it. `None` for a prompt that asks.
-    fn absence(&self) -> Option<PromptAbsence>;
-
-    /// The password of `request.account`, called only when [`Self::absence`] is `None`. Called before
-    /// anything of the daemon is written, and more than once for one account: an install asks while it
-    /// holds no install lock and again at each write (a retry, `install --enable`), and a command may name
-    /// several daemons. A prompt answers an account it has answered before without asking again: a write may ask
-    /// under the install lock, and every goetia command that takes it (an install of a task or a `protocol: plain`
-    /// service, a `protocol: native` service that replaces a task, an uninstall) waits while the prompt is open.
+    /// The password of `request.account`. Called before anything of the daemon is written, and more than once
+    /// for one account: an install asks while it holds no install lock and again at each write (a retry,
+    /// `install --enable`), and a command may name several daemons. A prompt answers an account it has answered
+    /// before without asking again: a write may ask under the install lock, and every goetia command that takes it
+    /// waits while the prompt is open ([`Scm::with_password_prompt`](super::Scm::with_password_prompt)).
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String>;
 }
 
-/// The password of the real user `request` names: `GOETIA_SERVICE_PASSWORD`, read fresh at every
-/// write so a rotated password takes effect without a process restart, else `prompt`'s answer.
-/// [`Error::PasswordRequired`] when neither gives one. A password is never read from `goetia.yaml`,
-/// and built-in and virtual accounts are never given one: the caller does not ask for theirs.
+/// Who answers for a password the variable does not give: a prompt, or why there is none.
+pub type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>;
+
+/// The password of real user `account`, which daemon `id` of `kind` runs as: `GOETIA_SERVICE_PASSWORD`, read fresh
+/// at every write so a rotated password takes effect without a process restart, else `prompt`'s answer, asked with
+/// the account's SID, which `sid` gives and is called for only then. [`Error::PasswordRequired`] when neither gives
+/// one. A password is never read from `goetia.yaml`, and built-in and virtual accounts are never given one: the
+/// caller does not ask for theirs.
 ///
 /// A variable that is set but not valid Unicode (Windows variables are UTF-16 and can carry unpaired
 /// surrogates) is [`Error::InvalidPassword`], and nothing is asked: it is set, and downgrading it to "no
 /// password" would report a cause that is not the real one.
-pub fn password(prompt: Option<&dyn PasswordPrompt>, request: &PasswordRequest<'_>) -> Result<String> {
-    password_from(std::env::var(PASSWORD_VARIABLE), prompt, request)
+pub fn password(
+    prompt: Prompt<'_>,
+    account: &str,
+    id: &Id,
+    kind: DaemonKind,
+    sid: impl FnOnce() -> Result<Sid>,
+) -> Result<String> {
+    password_from(std::env::var(PASSWORD_VARIABLE), prompt, account, id, kind, sid)
 }
 
-/// Asks `prompt` for `request`'s password ahead of an install, as [`password`] would, so that the install's
-/// writes take the answer again without asking. Only when the variable is unset and `prompt` can ask, `writes` says
-/// whether the install will write, and only then does `user` look the account up; it is asked for only when it is
-/// a user. An install that writes nothing needs no password. A password that is missing or not valid Unicode, and
-/// an account that the lookup refuses (none by that name, no user), are reported by the write. A `writes` that fails
-/// counts as a write: it reads without the lock, and the read under it reports. Fails when the lookup or the prompt
-/// does, with a failed `writes` first ([`Error::Both`]).
-pub fn ask_ahead<T>(
+/// Asks `prompt` for the password of `account`, which daemon `id` of `kind` runs as, ahead of an install, as
+/// [`password`] would, so that the install's writes take the answer again without asking. Only when the variable is
+/// unset does `writes` say whether the install will write, and only then does `user` look the account up; it is
+/// asked for only when it is a user. An install that writes nothing needs no password. A password that is missing
+/// or not valid Unicode, and an account that the lookup refuses (none by that name, no user), are reported by the
+/// write. A `writes` that fails counts as a write: it reads without the lock, and the read under it reports. Fails
+/// when the lookup or the prompt does, with a failed `writes` first ([`Error::Both`]).
+pub fn ask_ahead(
     prompt: &dyn PasswordPrompt,
-    request: &PasswordRequest<'_>,
+    account: &str,
+    id: &Id,
+    kind: DaemonKind,
     writes: impl FnOnce() -> Result<bool>,
-    user: impl FnOnce() -> Result<T>,
+    user: impl FnOnce() -> Result<UserSid>,
 ) -> Result<()> {
-    ask_ahead_from(std::env::var(PASSWORD_VARIABLE), prompt, request, writes, user)
+    ask_ahead_from(
+        std::env::var(PASSWORD_VARIABLE),
+        prompt,
+        account,
+        id,
+        kind,
+        writes,
+        user,
+    )
 }
 
 const PASSWORD_VARIABLE: &str = "GOETIA_SERVICE_PASSWORD";
@@ -155,38 +172,46 @@ const PASSWORD_VARIABLE: &str = "GOETIA_SERVICE_PASSWORD";
 /// [`password`] over the variable's lookup `var`.
 fn password_from(
     var: std::result::Result<String, std::env::VarError>,
-    prompt: Option<&dyn PasswordPrompt>,
-    request: &PasswordRequest<'_>,
+    prompt: Prompt<'_>,
+    account: &str,
+    id: &Id,
+    kind: DaemonKind,
+    sid: impl FnOnce() -> Result<Sid>,
 ) -> Result<String> {
-    let required = |absence| Error::PasswordRequired {
-        account: request.account.to_owned(),
-        kind: request.kind,
-        absence,
-    };
-    match (var, prompt) {
-        (Ok(v), _) => Ok(v),
-        (Err(std::env::VarError::NotPresent), Some(prompt)) => match prompt.absence() {
-            Some(absence) => Err(required(absence)),
-            None => prompt.ask(request),
+    match var {
+        Ok(v) => Ok(v),
+        Err(std::env::VarError::NotPresent) => match prompt {
+            Ok(prompt) => prompt.ask(&PasswordRequest {
+                account,
+                sid: &sid()?,
+                id,
+                kind,
+            }),
+            Err(absence) => Err(Error::PasswordRequired {
+                account: account.to_owned(),
+                kind,
+                absence,
+            }),
         },
-        (Err(std::env::VarError::NotPresent), None) => Err(required(PromptAbsence::NoPrompt)),
         // The `VarError` is not the source: its `Display` quotes the value, which is the password.
-        (Err(std::env::VarError::NotUnicode(_)), _) => Err(Error::InvalidPassword {
+        Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidPassword {
             variable: PASSWORD_VARIABLE.to_string(),
         }),
     }
 }
 
 /// [`ask_ahead`] over the variable's lookup `var`.
-fn ask_ahead_from<T>(
+fn ask_ahead_from(
     var: std::result::Result<String, std::env::VarError>,
     prompt: &dyn PasswordPrompt,
-    request: &PasswordRequest<'_>,
+    account: &str,
+    id: &Id,
+    kind: DaemonKind,
     writes: impl FnOnce() -> Result<bool>,
-    user: impl FnOnce() -> Result<T>,
+    user: impl FnOnce() -> Result<UserSid>,
 ) -> Result<()> {
-    // A set variable is the password, and a prompt that never asks has nothing to ask: nothing is read.
-    if !matches!(var, Err(std::env::VarError::NotPresent)) || prompt.absence().is_some() {
+    // Nothing would be asked, so nothing is read.
+    if !matches!(var, Err(std::env::VarError::NotPresent)) {
         return Ok(());
     }
     // Read without the lock, so another install may be mid-change: an error asks, and the read under the lock
@@ -197,7 +222,14 @@ fn ask_ahead_from<T>(
         Err(e) => Some(e),
     };
     let asked = match user() {
-        Ok(_) => prompt.ask(request).map(drop),
+        Ok(user) => prompt
+            .ask(&PasswordRequest {
+                account,
+                sid: user.sid(),
+                id,
+                kind,
+            })
+            .map(drop),
         // An account the lookup refuses: the write refuses it too, and needs no password to.
         Err(Error::AccountLookup { .. }) => Ok(()),
         // The write would need the same lookup: failing here keeps the prompt out from under the lock.

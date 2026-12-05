@@ -27,13 +27,13 @@ pub enum Asking {
 }
 
 impl InteractiveArgs {
-    /// Whether to ask: never with `--no-interactive`, otherwise when `console` (stdin is a console and stderr
-    /// a terminal). `--interactive` cannot ask without one either.
+    /// Whether to ask: only when `console` (stdin is a console and stderr a terminal), whatever the flags, and
+    /// then unless `--no-interactive`.
     pub fn resolve(self, console: bool) -> Asking {
-        match (self.no_interactive, console) {
-            (true, _) => Asking::No(PromptAbsence::Declined),
-            (false, false) => Asking::No(PromptAbsence::NoConsole),
-            (false, true) => Asking::Yes,
+        match (console, self.no_interactive) {
+            (false, _) => Asking::No(PromptAbsence::NoConsole),
+            (true, true) => Asking::No(PromptAbsence::Declined),
+            (true, false) => Asking::Yes,
         }
     }
 }

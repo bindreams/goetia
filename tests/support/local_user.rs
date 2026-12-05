@@ -3,7 +3,6 @@
 use std::sync::{Arc, Mutex};
 
 use goetia::backend::scm::manager::{PasswordPrompt, PasswordRequest};
-use goetia::error::PromptAbsence;
 
 use super::{cleanup, cmd};
 
@@ -33,7 +32,7 @@ impl LocalUserGuard {
         &self.name
     }
 
-    fn sid(&self) -> Vec<u8> {
+    pub fn sid(&self) -> Vec<u8> {
         goetia::testing::sid_for_account_name(&self.name)
             .unwrap_or_else(|e| panic!("resolve the SID of `{}`: {}", self.name, e.report()))
     }
@@ -62,31 +61,34 @@ impl Drop for LocalUserGuard {
 }
 
 /// A prompt that answers [`LocalUserGuard::PASSWORD`] and records its ask as `"ask"` in a call list, such as a
-/// `FakeProvider`'s, so the list shows when it was asked among the install's steps. It asks once: later calls
-/// take that answer without asking, as [`PasswordPrompt::ask`] requires, and are not recorded.
+/// `FakeProvider`'s, so the list shows when it was asked among the install's steps. It asks once per account: later
+/// calls for an account take that answer without asking, as [`PasswordPrompt::ask`] requires, and are not recorded.
 pub struct RecordingPrompt {
     calls: Arc<Mutex<Vec<&'static str>>>,
-    asked: Mutex<bool>,
+    /// The SID of each account asked for, in the order first asked.
+    asked: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl RecordingPrompt {
     pub fn new(calls: &Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             calls: Arc::clone(calls),
-            asked: Mutex::new(false),
+            asked: Arc::default(),
         }
+    }
+
+    /// The SIDs of the accounts it asked for, each once, in the order first asked; it outlives the prompt the
+    /// manager holds.
+    pub fn asked(&self) -> Arc<Mutex<Vec<Vec<u8>>>> {
+        Arc::clone(&self.asked)
     }
 }
 
 impl PasswordPrompt for RecordingPrompt {
-    fn absence(&self) -> Option<PromptAbsence> {
-        None
-    }
-
-    fn ask(&self, _request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
+    fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
         let mut asked = self.asked.lock().unwrap();
-        if !*asked {
-            *asked = true;
+        if !asked.iter().any(|sid| sid == request.sid) {
+            asked.push(request.sid.to_vec());
             self.calls.lock().unwrap().push("ask");
         }
         Ok(LocalUserGuard::PASSWORD.to_owned())
@@ -97,10 +99,6 @@ impl PasswordPrompt for RecordingPrompt {
 pub struct NeverAsked;
 
 impl PasswordPrompt for NeverAsked {
-    fn absence(&self) -> Option<PromptAbsence> {
-        None
-    }
-
     fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
         panic!("the password of `{}` was asked for", request.account)
     }
