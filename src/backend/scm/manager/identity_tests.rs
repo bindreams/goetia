@@ -64,19 +64,103 @@ fn sid_rejects_a_malformed_sid_string() {
     );
 }
 
-// service_password ====================================================================================================
+// password ============================================================================================================
 
-#[skuld::test]
-fn password_var_absent_is_none() {
-    assert_eq!(parse_password_var(Err(std::env::VarError::NotPresent)).unwrap(), None);
+/// A prompt that answers as the test states and records each request it was asked.
+struct Stated {
+    answer: Option<&'static str>,
+    asked: std::sync::Mutex<Vec<(String, String, DaemonKind)>>,
+}
+
+impl Stated {
+    fn new(answer: Option<&'static str>) -> Self {
+        Self {
+            answer,
+            asked: Default::default(),
+        }
+    }
+
+    fn asked(&self) -> Vec<(String, String, DaemonKind)> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl PasswordPrompt for Stated {
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<Option<String>> {
+        let asked = (request.account.to_owned(), request.id.to_string(), request.kind);
+        self.asked.lock().unwrap().push(asked);
+        Ok(self.answer.map(str::to_owned))
+    }
+}
+
+fn nightly() -> Id {
+    Id::try_from("nightly".to_string()).unwrap()
+}
+
+fn password_of_alice(var: std::result::Result<String, std::env::VarError>, prompt: Option<&Stated>) -> Result<String> {
+    let id = nightly();
+    let request = PasswordRequest {
+        account: "alice",
+        id: &id,
+        kind: DaemonKind::Task,
+    };
+    password_from(var, prompt.map(|prompt| prompt as &dyn PasswordPrompt), &request)
 }
 
 #[skuld::test]
-fn password_var_present_is_some() {
+fn the_variable_is_the_password_and_the_prompt_is_not_asked() {
+    let prompt = Stated::new(Some("typed"));
     assert_eq!(
-        parse_password_var(Ok("hunter2".to_string())).unwrap(),
-        Some("hunter2".to_string())
+        password_of_alice(Ok("hunter2".to_string()), Some(&prompt)).unwrap(),
+        "hunter2"
     );
+    assert_eq!(prompt.asked(), [], "the variable takes precedence");
+}
+
+#[skuld::test]
+fn without_the_variable_the_prompt_is_asked_for_the_account_and_its_answer_is_the_password() {
+    let prompt = Stated::new(Some("typed"));
+    assert_eq!(
+        password_of_alice(Err(std::env::VarError::NotPresent), Some(&prompt)).unwrap(),
+        "typed"
+    );
+    assert_eq!(
+        prompt.asked(),
+        [("alice".to_owned(), "nightly".to_owned(), DaemonKind::Task)]
+    );
+}
+
+#[skuld::test]
+fn an_empty_variable_or_answer_is_the_empty_password() {
+    assert_eq!(password_of_alice(Ok(String::new()), None).unwrap(), "");
+    let prompt = Stated::new(Some(""));
+    assert_eq!(
+        password_of_alice(Err(std::env::VarError::NotPresent), Some(&prompt)).unwrap(),
+        ""
+    );
+}
+
+/// Without the variable and with no prompt (a library caller), the remedy is today's: set the variable.
+#[skuld::test]
+fn without_the_variable_or_a_prompt_the_password_is_required() {
+    let err = password_of_alice(Err(std::env::VarError::NotPresent), None).unwrap_err();
+    assert!(
+        matches!(&err, Error::PasswordRequired { account, kind: DaemonKind::Task, can_ask: false } if account == "alice"),
+        "{err:?}"
+    );
+}
+
+/// A prompt that cannot ask in this run (the CLI without a terminal) leaves the password required, with a
+/// remedy that names the terminal.
+#[skuld::test]
+fn a_prompt_that_does_not_ask_leaves_the_password_required() {
+    let prompt = Stated::new(None);
+    let err = password_of_alice(Err(std::env::VarError::NotPresent), Some(&prompt)).unwrap_err();
+    assert!(
+        matches!(&err, Error::PasswordRequired { account, kind: DaemonKind::Task, can_ask: true } if account == "alice"),
+        "{err:?}"
+    );
+    assert_eq!(prompt.asked().len(), 1);
 }
 
 #[skuld::test]
@@ -85,8 +169,10 @@ fn password_var_not_unicode_errs_rather_than_downgrading_to_none() {
     // An unpaired surrogate: not representable as `String`, but a valid
     // `OsString` on Windows.
     let not_unicode = std::ffi::OsString::from_wide(&[0xD800]);
-    let err = parse_password_var(Err(std::env::VarError::NotUnicode(not_unicode)))
+    let prompt = Stated::new(Some("typed"));
+    let err = password_of_alice(Err(std::env::VarError::NotUnicode(not_unicode)), Some(&prompt))
         .expect_err("malformed password must not silently become \"no password\"");
+    assert_eq!(prompt.asked(), [], "a malformed variable is set: nothing is asked");
     assert!(matches!(err, Error::InvalidPassword { .. }), "{err:?}");
     assert_eq!(
         err.report().to_string(),

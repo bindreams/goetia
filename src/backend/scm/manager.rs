@@ -87,8 +87,8 @@
 //!
 //! Per the design spec's "Windows accounts" section, a real (non-built-in,
 //! non-virtual) account needs a password, supplied via the
-//! `GOETIA_SERVICE_PASSWORD` environment variable — never `goetia.yaml`. See
-//! `identity::service_password`. `apply` never even reads that variable for
+//! `GOETIA_SERVICE_PASSWORD` environment variable, or asked of the prompt the manager was given — never
+//! `goetia.yaml`. See `identity::password`. `apply` never even reads that variable for
 //! a built-in or virtual account (see `generate::account_needs_password`):
 //! a value left over from installing a different daemon must not silently
 //! reach `CreateServiceW`/`ChangeServiceConfigW` for one that needs none —
@@ -97,6 +97,7 @@
 pub(in crate::backend::scm) mod identity;
 pub(in crate::backend::scm) mod registry;
 pub(crate) mod task;
+pub use identity::{PasswordPrompt, PasswordRequest};
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use identity::{service_account_sid, sid_for_account_name};
 #[cfg(any(test, feature = "testing"))]
@@ -161,13 +162,16 @@ use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, Protocol, User};
 
 /// The Windows service manager. Holds no state of its own — every operation opens exactly the
 /// SCM/registry handles it needs and closes them again — only the source of `protocol: plain`
-/// services' host, the check on the folder it lives in, and the boundary to Task Scheduler.
+/// services' host, the check on the folder it lives in, the boundary to Task Scheduler, and who is
+/// asked for a password the variable does not give.
 pub struct Scm {
     /// `None` for [`Scm::new`]: no host to provide, and no files of the manager's own to sweep.
     shim: Option<Box<dyn ShimProvider>>,
     folders: FolderCheck,
     /// Task Scheduler: the real one, unless an in-crate test put a [`TaskApi`] in its place.
     tasks: Box<dyn TaskApi>,
+    /// `None` unless [`Scm::with_password_prompt`] gave one: nobody is asked.
+    prompt: Option<Box<dyn PasswordPrompt>>,
 }
 
 impl Scm {
@@ -179,6 +183,7 @@ impl Scm {
             shim: None,
             folders: FolderCheck::new(CheckPermissions::Enable),
             tasks: Box::new(Com),
+            prompt: None,
         }
     }
 
@@ -191,7 +196,24 @@ impl Scm {
             shim: Some(Box::new(provider)),
             folders: FolderCheck::new(check),
             tasks: Box::new(Com),
+            prompt: None,
         }
+    }
+
+    /// This manager, asking `prompt` for a real account's password when `GOETIA_SERVICE_PASSWORD` is
+    /// unset: to install a daemon that runs as one, and to `enable` and `disable` such a task, which
+    /// register it again. Without a prompt, or when it answers `None`, the write is refused with
+    /// [`Error::PasswordRequired`].
+    pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
+        Self {
+            prompt: Some(Box::new(prompt)),
+            ..self
+        }
+    }
+
+    /// The password of real user `account` for daemon `id` of `kind` ([`identity::password`]).
+    fn password(&self, id: &Id, kind: DaemonKind, account: &str) -> Result<String> {
+        identity::password(self.prompt.as_deref(), &PasswordRequest { account, id, kind })
     }
 
     /// This manager over `tasks` in place of the real Task Scheduler, for in-crate tests, as
@@ -465,7 +487,14 @@ impl Scm {
         definition: &ScmRegistration,
         snapshot: Option<&ScmSnapshot>,
     ) -> Result<WriteOutcome> {
-        apply(spec, definition, written_user(&spec.common().user), snapshot)?;
+        let password = |account: &str| self.password(&spec.common().id, DaemonKind::Service, account);
+        apply(
+            spec,
+            definition,
+            written_user(&spec.common().user),
+            snapshot,
+            Password::Read(&password),
+        )?;
         Ok(WriteOutcome::Done)
     }
 
@@ -1273,8 +1302,9 @@ fn apply(
     reg: &ScmRegistration,
     written: Option<identity::Written>,
     installed: Option<&ScmSnapshot>,
+    password: Password<'_>,
 ) -> Result<()> {
-    let gated = service_gate(reg, written, Password::Read)?;
+    let gated = service_gate(reg, written, password)?;
     let mut before = None;
     let mut after = default_log::Step::Narrow;
     if let Some(installed) = installed {
@@ -1339,34 +1369,31 @@ struct Gated {
     account: Sid,
 }
 
-/// Whether `prepare`/`service_gate` read a real user's password: `Read` before a registration, `Unneeded` when
-/// the daemon is already registered.
+/// Whether `prepare`/`service_gate` read a real user's password: `Read` before a registration, with what reads
+/// the named account's ([`Scm::password`]), `Unneeded` when the daemon is already registered.
 #[derive(Clone, Copy)]
-enum Password {
-    Read,
+enum Password<'a> {
+    Read(&'a dyn Fn(&str) -> Result<String>),
     Unneeded,
 }
 
 /// What a service of `reg` needs before it is written, which a change of a task into a service sees to
 /// before it removes the task: the account is a user and its right is granted, the password is read,
 /// and the event source is registered. See [`apply`].
-fn service_gate(reg: &ScmRegistration, written: Option<identity::Written>, reads: Password) -> Result<Gated> {
+fn service_gate(reg: &ScmRegistration, written: Option<identity::Written>, reads: Password<'_>) -> Result<Gated> {
     let account = service_account(reg, written)?;
     // A real account was refused if it is not a user, before its password is read, and the right is granted to
     // the SID that check found. Without a password, install would report success and every start would fail
     // with error 1069 (`ERROR_LOGON_FAILURE`), so a missing one is refused.
     //
-    // Any other account is never given a password: `service_password` is a bare read of
-    // `GOETIA_SERVICE_PASSWORD`, which may be left over from installing another daemon, and nothing else would
+    // Any other account is never given a password: `identity::password` reads `GOETIA_SERVICE_PASSWORD` first,
+    // which may be left over from installing another daemon, and nothing else would
     // catch it (`ScmRegistration` has no password field) before Windows refused it for a built-in or virtual
     // account. "Needs no password" means "is never given one".
     let password = match &account {
         identity::DaemonAccount::User(user) => {
             let password = match reads {
-                Password::Read => Some(identity::service_password()?.ok_or_else(|| Error::PasswordRequired {
-                    account: reg.account.clone().unwrap_or_default(),
-                    kind: DaemonKind::Service,
-                })?),
+                Password::Read(read) => Some(read(reg.account.as_deref().unwrap_or_default())?),
                 Password::Unneeded => None,
             };
             identity::grant_logon_right(user, identity::Right::Service)?;

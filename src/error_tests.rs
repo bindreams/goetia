@@ -183,6 +183,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::PasswordRequired {
             account: id(),
             kind: DaemonKind::Service,
+            can_ask: false,
         },
         Error::UnsupportedManager {
             client: VersionReading::Major(241),
@@ -1039,6 +1040,7 @@ fn report_of_a_missing_password() {
             Error::PasswordRequired {
                 account: "DOM\\bob".to_string(),
                 kind,
+                can_ask: false,
             }
             .report()
             .to_string(),
@@ -1047,6 +1049,22 @@ fn report_of_a_missing_password() {
             )
         );
     }
+}
+
+/// A command that could have asked for the password on a terminal says so.
+#[skuld::test]
+fn report_of_a_missing_password_that_could_be_asked_for() {
+    assert_eq!(
+        Error::PasswordRequired {
+            account: "DOM\\bob".to_string(),
+            kind: DaemonKind::Task,
+            can_ask: true,
+        }
+        .report()
+        .to_string(),
+        "task account `DOM\\bob` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again, or run it \
+         on a terminal to be asked for it"
+    );
 }
 
 #[skuld::test]

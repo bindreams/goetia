@@ -877,7 +877,7 @@ fn an_account_change_whose_acquisition_fails_touches_nothing() {
             &runs,
             &mut Running(vec![]),
             |account| {
-                password_of(account, || Ok(None)).map(|password| Prepared {
+                password_of(account, no_password).map(|password| Prepared {
                     principal: system(),
                     password,
                 })
@@ -2432,24 +2432,35 @@ fn the_error_of_the_record_directory_counts_the_accounts_once_each() {
 
 // Before any write ====================================================================================================
 
+/// The password reader of a run that has none for `account`.
+fn no_password(account: &str) -> Result<String> {
+    Err(Error::PasswordRequired {
+        account: account.to_owned(),
+        kind: DaemonKind::Task,
+        can_ask: false,
+    })
+}
+
 /// A real account's password is the one thing `password_of` reads, and only for a real account: a value
 /// left over from installing another daemon must never reach a built-in account.
 #[skuld::test]
 fn a_real_account_needs_its_password_and_a_service_account_is_never_given_one() {
     let user = TaskAccount::User("alice".to_owned());
 
-    let error = password_of(&user, || Ok(None)).unwrap_err();
+    let error = password_of(&user, no_password).unwrap_err();
     assert!(
-        matches!(&error, Error::PasswordRequired { account, kind: DaemonKind::Task } if account == "alice"),
+        matches!(&error, Error::PasswordRequired { account, kind: DaemonKind::Task, .. } if account == "alice"),
         "{error:?}"
     );
     assert_eq!(
-        password_of(&user, || Ok(Some("secret".to_owned()))).unwrap().as_deref(),
-        Some("secret")
+        password_of(&user, |name| Ok(format!("secret of {name}")))
+            .unwrap()
+            .as_deref(),
+        Some("secret of alice")
     );
-    assert!(password_of(&user, || Err(Error::InvalidPassword { variable: "V".into() })).is_err());
+    assert!(password_of(&user, |_| Err(Error::InvalidPassword { variable: "V".into() })).is_err());
     assert_eq!(
-        password_of(&root(), || panic!("a service account reads no password")).unwrap(),
+        password_of(&root(), |_| panic!("a service account reads no password")).unwrap(),
         None
     );
 }
@@ -2469,7 +2480,7 @@ fn a_real_account_needs_its_password_and_the_batch_right_before_any_write() {
         &runs,
         &mut Running(vec![]),
         |account| {
-            password_of(account, || Ok(None)).map(|password| Prepared {
+            password_of(account, no_password).map(|password| Prepared {
                 principal: system(),
                 password,
             })
@@ -2675,7 +2686,7 @@ fn disable_writes_no_triggers_and_enable_writes_the_compiled_ones_and_both_keep_
         &TaskSnapshot::new(id(), Ok(blob(&spec)), armed.clone()),
         false,
         &runs,
-        || panic!("a service account reads no password"),
+        |_| panic!("a service account reads no password"),
     )
     .unwrap();
     let calls = fake.calls();
@@ -2704,7 +2715,7 @@ fn disable_writes_no_triggers_and_enable_writes_the_compiled_ones_and_both_keep_
         data: armed.data.clone(),
         enabled: armed.enabled,
     };
-    scm.task_set_armed_with(&TaskSnapshot::new(id(), Ok(blob(&spec)), disabled), true, &runs, || {
+    scm.task_set_armed_with(&TaskSnapshot::new(id(), Ok(blob(&spec)), disabled), true, &runs, |_| {
         panic!("a service account reads no password")
     })
     .unwrap();
@@ -2756,7 +2767,7 @@ fn enable_keeps_the_triggers_that_are_there_and_needs_no_blob_for_them() {
         fake.on_register(Ok(Registration::Created));
         let scm = scm(&fake);
         let (_dir, runs) = records();
-        scm.task_set_armed_with(&snapshot, true, &runs, || Ok(None)).unwrap();
+        scm.task_set_armed_with(&snapshot, true, &runs, no_password).unwrap();
         let calls = fake.calls();
         let Call::Register { xml, .. } = &calls[0] else {
             panic!("enable registers: {calls:?}");
@@ -2777,7 +2788,7 @@ fn enable_of_a_task_whose_blob_will_not_decode_is_refused_before_a_write_and_dis
     let scm = scm(&fake);
     let (_dir, runs) = records();
 
-    scm.task_set_armed_with(&undecodable(armed.clone()), false, &runs, || Ok(None))
+    scm.task_set_armed_with(&undecodable(armed.clone()), false, &runs, no_password)
         .unwrap();
     let calls = fake.calls();
     let Call::Register { xml: disarmed, .. } = &calls[0] else {
@@ -2791,7 +2802,7 @@ fn enable_of_a_task_whose_blob_will_not_decode_is_refused_before_a_write_and_dis
         enabled: armed.enabled,
     };
     let refused = scm
-        .task_set_armed_with(&undecodable(disabled), true, &runs, || Ok(None))
+        .task_set_armed_with(&undecodable(disabled), true, &runs, no_password)
         .unwrap_err();
     assert!(refused.to_string().contains("will not decode"), "{refused}");
     assert_eq!(fake.calls().len(), 1, "nothing was sent");
@@ -2825,7 +2836,7 @@ fn enable_of_a_schedule_that_never_fires_arms_it() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&installed, true, &runs, || {
+        .task_set_armed_with(&installed, true, &runs, |_| {
             panic!("a service account reads no password")
         })
         .unwrap();
@@ -2863,10 +2874,10 @@ fn enable_of_a_real_user_task_without_its_password_is_refused_before_any_write()
     let fake = Fake::new();
     let (_dir, runs) = records();
 
-    let refused = scm(&fake).task_set_armed_with(&snapshot, true, &runs, || Ok(None));
+    let refused = scm(&fake).task_set_armed_with(&snapshot, true, &runs, no_password);
 
     assert!(
-        matches!(&refused, Err(Error::PasswordRequired { account, kind: DaemonKind::Task }) if account == ALICE),
+        matches!(&refused, Err(Error::PasswordRequired { account, kind: DaemonKind::Task, .. }) if account == ALICE),
         "{refused:?}"
     );
     assert_eq!(fake.calls(), []);
@@ -2878,7 +2889,7 @@ fn disable_of_a_real_user_task_without_its_password_is_refused_before_any_write(
     let fake = Fake::new();
     let (_dir, runs) = records();
 
-    let refused = scm(&fake).task_set_armed_with(&snapshot, false, &runs, || Ok(None));
+    let refused = scm(&fake).task_set_armed_with(&snapshot, false, &runs, no_password);
 
     assert!(matches!(refused, Err(Error::PasswordRequired { .. })), "{refused:?}");
     assert_eq!(fake.calls(), []);
@@ -2892,7 +2903,7 @@ fn enable_of_a_real_user_task_registers_it_again_with_its_password() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, true, &runs, || Ok(Some("secret".to_owned())))
+        .task_set_armed_with(&snapshot, true, &runs, |_| Ok("secret".to_owned()))
         .unwrap();
 
     let calls = fake.calls();
@@ -2920,7 +2931,7 @@ fn arming_is_refused_naming(snapshot: &TaskSnapshot, armed: bool, registered: &s
     let (_dir, runs) = records();
 
     let refused = scm(&fake)
-        .task_set_armed_with(snapshot, armed, &runs, || {
+        .task_set_armed_with(snapshot, armed, &runs, |_| {
             panic!("the refusal comes before the password is asked for")
         })
         .unwrap_err();
@@ -3012,7 +3023,7 @@ fn enable_of_a_task_registered_for_the_sid_its_blobs_name_names_goes_through() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, true, &runs, || Ok(Some("secret".to_owned())))
+        .task_set_armed_with(&snapshot, true, &runs, |_| Ok("secret".to_owned()))
         .unwrap();
 
     assert!(registers_again_as(&fake.calls(), &account), "{:?}", fake.calls());
@@ -3038,7 +3049,7 @@ fn disable_of_a_task_whose_xml_has_no_action_goes_through() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, false, &runs, || Ok(Some("secret".to_owned())))
+        .task_set_armed_with(&snapshot, false, &runs, |_| Ok("secret".to_owned()))
         .unwrap();
 
     assert!(
@@ -3058,7 +3069,7 @@ fn disable_of_a_task_whose_blob_will_not_decode_goes_through() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, false, &runs, || Ok(Some("secret".to_owned())))
+        .task_set_armed_with(&snapshot, false, &runs, |_| Ok("secret".to_owned()))
         .unwrap();
 
     assert!(
@@ -3076,7 +3087,7 @@ fn enable_of_a_task_that_went_meanwhile_is_not_installed() {
     let (_dir, runs) = records();
 
     let failed = scm(&fake)
-        .task_set_armed_with(&snapshot_of(&spec, false), true, &runs, || Ok(None))
+        .task_set_armed_with(&snapshot_of(&spec, false), true, &runs, no_password)
         .unwrap_err();
 
     assert!(matches!(failed, Error::NotInstalled { id } if id == "nightly"));
@@ -3091,7 +3102,7 @@ fn arming_is_refused_while_the_marker_stands(armed: bool) {
     let fake = Fake::new();
 
     let refused = scm(&fake)
-        .task_set_armed_with(&snapshot_of(&spec, !armed), armed, &runs, || {
+        .task_set_armed_with(&snapshot_of(&spec, !armed), armed, &runs, |_| {
             panic!("the refusal comes before the password is asked for")
         })
         .unwrap_err();
@@ -3124,7 +3135,7 @@ fn arming_fails_when_the_marker_cannot_be_looked_for(armed: bool) {
     let fake = Fake::new();
 
     let failed = scm(&fake)
-        .task_set_armed_with(&snapshot_of(&spec, !armed), armed, &runs, || {
+        .task_set_armed_with(&snapshot_of(&spec, !armed), armed, &runs, |_| {
             panic!("the failure comes before the password is asked for")
         })
         .unwrap_err();
@@ -3288,6 +3299,7 @@ fn a_gate_that_fails_leaves_the_task_untouched() {
                 Err(Error::PasswordRequired {
                     account: "alice".to_owned(),
                     kind: DaemonKind::Service,
+                    can_ask: false,
                 })
             },
             |()| -> Result<WriteOutcome> { panic!("no service is created") },
@@ -3426,7 +3438,7 @@ fn a_gate_that_fails_leaves_the_service_untouched() {
             &definition(&spec),
             &runs,
             |account| {
-                password_of(account, || Ok(None)).map(|password| Prepared {
+                password_of(account, no_password).map(|password| Prepared {
                     principal: system(),
                     password,
                 })

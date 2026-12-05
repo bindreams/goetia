@@ -879,8 +879,8 @@ All under `goetia daemon`, as for a service:
   ones, or the ones the schedule compiles to). A task with no
   schedule has nothing to arm: `enable` is refused, naming the missing
   schedule, and its `enabled` is always `false`. On Windows, `enable` and
-  `disable` of a task that runs as a real user need `GOETIA_SERVICE_PASSWORD`
-  (see [Task accounts on Windows](#task-accounts-on-windows)). Arming makes up
+  `disable` of a task that runs as a real user need the user's password
+  (see [Passwords of Windows accounts](#passwords-of-windows-accounts)). Arming makes up
   no run (see catch-up, above).
 - **`disable`** disarms it. A run in flight carries on. On Windows it removes
   the task's triggers, which also stops a repetition in progress; a trigger
@@ -1222,8 +1222,8 @@ in 48 can be refused. The way out is to split the schedule across two tasks.
 ### Task accounts on Windows
 
 A task runs as SYSTEM, LocalService or NetworkService, or as a real user. A real
-user's task logs on with a password read from `GOETIA_SERVICE_PASSWORD`, as a
-service's does, and `install` grants the account `SeBatchLogonRight`; a virtual
+user's task logs on with the user's password, as a service's does (see
+[Passwords of Windows accounts](#passwords-of-windows-accounts)), and `install` grants the account `SeBatchLogonRight`; a virtual
 account (`NT SERVICE\...`) is refused for a task (Task Scheduler cannot run one).
 `enable` and `disable` of such a task re-register it and need the password;
 `uninstall` never does, so a task whose account was deleted or whose password
@@ -1241,7 +1241,7 @@ starts nothing and raises nothing.
   while the change, or an `uninstall`, is under way does not run, even when the
   change is then refused. If the change fails after the old task was removed,
   nothing is installed at the id: install again, and `enable` it if it was
-  armed. A wrong `GOETIA_SERVICE_PASSWORD` fails that way: Task Scheduler
+  armed. A wrong password fails that way: Task Scheduler
   checks it only when it registers the new task.
 - A task whose user was deleted and created again keeps the old account's SID,
   so `install` shows it as a conflict naming that SID; `install --force` (with
@@ -1519,6 +1519,36 @@ as it was.
 
 Installing a manifest of the other type over an installed daemon removes the old
 one first (see [Tasks](#ids-are-one-namespace)).
+
+## Passwords of Windows accounts
+
+A daemon that runs as a real Windows user logs on with the user's password; one that runs as SYSTEM,
+LocalService, NetworkService or a virtual account (`NT SERVICE\...`) needs none and is never given one.
+goetia needs the password to install such a daemon, and to `enable` and `disable` such a task, which
+registers it again. It never reads a password from `goetia.yaml`. The password comes from the first of:
+
+1. `GOETIA_SERVICE_PASSWORD`, when it is set. An empty value is the empty password, and a value that is
+   not valid Unicode fails the command.
+2. A prompt on the terminal, when the command is interactive. It names the account and the daemon, and
+   draws one `*` for each character typed; Backspace deletes one. Enter on an empty line answers the
+   empty password. Ctrl+C, Esc or Ctrl+D cancels it.
+3. Neither: the command fails before it changes anything, naming the account.
+
+```console
+$ goetia daemon install -f goetia.yaml
+? Password of task account `alice` for `nightly`: ***
+```
+
+`install`, `enable` and `disable` take `--interactive` and `--no-interactive`. With neither, the command
+is interactive when stdin and stderr are both terminals (the prompt is drawn on stderr). With
+`--interactive` and stdin redirected, the prompt still reads the keyboard of the console goetia runs in.
+On Linux and macOS nothing is asked and the flags change nothing.
+
+A command asks at most once and gives the answer to every daemon and every write in it that needs a
+password, as it gives the variable's one value: `install --enable` of a task asks once, and `enable` of
+two tasks that run as different users gives both the one answer.
+After a cancelled prompt, every daemon of the command that needs the password fails with nothing of it
+changed.
 
 ## The service host on Windows
 

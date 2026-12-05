@@ -203,11 +203,16 @@ pub enum Error {
     InvalidPassword { variable: String },
 
     /// A real account needs a password that was not given: to install, and for a task, to `enable` and
-    /// `disable` it too, which register it again. `kind` is what the account runs.
-    #[error("{kind} account `{account}` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again")]
+    /// `disable` it too, which register it again. `kind` is what the account runs. `can_ask` is whether the
+    /// command could have asked for it on a terminal (the CLI can; a library caller with no prompt cannot).
+    #[error(
+        "{kind} account `{account}` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again{}",
+        if *can_ask { ", or run it on a terminal to be asked for it" } else { "" }
+    )]
     PasswordRequired {
         account: String,
         kind: crate::spec::DaemonKind,
+        can_ask: bool,
     },
 
     /// goetia cannot confirm the manager or its client is at least its floor; nothing was sent.

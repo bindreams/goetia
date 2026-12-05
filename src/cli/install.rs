@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
+use super::interactive::InteractiveArgs;
 use super::refusal::{Lines, Mood, NotRefused};
 use super::support::{load_and_warn, print_error, print_line, require_elevation};
 use super::wait::{NOT_FOR_A_TASK, WaitArgs};
@@ -45,6 +46,8 @@ pub struct Args {
     /// `--dry-run` these are inert exactly as `--start` itself is.
     #[command(flatten)]
     pub wait: WaitArgs,
+    #[command(flatten)]
+    pub interactive: InteractiveArgs,
 }
 
 pub fn run(
