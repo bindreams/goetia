@@ -166,3 +166,28 @@ fn an_interrupted_prompt_fails_every_later_ask_of_any_account() {
     }
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
+
+/// An error of a library's prompt that is not one of a prompt's own (a cancel, a failure to ask, an interrupt) is
+/// reported as it is, at that ask and every later one for the account: its class, and so its exit code and remedy,
+/// survive.
+#[skuld::test]
+fn an_error_of_another_class_is_reported_as_it_is() {
+    let other = || Error::StopActionUnreadable {
+        id: "nightly".to_owned(),
+        source: Box::new(Error::NotInstalled {
+            id: "nightly".to_owned(),
+        }),
+    };
+    let stated = Stated::answering(vec![Err(other())]);
+    let prompt = Remembered::new(stated.clone());
+
+    for daemon in ["nightly", "weekly"] {
+        let err = ask(&prompt, "alice", &alice(), daemon).unwrap_err();
+        assert!(
+            matches!(err.unkept(), Error::StopActionUnreadable { id, .. } if id == "nightly"),
+            "{daemon}: {err:?}"
+        );
+        assert_eq!(err.remedy(), other().remedy(), "{daemon}");
+    }
+    assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
+}

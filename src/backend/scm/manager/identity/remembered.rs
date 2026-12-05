@@ -9,11 +9,12 @@ use crate::error::{Error, Result, SharedError};
 
 /// A prompt asked at most once per account, by the SID [`PasswordRequest::sid`] carries: a later ask for the account
 /// (another daemon, another spelling, the install's write after its ask before the lock) takes the first one's
-/// outcome without asking, and an error says it of the later request's own account and kind. An interrupt
-/// ([`Error::PromptInterrupted`]) is the command's: every later ask, for any account, fails with it and nothing more
-/// is asked. An answer the account's write found wrong is [forgotten](Remembered::forget).
+/// outcome without asking, and a cancel or a failure to ask says it of the later request's own account and kind; any
+/// other error of the prompt is reported as it is. An interrupt ([`Error::PromptInterrupted`]) is the command's: every
+/// later ask, for any account, fails with it and nothing more is asked. An answer the account's write found wrong is [forgotten](Remembered::forget).
 ///
-/// Asks wait for one another: the lock is held across `P`'s ask, so an account is never asked twice at once.
+/// Asks wait for one another: the lock is held across the given prompt's ask, so an account is never asked twice at
+/// once.
 pub(in crate::backend::scm) struct Remembered {
     inner: Box<dyn PasswordPrompt>,
     memo: Mutex<Memo>,
@@ -33,8 +34,10 @@ enum Outcome {
     Answered(String),
     /// [`Error::PromptCancelled`].
     Cancelled,
-    /// [`Error::PromptFailed`], or any other error of the prompt, by its cause.
+    /// [`Error::PromptFailed`], by its cause.
     Failed(SharedError),
+    /// Any other error of the prompt, kept as it is.
+    Other(Arc<Error>),
 }
 
 impl Outcome {
@@ -44,7 +47,7 @@ impl Outcome {
             Ok(password) => Outcome::Answered(password),
             Err(Error::PromptCancelled { .. }) => Outcome::Cancelled,
             Err(Error::PromptFailed { source, .. }) => Outcome::Failed(Arc::from(source)),
-            Err(other) => Outcome::Failed(Arc::new(other)),
+            Err(other) => Outcome::Other(Arc::new(other)),
         }
     }
 
@@ -59,6 +62,7 @@ impl Outcome {
                 kind,
                 source: Box::new(Arc::clone(cause)),
             }),
+            Outcome::Other(kept) => Err(Error::kept(kept)),
         }
     }
 }
