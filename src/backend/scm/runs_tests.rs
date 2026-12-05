@@ -2461,9 +2461,7 @@ fn a_runs_folder_that_is_there_and_is_not_as_wanted_is_refused_and_left_alone(#[
 
 /// Making the folders names Administrators as their owner, which only an elevated token may.
 #[skuld::test]
-fn the_folders_are_made_as_wanted_and_a_second_call_adopts_them(
-    #[fixture(scm_group)] _group: &Group,
-) {
+fn the_folders_are_made_as_wanted_and_a_second_call_adopts_them(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let goetia = dir.path().join("Goetia");

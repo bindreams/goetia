@@ -948,7 +948,10 @@ pub(in crate::backend::scm) mod windows {
         let chain = read_chain(&existing.join("a").join("b")).unwrap();
         assert_eq!(chain[0].path, display_path(&existing));
         // The ancestor is not the folder goetia writes into: goetia makes that in it, so it then holds it.
-        assert!(chain.iter().all(|object| object.kind == ObjectKind::Folder), "{chain:?}");
+        assert!(
+            chain.iter().all(|object| object.kind == ObjectKind::Folder),
+            "{chain:?}"
+        );
     }
 
     /// A target that is a link is judged as a link, and the folder goetia writes into is the one it leads to.
@@ -971,7 +974,10 @@ pub(in crate::backend::scm) mod windows {
             ],
             "{kinds:?}"
         );
-        assert!(kinds[2..].iter().all(|(_, kind)| *kind == ObjectKind::Folder), "{kinds:?}");
+        assert!(
+            kinds[2..].iter().all(|(_, kind)| *kind == ObjectKind::Folder),
+            "{kinds:?}"
+        );
     }
 
     /// A junction (no privilege needed, unlike a symlink) at `link` to the existing `target`.
