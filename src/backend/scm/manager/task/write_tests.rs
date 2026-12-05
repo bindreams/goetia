@@ -3192,6 +3192,7 @@ fn enable_of_a_real_user_task_registers_it_again_with_its_password() {
 fn rejected() -> Error {
     Error::TaskPasswordRejected {
         task: PATH.to_owned(),
+        asks_again: false,
         source: Box::new(std::io::Error::other("The user name or password is incorrect.")),
     }
 }
@@ -3234,7 +3235,10 @@ fn a_rejected_password_is_asked_again_at_the_next_install_of_its_account() {
     };
 
     let first = install();
-    assert!(matches!(first, Err(Error::TaskPasswordRejected { .. })), "{first:?}");
+    assert!(
+        matches!(first, Err(Error::TaskPasswordRejected { asks_again: true, .. })),
+        "{first:?}"
+    );
     install().unwrap();
 
     assert_eq!(*prompt.asked.lock().unwrap(), [ALICE, ALICE]);
@@ -3269,13 +3273,50 @@ fn a_rejected_password_is_asked_again_at_the_next_enable_of_its_account() {
     };
 
     let first = enable();
-    assert!(matches!(first, Err(Error::TaskPasswordRejected { .. })), "{first:?}");
+    assert!(
+        matches!(first, Err(Error::TaskPasswordRejected { asks_again: true, .. })),
+        "{first:?}"
+    );
     enable().unwrap();
 
     assert_eq!(*prompt.asked.lock().unwrap(), [ALICE, ALICE]);
     assert_eq!(
         registered_passwords(&fake),
         [Some("typo".to_owned()), Some("right".to_owned())]
+    );
+    fake.finish();
+}
+
+/// A password the variable gave, which the prompt never answered, is rejected as the variable's, and nothing is
+/// forgotten: the account is not looked up again, so a lookup that would fail now cannot add to the rejection.
+#[skuld::test]
+fn a_rejected_password_the_prompt_did_not_give_is_the_variables_and_looks_nothing_up() {
+    let (_, snapshot) = user_task(ALICE, ALICE, false);
+    let fake = Fake::new();
+    fake.on_get(Ok(Some(snapshot.registered().clone())));
+    fake.on_register(Err(rejected()));
+    let mgr = scm(&fake).with_password_prompt(identity::Stated::answering(vec![]));
+    let (_dir, runs) = records();
+    let read = std::cell::Cell::new(false);
+    let lookup = |account: &str, written: Option<Written<'_>>| {
+        if read.get() {
+            Err(Error::os(
+                "look up",
+                std::io::Error::other("the domain controller went away"),
+            ))
+        } else {
+            sid_of_account(account, written)
+        }
+    };
+
+    let refused = mgr.task_set_armed_with(&snapshot, true, &runs, lookup, |_, _| {
+        read.set(true);
+        Ok("typo".to_owned())
+    });
+
+    assert!(
+        matches!(refused, Err(Error::TaskPasswordRejected { asks_again: false, .. })),
+        "{refused:?}"
     );
     fake.finish();
 }

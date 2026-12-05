@@ -1104,6 +1104,49 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
     }
 }
 
+/// A password the account rejects names what works: when the variable gave it, the variable is wrong; when the prompt
+/// did, the account's next daemon asks again. A service keeps the password it was installed with, so it is installed
+/// again to change it.
+#[skuld::test]
+fn report_of_a_rejected_password_names_what_works() {
+    let source = |text: &str| -> BoxError { Box::new(std::io::Error::other(text.to_owned())) };
+    let task = |asks_again| Error::TaskPasswordRejected {
+        task: "nightly".to_owned(),
+        asks_again,
+        source: source("wrong password"),
+    };
+    let service = |asks_again| Error::ServiceLogonFailed {
+        service: "frpc".to_owned(),
+        asks_again,
+        source: source("logon failure"),
+    };
+    for (rejected, said) in [
+        (
+            task(false),
+            "failed to register the task `nightly`: wrong password. GOETIA_SERVICE_PASSWORD holds a password the \
+             account rejects: set it to the account's password and run the command again.",
+        ),
+        (
+            task(true),
+            "failed to register the task `nightly`: wrong password. The next daemon of this account asks for its \
+             password again; to retry this one, run the command again.",
+        ),
+        (
+            service(false),
+            "failed to start the service `frpc`: logon failure. The service logs on with the password it was \
+             installed with; if that is wrong, uninstall the daemon and install it again with the right one.",
+        ),
+        (
+            service(true),
+            "failed to start the service `frpc`: logon failure. The service logs on with the password typed for it; \
+             if that is wrong, uninstall the daemon and install it again with the right one. The next daemon of \
+             this account asks for its password again.",
+        ),
+    ] {
+        assert_eq!(rejected.report().to_string(), said, "{rejected:?}");
+    }
+}
+
 /// A Ctrl+C at a password prompt stops the command, wherever the error that says so ends up: bare, under the step
 /// that asked, kept, or beside the failure that led to the ask. A cancelled prompt stops nothing.
 #[skuld::test]

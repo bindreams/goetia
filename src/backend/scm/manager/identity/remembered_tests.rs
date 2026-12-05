@@ -191,3 +191,30 @@ fn an_error_of_another_class_is_reported_as_it_is() {
     }
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
+
+/// Forgetting the answer a daemon was given, by the daemon's id, asks its account again at the next ask, whichever
+/// daemon asks; another account's answer stays. It says whether the prompt had given one: a daemon never asked, or
+/// whose account's answer is already forgotten, forgets nothing.
+#[skuld::test]
+fn a_forgotten_daemons_answer_is_asked_for_again() {
+    let stated = Stated::answering(vec![
+        Ok("typo".to_owned()),
+        Ok("bob's".to_owned()),
+        Ok("right".to_owned()),
+    ]);
+    let prompt = Remembered::new(stated.clone());
+    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "typo");
+    assert_eq!(ask(&prompt, r".\alice", &alice(), "weekly").unwrap(), "typo");
+    assert_eq!(ask(&prompt, "bob", &bob(), "hourly").unwrap(), "bob's");
+
+    assert!(!prompt.forget(&id("monthly")), "a daemon never asked for");
+    assert!(prompt.forget(&id("weekly")));
+    assert!(
+        !prompt.forget(&id("nightly")),
+        "its account's answer is already forgotten"
+    );
+
+    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "right");
+    assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), "bob's");
+    assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob", "alice"]);
+}

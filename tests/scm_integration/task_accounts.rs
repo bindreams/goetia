@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
 use goetia::error::Error;
-use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State};
+use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State, Step};
 use goetia::shim::CheckPermissions;
 use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
 use goetia::testing::{FakeProvider, shown_sid, sid_for_account_name, sid_of};
@@ -403,6 +403,69 @@ fn a_real_users_service_is_registered_with_the_prompts_answer(#[fixture(scm_grou
         );
         mgr.uninstall(id, RunInFlight::Stop)
             .unwrap_or_else(|e| panic!("uninstall {protocol:?}: {}", e.report()));
+    }
+}
+
+/// SCM takes a wrong password at the write and refuses the service's start with error 1069
+/// (`ERROR_SERVICE_LOGON_FAILED`): `install --start` installs the service and its start fails, and the manager then
+/// asks again for the next service of the account, which installs with the new answer.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_service_whose_start_refuses_the_password_fails_and_the_next_install_asks_again(
+    #[fixture(scm_group)] _group: &Group,
+) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so each write asks the prompt"
+    );
+    // Declared first, so the account goes after the services.
+    let user = LocalUserGuard::create_random();
+    let (typo, retyped) = (test_id(), test_id());
+    let host = ServiceAccountHost::new(&typo);
+    let _guards = [ServiceGuard::new(typo.as_str()), ServiceGuard::new(retyped.as_str())];
+    let prompt = RecordingPrompt::new(&Arc::default()).answering_first(&["not the password"]);
+    let asked = prompt.asked();
+    let mgr = host.manager().with_password_prompt(prompt);
+    let spec = |id: &Id| {
+        let base = support::base_fields(id.as_str(), vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()]);
+        ServiceSpec::new(ServiceFields {
+            common: DaemonFields {
+                user: User::Name(format!(r".\{}", user.name())),
+                ..base.common
+            },
+            protocol: Protocol::Plain,
+            ..base
+        })
+        .map(DaemonSpec::from)
+        .expect("a valid service")
+    };
+
+    let mut sequence = mgr
+        .prepare(&[Step::Install, Step::Start], Budget::Unbounded)
+        .unwrap_or_else(|e| panic!("prepare: {}", e.report()));
+    let installed = sequence
+        .install(&spec(&typo), false)
+        .unwrap_or_else(|e| panic!("install with the wrong password: {}", e.report()));
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+    let refused = sequence.start(&typo, Budget::Unbounded);
+    drop(sequence);
+    assert!(
+        matches!(&refused, Err(e) if matches!(e.cause(), Error::ServiceLogonFailed { asks_again: true, .. })),
+        "{refused:?}"
+    );
+
+    let installed = mgr
+        .install(&spec(&retyped), false)
+        .unwrap_or_else(|e| panic!("install after the refusal: {}", e.report()));
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [user.sid(), user.sid()],
+        "asked again after the refusal"
+    );
+
+    for id in [&typo, &retyped] {
+        mgr.uninstall(id, RunInFlight::Stop)
+            .unwrap_or_else(|e| panic!("uninstall {id}: {}", e.report()));
     }
 }
 

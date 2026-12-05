@@ -117,7 +117,9 @@ use windows_service::service::{
     ServiceInfo, ServiceStartType, ServiceState as WinState, ServiceType,
 };
 use windows_service::service_manager::{ServiceManager as WinServiceManager, ServiceManagerAccess};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SERVICE_MARKED_FOR_DELETE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_SERVICE_LOGON_FAILED, ERROR_SERVICE_MARKED_FOR_DELETE, LocalFree,
+};
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfigW, QueryServiceConfig2W, SERVICE_CONFIG_PRESHUTDOWN_INFO, SERVICE_NO_CHANGE,
     SERVICE_PRESHUTDOWN_INFO,
@@ -212,8 +214,9 @@ impl Scm {
     /// lock. Every goetia command that takes that lock (an install of a task or a `protocol: plain` service, a
     /// `protocol: native` service that replaces a task, an uninstall) waits while a prompt is open under it.
     /// A manager with no prompt refuses such a write with [`Error::PasswordRequired`]. `prompt` is asked once per
-    /// account, and again after Task Scheduler rejects its answer ([`Error::TaskPasswordRejected`]); after a
-    /// [`Error::PromptInterrupted`], never again.
+    /// account, and again after Task Scheduler rejects its answer ([`Error::TaskPasswordRejected`]) or SCM refuses a
+    /// start of a service it installed with it ([`Error::ServiceLogonFailed`]); after a [`Error::PromptInterrupted`],
+    /// never again.
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
             prompt: Ok(identity::Remembered::new(prompt)),
@@ -245,22 +248,24 @@ impl Scm {
         )
     }
 
-    /// `e`, a write's error. When it is [`Error::TaskPasswordRejected`], the prompt asks again for the password of the
-    /// account `sid` gives, which is called for only when there is a prompt; a `sid` that fails is reported after `e`.
-    fn forgetting_rejected(&self, e: Error, sid: impl FnOnce() -> Result<Sid>) -> Error {
-        let (Error::TaskPasswordRejected { .. }, Ok(prompt)) = (&e, &self.prompt) else {
-            return e;
-        };
-        match sid() {
-            Ok(sid) => {
-                prompt.forget(&sid);
-                e
-            }
-            Err(lookup) => Error::Both {
-                first: Box::new(e),
-                then: Box::new(lookup),
+    /// `e`, the error of a write of daemon `id`. A [`Error::TaskPasswordRejected`] says whether the prompt asks again
+    /// ([`Self::forget_answer`]).
+    fn forgetting_rejected(&self, id: &Id, e: Error) -> Error {
+        match e {
+            Error::TaskPasswordRejected { task, source, .. } => Error::TaskPasswordRejected {
+                task,
+                asks_again: self.forget_answer(id),
+                source,
             },
+            e => e,
         }
+    }
+
+    /// Forgets the prompt's answer for the account daemon `id` was asked for, after the account rejected it, so that
+    /// the next daemon of the account asks again: whether the prompt had given one. A password the variable gave was
+    /// never asked for, and nothing is looked up.
+    fn forget_answer(&self, id: &Id) -> bool {
+        self.prompt.as_ref().is_ok_and(|prompt| prompt.forget(id))
     }
 
     /// [`Self::ask_ahead`] for an install of `spec` as `desired`, for the account `desired` runs as when it needs a
@@ -704,7 +709,7 @@ impl Scm {
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
             .map_err(|e| Error::os(format!("open `{id}` to start it"), e))?;
-        start_on(&mut actor, &id, budget, deadline, &answer)
+        start_on(&mut actor, &id, budget, deadline, &answer, || self.forget_answer(&id))
     }
 
     /// `super::wait::request_start_after_stop`: every
@@ -1140,23 +1145,25 @@ pub(crate) fn read_spec_blob(id: &str) -> Result<Option<Blob>> {
 
 /// The wait of `start` once SCM is open: a request alone without a budget to wait with, otherwise
 /// [`start_via_notify`](super::wait::start_via_notify) in the vocabulary `answer` ([`runs_a_shim`])
-/// gives it.
+/// gives it. A start SCM refuses because the account cannot log on is [`Error::ServiceLogonFailed`], after `forget`,
+/// which forgets the prompt's answer for the account and says whether there was one ([`Scm::forget_answer`]).
 pub(super) fn start_on<A: super::wait::ScmActor>(
     actor: &mut A,
     id: &Id,
     budget: Budget,
     deadline: Deadline,
     answer: &ShimAnswer,
+    forget: impl FnOnce() -> bool,
 ) -> Result<()> {
     if !budget.waits() {
         // Request-only: `StartServiceW` and return, arming no wait at
         // all. `Ok(())` then means the request was accepted and nothing
         // more, per the trait doc comment.
-        return super::wait::request_start(actor).map_err(|e| Error::os(format!("start `{id}`"), e));
+        return super::wait::request_start(actor).map_err(|e| start_refused(id, e, forget));
     }
     let (kind, unreadable) = start_kind(answer);
     let waited = super::wait::start_via_notify(actor, deadline, kind)
-        .map_err(|e| failed_start(id, Error::os(format!("start `{id}`"), e), kind, unreadable.clone()))?;
+        .map_err(|e| failed_start(id, start_refused(id, e, forget), kind, unreadable.clone()))?;
     match waited {
         Waited::Confirmed => Ok(()),
         Waited::Expired => Err(failed_start(
@@ -1165,6 +1172,19 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
             kind,
             unreadable,
         )),
+    }
+}
+
+/// The error of `start` for `e`, the start's ([`start_on`]).
+fn start_refused(id: &Id, e: std::io::Error, forget: impl FnOnce() -> bool) -> Error {
+    if e.raw_os_error() == Some(ERROR_SERVICE_LOGON_FAILED as i32) {
+        Error::ServiceLogonFailed {
+            service: id.to_string(),
+            asks_again: forget(),
+            source: Box::new(e),
+        }
+    } else {
+        Error::os(format!("start `{id}`"), e)
     }
 }
 

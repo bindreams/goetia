@@ -413,7 +413,7 @@ impl Scm {
                 prepared.password.as_deref(),
                 update,
             )
-            .map_err(|e| self.forgetting_rejected(e, || Ok(prepared.principal.clone())))?;
+            .map_err(|e| self.forgetting_rejected(id, e))?;
         Ok(match registered {
             Registration::Created => WriteOutcome::Done,
             Registration::Raced => WriteOutcome::Raced,
@@ -659,12 +659,7 @@ impl Scm {
             let registered = self
                 .tasks
                 .register(&TaskPath::of(id), &xml, &account, password.as_deref(), true)
-                .map_err(|e| {
-                    self.forgetting_rejected(e, || {
-                        let (TaskAccount::User(name) | TaskAccount::Service(name)) = &account;
-                        lookup(name, written)
-                    })
-                })?;
+                .map_err(|e| self.forgetting_rejected(id, e))?;
             return match registered {
                 Registration::Created => Ok(()),
                 Registration::Raced => Err(Error::NotInstalled { id: id.to_string() }),

@@ -23,7 +23,8 @@ struct FakeScm {
     /// What the next `wait_callback` calls return, front to back.
     waits: VecDeque<Option<Observed>>,
     what_arm_reports: Waited,
-    start_fails: bool,
+    /// The Win32 error `start` fails with, if it does.
+    start_fails: Option<i32>,
     /// What `start` answers when it does not fail.
     start_reply: StartReply,
     /// The deadline each `wait_callback` was handed, in call order.
@@ -100,7 +101,7 @@ impl FakeScm {
             log: vec![],
             waits: waits.into_iter().collect(),
             what_arm_reports: Waited::Confirmed,
-            start_fails: false,
+            start_fails: None,
             start_reply: StartReply::Accepted,
             deadlines: vec![],
             arm_deadlines: vec![],
@@ -280,9 +281,9 @@ impl FakeScm {
         self
     }
 
-    /// `start` reports failure.
-    fn rejecting_start(mut self) -> Self {
-        self.start_fails = true;
+    /// `start` fails with the Win32 error `code`.
+    fn rejecting_start(mut self, code: i32) -> Self {
+        self.start_fails = Some(code);
         self
     }
 
@@ -415,8 +416,8 @@ impl ScmActor for FakeScm {
     fn start(&mut self) -> std::io::Result<StartReply> {
         self.log.push("start");
         self.shift("start");
-        if self.start_fails {
-            return Err(std::io::Error::other("scripted start failure"));
+        if let Some(code) = self.start_fails {
+            return Err(std::io::Error::from_raw_os_error(code));
         }
         // A start SCM accepts leaves a stopped service starting; one it answers 1056 leaves the state
         // the answer carries.
@@ -2322,7 +2323,8 @@ fn a_start_the_scm_rejects_is_reported_as_a_failed_start() {
     // budget. See `already_running_is_recoverable` and
     // `start_re_arms_after_a_non_terminal_callback` for the related cases
     // this doesn't duplicate.
-    let mut rejecting = FakeScm::new([]).rejecting_start();
+    // ERROR_SERVICE_DISABLED.
+    let mut rejecting = FakeScm::new([]).rejecting_start(1058);
     assert!(start_via_notify(&mut rejecting, unbounded(), Protocol::Plain).is_err());
 }
 
@@ -3513,7 +3515,7 @@ fn a_start_over_an_unreadable_blob_is_strict_unless_the_image_is_a_shim() {
         let answer = shim_answer(Err(&corrupt), || image.map(str::to_string));
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::Clean);
 
-        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer);
+        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_forgets);
 
         match (started, result) {
             (true, Ok(())) => {}
@@ -3549,6 +3551,7 @@ fn a_failed_start_of_a_shim_known_by_its_image_names_the_unreadable_blob() {
         Budget::Unbounded,
         unbounded(),
         &answer,
+        never_forgets,
     )
     .unwrap_err();
 
@@ -3583,6 +3586,7 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
             Budget::Bounded(std::time::Duration::from_secs(3600)),
             spent(),
             &answer,
+            never_forgets,
         )
         .unwrap_err();
 
@@ -3595,6 +3599,51 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
             said.contains("could not be read") && said.contains("corrupt"),
             "{image}: {said}"
         );
+    }
+}
+
+/// The `forget` of a [`start_on`] whose start is not refused for a logon: it is never called.
+#[cfg(windows)]
+fn never_forgets() -> bool {
+    panic!("only a start refused for a logon forgets the prompt's answer")
+}
+
+/// A start Windows refuses because the account cannot log on (`ERROR_SERVICE_LOGON_FAILED`, which a wrong password
+/// gives) is [`Error::ServiceLogonFailed`], whether the start waits or not. It forgets the prompt's answer for the
+/// account once, and says whether the prompt asks again as the forgetting answers. Another refusal forgets nothing.
+#[cfg(windows)]
+#[skuld::test]
+fn a_start_refused_for_a_logon_forgets_the_prompts_answer() {
+    use crate::backend::scm::manager::{shim_answer, start_on};
+    use crate::backend::scm::test_support::blob_of;
+    use crate::error::Error;
+    use crate::spec::Id;
+
+    let id = Id::try_from("frpc").unwrap();
+    let blob = blob_of(Protocol::Plain);
+    for budget in [Budget::Immediate, Budget::Unbounded] {
+        for asked in [false, true] {
+            let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
+            let mut fake = FakeScm::new([]).rejecting_start(1069);
+            let forgot = std::cell::Cell::new(0);
+
+            let err = start_on(&mut fake, &id, budget, unbounded(), &answer, || {
+                forgot.set(forgot.get() + 1);
+                asked
+            })
+            .unwrap_err();
+
+            assert!(
+                matches!(&err, Error::ServiceLogonFailed { service, asks_again, .. }
+                    if service == "frpc" && *asks_again == asked),
+                "{budget:?}, {asked}: {err:?}"
+            );
+            assert_eq!(forgot.get(), 1, "{budget:?}, {asked}");
+        }
+        let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
+        let mut disabled = FakeScm::new([]).rejecting_start(1058);
+        let err = start_on(&mut disabled, &id, budget, unbounded(), &answer, never_forgets).unwrap_err();
+        assert!(!matches!(err, Error::ServiceLogonFailed { .. }), "{budget:?}: {err:?}");
     }
 }
 
@@ -3615,7 +3664,7 @@ fn a_start_over_a_decodable_blob_is_read_by_its_kind() {
         let answer = shim_answer(Ok(&blob_of(kind)), image_is_not_read);
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::Clean);
 
-        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer);
+        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_forgets);
 
         match (kind, result) {
             (Protocol::Plain, Ok(())) => {}
@@ -4057,6 +4106,7 @@ fn an_incomplete_stop_is_told_by_what_scm_recorded_and_not_by_who_wrote_it() {
         Budget::Unbounded,
         unbounded(),
         &answer,
+        never_forgets,
     )
     .unwrap_err()
     .report()

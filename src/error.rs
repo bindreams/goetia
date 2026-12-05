@@ -287,10 +287,23 @@ pub enum Error {
     NotADirectory { path: PathBuf },
 
     /// Task Scheduler refused to register `task` because the user name or password of its account is wrong
-    /// (`ERROR_LOGON_FAILURE`). The manager asks for that account's password again at its next write.
+    /// (`ERROR_LOGON_FAILURE`). `asks_again`: the prompt gave the password, and asks for it again at the account's
+    /// next daemon; otherwise `GOETIA_SERVICE_PASSWORD` gave it.
     #[error("failed to register the task `{task}`")]
     TaskPasswordRejected {
         task: String,
+        asks_again: bool,
+        #[source]
+        source: BoxError,
+    },
+
+    /// SCM refused to start `service` because its account could not log on (`ERROR_SERVICE_LOGON_FAILED`), as with a
+    /// wrong password, which SCM takes at the install without checking it. `asks_again`: the prompt gave the password
+    /// in this command, and asks for it again at the account's next daemon.
+    #[error("failed to start the service `{service}`")]
+    ServiceLogonFailed {
+        service: String,
+        asks_again: bool,
         #[source]
         source: BoxError,
     },
@@ -1016,6 +1029,7 @@ impl Error {
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
             | Error::TaskPasswordRejected { .. }
+            | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
@@ -1177,6 +1191,21 @@ impl Error {
                  its main process is ended with it.",
             ),
             Error::PromptFailed { .. } => Some("Set GOETIA_SERVICE_PASSWORD and run the command again."),
+            Error::TaskPasswordRejected { asks_again: false, .. } => Some(
+                "GOETIA_SERVICE_PASSWORD holds a password the account rejects: set it to the account's password and run \
+                 the command again.",
+            ),
+            Error::TaskPasswordRejected { asks_again: true, .. } => Some(
+                "The next daemon of this account asks for its password again; to retry this one, run the command again.",
+            ),
+            Error::ServiceLogonFailed { asks_again: false, .. } => Some(
+                "The service logs on with the password it was installed with; if that is wrong, uninstall the daemon \
+                 and install it again with the right one.",
+            ),
+            Error::ServiceLogonFailed { asks_again: true, .. } => Some(
+                "The service logs on with the password typed for it; if that is wrong, uninstall the daemon and \
+                 install it again with the right one. The next daemon of this account asks for its password again.",
+            ),
             Error::Kept(kept) => kept.remedy(),
             _ => None,
         }
@@ -1256,6 +1285,7 @@ impl Error {
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
             | Error::TaskPasswordRejected { .. }
+            | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
