@@ -328,7 +328,7 @@ mod windows {
         assert!(taken.join("theirs").is_file(), "the folder that was there is untouched");
     }
 
-    // making a folder through a link ------------------------------------------------------------------------------
+    // making a folder through a link ----------------------------------------------------------------------------------
 
     /// Everyone has full control, inherited; no owner is named, so an unelevated token can make it.
     fn open_to_everyone() -> Descriptor {

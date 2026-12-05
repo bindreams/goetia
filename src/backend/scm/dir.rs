@@ -55,7 +55,7 @@ use crate::backend::scm::wide::wide_null;
 pub(in crate::backend::scm) const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 /// What the handle on the directory is opened for: to list it, to make files in it and to open its
-/// entries. Deleting an entry needs no more of it ([`files::delete`](super::runs::files::delete)), and the
+/// entries. Deleting an entry needs no more of it (`runs::files::delete`), and the
 /// directory itself is deleted through another handle (see the module's note).
 const ACCESS: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 
@@ -220,7 +220,7 @@ impl Dir {
     ///
     /// Nothing is added to `access`: a handle that is read or written asks for `SYNCHRONIZE` and passes
     /// [`SYNCHRONOUS_IO`]; one for a delete, a rename or a query has neither
-    /// ([`files::delete`](super::runs::files::delete)). The error is the `NTSTATUS`, which tells a pending delete
+    /// (`runs::files::delete`). The error is the `NTSTATUS`, which tells a pending delete
     /// from a refusal where the Win32 code does not; [`Dir::open_error`] words it.
     pub(in crate::backend::scm) fn open_in(
         &self,
