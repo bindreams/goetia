@@ -260,14 +260,13 @@ impl Scm {
 
     /// After an account refused to log on with a password: the prompt forgets its answer for the account `sid` gives,
     /// so that the account's next ask asks again ([`identity::Remembered::forget`]). `sid` is called for only when
-    /// there is a prompt; when it gives no account (one that no longer exists), nothing is forgotten, and when it
-    /// fails, every answer is.
+    /// there is a prompt; when it names no account (it fails, or the account no longer exists), the one that refused
+    /// cannot be told, and every answer is forgotten.
     fn forget_refused(&self, sid: impl FnOnce() -> Result<Option<Sid>>) {
         if let Ok(prompt) = &self.prompt {
-            match sid() {
-                Ok(Some(sid)) => prompt.forget(&sid),
-                Ok(None) => {}
-                Err(_) => prompt.forget_every(),
+            match sid().ok().flatten() {
+                Some(sid) => prompt.forget(&sid),
+                None => prompt.forget_every(),
             }
         }
     }

@@ -902,34 +902,6 @@ fn as_user(spec: DaemonSpec, user: User) -> DaemonSpec {
     }
 }
 
-/// A logon refusal whose account no longer exists forgets no answer: no account has the refused password, so each
-/// other account's answer is kept.
-#[skuld::test]
-fn a_refusal_whose_account_is_gone_forgets_no_answer() {
-    assert!(
-        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
-        "this test needs GOETIA_SERVICE_PASSWORD unset"
-    );
-    let host = command(r"C:\app\app.exe");
-    let (provider, _) = FakeProvider::new(host.clone(), host);
-    let prompt = identity::Stated::answering(vec![Ok("alice's".to_owned())]);
-    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());
-    let (id, alice) = (
-        Id::try_from("frpc").unwrap(),
-        crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, 1001]),
-    );
-    let password = || {
-        mgr.password(&id, DaemonKind::Service, "alice", || Ok(alice.clone()))
-            .unwrap()
-    };
-    assert_eq!(password(), "alice's");
-
-    mgr.forget_refused(|| Ok(None));
-
-    assert_eq!(password(), "alice's");
-    assert_eq!(*prompt.asked.lock().unwrap(), ["alice"]);
-}
-
 /// With a prompt there to ask, an install of a daemon whose account needs no password reads nothing ahead and asks
 /// nobody: LocalSystem, a built-in or a virtual account, as a `protocol: native` or a `protocol: plain` service, and a
 /// task of a built-in.

@@ -1197,7 +1197,8 @@ impl Error {
                 "The account could not log on: the password may be wrong, or the account may lack the right to log \
                  on as a service or be disabled, locked out or expired. A service keeps the password it was installed \
                  with: if that is wrong, uninstall the daemon and install it again with the right one. If the \
-                 password came from GOETIA_SERVICE_PASSWORD, correct the variable first.",
+                 password came from GOETIA_SERVICE_PASSWORD, correct the variable first; if it was typed at the prompt, \
+                 the account's next daemon asks for it again.",
             ),
             Error::Kept(kept) => kept.remedy(),
             _ => None,
