@@ -4,13 +4,14 @@
 //! pins agreement with real launchd for the first fire.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use goetia::backend::launchd::manager::Launchd;
 use goetia::manager::ServiceManager as _;
 use goetia::testing::{system_zone, task};
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::launchd::{Guard, holds_a_run, print_field, print_job};
 use crate::support::tasks::{id_of, sh, task_status};
@@ -46,22 +47,34 @@ fn relative(time: Timestamp, first: Timestamp) -> String {
     format!("{:.1?} {side}", gap.unsigned_abs())
 }
 
-/// `next_run` of a timer with 180 entries (four minutes, nine hours, five weekdays) is when launchd runs
-/// the job: its run begins in the minute `next_run` names.
-#[skuld::test]
-fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Group) {
+/// A timer installed and enabled for one attempt, with what the test checks it against. Dropping it
+/// uninstalls the timer, then removes `dir`.
+struct Armed {
+    _guard: Guard,
+    _dir: tempfile::TempDir,
+    id: String,
+    timer: String,
+    schedule: String,
+    first: Timestamp,
+    enabled: Timestamp,
+    next_run: SystemTime,
+    ran: PathBuf,
+}
+
+/// Plans a timer whose earliest entry is `first`, installs and enables it, and reads its `next_run`.
+/// `None` when setup reached `first`: the attempt cannot tell when launchd armed the timer, so it is
+/// uninstalled and says how long setup took.
+fn arm(mgr: &Launchd, zone: &TimeZone) -> Option<Armed> {
     let id = support::random_test_id();
     let task_id = id_of(&id);
     let timer = format!("{id}@timer");
-    let mgr = Launchd::new();
-    let zone = system_zone().expect("the system time zone");
 
     // The earliest entry is the start of a minute 120 to 180 s ahead: a margin for launchd to arm the
-    // timer. An arm that comes later misses it, the job runs at a later entry, and the test fails.
+    // timer.
     let now = Timestamp::now();
     let first = Timestamp::from_second((now.as_second() + 120) / 60 * 60 + 60).expect("a time");
     let lead = Duration::try_from(first.duration_since(now)).expect("a fire ahead");
-    let local = first.to_zoned(zone);
+    let local = first.to_zoned(zone.clone());
     let list = |base: i8, step: i8, n: i8, modulo: i8| {
         (0..n)
             .map(|k| ((base + step * k) % modulo).to_string())
@@ -78,24 +91,69 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
     let ran = dir.path().join("ran");
     let mut command = sh(r#"date +%s >> "$1""#);
     command.extend(["sh".to_string(), ran.to_str().expect("a UTF-8 temp path").to_string()]);
-    let _guard = Guard::install(&mgr, &task(&id, command, Some(&schedule)));
+    let guard = Guard::install(mgr, &task(&id, command, Some(&schedule)));
     mgr.enable(&task_id).expect("enable");
     let enabled = Timestamp::now();
-    let status = task_status(&mgr, &task_id);
+    let status = task_status(mgr, &task_id);
     let returned = Timestamp::now();
     let next_run = status
         .next_run
         .unwrap_or_else(|| panic!("an armed timer has a next run: {status:?}"));
 
-    // Waiting for any `next_run` but `first` could outlast the test's kill.
+    if returned >= first {
+        eprintln!(
+            "{timer}: setup took {:.1?} against a lead of {lead:.1?}, reaching the first fire {first}; planning again",
+            returned.duration_since(now).unsigned_abs(),
+        );
+        return None;
+    }
+    // goetia computed `next_run` before `first`, so `first` is the entry it must name. Waiting for any
+    // other could also outlast the test's kill.
     assert!(
         at(next_run) == first,
-        "{timer}: next_run {} is not the first fire {first} of `{schedule}`; the lead was {lead:.1?}, enable returned {} it, status returned {} it. If status returned after `first`, a later entry is expected and the lead is too short for this machine",
+        "{timer}: next_run {} is not the first fire {first} of `{schedule}`; the lead was {lead:.1?}, enable returned {} it, status returned {} it",
         at(next_run),
         relative(enabled, first),
         relative(returned, first),
     );
-    let listed = print_job(&timer).stdout.matches("descriptor = ").count();
+    Some(Armed {
+        _guard: guard,
+        _dir: dir,
+        id,
+        timer,
+        schedule,
+        first,
+        enabled,
+        next_run,
+        ran,
+    })
+}
+
+/// `next_run` of a timer with 180 entries (four minutes, nine hours, five weekdays) is when launchd runs
+/// the job: its run begins in the minute `next_run` names.
+#[skuld::test]
+fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Group) {
+    let mgr = Launchd::new();
+    let zone = system_zone().expect("the system time zone");
+    // A slow machine re-plans until one setup fits in its lead; the test's kill bounds a machine that
+    // never does.
+    let armed = loop {
+        if let Some(armed) = arm(&mgr, &zone) {
+            break armed;
+        }
+    };
+    let Armed {
+        ref id,
+        ref timer,
+        ref schedule,
+        first,
+        enabled,
+        next_run,
+        ref ran,
+        ..
+    } = armed;
+
+    let listed = print_job(timer).stdout.matches("descriptor = ").count();
     assert_eq!(
         listed, 180,
         "{timer}: `launchctl print` lists the entries of `{schedule}`"
@@ -111,11 +169,11 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
     wait::until_paced(Duration::from_millis(100), || {
         // `print` is read before the file: a run it shows ended had written its line by then.
         let in_run = (SystemTime::now() >= end).then(|| {
-            let printed = print_job(&id).stdout;
+            let printed = print_job(id).stdout;
             state = Some(print_field(&printed, "state = ").map(str::to_string));
             holds_a_run(&printed)
         });
-        began = started(&ran);
+        began = started(ran);
         began.is_some() || in_run == Some(false)
     });
     let Some(began) = began else {
@@ -125,8 +183,8 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
             relative(enabled, first),
             waiting.elapsed(),
             state.flatten(),
-            runs_of(&timer),
-            runs_of(&id),
+            runs_of(timer),
+            runs_of(id),
         );
     };
     assert!(

@@ -14,7 +14,8 @@ status-level = "skip"
 final-status-level = "skip"
 
 # The calendar test waits for a timer's real fire: up to four minutes from its start (a lead of at most
-# three, then the minute the fire names).
+# three, then the minute the fire names). A setup that reaches the fire re-plans and restarts that wait;
+# ten minutes leave room for one, and the kill is the only bound on a machine always slower than the lead.
 [[profile.ci.overrides]]
 filter = 'test(=calendar::next_run_is_when_launchd_runs_the_job)'
 slow-timeout = { period = "60s", terminate-after = 10 }
