@@ -11,11 +11,16 @@ use super::*;
 use crate::backend::scm::shim::acl::acl_tests::windows::junction;
 use crate::backend::scm::test_support::{make_mount_point, set_reparse_point};
 
-/// A junction `link` in `dir`, to a folder holding the file `victim.txt`. Returns that folder, which
-/// is removed with the tempdir.
-fn linked(dir: &Path) -> tempfile::TempDir {
+/// A temporary folder holding `victim.txt` ("keep"), where a link that leads somewhere unexpected leads.
+pub(in crate::backend::scm) fn link_target() -> tempfile::TempDir {
     let target = tempfile::tempdir().unwrap();
     fs::write(target.path().join("victim.txt"), "keep").unwrap();
+    target
+}
+
+/// A junction `link` in `dir`, to a [`link_target`], which is returned and removed with its tempdir.
+fn linked(dir: &Path) -> tempfile::TempDir {
+    let target = link_target();
     junction(&dir.join("link"), target.path());
     target
 }
@@ -44,7 +49,14 @@ fn nothing_of_a_links_target_is_listed_or_opened_through_a_handle_on_the_link() 
     let link = Dir::open_even_if_link(&dir.path().join("link")).unwrap();
 
     let listed = link.list().unwrap();
-    let opened = link.open_in(OsStr::new("victim.txt"), FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0);
+    let opened = link.open_in(
+        OsStr::new("victim.txt"),
+        FILE_READ_ATTRIBUTES,
+        SHARE_ALL,
+        FILE_OPEN,
+        0,
+        None,
+    );
 
     assert!(listed.is_empty(), "the target's files are not listed");
     assert_eq!(opened.err(), Some(STATUS_REPARSE_POINT_NOT_RESOLVED));
@@ -58,8 +70,7 @@ fn a_directory_that_becomes_a_mount_point_while_held_lists_nothing_and_opens_not
     let dir = tempfile::tempdir().unwrap();
     let held = dir.path().join("held");
     fs::create_dir(&held).unwrap();
-    let target = tempfile::tempdir().unwrap();
-    fs::write(target.path().join("victim.txt"), "keep").unwrap();
+    let target = link_target();
     let handle = Dir::open(&held).unwrap();
 
     make_mount_point(&held, target.path());
@@ -67,7 +78,14 @@ fn a_directory_that_becomes_a_mount_point_while_held_lists_nothing_and_opens_not
     assert!(handle.list().unwrap().is_empty());
     assert_eq!(
         handle
-            .open_in(OsStr::new("victim.txt"), FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0)
+            .open_in(
+                OsStr::new("victim.txt"),
+                FILE_READ_ATTRIBUTES,
+                SHARE_ALL,
+                FILE_OPEN,
+                0,
+                None
+            )
             .err(),
         Some(STATUS_REPARSE_POINT_NOT_RESOLVED)
     );
@@ -107,7 +125,7 @@ fn a_name_with_a_nul_is_refused_and_not_cut() {
 
     let opened = Dir::open(dir.path())
         .unwrap()
-        .open_in(&name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0);
+        .open_in(&name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0, None);
 
     assert_eq!(opened.err(), Some(STATUS_OBJECT_NAME_INVALID));
 }

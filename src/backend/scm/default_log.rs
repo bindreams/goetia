@@ -18,9 +18,9 @@ use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, STATUS_DELETE_PENDING};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
 
+use super::dir::{Dir, SHARE_ALL};
 use super::folder::logs_folder;
 use super::link::{is_link, standard_info};
-use super::runs::dir::{Dir, SHARE_ALL};
 use super::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, ObjectId, index_at};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};
@@ -264,7 +264,7 @@ fn what_is_at(path: &Path) -> AtName {
     let Ok(folder) = Dir::open(folder) else {
         return AtName::Other;
     };
-    match folder.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0) {
+    match folder.open_in(name, FILE_READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, 0, None) {
         Err(STATUS_DELETE_PENDING) => AtName::DeletePending,
         Ok(file) if is_link(&file).unwrap_or(false) => AtName::Link,
         Ok(file) if file.metadata().is_ok_and(|metadata| metadata.is_dir()) => AtName::Directory,

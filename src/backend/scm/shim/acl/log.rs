@@ -1,9 +1,9 @@
 //! Judges a daemon's own `logs:` path at install; the shim opens it as the daemon's account and refuses a link at
 //! its name. The log's folder is the one the name is looked up in after links are followed; it is judged strictly
-//! ([`ObjectKind::LogFolder`]), every folder above it as any folder and every link on the way as one that nobody else
-//! may retarget ([`ObjectKind::Link`]). A log that exists is judged by its own
-//! permissions and refused if it is a link or has more than one name; one that does not is judged by what it would
-//! inherit ([`inherited_file`]). A missing folder is refused, and so is a name with a stream in it.
+//! ([`ObjectKind::TargetFolder`]), every folder above it as any folder and every link on the way as one that nobody
+//! else may retarget ([`ObjectKind::Link`]). A log that exists is judged by its own permissions and refused if it is
+//! a link or has more than one name; one that does not is judged by what it would inherit ([`inherited_file`]). A
+//! missing folder is refused, and so is a name with a stream in it.
 
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -144,7 +144,7 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
         return Err(not_a_folder(&final_folder));
     }
     let made = inherited_file(&own, daemon, shown_folder.join(name));
-    own.kind = ObjectKind::LogFolder;
+    own.kind = ObjectKind::TargetFolder;
     let mut chain = system::read_chain_through(folder, &final_folder).map_err(on_volume)?;
     chain.insert(0, own);
 
