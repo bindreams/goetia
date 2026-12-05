@@ -333,7 +333,8 @@ pub(crate) enum Judged {
 /// Refuses a service host at `path` that is a link of any kind, a name-surrogate reparse point whether flagged as a
 /// file or a directory ([`Error::ShimHostLink`]): goetia registers the file itself, whatever [`CheckPermissions`] is.
 /// A host whose folder holds no such name, which the provider was to place, is [`Error::ShimHostMissing`], and one
-/// whose type cannot be read (its folder among them, missing or unreachable) an error naming it: never a pass. Reading the type takes only the right to read the host's attributes.
+/// whose type cannot be read (its folder among them, missing or unreachable) an error naming it: never a pass.
+/// Reading the type takes only the right to read the host's attributes.
 #[cfg(windows)]
 pub(crate) fn refuse_host_link(path: &Path) -> Result<()> {
     let file = system::open_for(path, windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES).map_err(|e| {
