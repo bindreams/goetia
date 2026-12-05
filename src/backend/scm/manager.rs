@@ -51,7 +51,7 @@
 //!
 //! **4. A real account needs `SeServiceLogonRight`.** `CreateServiceW`
 //! succeeds without it; the first start then fails with error 1069
-//! (`ERROR_LOGON_FAILURE`) while `install` has already reported success. See
+//! (`ERROR_SERVICE_LOGON_FAILED`) while `install` has already reported success. See
 //! `identity::grant_logon_right`, called before the service is
 //! created or changed, for every account [`generate::account_needs_password`]
 //! says needs a password — every other account (`LocalSystem`, a built-in, or an
@@ -1518,7 +1518,7 @@ fn service_gate(reg: &ScmRegistration, written: Option<identity::Written>, reads
     let account = service_account(reg, written)?;
     // A real account was refused if it is not a user, before its password is read, and the right is granted to
     // the SID that check found. Without a password, install would report success and every start would fail
-    // with error 1069 (`ERROR_LOGON_FAILURE`), so a missing one is refused.
+    // with error 1069 (`ERROR_SERVICE_LOGON_FAILED`), so a missing one is refused.
     //
     // Any other account is never given a password: `identity::password` reads `GOETIA_SERVICE_PASSWORD` first,
     // which may be left over from installing another daemon, and nothing else would

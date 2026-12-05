@@ -7,7 +7,7 @@
 //!
 //! **A real account needs a logon right.** `CreateServiceW` succeeds
 //! without `SeServiceLogonRight`, and the service's first start then fails with error 1069
-//! (`ERROR_LOGON_FAILURE`) — install reports success, boot fails silently. A task's
+//! (`ERROR_SERVICE_LOGON_FAILED`) — install reports success, boot fails silently. A task's
 //! first start without `SeBatchLogonRight` starts nothing and raises nothing.
 //! `sc.exe` does not grant either. [`grant_logon_right`] grants
 //! one via `LsaAddAccountRights`, idempotently (adding a right an account
