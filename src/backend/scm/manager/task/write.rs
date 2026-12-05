@@ -40,6 +40,7 @@ use crate::backend::scm::sid::{Sid, distinct, sid_from_parts};
 use crate::backend::scm::task_xml::{TaskXml, Token, builtin_sid};
 use crate::backend::{Identity, InstalledService, WriteOutcome};
 use crate::error::{Error, Result};
+use crate::manager::flow::{require_armable, require_marked};
 use crate::manager::{RunInFlight, State};
 use crate::spec::{Builtin, DaemonKind, DaemonSpec, Id};
 
@@ -90,7 +91,7 @@ pub(super) fn password_of(account: &TaskAccount, read: impl FnOnce(&str) -> Resu
 }
 
 /// [`password_of`] for task `id` registered as `stored`, whose blob holds `spec`, with the variable alone, for the
-/// test helper. The account is looked up as [`Scm::task_set_armed`] looks it up.
+/// test helper. Nothing is asked, so the account is never looked up.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn registration_password(id: &Id, stored: &StoredAccount, spec: &DaemonSpec) -> Result<Option<String>> {
     let (account, written) = match stored {
@@ -607,78 +608,117 @@ impl Scm {
         self.task_set_armed(snapshot, false)
     }
 
-    /// [`Self::task_set_armed_with`] over the machine's records, with the manager's password, asked by the SID
-    /// the account resolves to as [`TaskSnapshot::other_account`] resolves it.
+    /// [`Self::task_set_armed_with`] over the machine's records and account lookup, with the manager's password,
+    /// asked by the SID the account resolves to as [`TaskSnapshot::other_account`] resolves it.
     fn task_set_armed(&self, snapshot: &TaskSnapshot, armed: bool) -> Result<()> {
         let runs = Runs::of(&program_data()?, snapshot.id());
-        self.task_set_armed_with(snapshot, armed, &runs, |account, written| {
+        self.task_set_armed_with(snapshot, armed, &runs, sid_of_account, |account, written| {
             self.password(snapshot.id(), DaemonKind::Task, account, || {
                 sid_of_account(account, written)
             })
         })
     }
 
-    /// Registers `snapshot`'s task again armed or not, and nothing else changed. `disable` removes the
-    /// triggers. `enable`, when at least one stored trigger is switched on, keeps the stored triggers as
-    /// they are and sets the task's own flag; when there is none, it compiles them from the blob (a blob
-    /// that will not decode is the error). Either way the task's own flag is true.
+    /// Registers `snapshot`'s task again armed or not, and nothing else changed ([`armed_registration`]).
     /// `password` reads the real user's password for the user's name and how the blob's spec wrote it (`None` for a
-    /// principal), which is asked before anything is sent.
+    /// principal), which is asked before anything is sent; `lookup` finds an account's SID.
     ///
-    /// Refused first under the removal's marker ([`unfinished_change`]), before the password is asked for. Then
-    /// refused when the registration is for another account than the blob's user names now
-    /// ([`TaskSnapshot::other_account`]): registering it in place would move the principal and keep the old
-    /// account's security descriptor, so its shim could not read the task. A lookup that cannot answer is no
-    /// refusal.
+    /// Refused first under the removal's marker ([`unfinished_change`]), before the password is asked for. A person
+    /// may take a while to type it, so after a password is read the marker is looked for again and the task read
+    /// again: one that changed meanwhile is built again from the new read, and its account's password read again,
+    /// which a prompt that answered the account already gives without asking. A task gone meanwhile is
+    /// [`Error::NotInstalled`].
     pub(super) fn task_set_armed_with(
         &self,
         snapshot: &TaskSnapshot,
         armed: bool,
         runs: &Runs,
-        password: impl FnOnce(&str, Option<Written<'_>>) -> Result<String>,
+        lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
+        mut password: impl FnMut(&str, Option<Written<'_>>) -> Result<String>,
     ) -> Result<()> {
-        let (verb, id) = (if armed { "enable" } else { "disable" }, snapshot.id());
-        let closed = runs
-            .is_closed()
-            .map_err(|e| Error::os(format!("check whether `{id}` is being installed or uninstalled"), e))?;
-        if closed {
-            return Err(Error::os(
-                format!("{verb} `{id}`"),
-                std::io::Error::new(std::io::ErrorKind::ResourceBusy, unfinished_change(id.as_str())),
-            ));
-        }
-        let registered = snapshot.registered();
-        let xml = if !armed {
-            TaskXml::without_triggers(&registered.xml)?
-        } else if TaskXml::has_triggers(&registered.xml) {
-            TaskXml::with_own_flag(&registered.xml, true)?
-        } else {
-            let blob = snapshot.blob().map_err(Error::kept)?;
-            TaskXml::with_triggers(&registered.xml, &blob.spec)?
-        };
-        let (account, written) = match stored_account(registered)? {
-            StoredAccount::Blob(account) => {
-                if let Some(shown) = snapshot.other_account(sid_of_account)? {
-                    return Err(Error::os(
-                        format!("{verb} `{id}`"),
-                        std::io::Error::other(registered_for_another_account(id, &shown)),
-                    ));
+        let id = snapshot.id();
+        let verb = if armed { "enable" } else { "disable" };
+        let mut reread: Option<TaskSnapshot> = None;
+        // No cap: each turn follows a change to the task, not a wait for time to pass.
+        loop {
+            let current = reread.as_ref().unwrap_or(snapshot);
+            refuse_under_marker(runs, verb, id)?;
+            let (xml, account, written) = armed_registration(current, armed, verb, &lookup)?;
+            let password = password_of(&account, |name| password(name, written))?;
+            if password.is_some() {
+                refuse_under_marker(runs, verb, id)?;
+                let again = require_marked(id, self.task_read(id)?)?;
+                if again.registered() != current.registered() {
+                    if armed {
+                        require_armable(&again)?;
+                    }
+                    reread = Some(again);
+                    continue;
                 }
-                let blob = snapshot.blob().map_err(Error::kept)?;
-                (account, written_user(&blob.spec.common().user))
             }
-            // Registered again under its own principal, as it stands: no other account to move it to.
-            StoredAccount::Principal(account) => (account, None),
-        };
-        let password = password_of(&account, |name| password(name, written))?;
-        let path = TaskPath::of(snapshot.id());
-        match self.tasks.register(&path, &xml, &account, password.as_deref(), true)? {
-            Registration::Created => Ok(()),
-            Registration::Raced => Err(Error::NotInstalled {
-                id: snapshot.id().to_string(),
-            }),
+            return match self
+                .tasks
+                .register(&TaskPath::of(id), &xml, &account, password.as_deref(), true)?
+            {
+                Registration::Created => Ok(()),
+                Registration::Raced => Err(Error::NotInstalled { id: id.to_string() }),
+            };
         }
     }
+}
+
+/// Refuses `verb` of task `id` while the removal's marker stands ([`unfinished_change`]).
+fn refuse_under_marker(runs: &Runs, verb: &str, id: &Id) -> Result<()> {
+    let closed = runs
+        .is_closed()
+        .map_err(|e| Error::os(format!("check whether `{id}` is being installed or uninstalled"), e))?;
+    if closed {
+        return Err(Error::os(
+            format!("{verb} `{id}`"),
+            std::io::Error::new(std::io::ErrorKind::ResourceBusy, unfinished_change(id.as_str())),
+        ));
+    }
+    Ok(())
+}
+
+/// What `verb` registers of `snapshot`'s task: its XML armed or not, the account, and how the blob's spec wrote it
+/// (`None` for a principal). `disable` removes the triggers. `enable`, when at least one stored trigger is switched
+/// on, keeps the stored triggers as they are and sets the task's own flag; when there is none, it compiles them from
+/// the blob (a blob that will not decode is the error). Either way the task's own flag is true.
+///
+/// Refused when the registration is for another account than the blob's user names now
+/// ([`TaskSnapshot::checked_account`], by `lookup`): registering it in place would move the principal and keep the
+/// old account's security descriptor, so its shim could not read the task. A lookup that cannot answer fails it.
+fn armed_registration<'s>(
+    snapshot: &'s TaskSnapshot,
+    armed: bool,
+    verb: &str,
+    lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
+) -> Result<(String, TaskAccount, Option<Written<'s>>)> {
+    let (registered, id) = (snapshot.registered(), snapshot.id());
+    let xml = if !armed {
+        TaskXml::without_triggers(&registered.xml)?
+    } else if TaskXml::has_triggers(&registered.xml) {
+        TaskXml::with_own_flag(&registered.xml, true)?
+    } else {
+        let blob = snapshot.blob().map_err(Error::kept)?;
+        TaskXml::with_triggers(&registered.xml, &blob.spec)?
+    };
+    let (account, written) = match stored_account(registered)? {
+        StoredAccount::Blob(account) => {
+            let (blob, other) = snapshot.checked_account(lookup)?;
+            if let Some(shown) = other {
+                return Err(Error::os(
+                    format!("{verb} `{id}`"),
+                    std::io::Error::other(registered_for_another_account(id, &shown)),
+                ));
+            }
+            (account, written_user(&blob.spec.common().user))
+        }
+        // Registered again under its own principal, as it stands: no other account to move it to.
+        StoredAccount::Principal(account) => (account, None),
+    };
+    Ok((xml, account, written))
 }
 
 // Retype ==============================================================================================================

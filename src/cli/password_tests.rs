@@ -9,7 +9,7 @@ use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 
 use super::{Terminal, is_console, message, prompt};
-use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest, account_name_of_sid, sid_for_account_name};
+use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest, account_name_of_sid};
 use crate::backend::scm::sid::sid_display;
 use crate::backend::scm::wide::wide_null;
 use crate::elevation::test_support::process_user_sid;
@@ -20,19 +20,12 @@ fn id(name: &str) -> Id {
     Id::try_from(name.to_string()).unwrap()
 }
 
-/// Asks `prompt` for the password of `account`, which daemon `daemon` runs as, with the account's SID as the caller
-/// found it: a SID string is this process's account.
+/// Asks `prompt` for the password of `account`, which daemon `daemon` runs as. The console is not told the SID.
 fn ask(prompt: &dyn PasswordPrompt, account: &str, daemon: &str) -> crate::Result<String> {
-    let id = id(daemon);
-    let sid = if account.starts_with("S-1-") {
-        process_user_sid()
-    } else {
-        sid_for_account_name(account, None).expect("the account exists").0
-    };
     prompt.ask(&PasswordRequest {
         account,
-        sid: &sid,
-        id: &id,
+        sid: &process_user_sid(),
+        id: &id(daemon),
         kind: DaemonKind::Task,
     })
 }
@@ -41,16 +34,6 @@ fn ask(prompt: &dyn PasswordPrompt, account: &str, daemon: &str) -> crate::Resul
 /// is SYSTEM, and its bare name need not resolve when it is an Azure AD account.
 fn me() -> String {
     account_name_of_sid(&process_user_sid()).expect("the account this test runs as has a name")
-}
-
-/// An account other than [`me`] that every Windows machine has.
-fn other() -> &'static str {
-    let (system, _) = sid_for_account_name("SYSTEM", None).expect("SYSTEM resolves");
-    if process_user_sid() == system {
-        "LOCAL SERVICE"
-    } else {
-        "SYSTEM"
-    }
 }
 
 /// What the console was asked, and the answers it gives in order.
@@ -91,84 +74,47 @@ fn on_a_console_the_answer_is_the_password_and_the_prompt_names_the_account_and_
     );
 }
 
-/// Each account is asked for its own password, once: a later ask for it (another daemon, the install's write
-/// after its ask before the lock) takes its answer.
+/// What the console gives back is the ask's outcome, each time it is asked: Ctrl+C interrupts the command, Esc or
+/// Ctrl+D cancels the prompt of that account, and any other failure fails it with its cause and names the variable.
+/// That includes inquire finding no terminal: the command found a console before it made the prompt, so the console
+/// is not what is missing.
 #[skuld::test]
-fn each_account_is_asked_once_for_its_own_password() {
+fn what_the_console_gives_back_is_the_asks_outcome() {
     let name = me();
-    let typed = Typed::answering(vec![Ok("mine".to_owned()), Ok("system's".to_owned())]);
+    let typed = Typed::answering(vec![
+        Err(inquire::InquireError::OperationInterrupted),
+        Err(inquire::InquireError::OperationCanceled),
+        Err(inquire::InquireError::IO(std::io::Error::other(
+            "the console went away",
+        ))),
+        Err(inquire::InquireError::NotTTY),
+    ]);
     let prompt = Terminal::with(|message: &str| typed.type_in(message));
 
-    assert_eq!(ask(&prompt, &name, "nightly").unwrap(), "mine");
-    assert_eq!(ask(&prompt, other(), "weekly").unwrap(), "system's");
-    assert_eq!(ask(&prompt, &name, "weekly").unwrap(), "mine");
-    assert_eq!(ask(&prompt, other(), "nightly").unwrap(), "system's");
-    assert_eq!(typed.asked().len(), 2, "{:?}", typed.asked());
-}
-
-/// `SYSTEM` and `NT AUTHORITY\SYSTEM` are one account, by the SID the request carries: it is asked once.
-#[skuld::test]
-fn every_spelling_of_an_account_is_one_account() {
-    let typed = Typed::answering(vec![Ok("typed".to_owned())]);
-    let prompt = Terminal::with(|message: &str| typed.type_in(message));
-
-    assert_eq!(ask(&prompt, "SYSTEM", "nightly").unwrap(), "typed");
-    assert_eq!(ask(&prompt, r"NT AUTHORITY\SYSTEM", "weekly").unwrap(), "typed");
-    assert_eq!(typed.asked().len(), 1, "{:?}", typed.asked());
-}
-
-/// Ctrl+C or Esc at the prompt fails the write that asked, and every later one for that account, as cancelled,
-/// asking nothing more; another account is still asked.
-#[skuld::test]
-fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
-    let name = me();
-    for cancel in [
-        inquire::InquireError::OperationInterrupted,
-        inquire::InquireError::OperationCanceled,
+    let err = ask(&prompt, &name, "nightly").unwrap_err();
+    assert!(
+        matches!(&err, Error::PromptInterrupted { account, kind: DaemonKind::Task } if *account == name),
+        "{err:?}"
+    );
+    let err = ask(&prompt, &name, "nightly").unwrap_err();
+    assert!(
+        matches!(&err, Error::PromptCancelled { account, kind: DaemonKind::Task } if *account == name),
+        "{err:?}"
+    );
+    for cause in [
+        "the console went away".to_owned(),
+        inquire::InquireError::NotTTY.to_string(),
     ] {
-        let typed = Typed::answering(vec![Err(cancel), Ok("system's".to_owned())]);
-        let prompt = Terminal::with(|message: &str| typed.type_in(message));
-
-        for daemon in ["nightly", "weekly"] {
-            let err = ask(&prompt, &name, daemon).unwrap_err();
-            assert!(
-                matches!(&err, Error::PromptCancelled { account, kind: DaemonKind::Task } if *account == name),
-                "{err:?}"
-            );
-        }
-        assert_eq!(ask(&prompt, other(), "nightly").unwrap(), "system's");
-        assert_eq!(typed.asked().len(), 2);
+        let err = ask(&prompt, &name, "nightly").unwrap_err();
+        assert_eq!(
+            err.report().to_string(),
+            format!(
+                "failed to ask for the password of task account `{name}`: {cause}. Set GOETIA_SERVICE_PASSWORD and \
+                 run the command again."
+            )
+        );
     }
-}
-
-/// A failure of the prompt is reported with its cause, for that ask and every later one for the account, and names
-/// the variable as the way forward. That includes inquire finding no terminal: the command found a console before it
-/// made the prompt, so the console is not what is missing.
-#[skuld::test]
-fn a_failed_prompt_is_reported_with_its_cause_every_time() {
-    let name = me();
-    for (failure, cause) in [
-        (
-            inquire::InquireError::IO(std::io::Error::other("the console went away")),
-            "the console went away".to_owned(),
-        ),
-        (inquire::InquireError::NotTTY, inquire::InquireError::NotTTY.to_string()),
-    ] {
-        let typed = Typed::answering(vec![Err(failure)]);
-        let prompt = Terminal::with(|message: &str| typed.type_in(message));
-
-        for daemon in ["nightly", "weekly"] {
-            let err = ask(&prompt, &name, daemon).unwrap_err();
-            assert_eq!(
-                err.report().to_string(),
-                format!(
-                    "failed to ask for the password of task account `{name}`: {cause}. Set GOETIA_SERVICE_PASSWORD \
-                     and run the command again."
-                )
-            );
-        }
-        assert_eq!(typed.asked().len(), 1);
-    }
+    assert_eq!(typed.asked().len(), 4, "{:?}", typed.asked());
 }
 
 /// A task's `user.id` is registered as the SID string itself: the prompt asks for that account, named as written.
@@ -185,7 +131,8 @@ fn an_account_given_as_a_sid_string_is_asked_for() {
     );
 }
 
-/// The account comes from the manifest or the registered task: what it holds is shown escaped.
+/// The account comes from the manifest or the registered task: what it holds is shown escaped, in the line that
+/// names it and the daemon.
 #[skuld::test]
 fn the_prompt_escapes_the_account() {
     let id = id("nightly");
@@ -195,7 +142,7 @@ fn the_prompt_escapes_the_account() {
         id: &id,
         kind: DaemonKind::Task,
     });
-    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+    assert_eq!(shown, r"Password of task account `ali\u{1b}[2Jce` for `nightly`:");
 }
 
 /// An empty line is refused and asked again, saying a password is required; any other is the answer.

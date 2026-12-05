@@ -2687,6 +2687,7 @@ fn disable_writes_no_triggers_and_enable_writes_the_compiled_ones_and_both_keep_
         &TaskSnapshot::new(id(), Ok(blob(&spec)), armed.clone()),
         false,
         &runs,
+        sid_of_account,
         |_, _| panic!("a service account reads no password"),
     )
     .unwrap();
@@ -2720,6 +2721,7 @@ fn disable_writes_no_triggers_and_enable_writes_the_compiled_ones_and_both_keep_
         &TaskSnapshot::new(id(), Ok(blob(&spec)), disabled),
         true,
         &runs,
+        sid_of_account,
         |_, _| panic!("a service account reads no password"),
     )
     .unwrap();
@@ -2771,8 +2773,10 @@ fn enable_keeps_the_triggers_that_are_there_and_needs_no_blob_for_them() {
         fake.on_register(Ok(Registration::Created));
         let scm = scm(&fake);
         let (_dir, runs) = records();
-        scm.task_set_armed_with(&snapshot, true, &runs, |account, _| no_password(account))
-            .unwrap();
+        scm.task_set_armed_with(&snapshot, true, &runs, sid_of_account, |account, _| {
+            no_password(account)
+        })
+        .unwrap();
         let calls = fake.calls();
         let Call::Register { xml, .. } = &calls[0] else {
             panic!("enable registers: {calls:?}");
@@ -2793,9 +2797,13 @@ fn enable_of_a_task_whose_blob_will_not_decode_is_refused_before_a_write_and_dis
     let scm = scm(&fake);
     let (_dir, runs) = records();
 
-    scm.task_set_armed_with(&undecodable(armed.clone()), false, &runs, |account, _| {
-        no_password(account)
-    })
+    scm.task_set_armed_with(
+        &undecodable(armed.clone()),
+        false,
+        &runs,
+        sid_of_account,
+        |account, _| no_password(account),
+    )
     .unwrap();
     let calls = fake.calls();
     let Call::Register { xml: disarmed, .. } = &calls[0] else {
@@ -2809,7 +2817,9 @@ fn enable_of_a_task_whose_blob_will_not_decode_is_refused_before_a_write_and_dis
         enabled: armed.enabled,
     };
     let refused = scm
-        .task_set_armed_with(&undecodable(disabled), true, &runs, |account, _| no_password(account))
+        .task_set_armed_with(&undecodable(disabled), true, &runs, sid_of_account, |account, _| {
+            no_password(account)
+        })
         .unwrap_err();
     assert!(refused.to_string().contains("will not decode"), "{refused}");
     assert_eq!(fake.calls().len(), 1, "nothing was sent");
@@ -2843,7 +2853,7 @@ fn enable_of_a_schedule_that_never_fires_arms_it() {
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&installed, true, &runs, |_, _| {
+        .task_set_armed_with(&installed, true, &runs, sid_of_account, |_, _| {
             panic!("a service account reads no password")
         })
         .unwrap();
@@ -2881,7 +2891,9 @@ fn enable_of_a_real_user_task_without_its_password_is_refused_before_any_write()
     let fake = Fake::new();
     let (_dir, runs) = records();
 
-    let refused = scm(&fake).task_set_armed_with(&snapshot, true, &runs, |account, _| no_password(account));
+    let refused = scm(&fake).task_set_armed_with(&snapshot, true, &runs, sid_of_account, |account, _| {
+        no_password(account)
+    });
 
     assert!(
         matches!(&refused, Err(Error::PasswordRequired { account, kind: DaemonKind::Task, .. }) if account == ALICE),
@@ -2896,7 +2908,9 @@ fn disable_of_a_real_user_task_without_its_password_is_refused_before_any_write(
     let fake = Fake::new();
     let (_dir, runs) = records();
 
-    let refused = scm(&fake).task_set_armed_with(&snapshot, false, &runs, |account, _| no_password(account));
+    let refused = scm(&fake).task_set_armed_with(&snapshot, false, &runs, sid_of_account, |account, _| {
+        no_password(account)
+    });
 
     assert!(matches!(refused, Err(Error::PasswordRequired { .. })), "{refused:?}");
     assert_eq!(fake.calls(), []);
@@ -2906,19 +2920,23 @@ fn disable_of_a_real_user_task_without_its_password_is_refused_before_any_write(
 fn enable_of_a_real_user_task_registers_it_again_with_its_password() {
     let (_, snapshot) = user_task(ALICE, ALICE, false);
     let fake = Fake::new();
+    fake.on_get(Ok(Some(snapshot.registered().clone())));
     fake.on_register(Ok(Registration::Created));
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, true, &runs, |_, _| Ok("secret".to_owned()))
+        .task_set_armed_with(&snapshot, true, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
         .unwrap();
 
     let calls = fake.calls();
-    let Call::Register {
-        who, password, update, ..
-    } = &calls[0]
+    let [
+        Call::Get(_),
+        Call::Register {
+            who, password, update, ..
+        },
+    ] = calls.as_slice()
     else {
-        panic!("enable registers: {calls:?}");
+        panic!("enable reads the task again after the password, then registers: {calls:?}");
     };
     assert_eq!(who, &TaskAccount::User(ALICE.to_owned()));
     assert_eq!(password.as_deref(), Some("secret"));
@@ -2942,12 +2960,13 @@ fn arming_asks_for_the_account_as_its_spec_wrote_it() {
     ] {
         for armed in [true, false] {
             let fake = Fake::new();
+            fake.on_get(Ok(Some(snapshot.registered().clone())));
             fake.on_register(Ok(Registration::Created));
             let (_dir, runs) = records();
             let asked = std::cell::RefCell::new(None);
 
             scm(&fake)
-                .task_set_armed_with(snapshot, armed, &runs, |account, written| {
+                .task_set_armed_with(snapshot, armed, &runs, sid_of_account, |account, written| {
                     *asked.borrow_mut() = Some(match written {
                         Some(Written::Name(n)) => format!("{n} as user.name"),
                         Some(Written::Sid(s)) => format!("{s} as user.id"),
@@ -2975,7 +2994,7 @@ fn arming_is_refused_naming(snapshot: &TaskSnapshot, armed: bool, registered: &s
     let (_dir, runs) = records();
 
     let refused = scm(&fake)
-        .task_set_armed_with(snapshot, armed, &runs, |_, _| {
+        .task_set_armed_with(snapshot, armed, &runs, sid_of_account, |_, _| {
             panic!("the refusal comes before the password is asked for")
         })
         .unwrap_err();
@@ -3053,9 +3072,9 @@ fn own_task(armed: bool) -> (TaskAccount, TaskSnapshot) {
     )
 }
 
-/// Whether `calls` is the one registration again of the task, as `account`.
+/// Whether `calls` is the read of the task after its password, then its one registration again, as `account`.
 fn registers_again_as(calls: &[Call], account: &TaskAccount) -> bool {
-    matches!(calls, [Call::Register { who, update: true, .. }] if who == account)
+    matches!(calls, [Call::Get(_), Call::Register { who, update: true, .. }] if who == account)
 }
 
 /// A blob whose user is a name goes through: the registration's SID is that name's.
@@ -3063,11 +3082,12 @@ fn registers_again_as(calls: &[Call], account: &TaskAccount) -> bool {
 fn enable_of_a_task_registered_for_the_sid_its_blobs_name_names_goes_through() {
     let (account, snapshot) = own_task(false);
     let fake = Fake::new();
+    fake.on_get(Ok(Some(snapshot.registered().clone())));
     fake.on_register(Ok(Registration::Created));
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, true, &runs, |_, _| Ok("secret".to_owned()))
+        .task_set_armed_with(&snapshot, true, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
         .unwrap();
 
     assert!(registers_again_as(&fake.calls(), &account), "{:?}", fake.calls());
@@ -3089,11 +3109,12 @@ fn disable_of_a_task_whose_xml_has_no_action_goes_through() {
         "precondition: the XML does not parse"
     );
     let fake = Fake::new();
+    fake.on_get(Ok(Some(snapshot.registered().clone())));
     fake.on_register(Ok(Registration::Created));
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, false, &runs, |_, _| Ok("secret".to_owned()))
+        .task_set_armed_with(&snapshot, false, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
         .unwrap();
 
     assert!(
@@ -3109,11 +3130,12 @@ fn disable_of_a_task_whose_blob_will_not_decode_goes_through() {
     let (_, alices) = user_task(ALICE, BOB, true);
     let snapshot = undecodable(alices.registered().clone());
     let fake = Fake::new();
+    fake.on_get(Ok(Some(snapshot.registered().clone())));
     fake.on_register(Ok(Registration::Created));
     let (_dir, runs) = records();
 
     scm(&fake)
-        .task_set_armed_with(&snapshot, false, &runs, |_, _| Ok("secret".to_owned()))
+        .task_set_armed_with(&snapshot, false, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
         .unwrap();
 
     assert!(
@@ -3121,6 +3143,102 @@ fn disable_of_a_task_whose_blob_will_not_decode_goes_through() {
         "{:?}",
         fake.calls()
     );
+}
+
+/// A person may take a while to type the password, and the task may change meanwhile (an install). `enable` and
+/// `disable` register what they build from the task as it stands once the password is given, so the change is kept;
+/// the account's password, given once, is not asked for again by a person.
+#[skuld::test]
+fn arming_registers_the_task_as_it_stands_after_the_password_is_asked() {
+    for armed in [true, false] {
+        let (_, snapshot) = user_task(ALICE, ALICE, !armed);
+        let changed = edited(&snapshot, |registered| {
+            registered.xml = registered
+                .xml
+                .replace("<Priority>5</Priority>", "<Priority>6</Priority>");
+        });
+        assert_ne!(changed.registered(), snapshot.registered(), "the change is made");
+        let fake = Fake::new();
+        fake.on_get(Ok(Some(changed.registered().clone())))
+            .on_get(Ok(Some(changed.registered().clone())))
+            .on_register(Ok(Registration::Created));
+        let (_dir, runs) = records();
+
+        scm(&fake)
+            .task_set_armed_with(&snapshot, armed, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
+            .unwrap();
+
+        let calls = fake.calls();
+        let Some(Call::Register { xml, .. }) = calls.last() else {
+            panic!("armed {armed}: registers: {calls:?}");
+        };
+        assert!(
+            xml.contains("<Priority>6</Priority>"),
+            "armed {armed}: the change is kept: {xml}"
+        );
+        assert_eq!(TaskXml::armed(xml), armed, "{xml}");
+        fake.finish();
+    }
+}
+
+/// An uninstall or an install that places the marker while the password is asked for: `enable` and `disable` refuse
+/// under it, as they would have before the ask, and send nothing.
+#[skuld::test]
+fn arming_is_refused_under_a_marker_placed_while_the_password_is_asked() {
+    for armed in [true, false] {
+        let (_, snapshot) = user_task(ALICE, ALICE, !armed);
+        let (_dir, runs) = made_records();
+        let fake = Fake::new();
+
+        let refused = scm(&fake)
+            .task_set_armed_with(&snapshot, armed, &runs, sid_of_account, |_, _| {
+                runs.close().unwrap();
+                Ok("secret".to_owned())
+            })
+            .unwrap_err();
+
+        let text = refused.report().to_string();
+        assert!(
+            text.contains("`nightly` is being, or did not finish being, installed or uninstalled"),
+            "armed {armed}: {text}"
+        );
+        assert!(
+            !fake.calls().iter().any(|call| matches!(call, Call::Register { .. })),
+            "armed {armed}: nothing was registered: {:?}",
+            fake.calls()
+        );
+    }
+}
+
+/// A lookup of the account that cannot answer (a domain controller that does not) fails `enable` and `disable` of a
+/// task that runs as a real user, as it fails an install: nothing is asked and nothing is sent. Registered again
+/// unchecked, the task could move to another account and keep the old one's security descriptor.
+#[skuld::test]
+fn arming_fails_when_the_account_cannot_be_looked_up() {
+    for armed in [true, false] {
+        let (_, snapshot) = user_task(ALICE, ALICE, !armed);
+        let fake = Fake::new();
+        let (_dir, runs) = records();
+        let unanswered = |name: &str, _: Option<Written<'_>>| -> Result<Sid> {
+            Err(Error::os(
+                format!("resolve SID for account `{name}`"),
+                std::io::Error::other("the domain controller did not answer"),
+            ))
+        };
+
+        let failed = scm(&fake)
+            .task_set_armed_with(&snapshot, armed, &runs, unanswered, |_, _| {
+                panic!("armed {armed}: asked for the password though the account could not be looked up")
+            })
+            .unwrap_err();
+
+        let text = failed.report().to_string();
+        assert!(
+            text.contains("the domain controller did not answer"),
+            "armed {armed}: {text}"
+        );
+        assert_eq!(fake.calls(), [], "armed {armed}: nothing was sent to Task Scheduler");
+    }
 }
 
 #[skuld::test]
@@ -3131,7 +3249,7 @@ fn enable_of_a_task_that_went_meanwhile_is_not_installed() {
     let (_dir, runs) = records();
 
     let failed = scm(&fake)
-        .task_set_armed_with(&snapshot_of(&spec, false), true, &runs, |account, _| {
+        .task_set_armed_with(&snapshot_of(&spec, false), true, &runs, sid_of_account, |account, _| {
             no_password(account)
         })
         .unwrap_err();
@@ -3148,7 +3266,7 @@ fn arming_is_refused_while_the_marker_stands(armed: bool) {
     let fake = Fake::new();
 
     let refused = scm(&fake)
-        .task_set_armed_with(&snapshot_of(&spec, !armed), armed, &runs, |_, _| {
+        .task_set_armed_with(&snapshot_of(&spec, !armed), armed, &runs, sid_of_account, |_, _| {
             panic!("the refusal comes before the password is asked for")
         })
         .unwrap_err();
@@ -3181,7 +3299,7 @@ fn arming_fails_when_the_marker_cannot_be_looked_for(armed: bool) {
     let fake = Fake::new();
 
     let failed = scm(&fake)
-        .task_set_armed_with(&snapshot_of(&spec, !armed), armed, &runs, |_, _| {
+        .task_set_armed_with(&snapshot_of(&spec, !armed), armed, &runs, sid_of_account, |_, _| {
             panic!("the failure comes before the password is asked for")
         })
         .unwrap_err();

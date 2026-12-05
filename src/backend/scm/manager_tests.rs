@@ -875,17 +875,59 @@ fn managed_begin_install_takes_no_lock_and_calls_no_provider() {
     let spec = daemon_spec(Restart::Never);
     let desired = mgr.render(&spec).unwrap();
 
-    let scope = mgr
-        .begin_install(
-            &spec,
-            &desired,
-            || -> Result<bool> { panic!("an install that asks nothing read ahead") },
-            &mut (),
-        )
-        .unwrap();
+    let scope = mgr.begin_install(&spec, &desired, || Ok(true), &mut ()).unwrap();
 
     assert!(scope.is_none(), "a managed install holds no lock");
     assert_eq!(*calls.lock().unwrap(), Vec::<&str>::new());
+}
+
+/// A prompt no test expects to be asked.
+struct NeverAsked;
+
+impl PasswordPrompt for NeverAsked {
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
+        panic!("the password of `{}` was asked for", request.account)
+    }
+}
+
+/// `spec` with its daemon run as `user`.
+fn as_user(spec: DaemonSpec, user: User) -> DaemonSpec {
+    match spec {
+        DaemonSpec::Service(service) => {
+            let mut fields = service.into_fields();
+            fields.common.user = user;
+            ServiceSpec::new(fields).map(DaemonSpec::from).unwrap()
+        }
+        DaemonSpec::Task(_) => crate::backend::scm::test_support::task_spec_as(user, Some("30 3 * * *")),
+    }
+}
+
+/// With a prompt there to ask, an install of a daemon whose account needs no password reads nothing ahead and asks
+/// nobody: LocalSystem, a built-in or a virtual account, as a `protocol: native` or a `protocol: plain` service, and a
+/// task of a built-in.
+#[skuld::test]
+fn an_install_whose_account_needs_no_password_reads_nothing_ahead_and_asks_nobody() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let host = command(r"C:\app\app.exe");
+    let (provider, _) = FakeProvider::new(host.clone(), host);
+    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(NeverAsked);
+    let native = daemon_spec(Restart::Never);
+    let task = crate::backend::scm::test_support::task_spec(Some("30 3 * * *"));
+    let mut specs = vec![native.clone(), simple_daemon(), task.clone()];
+    for user in ["LocalService", r"NT AUTHORITY\NetworkService", r"NT SERVICE\frpc"] {
+        specs.push(as_user(native.clone(), User::Name(user.to_owned())));
+        specs.push(as_user(simple_daemon(), User::Name(user.to_owned())));
+    }
+    specs.push(as_user(task, User::Name("LocalService".to_owned())));
+
+    for spec in &specs {
+        let desired = mgr.render(spec).unwrap();
+        mgr.ask_ahead_of(spec, &desired, || panic!("read ahead for {desired:?}"))
+            .unwrap();
+    }
 }
 
 /// A provided host that is the rendered one is accepted.
@@ -1709,6 +1751,7 @@ fn a_manager_with_nobody_to_ask_reads_nothing_ahead_and_its_write_requires_the_p
         PromptAbsence::NoPrompt,
         PromptAbsence::Declined,
         PromptAbsence::NoConsole,
+        PromptAbsence::StderrRedirected,
         PromptAbsence::DeclinedWithoutConsole,
     ] {
         let mgr = Scm::new().without_password_prompt(absence);

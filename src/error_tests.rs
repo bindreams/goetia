@@ -1052,7 +1052,8 @@ fn report_of_a_missing_password() {
 }
 
 /// A command that did not ask says how to be asked, where it can be: without `--no-interactive` on a console, from a
-/// console without one. Told not to with no console, only the variable can give the password.
+/// console when stdin is none, without redirecting stderr when stdin is a console and stderr no terminal. Told not to
+/// with no console, only the variable can give the password.
 #[skuld::test]
 fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
     for (absence, remedy) in [
@@ -1064,6 +1065,11 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
         (
             PromptAbsence::NoConsole,
             "set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console to be asked for it",
+        ),
+        (
+            PromptAbsence::StderrRedirected,
+            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it without redirecting stderr to be asked \
+             for it",
         ),
         (
             PromptAbsence::DeclinedWithoutConsole,
@@ -1080,6 +1086,52 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
             .to_string(),
             format!("task account `DOM\\bob` needs a password; {remedy}")
         );
+    }
+}
+
+/// A Ctrl+C at a password prompt stops the command, wherever the error that says so ends up: bare, under the step
+/// that asked, kept, or beside the failure that led to the ask. A cancelled prompt stops nothing.
+#[skuld::test]
+fn an_interrupted_prompt_is_found_wherever_it_is_carried() {
+    let interrupted = || Error::PromptInterrupted {
+        account: "alice".to_owned(),
+        kind: DaemonKind::Task,
+    };
+    let other = || Error::os("read", std::io::Error::other("failed"));
+    for (error, expected) in [
+        (interrupted(), true),
+        (
+            Error::Step {
+                what: "enable".to_owned(),
+                source: Box::new(interrupted()),
+            },
+            true,
+        ),
+        (Error::Kept(Arc::new(interrupted())), true),
+        (
+            Error::Both {
+                first: Box::new(other()),
+                then: Box::new(interrupted()),
+            },
+            true,
+        ),
+        (
+            Error::Both {
+                first: Box::new(interrupted()),
+                then: Box::new(other()),
+            },
+            true,
+        ),
+        (
+            Error::PromptCancelled {
+                account: "alice".to_owned(),
+                kind: DaemonKind::Task,
+            },
+            false,
+        ),
+        (other(), false),
+    ] {
+        assert_eq!(error.interrupted(), expected, "{error:?}");
     }
 }
 

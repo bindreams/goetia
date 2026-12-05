@@ -1249,7 +1249,8 @@ starts nothing and raises nothing.
   or renamed shows the same conflict, and `install --force` then works only
   with a `user:` that exists (moving the task to another account takes
   `--force` too). `enable` and `disable` refuse until then. While the account
-  cannot be looked up (an unreachable domain), the check is skipped.
+  cannot be looked up (an unreachable domain), a command that only reads the
+  task skips the check, with a warning, and `enable` and `disable` fail.
 - An install or an `uninstall` that did not finish can leave the task switched
   off and its run records closed: nothing starts it, and `start`, `run`,
   `enable`, `disable`, and a `stop` that finds a run to wait for fail saying
@@ -1532,7 +1533,7 @@ registers it again. It never reads a password from `goetia.yaml`. The password c
 2. A prompt on the console, when the command asks (below). It names the account and the daemon, and
    draws one `*` for each character typed; Backspace deletes one. An empty line is refused with "a
    password is required" and the prompt stays open: the variable set to an empty value gives the empty
-   password. Ctrl+C, Esc or Ctrl+D cancels the prompt.
+   password. Esc or Ctrl+D cancels the prompt; Ctrl+C stops the command.
 3. Neither: the command fails before it changes anything, naming the account.
 
 cmd and Windows PowerShell 5.1 cannot give a variable an empty value: `set GOETIA_SERVICE_PASSWORD=`
@@ -1559,7 +1560,9 @@ stdin is a console and stderr a terminal (the prompt reads the console's keys an
 then unless `--no-interactive`. mintty and other MSYS terminals give goetia a console unless their pseudo
 console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected or such a
 pipe, nothing can be asked: a command that needs a password fails, whatever the flags, and says to set the
-variable or, without `--no-interactive`, to run the command from a console.
+variable or, without `--no-interactive`, to run the command from a console. With stderr redirected, nobody would
+see the prompt: the command fails the same way and says, without `--no-interactive`, to run it without
+redirecting stderr.
 On Linux and macOS nothing is asked and the flags change nothing.
 
 Each account is asked once per command, and its answer goes to every daemon and every write of the
@@ -1572,7 +1575,9 @@ something else changes the daemon between that read and the install's own, and t
 change it, it asks at that point, which may be while it holds the machine's install lock. Every goetia
 command that takes that lock waits until you answer: installs of tasks and `protocol: plain` services, a
 `protocol: native` service that replaces a task, and uninstalls. After a cancelled prompt, every daemon
-of the command that runs as that account fails with nothing of it changed.
+of the command that runs as that account fails with nothing of it changed. After Ctrl+C, the daemon that asked
+fails with nothing of it changed and the command stops: the daemons after it are not tried, and `install --enable
+--start` does not start.
 
 ## The service host on Windows
 

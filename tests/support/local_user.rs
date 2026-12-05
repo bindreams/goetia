@@ -60,12 +60,12 @@ impl Drop for LocalUserGuard {
     }
 }
 
-/// A prompt that answers [`LocalUserGuard::PASSWORD`] and records its ask as `"ask"` in a call list, such as a
-/// `FakeProvider`'s, so the list shows when it was asked among the install's steps. It asks once per account: later
-/// calls for an account take that answer without asking, as [`PasswordPrompt::ask`] requires, and are not recorded.
+/// A prompt that answers [`LocalUserGuard::PASSWORD`] and records each ask as `"ask"` in a call list, such as a
+/// `FakeProvider`'s, so the list shows when it was asked among the install's steps. The manager asks it once per
+/// account.
 pub struct RecordingPrompt {
     calls: Arc<Mutex<Vec<&'static str>>>,
-    /// The SID of each account asked for, in the order first asked.
+    /// The SID of the account of each ask, in order.
     asked: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
@@ -77,8 +77,7 @@ impl RecordingPrompt {
         }
     }
 
-    /// The SIDs of the accounts it asked for, each once, in the order first asked; it outlives the prompt the
-    /// manager holds.
+    /// The SIDs of the accounts of its asks, in order; it outlives the prompt the manager holds.
     pub fn asked(&self) -> Arc<Mutex<Vec<Vec<u8>>>> {
         Arc::clone(&self.asked)
     }
@@ -86,11 +85,8 @@ impl RecordingPrompt {
 
 impl PasswordPrompt for RecordingPrompt {
     fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
-        let mut asked = self.asked.lock().unwrap();
-        if !asked.iter().any(|sid| sid == request.sid) {
-            asked.push(request.sid.to_vec());
-            self.calls.lock().unwrap().push("ask");
-        }
+        self.asked.lock().unwrap().push(request.sid.to_vec());
+        self.calls.lock().unwrap().push("ask");
         Ok(LocalUserGuard::PASSWORD.to_owned())
     }
 }

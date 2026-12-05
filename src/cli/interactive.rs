@@ -26,15 +26,38 @@ pub enum Asking {
     No(PromptAbsence),
 }
 
+/// What a command has to ask on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Console {
+    /// stdin is a console, which the prompt reads its keys from, and stderr a terminal, where it is drawn.
+    Present,
+    /// stdin is not a console: nothing can be typed.
+    Absent,
+    /// stdin is a console and stderr is not a terminal: the prompt would be drawn where nobody sees it.
+    StderrRedirected,
+}
+
+impl Console {
+    /// The console of a command whose stdin is a console or not, and whose stderr is a terminal or not.
+    pub fn of(stdin_is_console: bool, stderr_is_terminal: bool) -> Console {
+        match (stdin_is_console, stderr_is_terminal) {
+            (false, _) => Console::Absent,
+            (true, false) => Console::StderrRedirected,
+            (true, true) => Console::Present,
+        }
+    }
+}
+
 impl InteractiveArgs {
-    /// Whether to ask: only when `console` (stdin is a console and stderr a terminal), and then unless
-    /// `--no-interactive`. Not asking names what was missing, so the error offers only remedies that work.
-    pub fn resolve(self, console: bool) -> Asking {
+    /// Whether to ask: only on a `console`, and then unless `--no-interactive`. Not asking names what was missing,
+    /// so the error offers only remedies that work.
+    pub fn resolve(self, console: Console) -> Asking {
         match (console, self.no_interactive) {
-            (false, false) => Asking::No(PromptAbsence::NoConsole),
-            (false, true) => Asking::No(PromptAbsence::DeclinedWithoutConsole),
-            (true, true) => Asking::No(PromptAbsence::Declined),
-            (true, false) => Asking::Yes,
+            (Console::Present, false) => Asking::Yes,
+            (Console::Present, true) => Asking::No(PromptAbsence::Declined),
+            (_, true) => Asking::No(PromptAbsence::DeclinedWithoutConsole),
+            (Console::Absent, false) => Asking::No(PromptAbsence::NoConsole),
+            (Console::StderrRedirected, false) => Asking::No(PromptAbsence::StderrRedirected),
         }
     }
 }

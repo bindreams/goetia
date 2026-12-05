@@ -245,9 +245,9 @@ fn asking_manager(host: &ServiceAccountHost) -> (Scm, Arc<Mutex<Vec<Vec<u8>>>>) 
     (host.manager().with_password_prompt(prompt), asked)
 }
 
-/// With the variable unset, a real user's task, named by `user.name` (also a name that reads as a SID string) or by
-/// `user.id` (the SID string, which the task is registered with as it is), installs through the prompt, and `enable`
-/// and `disable` register it again through it: each asks for that account and registers the task as it.
+/// With the variable unset, a real user's task, named by `user.name` (also a name that starts as a SID string does)
+/// or by `user.id` (the SID string, which the task is registered with as it is), installs through the prompt, and
+/// `enable` and `disable` register it again through it: each asks for that account and registers the task as it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(scm_group)] _group: &Group) {
     assert!(
@@ -331,7 +331,7 @@ fn a_real_users_service_is_registered_with_the_prompts_answer(#[fixture(scm_grou
         let base = support::base_fields(id.as_str(), vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()]);
         let spec = ServiceSpec::new(ServiceFields {
             common: DaemonFields {
-                // `.\`: a bare name is not qualified yet (SCM error 1057).
+                // `.\`: SCM refuses a bare name with error 1057.
                 user: User::Name(format!(r".\{}", user.name())),
                 ..base.common
             },

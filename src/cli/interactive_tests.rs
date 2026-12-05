@@ -1,6 +1,6 @@
 use clap::Parser as _;
 
-use super::Asking;
+use super::{Asking, Console};
 use crate::cli::Cli;
 use crate::error::PromptAbsence;
 
@@ -9,10 +9,11 @@ fn parse(args: &[&str]) -> Cli {
 }
 
 /// Each command that can need a password takes the flags. It asks only on a console and without `--no-interactive`;
-/// otherwise it says which of the two it lacked, or both.
+/// otherwise it says which of the two it lacked, or both, and of the console, which part.
 #[skuld::test]
 fn the_flags_decide_and_only_a_console_is_asked_on() {
     use Asking::{No, Yes};
+    use Console::{Absent, Present, StderrRedirected};
     use PromptAbsence::{Declined, DeclinedWithoutConsole, NoConsole};
     for command in [
         &["goetia", "daemon", "install"][..],
@@ -20,20 +21,41 @@ fn the_flags_decide_and_only_a_console_is_asked_on() {
         &["goetia", "daemon", "disable", "nightly"],
     ] {
         for (flag, console, asking) in [
-            (None, true, Yes),
-            (None, false, No(NoConsole)),
-            (Some("--interactive"), true, Yes),
-            (Some("--interactive"), false, No(NoConsole)),
-            (Some("--no-interactive"), true, No(Declined)),
-            (Some("--no-interactive"), false, No(DeclinedWithoutConsole)),
+            (None, Present, Yes),
+            (None, Absent, No(NoConsole)),
+            (None, StderrRedirected, No(PromptAbsence::StderrRedirected)),
+            (Some("--interactive"), Present, Yes),
+            (Some("--interactive"), Absent, No(NoConsole)),
+            (
+                Some("--interactive"),
+                StderrRedirected,
+                No(PromptAbsence::StderrRedirected),
+            ),
+            (Some("--no-interactive"), Present, No(Declined)),
+            (Some("--no-interactive"), Absent, No(DeclinedWithoutConsole)),
+            (Some("--no-interactive"), StderrRedirected, No(DeclinedWithoutConsole)),
         ] {
             let args: Vec<&str> = command.iter().copied().chain(flag).collect();
-            assert_eq!(
-                parse(&args).interactive_on(console),
-                asking,
-                "{args:?}, console {console}"
-            );
+            assert_eq!(parse(&args).interactive_on(console), asking, "{args:?}, {console:?}");
         }
+    }
+}
+
+/// The prompt reads its keys from stdin's console and is drawn on stderr: without the first nothing can be typed,
+/// which is what is missing whatever stderr is; with it, a stderr that is no terminal hides the prompt.
+#[skuld::test]
+fn the_console_is_stdin_a_console_and_stderr_a_terminal() {
+    for (stdin_is_console, stderr_is_terminal, console) in [
+        (true, true, Console::Present),
+        (true, false, Console::StderrRedirected),
+        (false, true, Console::Absent),
+        (false, false, Console::Absent),
+    ] {
+        assert_eq!(
+            Console::of(stdin_is_console, stderr_is_terminal),
+            console,
+            "stdin a console {stdin_is_console}, stderr a terminal {stderr_is_terminal}"
+        );
     }
 }
 
@@ -58,7 +80,7 @@ fn a_command_with_nothing_to_ask_is_not_interactive() {
         &["goetia", "daemon", "list"],
     ] {
         assert_eq!(
-            parse(args).interactive_on(true),
+            parse(args).interactive_on(Console::Present),
             Asking::No(PromptAbsence::NoPrompt),
             "{args:?}"
         );

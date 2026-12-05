@@ -37,6 +37,9 @@ use crate::backend::scm::wide::wide_null;
 use crate::error::{BoxError, Error, PromptAbsence, Result};
 use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
+mod remembered;
+pub(in crate::backend::scm) use remembered::Remembered;
+
 // resolve =============================================================================================================
 
 /// `spec::User -> backend::Identity`, per the design spec's "Windows
@@ -101,7 +104,7 @@ fn refused_input(action: String, cause: impl Into<BoxError>) -> Error {
 /// What a [`PasswordPrompt`] is asked for: the password of real user `account`, whose SID is `sid`, which daemon
 /// `id`, a `kind`, is about to be registered to run as. `account` is unescaped and spelled as the daemon is registered
 /// with it: a task's `user.id` is the SID string, and a service's `user.id` the name it resolves to. `sid` is the
-/// account's, so every spelling of one account has the same.
+/// account's, so every spelling of one account has the same: the manager asks once per SID.
 pub struct PasswordRequest<'a> {
     pub account: &'a str,
     pub sid: &'a [u8],
@@ -110,13 +113,11 @@ pub struct PasswordRequest<'a> {
 }
 
 /// Asks a person for a real account's password when `GOETIA_SERVICE_PASSWORD` is unset; see
-/// [`Scm::with_password_prompt`](super::Scm::with_password_prompt).
+/// [`Scm::with_password_prompt`](super::Scm::with_password_prompt), which asks it once per account.
 pub trait PasswordPrompt: Send + Sync {
-    /// The password of `request.account`. Called before anything of the daemon is written, and more than once
-    /// for one account: an install asks while it holds no install lock and again at each write (a retry,
-    /// `install --enable`), and a command may name several daemons. A prompt answers an account it has answered
-    /// before without asking again: a write may ask under the install lock, and every goetia command that takes it
-    /// waits while the prompt is open ([`Scm::with_password_prompt`](super::Scm::with_password_prompt)).
+    /// The password of `request.account`, asked before anything of the daemon is written. A person who stops the
+    /// prompt is [`Error::PromptCancelled`] when that account goes without a password and the command goes on, and
+    /// [`Error::PromptInterrupted`] when the whole command stops.
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String>;
 }
 

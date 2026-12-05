@@ -133,9 +133,8 @@ impl Cli {
         self.interactive_on(password::console())
     }
 
-    /// Whether this command asks on the console, where `console` says whether stdin is a console and stderr a
-    /// terminal (`interactive` reads them on Windows, the one platform that asks).
-    pub fn interactive_on(&self, console: bool) -> interactive::Asking {
+    /// Whether this command asks on `console` (`interactive` reads it on Windows, the one platform that asks).
+    pub fn interactive_on(&self, console: interactive::Console) -> interactive::Asking {
         let Command::Daemon(cmd) = &self.command;
         match cmd {
             DaemonCommand::Install(install::Args { interactive, .. })

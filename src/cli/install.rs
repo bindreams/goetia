@@ -128,6 +128,10 @@ pub fn run(
             {
                 print_error(err, Some(spec.common().id.as_str()), "enable: ", &e);
                 codes.push(ExitCode::of(&e));
+                // Ctrl+C at the password prompt stops the command: `--start` is not tried.
+                if e.interrupted() {
+                    return codes.into_iter().max().unwrap_or(ExitCode::Success);
+                }
             }
             if args.start
                 && let Err(e) = sequence.start(&spec.common().id, args.wait.budget())

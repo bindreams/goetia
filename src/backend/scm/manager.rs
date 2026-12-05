@@ -174,7 +174,7 @@ pub struct Scm {
     folders: FolderCheck,
     /// Task Scheduler: the real one, unless an in-crate test put a [`TaskApi`] in its place.
     tasks: Box<dyn TaskApi>,
-    /// Who is asked for a password the variable does not give, or why nobody is.
+    /// Who is asked for a password the variable does not give ([`identity::Remembered`]), or why nobody is.
     prompt: std::result::Result<Box<dyn PasswordPrompt>, PromptAbsence>,
 }
 
@@ -211,10 +211,11 @@ impl Scm {
     /// races the install can make it write after all, and it then asks at the write, which may hold the install
     /// lock. Every goetia command that takes that lock (an install of a task or a `protocol: plain` service, a
     /// `protocol: native` service that replaces a task, an uninstall) waits while a prompt is open under it.
-    /// A manager with no prompt refuses such a write with [`Error::PasswordRequired`].
+    /// A manager with no prompt refuses such a write with [`Error::PasswordRequired`]. `prompt` is asked once per
+    /// account; after a [`Error::PromptInterrupted`], never again.
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
-            prompt: Ok(Box::new(prompt)),
+            prompt: Ok(Box::new(identity::Remembered::new(prompt))),
             ..self
         }
     }
@@ -238,6 +239,33 @@ impl Scm {
             kind,
             sid,
         )
+    }
+
+    /// [`Self::ask_ahead`] for an install of `spec` as `desired`, for the account `desired` runs as when it needs a
+    /// password.
+    fn ask_ahead_of(
+        &self,
+        spec: &DaemonSpec,
+        desired: &WindowsDefinition,
+        writes: impl FnOnce() -> Result<bool>,
+    ) -> Result<()> {
+        let (id, written) = (&spec.common().id, written_user(&spec.common().user));
+        match desired {
+            WindowsDefinition::Service(desired) => {
+                let real = desired
+                    .account
+                    .as_deref()
+                    .filter(|account| generate::account_needs_password(Some(account)));
+                self.ask_ahead(id, DaemonKind::Service, real, written, writes)
+            }
+            WindowsDefinition::Task(desired) => {
+                let real = match desired.account() {
+                    TaskAccount::User(name) => Some(name),
+                    TaskAccount::Service(_) => None,
+                };
+                self.ask_ahead(id, DaemonKind::Task, real.as_deref(), written, writes)
+            }
+        }
     }
 
     /// Asks the prompt for `account`'s password before the install lock, when [`identity::ask_ahead`] says to, so
@@ -741,12 +769,10 @@ impl Backend for Scm {
         writes: impl FnOnce() -> Result<bool>,
         _reservation: &mut (),
     ) -> Result<Option<InstallLock>> {
-        let (id, written) = (&spec.common().id, written_user(&spec.common().user));
+        let written = written_user(&spec.common().user);
+        let ask = || self.ask_ahead_of(spec, desired, writes);
         match desired {
             WindowsDefinition::Service(desired) => {
-                let account = desired.account.as_deref();
-                let real = account.filter(|account| generate::account_needs_password(Some(account)));
-                let ask = || self.ask_ahead(id, DaemonKind::Service, real, written, writes);
                 if !generate::hosted(spec) {
                     return ask().map(|()| None);
                 }
@@ -754,18 +780,13 @@ impl Backend for Scm {
                     exe: desired.executable.clone(),
                     args: desired.arguments.clone(),
                 };
-                let registered = account.unwrap_or("LocalSystem");
+                let registered = desired.account.as_deref().unwrap_or("LocalSystem");
                 self.begin_hosted_install(spec, registered, || service_account(desired, written), ask, host)
                     .map(Some)
             }
             WindowsDefinition::Task(desired) => {
                 let account = desired.account();
                 let (TaskAccount::Service(name) | TaskAccount::User(name)) = &account;
-                let real = match &account {
-                    TaskAccount::User(name) => Some(name.as_str()),
-                    TaskAccount::Service(_) => None,
-                };
-                let ask = || self.ask_ahead(id, DaemonKind::Task, real, written, writes);
                 self.begin_hosted_install(
                     spec,
                     name,

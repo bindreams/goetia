@@ -215,9 +215,18 @@ pub enum Error {
         absence: PromptAbsence,
     },
 
-    /// The person asked for a real account's password cancelled the prompt (Ctrl+C or Esc).
+    /// The person asked for a real account's password cancelled the prompt (Esc or Ctrl+D): that account goes
+    /// without one.
     #[error("the prompt for the password of {kind} account `{account}` was cancelled")]
     PromptCancelled {
+        account: String,
+        kind: crate::spec::DaemonKind,
+    },
+
+    /// The person asked for a real account's password interrupted the prompt (Ctrl+C): the whole command stops
+    /// ([`interrupted`](Error::interrupted)).
+    #[error("the prompt for the password of {kind} account `{account}` was interrupted, so the command stopped")]
+    PromptInterrupted {
         account: String,
         kind: crate::spec::DaemonKind,
     },
@@ -949,6 +958,7 @@ impl Error {
             | Error::InvalidPassword { .. }
             | Error::PasswordRequired { .. }
             | Error::PromptCancelled { .. }
+            | Error::PromptInterrupted { .. }
             | Error::PromptFailed { .. }
             | Error::UnsupportedManager { .. }
             | Error::NotEnqueued { .. }
@@ -1015,6 +1025,18 @@ impl Error {
             Error::InstalledUnreadable { .. } => true,
             Error::Kept(kept) => kept.wraps_unreadable_host(),
             e => e.wrapped().is_some_and(Error::wraps_unreadable_host),
+        }
+    }
+
+    /// Whether a person interrupted a password prompt to stop the command ([`PromptInterrupted`](Error::PromptInterrupted)):
+    /// this error, or one it carries in a wrapper (those of `wrapper!`), a [`Kept`](Error::Kept) or either half of a
+    /// [`Both`](Error::Both). A command stops at the first such error.
+    pub(crate) fn interrupted(&self) -> bool {
+        match self {
+            Error::PromptInterrupted { .. } => true,
+            Error::Kept(kept) => kept.interrupted(),
+            Error::Both { first, then } => first.interrupted() || then.interrupted(),
+            e => e.wrapped().is_some_and(Error::interrupted),
         }
     }
 
@@ -1170,6 +1192,7 @@ impl Error {
             | Error::InvalidPassword { .. }
             | Error::PasswordRequired { .. }
             | Error::PromptCancelled { .. }
+            | Error::PromptInterrupted { .. }
             | Error::PromptFailed { .. }
             | Error::UnsupportedManager { .. }
             | Error::NotEnqueued { .. }
@@ -1425,8 +1448,10 @@ pub enum PromptAbsence {
     NoPrompt,
     /// The command was told not to ask: `--no-interactive`.
     Declined,
-    /// The command had no console to ask on: stdin is not one, or stderr is not a terminal.
+    /// The command had no console to ask on: stdin is not one.
     NoConsole,
+    /// stdin is a console, but stderr, where the prompt is drawn, is not a terminal.
+    StderrRedirected,
     /// Both: `--no-interactive`, and no console.
     DeclinedWithoutConsole,
 }
@@ -1437,6 +1462,7 @@ fn how_to_be_asked(absence: PromptAbsence) -> &'static str {
         PromptAbsence::NoPrompt | PromptAbsence::DeclinedWithoutConsole => "",
         PromptAbsence::Declined => ", or run it without `--no-interactive` to be asked for it",
         PromptAbsence::NoConsole => ", or run it from a console to be asked for it",
+        PromptAbsence::StderrRedirected => ", or run it without redirecting stderr to be asked for it",
     }
 }
 
