@@ -74,10 +74,6 @@ mod system {
     /// Naming `BA` needs it enabled in the creator's token.
     const LOCK: &str = "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)";
 
-    /// What names only the owner: Administrators own it, and the DACL is left for what it is made in to
-    /// inherit. Naming `BA` needs it enabled in the creator's token, like [`LOCK`].
-    const INHERITING: &str = "O:BA";
-
     /// The folder of the shims' default logs: Administrators own it; SYSTEM and Administrators have full
     /// control of it and of what is made in it, and nobody else any right, so nobody else can list it,
     /// make a file in it or plant a link in it. Nothing is inherited from `%ProgramData%`. Naming `BA`
@@ -108,13 +104,6 @@ mod system {
         /// The permissions of the install lock.
         pub(crate) fn for_lock() -> Result<Self> {
             Self::from_sddl(LOCK)
-        }
-
-        /// The permissions of the folder that holds goetia's own folders under `%ProgramData%`:
-        /// Administrators own it and it inherits what `%ProgramData%` gives, as the services' logs
-        /// folder under it always has.
-        pub(crate) fn for_goetia() -> Result<Self> {
-            Self::from_sddl(INHERITING)
         }
 
         /// The permissions of a task's run-record directory: Administrators own it; SYSTEM and

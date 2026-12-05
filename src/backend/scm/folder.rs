@@ -34,11 +34,12 @@ pub(crate) fn logs_folder(program_data: &Path) -> PathBuf {
     goetia_folder(program_data).join("logs")
 }
 
-/// Makes `Goetia` and `Goetia\logs` under `program_data`. `Goetia` is made with [`Descriptor::for_goetia`]
-/// (owned by Administrators, inheriting what `%ProgramData%` gives); `logs` with [`Descriptor::for_logs`]
-/// (protected, SYSTEM and Administrators alone), and one that is there and is not as that makes it is refused
-/// ([`ensure_as_made`]): the shims' default logs are in it, which an account that could list it or add to it
-/// could read or tamper with. Only an elevated install makes them: a shim that creates them runs as the
+/// Makes `Goetia` and `Goetia\logs` under `program_data`. `Goetia` is made with [`Descriptor::for_folder`]
+/// (protected; SYSTEM and Administrators full control, Everyone read and execute), so that no other account can add
+/// to it or change its attributes, which while it is empty makes it a junction; `logs` with
+/// [`Descriptor::for_logs`] (protected, SYSTEM and Administrators alone): the shims' default logs are in it, which an
+/// account that could list it or add to it could read or tamper with. One that is there and is not as that makes it
+/// is refused ([`ensure_as_made`]). Only an elevated install makes them: a shim that creates them runs as the
 /// daemon's account, which would own them, and a standard user can make either first, as `%ProgramData%`
 /// lets any user create a folder.
 ///
@@ -120,14 +121,7 @@ pub(crate) fn goetia_folders(
 ) -> Result<FolderOutcome> {
     let goetia = goetia_folder(program_data);
     let found = judged(&goetia, &judge, || {
-        let missing = missing_components(&goetia)?;
-        match (missing.is_empty(), making) {
-            (true, _) => Ok(FolderOutcome::Present),
-            (false, Making::Make) => Descriptor::for_goetia()?
-                .create_each(&missing)
-                .map(|()| FolderOutcome::Present),
-            (false, Making::Nothing) => Ok(FolderOutcome::Absent),
-        }
+        ensure_as_made(&goetia, &Descriptor::for_folder()?, making)
     })?;
     if found == FolderOutcome::Absent || making == Making::Nothing {
         return Ok(found);

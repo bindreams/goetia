@@ -767,7 +767,7 @@ fn folder_with(dacl: Vec<Ace>) -> ObjectSecurity {
         path: PathBuf::from(r"C:\Logs\app"),
         owner: administrators(),
         protected: true,
-        kind: ObjectKind::LogFolder,
+        kind: ObjectKind::TargetFolder,
         dacl: Some(dacl),
     }
 }

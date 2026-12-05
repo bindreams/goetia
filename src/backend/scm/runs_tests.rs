@@ -2461,7 +2461,7 @@ fn a_runs_folder_that_is_there_and_is_not_as_wanted_is_refused_and_left_alone(#[
 
 /// Making the folders names Administrators as their owner, which only an elevated token may.
 #[skuld::test]
-fn the_folders_are_made_goetia_inheriting_and_runs_as_wanted_and_a_second_call_adopts_them(
+fn the_folders_are_made_as_wanted_and_a_second_call_adopts_them(
     #[fixture(scm_group)] _group: &Group,
 ) {
     let dir = tempfile::tempdir().unwrap();
@@ -2470,17 +2470,8 @@ fn the_folders_are_made_goetia_inheriting_and_runs_as_wanted_and_a_second_call_a
 
     runs.ensure_roots(&disabled()).unwrap();
 
-    let made = security_of(&goetia);
-    assert_eq!(
-        made.owner,
-        administrators(),
-        "named, whatever the creator's own default"
-    );
-    assert!(
-        !made.protected,
-        "it inherits what %ProgramData% gives, as the services' logs folder does"
-    );
     let wanted = Descriptor::for_folder().unwrap().wanted().unwrap();
+    assert!(is_as_wanted(&security_of(&goetia), &wanted));
     assert!(is_as_wanted(&security_of(&goetia.join("runs")), &wanted));
     runs.ensure_roots(&disabled()).unwrap();
 }
@@ -2551,7 +2542,7 @@ fn judging_the_roots_reads_runs_from_itself_and_refuses_one_not_as_made(#[fixtur
     fs::remove_dir(&runs.root).unwrap();
 
     // Owned by Administrators, as goetia's is, but inheriting where goetia's is protected.
-    Descriptor::for_goetia()
+    Descriptor::from_sddl("O:BA")
         .unwrap()
         .create_each(std::slice::from_ref(&runs.root))
         .unwrap();
@@ -2575,7 +2566,7 @@ fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made(#[fixture(scm
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let goetia = dir.path().join("Goetia");
-    Descriptor::for_goetia()
+    Descriptor::for_folder()
         .unwrap()
         .create_each(std::slice::from_ref(&goetia))
         .unwrap();

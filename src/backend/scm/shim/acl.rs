@@ -16,17 +16,23 @@
 //!   `WRITE_OWNER`, `DELETE` or, on a directory, `FILE_DELETE_CHILD`, or, on a file,
 //!   `FILE_WRITE_DATA` or `FILE_APPEND_DATA`, after generic rights are mapped, refuses. A file's
 //!   extended attributes and attributes (`FILE_WRITE_EA`, `FILE_WRITE_ATTRIBUTES`) change neither
-//!   what it runs nor who may change it, so they are accepted. Accounts that may only add files to
-//!   a directory are accepted, and inherit-only ACEs grant nothing here;
-//! - on a link (a junction, a directory symlink), so does one granting `FILE_WRITE_ATTRIBUTES`, `FILE_ADD_FILE` or
-//!   `FILE_ADD_SUBDIRECTORY`: any one of them retargets it;
+//!   what it runs nor who may change it, so they are accepted. Inherit-only ACEs grant nothing here;
+//! - on the folder goetia writes into ([`ObjectKind::TargetFolder`]: the target, the folder the target file is in,
+//!   or a daemon's own log's), so does one granting `FILE_ADD_FILE`, `FILE_ADD_SUBDIRECTORY` or
+//!   `FILE_WRITE_ATTRIBUTES`: while the folder is empty any one of them makes it a junction, and an added file can
+//!   be a DLL the host loads or a link at a name goetia opens;
+//! - on a link (a junction, a directory symlink), so does one granting any of those three: it retargets the link;
 //! - an `OWNER RIGHTS` ACE grants the object's owner, so it is trusted where the owner is;
 //! - deny ACEs are not credited, wherever they stand.
 //!
+//! Accounts that may add entries to a folder further up, or change its attributes, are accepted. Such a folder is
+//! never empty: it holds the next folder on the way, which no untrusted account may delete or rename. A folder that
+//! holds an entry cannot be made a junction. A target that does not exist is not judged as the folder goetia writes
+//! into: its first existing ancestor stands for it, and goetia makes the target there.
+//!
 //! The same judgement serves a daemon's own `logs:` path, which the shim, running as the daemon's account,
-//! appends to, refusing a link at its name ([`ObjectKind::LogFolder`], [`verdict`]'s `daemon`). The daemon's account
-//! is trusted beside the three, since a writer that is the shim's own account gains nothing by redirecting its own
-//! appends.
+//! appends to, refusing a link at its name ([`verdict`]'s `daemon`). The daemon's account is trusted beside the
+//! three, since a writer that is the shim's own account gains nothing by redirecting its own appends.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 #[cfg(windows)]
@@ -85,10 +91,11 @@ pub(crate) enum ObjectKind {
     /// A directory (or a link to one), which an account can tamper with by changing its permissions, taking it
     /// over, deleting or renaming it, or deleting or renaming entries in it.
     Folder,
-    /// The directory a daemon's own log is looked up in: a [`Folder`](ObjectKind::Folder) in which no untrusted
-    /// account may also add an entry, since it could plant a link, hard link or junction at the log's name, or
-    /// change its attributes, since while it is empty that makes it a junction.
-    LogFolder,
+    /// The directory goetia writes into: the target that is a directory, the one the target file is in, or the one a
+    /// daemon's own log is looked up in, after links are followed. A [`Folder`](ObjectKind::Folder) in which no
+    /// untrusted account may also add an entry (a link, hard link or junction at a name goetia opens, or a DLL beside
+    /// the host) or change its attributes, since while it is empty either makes it a junction.
+    TargetFolder,
     /// A directory that is a link (a junction, a directory symlink), read as itself on the way to a folder: a
     /// [`Folder`](ObjectKind::Folder) that no untrusted account may retarget.
     Link,
@@ -172,8 +179,8 @@ const DIRECTORY_TAMPERING: [(u32, &str); 4] = [
 
 /// [`DIRECTORY_TAMPERING`], then the right to add an entry (a file, or a directory, which a link may be too), and the
 /// right to change its attributes, which on an empty folder is enough to make it a junction: what is refused of the
-/// folder a daemon's own log is looked up in.
-const LOG_FOLDER_TAMPERING: [(u32, &str); 6] = [
+/// folder goetia writes into ([`ObjectKind::TargetFolder`]).
+const TARGET_FOLDER_TAMPERING: [(u32, &str); 6] = [
     DIRECTORY_TAMPERING[0],
     DIRECTORY_TAMPERING[1],
     DIRECTORY_TAMPERING[2],
@@ -206,9 +213,9 @@ const FILE_TAMPERING: [(u32, &str); 4] = [
 
 /// Judges `chain` (the target first, then outward to the volume root) by the rules in the module
 /// documentation. Each object is judged by its own kind: a file by [`FILE_TAMPERING`], a folder by
-/// [`DIRECTORY_TAMPERING`], the log's own folder by [`LOG_FOLDER_TAMPERING`], a link by [`LINK_TAMPERING`]. The
-/// folders are judged before any file, since a file inherits what its folder grants and the folder is what to fix;
-/// each kind in the order of `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for
+/// [`DIRECTORY_TAMPERING`], the folder goetia writes into by [`TARGET_FOLDER_TAMPERING`], a link by
+/// [`LINK_TAMPERING`]. The folders are judged before any file, since a file inherits what its folder grants and the
+/// folder is what to fix; each kind in the order of `chain`. `daemon` is the daemon's account, trusted beside the fixed three; `None` for
 /// the shim's own folders. An `OWNER RIGHTS` entry grants the object's owner, so it is trusted where the owner is.
 pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::result::Result<(), Unsafe> {
     let trusted = |sid: &Sid| is_trusted(sid) || daemon == Some(sid);
@@ -230,7 +237,7 @@ pub(crate) fn verdict(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> std::re
             ObjectKind::File => &FILE_TAMPERING,
             ObjectKind::Folder => &DIRECTORY_TAMPERING,
             ObjectKind::Link => &LINK_TAMPERING,
-            ObjectKind::LogFolder => &LOG_FOLDER_TAMPERING,
+            ObjectKind::TargetFolder => &TARGET_FOLDER_TAMPERING,
         };
         // `OWNER RIGHTS` stands for the object's owner, which is trusted by now.
         let applying = dacl
@@ -385,12 +392,20 @@ mod system {
     /// them read as itself, the components of every such link's target and of that target's own
     /// links in turn, and each component of the final path, once. A `folder` that does not exist
     /// is represented by its first existing ancestor, since a provider creates it with its own
-    /// permissions.
+    /// permissions. The first folder that is no link, the target's own or the one the target file is in after links
+    /// are followed, is the [`ObjectKind::TargetFolder`]; for a target that does not exist there is none.
     pub(super) fn read_chain(folder: &Path) -> Result<Vec<ObjectSecurity>> {
         let given = std::path::absolute(folder).map_err(|e| Error::os_at("resolve", folder, e))?;
         let start = first_existing(&given)?;
         let final_path = std::fs::canonicalize(&start).map_err(|e| Error::os_at("resolve", &start, e))?;
-        read_chain_through(&start, &final_path)
+        let mut chain = read_chain_through(&start, &final_path)?;
+        // The walk reads the target first, then what each link at it leads to, then the folders above.
+        if start == given
+            && let Some(target) = chain.iter_mut().find(|object| object.kind == ObjectKind::Folder)
+        {
+            target.kind = ObjectKind::TargetFolder;
+        }
+        Ok(chain)
     }
 
     /// [`read_chain`] of `given`, a folder that exists, judged at `final_path`, the final path a walk resolved it

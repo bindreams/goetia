@@ -150,17 +150,6 @@ mod windows {
     }
 
     #[skuld::test]
-    fn the_goetia_descriptor_names_the_owner_and_leaves_the_dacl_to_inherit() {
-        let wanted = Descriptor::for_goetia().unwrap().wanted().unwrap();
-
-        assert_eq!(wanted.owner, administrators());
-        assert_eq!(
-            wanted.dacl, None,
-            "no DACL is stated, so the folder inherits its parent's"
-        );
-    }
-
-    #[skuld::test]
     fn the_runs_descriptor_names_the_owner_and_the_principal() {
         let me = users();
         let wanted = Descriptor::for_runs(std::slice::from_ref(&me))
