@@ -256,7 +256,12 @@ fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(
     );
     // Declared first, so the accounts go after the tasks, whose logon they are.
     let user = LocalUserGuard::create_random();
-    let sid_like = LocalUserGuard::create(&format!("S-1-{:08x}", rand::random::<u32>()), LocalUserGuard::PASSWORD);
+    // Starts as a SID string does, and the `x` keeps it from parsing as one; 12 characters, within the 20 a local
+    // account name may have.
+    let sid_like = LocalUserGuard::create(
+        &format!("S-1-x{:07x}", rand::random::<u32>() >> 4),
+        LocalUserGuard::PASSWORD,
+    );
     for (user, written) in [
         (&user, User::Name(user.name().to_owned())),
         (&user, User::Id(AccountId::Sid(shown_sid(&user.sid())))),

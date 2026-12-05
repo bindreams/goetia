@@ -89,16 +89,21 @@ pub(super) fn password_of(account: &TaskAccount, read: impl FnOnce(&str) -> Resu
     }
 }
 
-/// [`password_of`] for task `id`, with the variable alone, for the test helper.
+/// [`password_of`] for task `id` registered as `stored`, whose blob holds `spec`, with the variable alone, for the
+/// test helper. The account is looked up as [`Scm::task_set_armed`] looks it up.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) fn registration_password(id: &Id, account: &TaskAccount) -> Result<Option<String>> {
+pub(crate) fn registration_password(id: &Id, stored: &StoredAccount, spec: &DaemonSpec) -> Result<Option<String>> {
+    let (account, written) = match stored {
+        StoredAccount::Blob(account) => (account, written_user(&spec.common().user)),
+        StoredAccount::Principal(account) => (account, None),
+    };
     password_of(account, |name| {
         identity::password(
             Err(crate::error::PromptAbsence::NoPrompt),
             name,
             id,
             DaemonKind::Task,
-            || identity::sid_of_principal(name),
+            || sid_of_account(name, written),
         )
     })
 }

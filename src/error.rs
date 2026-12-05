@@ -222,6 +222,15 @@ pub enum Error {
         kind: crate::spec::DaemonKind,
     },
 
+    /// The prompt for a real account's password failed. Its [`remedy`](Error::remedy) is the variable.
+    #[error("failed to ask for the password of {kind} account `{account}`")]
+    PromptFailed {
+        account: String,
+        kind: crate::spec::DaemonKind,
+        #[source]
+        source: BoxError,
+    },
+
     /// goetia cannot confirm the manager or its client is at least its floor; nothing was sent.
     /// The sentences are written from what each source reported.
     #[error("{}", unsupported_manager(client, manager))]
@@ -940,6 +949,7 @@ impl Error {
             | Error::InvalidPassword { .. }
             | Error::PasswordRequired { .. }
             | Error::PromptCancelled { .. }
+            | Error::PromptFailed { .. }
             | Error::UnsupportedManager { .. }
             | Error::NotEnqueued { .. }
             | Error::IncompleteAnswer { .. }
@@ -1091,6 +1101,7 @@ impl Error {
                 "Uninstall it without `--no-stop`, from a process that is not part of the job: that stops the job, and \
                  its main process is ended with it.",
             ),
+            Error::PromptFailed { .. } => Some("Set GOETIA_SERVICE_PASSWORD and run the command again."),
             Error::Kept(kept) => kept.remedy(),
             _ => None,
         }
@@ -1159,6 +1170,7 @@ impl Error {
             | Error::InvalidPassword { .. }
             | Error::PasswordRequired { .. }
             | Error::PromptCancelled { .. }
+            | Error::PromptFailed { .. }
             | Error::UnsupportedManager { .. }
             | Error::NotEnqueued { .. }
             | Error::IncompleteAnswer { .. }

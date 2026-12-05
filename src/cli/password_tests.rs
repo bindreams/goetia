@@ -141,9 +141,9 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
     }
 }
 
-/// A failure of the prompt is reported with its cause, for that ask and every later one for the account. That
-/// includes inquire finding no terminal: the command found a console before it made the prompt, so the console is
-/// not what is missing.
+/// A failure of the prompt is reported with its cause, for that ask and every later one for the account, and names
+/// the variable as the way forward. That includes inquire finding no terminal: the command found a console before it
+/// made the prompt, so the console is not what is missing.
 #[skuld::test]
 fn a_failed_prompt_is_reported_with_its_cause_every_time() {
     let name = me();
@@ -161,7 +161,10 @@ fn a_failed_prompt_is_reported_with_its_cause_every_time() {
             let err = ask(&prompt, &name, daemon).unwrap_err();
             assert_eq!(
                 err.report().to_string(),
-                format!("failed to ask for the password of task account `{name}`: {cause}")
+                format!(
+                    "failed to ask for the password of task account `{name}`: {cause}. Set GOETIA_SERVICE_PASSWORD \
+                     and run the command again."
+                )
             );
         }
         assert_eq!(typed.asked().len(), 1);

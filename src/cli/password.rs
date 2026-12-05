@@ -75,9 +75,9 @@ impl<T: Fn(&str) -> InquireResult<String> + Send + Sync> PasswordPrompt for Term
         match asked {
             Asked::Answer(password) => Ok(password),
             Asked::Cancelled => Err(Error::PromptCancelled { account, kind }),
-            Asked::Failed(cause) => Err(Error::Os {
-                what: format!("ask for the password of {kind} account `{account}`"),
-                path: None,
+            Asked::Failed(cause) => Err(Error::PromptFailed {
+                account,
+                kind,
                 source: Box::new(cause),
             }),
         }
