@@ -110,9 +110,7 @@ impl Dir {
         let dir =
             Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL).map_err(|e| Error::os_at("open", path, e))?;
         if dir.link {
-            return Err(Error::RecordsDirLink {
-                path: path.to_path_buf(),
-            });
+            return Err(dir.link_refusal());
         }
         Ok(dir)
     }
@@ -152,16 +150,18 @@ impl Dir {
         Ok(self)
     }
 
-    /// What goetia says of a task's records directory, or a folder above it, that is a link where goetia made a
-    /// directory, as [`NotADirectory`](io::ErrorKind::NotADirectory).
+    /// The refusal of this directory, a task's records directory, that is a link where goetia made a directory: for a
+    /// caller that reports a goetia error.
+    pub(in crate::backend::scm) fn link_refusal(&self) -> Error {
+        Error::RecordsDirLink {
+            path: self.path.clone(),
+        }
+    }
+
+    /// [`Dir::link_refusal`] as [`NotADirectory`](io::ErrorKind::NotADirectory), for the operations on the records
+    /// that report an I/O error.
     pub(super) fn link_error(&self) -> io::Error {
-        io::Error::new(
-            io::ErrorKind::NotADirectory,
-            format!(
-                "{} is a link, which goetia did not make; uninstalling the task removes it",
-                self.path.display()
-            ),
-        )
+        io::Error::new(io::ErrorKind::NotADirectory, self.link_refusal())
     }
 
     /// The error of an [`open_in`](Dir::open_in) that failed with `status`: a directory that became a link

@@ -848,7 +848,7 @@ pub(in crate::backend::scm) mod windows {
         let folder = parent.join("open");
         Descriptor::from_sddl("D:P(A;OICI;FA;;;WD)")
             .unwrap()
-            .create_dir(&folder)
+            .create_each(std::slice::from_ref(&folder), &Judged::Unjudged)
             .unwrap();
         folder.canonicalize().unwrap()
     }
@@ -1389,7 +1389,9 @@ pub(in crate::backend::scm) mod windows {
     fn a_nul_in_a_path_is_refused_for_a_directory_and_a_file() {
         let descriptor = Descriptor::from_sddl("D:P(A;;GA;;;WD)").unwrap();
 
-        let dir = descriptor.create_dir(Path::new("a\0b")).unwrap_err();
+        let dir = descriptor
+            .create_each(&[PathBuf::from("a\0b")], &Judged::Unjudged)
+            .unwrap_err();
         let crate::error::Error::Os { source, .. } = &dir else {
             panic!("expected the create's error, got {dir:?}");
         };

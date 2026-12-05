@@ -514,8 +514,7 @@ fn task_records(id: &Id, runs: &Runs, principal: &Sid, kept_log: &[Sid]) -> Resu
 /// ([`default_log::check`]). An account change calls it first, before anything is sent: the delete of the old task
 /// would otherwise leave nothing at the id.
 fn check_records(id: &Id, runs: &Runs) -> Result<()> {
-    runs.check_directory()
-        .map_err(|e| Error::os(format!("use the run records of `{id}`"), e))?;
+    runs.check_directory()?;
     default_log::check(runs.program_data(), id)
 }
 

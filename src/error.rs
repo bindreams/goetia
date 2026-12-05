@@ -1416,7 +1416,9 @@ pub enum OwnFolderKind {
     /// installed again.
     Runs,
     /// A folder this command made, one of a chain of missing folders, to make the next in: running the command again
-    /// makes it again.
+    /// makes it again. Every such chain (goetia's folders, a shim's folder) grants write to SYSTEM and Administrators
+    /// alone (`Descriptor::for_folder`, `Descriptor::for_logs`), so the permission check of the run again passes the
+    /// folders it made before; a daemon's `logs:` folders are made otherwise.
     JustMade,
 }
 

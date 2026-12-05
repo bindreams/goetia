@@ -2120,7 +2120,10 @@ fn check_directory_passes_what_ensure_would_not_refuse_and_refuses_a_link() {
     let (_link_dir, linking) = fixture();
     let (_target_dir, target) = linked(&linking);
     let refused = linking.check_directory().unwrap_err();
-    assert_eq!(refused.kind(), io::ErrorKind::NotADirectory);
+    assert!(
+        matches!(&refused, Error::RecordsDirLink { path } if *path == linking.dir),
+        "{refused:?}"
+    );
     assert!(target_is_untouched(&target));
 }
 

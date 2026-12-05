@@ -356,7 +356,7 @@ mod windows {
         let dir = tempfile::tempdir().unwrap();
         let made = dir.path().join("made");
 
-        open_to_everyone().create_dir(&made).unwrap();
+        open_to_everyone().create_in_made(&made).unwrap();
 
         let read = read_path(&made).unwrap();
         assert!(made.is_dir());
@@ -391,7 +391,7 @@ mod windows {
     enum Position {
         /// The first, under the check in this mode (`ensure_as_made`, which judges and then makes).
         First(CheckPermissions),
-        /// A later one, which is made in the folder goetia made before it (`Descriptor::create_dir`) and is judged
+        /// A later one, which is made in the folder goetia made before it (`Descriptor::create_in_made`) and is judged
         /// in no mode.
         Later,
     }
@@ -493,7 +493,7 @@ mod windows {
             }
             Position::Later => {
                 after_judgement();
-                (open_to_everyone().create_dir(&made), made.clone())
+                (open_to_everyone().create_in_made(&made), made.clone())
             }
         };
         let led_to = target.path().join("made");

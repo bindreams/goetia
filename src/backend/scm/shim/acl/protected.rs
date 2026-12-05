@@ -7,7 +7,7 @@
 //! permissions are written down, and [`is_as_wanted`] compares what a file has with them.
 //! `Descriptor` also makes the folders, never adopting one that exists (`Descriptor::create_each`), and never
 //! through a link but one the permission check judged or, with nothing judged, one the caller vouches for
-//! (`Descriptor::create_each`, `Descriptor::create_dir`).
+//! (`Descriptor::create_each`).
 //! The folder of the default logs and the logs in it are protected too: SYSTEM and Administrators alone,
 //! and on a log an entry for the account the shim runs as that lets it append and nothing else.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -257,15 +257,15 @@ mod system {
             Ok(unsafe { File::from_raw_handle(handle) })
         }
 
-        /// Creates the folder `path` in a folder this command made just before ([`OwnFolderKind::JustMade`]), with
-        /// this descriptor. The parent is opened without following a link and refused if it is one
-        /// ([`ParentDir::open_own`]); the folder is made relative to that handle ([`ParentDir::create`]). One that
-        /// exists is [`Error::AlreadyExists`].
-        pub(crate) fn create_dir(&self, path: &Path) -> Result<()> {
+        /// Creates the folder `path` with this descriptor in its parent, which this command made just before: the
+        /// step of [`Descriptor::create_each`] after the first. The parent is opened without following a link and
+        /// refused if it is one ([`OwnFolderKind::JustMade`]); the folder is made relative to that handle
+        /// ([`ParentDir::create`]). One that exists is [`Error::AlreadyExists`].
+        pub(in crate::backend::scm) fn create_in_made(&self, path: &Path) -> Result<()> {
             self.create_under(path, |parent| ParentDir::open_own(parent, OwnFolderKind::JustMade))
         }
 
-        /// [`Descriptor::create_dir`] of `path`, whose parent is opened by `open`.
+        /// Creates the folder `path` with this descriptor in its parent, opened by `open`.
         fn create_under(&self, path: &Path, open: impl FnOnce(&Path) -> Result<ParentDir>) -> Result<()> {
             let absolute = std::path::absolute(path).map_err(|e| Error::os_at("create", path, e))?;
             let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
@@ -282,7 +282,7 @@ mod system {
         /// folders with this descriptor, each with a call that fails when it exists, so that goetia never adopts a
         /// folder it did not make: see [`appeared`]. The first is made in the folder `parent` says the permission
         /// check judged, through the links it judged and no other, and with nothing judged where its path leads
-        /// ([`ParentDir::open_judged`]); each other in the folder made before it ([`Descriptor::create_dir`]). A
+        /// ([`ParentDir::open_judged`]); each other in the folder made before it ([`Descriptor::create_in_made`]). A
         /// folder to make one in that is not the one judged is [`Error::FolderNotAsJudged`], and one goetia made that
         /// is a link [`Error::OwnFolderLink`].
         pub(crate) fn create_each(&self, paths: &[PathBuf], parent: &Judged) -> Result<()> {
@@ -292,7 +292,7 @@ mod system {
             self.create_under(first, |at| ParentDir::open_judged(at, parent))
                 .map_err(appeared)?;
             for path in rest {
-                self.create_dir(path).map_err(appeared)?;
+                self.create_in_made(path).map_err(appeared)?;
             }
             Ok(())
         }
