@@ -1566,14 +1566,14 @@ On Linux and macOS nothing is asked and the flags change nothing.
 Each account is asked once per command, and its answer goes to every daemon and every write of the
 command that runs as it: `install --enable` of a task asks once, and `enable` of two tasks that run as
 different users asks for each user's password. `alice`, `.\alice` and `HOST\alice` are one account.
-`install` asks only when it will change the daemon, and while it holds nothing another install on the
-machine waits for, so that nothing waits while you type. It reads what is installed first: a daemon that is up to
-date, or a conflict without `--force`, asks nothing, and a read that fails asks. If something else changes
-the daemon between that read and the install's own, and the install then has to change it, it asks at that
-point. Installs of tasks and `protocol: plain` services take one lock for the machine, and a `protocol:
-native` service takes none: while a task or a `protocol: plain` service asks at that point, every other
-install of either kind waits until you answer. After a cancelled prompt, every daemon of the command that
-runs as that account fails with nothing of it changed.
+`install` asks only when it will change the daemon, and while it holds nothing another goetia command on
+the machine waits for, so that nothing waits while you type. It reads what is installed first: a daemon
+that is up to date, or a conflict without `--force`, asks nothing, and a read that fails asks. If
+something else changes the daemon between that read and the install's own, and the install then has to
+change it, it asks at that point, which may be while it holds the machine's install lock. Every goetia
+command that takes that lock waits until you answer: installs of tasks and `protocol: plain` services, a
+`protocol: native` service that replaces a task, and uninstalls. After a cancelled prompt, every daemon
+of the command that runs as that account fails with nothing of it changed.
 
 ## The service host on Windows
 

@@ -116,8 +116,9 @@ pub trait PasswordPrompt: Send + Sync {
     /// The password of `request.account`, called only when [`Self::absence`] is `None`. Called before
     /// anything of the daemon is written, and more than once for one account: an install asks while it
     /// holds no install lock and again at each write (a retry, `install --enable`), and a command may name
-    /// several daemons. A prompt answers an account it has answered before without asking again, or the
-    /// install waits for the person under the lock (a task's or a `protocol: plain` service's).
+    /// several daemons. A prompt answers an account it has answered before without asking again: a write may ask
+    /// under the install lock, and every goetia command that takes it (an install of a task or a `protocol: plain`
+    /// service, a `protocol: native` service that replaces a task, an uninstall) waits while the prompt is open.
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String>;
 }
 
@@ -139,7 +140,7 @@ pub fn password(prompt: Option<&dyn PasswordPrompt>, request: &PasswordRequest<'
 /// a user. An install that writes nothing needs no password. A password that is missing or not valid Unicode, and
 /// an account that the lookup refuses (none by that name, no user), are reported by the write. A `writes` that fails
 /// counts as a write: it reads without the lock, and the read under it reports. Fails when the lookup or the prompt
-/// does.
+/// does, with a failed `writes` first ([`Error::Both`]).
 pub fn ask_ahead<T>(
     prompt: &dyn PasswordPrompt,
     request: &PasswordRequest<'_>,
@@ -190,16 +191,26 @@ fn ask_ahead_from<T>(
     }
     // Read without the lock, so another install may be mid-change: an error asks, and the read under the lock
     // decides and reports.
-    if !writes().unwrap_or(true) {
-        return Ok(());
-    }
-    match user() {
+    let read = match writes() {
+        Ok(false) => return Ok(()),
+        Ok(true) => None,
+        Err(e) => Some(e),
+    };
+    let asked = match user() {
         Ok(_) => prompt.ask(request).map(drop),
         // An account the lookup refuses: the write refuses it too, and needs no password to.
         Err(Error::AccountLookup { .. }) => Ok(()),
         // The write would need the same lookup: failing here keeps the prompt out from under the lock.
         Err(e) => Err(e),
-    }
+    };
+    // The read's failure is why this looked up and asked, and may be why that failed too.
+    asked.map_err(|e| match read {
+        Some(read) => Error::Both {
+            first: Box::new(read),
+            then: Box::new(e),
+        },
+        None => e,
+    })
 }
 
 // SID <-> account name ================================================================================================

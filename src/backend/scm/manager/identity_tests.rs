@@ -217,7 +217,8 @@ enum Lookup {
 /// and the account is a user. The install is planned only when the prompt would ask, and the account looked up
 /// only when it writes: an install that writes nothing (a conflict, an up-to-date daemon) needs no password, and
 /// ends as it would without a prompt. A password that is missing or not valid Unicode, and an account that is no
-/// user, are the write's to report. A plan or a lookup that fails fails the install, as it would under the lock.
+/// user, are the write's to report. A plan that fails counts as a write, and the read under the lock reports it; a
+/// lookup or a prompt that fails fails the install.
 #[skuld::test]
 fn ahead_of_an_install_the_prompt_is_asked_only_for_a_write() {
     let unset = || Err(std::env::VarError::NotPresent);
@@ -273,6 +274,35 @@ fn ahead_of_an_install_the_prompt_is_asked_only_for_a_write() {
         assert_eq!(plans.get(), usize::from(planned));
         assert_eq!(lookups.get(), usize::from(looked_up));
         assert_eq!(prompt.asked().len(), usize::from(asked));
+    }
+}
+
+/// A read ahead that failed is what made the install look the account up and ask: when either then fails, the
+/// install fails with the read's failure first, which may be the cause, and the lookup's or the prompt's after it.
+#[skuld::test]
+fn a_failed_read_ahead_is_reported_with_the_lookup_or_ask_that_then_failed() {
+    let typed = Answer::Typed("typed");
+    // (lookup fails, prompt, what failed after the read)
+    for (lookup_fails, answer, then_what) in [(false, Answer::Failed, "ask"), (true, typed, "resolve SID")] {
+        let prompt = Stated::new(answer);
+        let plan = || Err(Error::os("read the installed task", std::io::Error::other("refused")));
+        let lookup = || match lookup_fails {
+            false => Ok(()),
+            true => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
+        };
+        let err = alice(|request| ask_ahead_from(Err(std::env::VarError::NotPresent), &prompt, request, plan, lookup))
+            .unwrap_err();
+        let Error::Both { first, then } = &err else {
+            panic!("the read's failure is not reported: {err:?}");
+        };
+        assert!(
+            matches!(&**first, Error::Os { what, .. } if what == "read the installed task"),
+            "{err:?}"
+        );
+        assert!(
+            matches!(&**then, Error::Os { what, .. } if what == then_what),
+            "{err:?}"
+        );
     }
 }
 

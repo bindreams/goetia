@@ -303,6 +303,42 @@ fn a_real_users_task_with_logs_in_goetias_log_folder_is_refused_without_asking(#
     assert!(!task_exists(id), "no task was registered");
 }
 
+/// As [`a_real_users_task_with_logs_in_goetias_log_folder_is_refused_without_asking`], for a real user's
+/// `protocol: plain` service.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_real_users_plain_service_with_logs_in_goetias_log_folder_is_refused_without_asking(
+    #[fixture(scm_group)] _group: &Group,
+) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so an install that needs one asks the prompt"
+    );
+    // Declared first, so the account goes after the service.
+    let user = LocalUserGuard::create_random();
+    let id = &test_id();
+    let _guard = ServiceGuard::new(id.as_str());
+    let base = support::base_fields(id.as_str(), vec![support::current_exe_str()]);
+    let spec = ServiceSpec::new(ServiceFields {
+        common: DaemonFields {
+            user: User::Name(user.name().to_owned()),
+            logs: Some(support::shim_default_log(&support::program_data(), id.as_str())),
+            ..base.common
+        },
+        protocol: Protocol::Plain,
+        ..base
+    })
+    .map(DaemonSpec::from)
+    .expect("a valid service");
+    let mgr = support::stock_shim_manager().with_password_prompt(NeverAsked);
+
+    let refused = mgr.install(&spec, false).expect_err("a `logs:` in the logs folder");
+
+    let said = refused.report().to_string();
+    assert!(said.contains("is inside goetia's own log folder"), "{said}");
+    let absent = mgr.status(id).expect_err("nothing was installed");
+    assert!(matches!(absent.cause(), Error::NotInstalled { .. }), "{absent:?}");
+}
+
 /// `NT SERVICE\<name>` is a virtual account, and Task Scheduler would run a task registered with one as
 /// LOCAL SERVICE: the install is refused naming that, before anything is written.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]

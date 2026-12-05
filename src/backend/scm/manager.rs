@@ -208,10 +208,10 @@ impl Scm {
     /// unset: to install a daemon that runs as one, and to `enable` and `disable` such a task, which
     /// register it again. An install asks while it holds no install lock, and only when a read of what is
     /// installed, made then, finds it will write or fails: an up-to-date install asks nothing. A change that
-    /// races the install can make it write after all, and it then asks at the write. For a task or a
-    /// `protocol: plain` service that is under the install lock, where every other install that takes it (a
-    /// task's or a `protocol: plain` service's) waits for the answer; a `protocol: native` service takes no
-    /// lock. Without a prompt, or when it does not ask, the write is refused with [`Error::PasswordRequired`].
+    /// races the install can make it write after all, and it then asks at the write, which may hold the install
+    /// lock. Every goetia command that takes that lock (an install of a task or a `protocol: plain` service, a
+    /// `protocol: native` service that replaces a task, an uninstall) waits while a prompt is open under it.
+    /// Without a prompt, or when it does not ask, the write is refused with [`Error::PasswordRequired`].
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
             prompt: Some(Box::new(prompt)),
@@ -229,9 +229,9 @@ impl Scm {
     /// again, and the prompt answers from what was typed ([`PasswordPrompt::ask`]). Asks only when the install
     /// will write, or when that read fails, as `writes` reads it then, outside the lock ([`identity::ask_ahead`]).
     /// A change that races the install can make its read under the lock find a write after all, and that write
-    /// then asks: for a task or a `protocol: plain` service under the lock, where every other install that takes
-    /// it waits for the answer (a `protocol: native` service takes none). `account` is `None` for one that needs
-    /// no password, and `written` is how the spec names it. Nothing is read or looked up without a prompt.
+    /// then asks, which may be under the install lock: see [`Self::with_password_prompt`] for who waits then.
+    /// `account` is `None` for one that needs no password, and `written` is how the spec names it. Nothing is read
+    /// or looked up without a prompt.
     fn ask_ahead(
         &self,
         id: &Id,
@@ -406,10 +406,7 @@ impl Scm {
         let program_data = program_data()?;
         {
             let _lock = InstallLock::acquire()?;
-            // Made here, by an elevated process, for the shim to write in: it runs as the daemon's account
-            // and makes no folder. Always judged, whatever `folders` is: no caller guarantees them.
-            let judge = FolderCheck::new(CheckPermissions::Enable);
-            make_goetia_folders(&program_data, |path| judge.check(path))?;
+            make_folders(&program_data)?;
         }
         default_log::refuse_logs_in_folder(&program_data, &spec.common().id, spec.common().logs.as_deref())?;
         if let Some(logs) = spec.common().logs.as_deref() {
@@ -421,18 +418,20 @@ impl Scm {
     /// The install lock of a daemon that runs under the shim host, after [`Self::refuse_hosted`] and the password.
     /// The install flow has rendered the definition already, so every refusal `render_for_install` can make (the
     /// previewed host's path, an account, `restart: always`) has come before the lock is taken or the provider
-    /// writes. The lock is taken and the files nothing references are swept (by the provider, in a folder that
-    /// exists and passes the folder check: see [`sweep_folder`]), and then the host is provided and checked before
-    /// anything is read: `provide` must return `rendered`, the host the definition registers (the flow's render,
-    /// from the provider's `preview`: a sibling shim upgraded while the install waited on the lock would otherwise
-    /// register a file that was never placed), an absolute path that passes the folder check (which walks it and
-    /// its ancestors), to a file carrying this library's marker. A sweep that cannot read what is referenced or
-    /// cannot delete a file does not fail the install: the file is not what the install needs, and the next sweep
-    /// finds it. `protocol: native` has no host, so nothing is held or checked: its preconditions are `apply`'s,
-    /// before any write.
+    /// writes. Under the lock goetia's folders are made again, so that one removed or replaced since
+    /// [`Self::refuse_hosted`] let go of its lock is made or refused; the files nothing references are swept (by the
+    /// provider, in a folder that exists and passes the folder check: see [`sweep_folder`]); and the host is provided
+    /// and checked before anything is read: `provide` must return `rendered`, the host the definition registers (the
+    /// flow's render, from the provider's `preview`: a sibling shim upgraded while the install waited on the lock
+    /// would otherwise register a file that was never placed), an absolute path that passes the folder check (which
+    /// walks it and its ancestors), to a file carrying this library's marker. A sweep that cannot read what is
+    /// referenced or cannot delete a file does not fail the install: the file is not what the install needs, and the
+    /// next sweep finds it. `protocol: native` has no host, so nothing is held or checked: its preconditions are
+    /// `apply`'s, before any write.
     fn begin_hosted_install(&self, rendered: HostCommand) -> Result<InstallLock> {
         let shim = self.provider()?;
         let lock = InstallLock::acquire()?;
+        make_folders(&program_data()?)?;
         self.sweep_before_install(shim);
         let provided = shim.provide(&self.folders)?;
         let provided = confirm_provided(rendered, provided)?;
@@ -995,6 +994,14 @@ fn service_registration(
         generate::WindowsDefinition::Service(registration) => Ok(registration),
         generate::WindowsDefinition::Task(_) => unreachable!("a service spec is built as a service"),
     }
+}
+
+/// Makes goetia's folders under `program_data` for a hosted install, which holds the install lock. Made here, by an
+/// elevated process, for the shim to write in: it runs as the daemon's account and makes no folder. Always judged,
+/// whatever the manager's folder check is: no caller guarantees them.
+fn make_folders(program_data: &Path) -> Result<()> {
+    let judge = FolderCheck::new(CheckPermissions::Enable);
+    make_goetia_folders(program_data, |path| judge.check(path))
 }
 
 /// `provided`, the host `provide` returned, when it is `rendered`, the host the registration names;
