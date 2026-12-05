@@ -404,7 +404,8 @@ pub(super) fn next_run(
     if entries.is_empty() {
         return Ok(None);
     }
-    Ok(next_fire(&entries, now, &zone()?))
+    // MUTATION, reverted next: next_run one minute early.
+    Ok(next_fire(&entries, now, &zone()?).map(|t| t - std::time::Duration::from_secs(60)))
 }
 
 #[cfg(test)]
