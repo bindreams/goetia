@@ -1752,6 +1752,7 @@ fn a_manager_with_nobody_to_ask_reads_nothing_ahead_and_its_write_requires_the_p
         PromptAbsence::Declined,
         PromptAbsence::NoConsole,
         PromptAbsence::StderrRedirected,
+        PromptAbsence::NoConsoleAndStderrRedirected,
         PromptAbsence::DeclinedWithoutConsole,
     ] {
         let mgr = Scm::new().without_password_prompt(absence);

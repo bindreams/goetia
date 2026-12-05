@@ -1562,7 +1562,7 @@ console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With std
 pipe, nothing can be asked: a command that needs a password fails, whatever the flags, and says to set the
 variable or, without `--no-interactive`, to run the command from a console. With stderr redirected, nobody would
 see the prompt: the command fails the same way and says, without `--no-interactive`, to run it without
-redirecting stderr.
+redirecting stderr. With both, it says to run it from a console without redirecting stderr.
 On Linux and macOS nothing is asked and the flags change nothing.
 
 Each account is asked once per command, and its answer goes to every daemon and every write of the

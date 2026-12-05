@@ -1529,11 +1529,13 @@ pub enum PromptAbsence {
     NoPrompt,
     /// The command was told not to ask: `--no-interactive`.
     Declined,
-    /// The command had no console to ask on: stdin is not one.
+    /// The command had no console to ask on: stdin is not one. stderr is a terminal.
     NoConsole,
     /// stdin is a console, but stderr, where the prompt is drawn, is not a terminal.
     StderrRedirected,
-    /// Both: `--no-interactive`, and no console.
+    /// stdin is not a console, and stderr is not a terminal.
+    NoConsoleAndStderrRedirected,
+    /// `--no-interactive`, and no console or a console whose stderr is not a terminal.
     DeclinedWithoutConsole,
 }
 
@@ -1544,6 +1546,9 @@ fn how_to_be_asked(absence: PromptAbsence) -> &'static str {
         PromptAbsence::Declined => ", or run it without `--no-interactive` to be asked for it",
         PromptAbsence::NoConsole => ", or run it from a console to be asked for it",
         PromptAbsence::StderrRedirected => ", or run it without redirecting stderr to be asked for it",
+        PromptAbsence::NoConsoleAndStderrRedirected => {
+            ", or run it from a console without redirecting stderr to be asked for it"
+        }
     }
 }
 

@@ -13,8 +13,8 @@ fn parse(args: &[&str]) -> Cli {
 #[skuld::test]
 fn the_flags_decide_and_only_a_console_is_asked_on() {
     use Asking::{No, Yes};
-    use Console::{Absent, Present, StderrRedirected};
-    use PromptAbsence::{Declined, DeclinedWithoutConsole, NoConsole};
+    use Console::{Absent, AbsentAndStderrRedirected, Present, StderrRedirected};
+    use PromptAbsence::{Declined, DeclinedWithoutConsole, NoConsole, NoConsoleAndStderrRedirected};
     for command in [
         &["goetia", "daemon", "install"][..],
         &["goetia", "daemon", "enable", "nightly"],
@@ -24,6 +24,7 @@ fn the_flags_decide_and_only_a_console_is_asked_on() {
             (None, Present, Yes),
             (None, Absent, No(NoConsole)),
             (None, StderrRedirected, No(PromptAbsence::StderrRedirected)),
+            (None, AbsentAndStderrRedirected, No(NoConsoleAndStderrRedirected)),
             (Some("--interactive"), Present, Yes),
             (Some("--interactive"), Absent, No(NoConsole)),
             (
@@ -31,9 +32,19 @@ fn the_flags_decide_and_only_a_console_is_asked_on() {
                 StderrRedirected,
                 No(PromptAbsence::StderrRedirected),
             ),
+            (
+                Some("--interactive"),
+                AbsentAndStderrRedirected,
+                No(NoConsoleAndStderrRedirected),
+            ),
             (Some("--no-interactive"), Present, No(Declined)),
             (Some("--no-interactive"), Absent, No(DeclinedWithoutConsole)),
             (Some("--no-interactive"), StderrRedirected, No(DeclinedWithoutConsole)),
+            (
+                Some("--no-interactive"),
+                AbsentAndStderrRedirected,
+                No(DeclinedWithoutConsole),
+            ),
         ] {
             let args: Vec<&str> = command.iter().copied().chain(flag).collect();
             assert_eq!(parse(&args).interactive_on(console), asking, "{args:?}, {console:?}");
@@ -41,15 +52,15 @@ fn the_flags_decide_and_only_a_console_is_asked_on() {
     }
 }
 
-/// The prompt reads its keys from stdin's console and is drawn on stderr: without the first nothing can be typed,
-/// which is what is missing whatever stderr is; with it, a stderr that is no terminal hides the prompt.
+/// The prompt reads its keys from stdin's console and is drawn on stderr: without the first nothing can be typed, and
+/// a stderr that is no terminal hides the prompt; each is told apart, and both together.
 #[skuld::test]
 fn the_console_is_stdin_a_console_and_stderr_a_terminal() {
     for (stdin_is_console, stderr_is_terminal, console) in [
         (true, true, Console::Present),
         (true, false, Console::StderrRedirected),
         (false, true, Console::Absent),
-        (false, false, Console::Absent),
+        (false, false, Console::AbsentAndStderrRedirected),
     ] {
         assert_eq!(
             Console::of(stdin_is_console, stderr_is_terminal),
