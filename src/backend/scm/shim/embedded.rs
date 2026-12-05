@@ -58,7 +58,7 @@ mod stock {
     use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles;
 
     use super::super::acl::{
-        Descriptor, FolderCheck, ObjectSecurity, is_as_wanted, is_unreadable, missing_components, read_object,
+        Descriptor, FolderCheck, Judged, ObjectSecurity, is_as_wanted, is_unreadable, missing_components, read_object,
         require_acls_under,
     };
     use super::super::marker::read_retrying;
@@ -267,10 +267,11 @@ mod stock {
     fn provide_in(dir: &Path, image: &Image<'_>, folders: &FolderCheck) -> Result<HostCommand> {
         let command = preview_in(dir, image);
         // Before anything is created, so that a folder under an unsafe ancestor is refused without
-        // a trace. For a folder that does not exist this judges its first existing ancestor alone.
-        folders.check(dir)?;
+        // a trace. For a folder that does not exist this judges its first existing ancestor alone, in which the
+        // first missing folder is made as judged.
+        let judged = folders.judge(dir)?;
         require_acls_under(dir)?;
-        create_missing(dir)?;
+        create_missing(dir, &judged)?;
         // After: the folder itself, which a non-administrator could have made just before this
         // process did (`create_missing` refuses that) or been left with its ancestor's permissions.
         // Nothing reads, writes, renames or deletes in `dir` before this.
@@ -288,13 +289,13 @@ mod stock {
     }
 
     /// Creates the folders of `dir` that do not exist, outermost first, with the permissions of a
-    /// shim folder.
-    fn create_missing(dir: &Path) -> Result<()> {
+    /// shim folder, the first in the folder `judged` says the check judged.
+    fn create_missing(dir: &Path, judged: &Judged) -> Result<()> {
         let missing = missing_components(dir)?;
         if missing.is_empty() {
             return Ok(());
         }
-        Descriptor::for_folder()?.create_each(&missing)
+        Descriptor::for_folder()?.create_each(&missing, judged)
     }
 
     /// What `inspect` found at the file's path.

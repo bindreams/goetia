@@ -16,7 +16,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::*;
 use crate::backend::scm::shim::acl::acl_tests::windows::junction;
-use crate::backend::scm::shim::acl::{Ace, CheckPermissions, ObjectSecurity, is_as_wanted, read_object};
+use crate::backend::scm::shim::acl::{Ace, CheckPermissions, Judged, ObjectSecurity, is_as_wanted, read_object};
 use crate::backend::scm::sid::{administrators, sid_from_parts, system};
 use crate::backend::scm::test_support::{
     Undeletable, delete_pending, directory_delete_pending, directory_held_open, directory_with_a_file, make_mount_point,
@@ -2448,7 +2448,7 @@ fn a_runs_folder_that_is_there_and_is_not_as_wanted_is_refused_and_left_alone(#[
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let root = dir.path().join("Goetia").join("runs");
-    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(Judged::Unjudged)).unwrap();
     fs::create_dir(&root).unwrap();
 
     let refused = runs.ensure_roots(&disabled()).unwrap_err();
@@ -2482,14 +2482,14 @@ fn judging_the_roots_makes_nothing_and_reports_what_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
 
-    let judged = runs.judge_roots(|_| Ok(())).unwrap();
+    let judged = runs.judge_roots(|_| Ok(Judged::Unjudged)).unwrap();
 
     assert_eq!(judged, FolderOutcome::Absent);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "nothing was made");
 }
 
 /// A judge that fails the test: the folders it is handed are not to be judged.
-fn no_judge(path: &Path) -> Result<()> {
+fn no_judge(path: &Path) -> Result<Judged> {
     panic!("{} was judged", path.display())
 }
 
@@ -2534,7 +2534,7 @@ fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
 fn judging_the_roots_reads_runs_from_itself_and_refuses_one_not_as_made(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
-    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(Judged::Unjudged)).unwrap();
     let target = tempfile::tempdir().unwrap();
     junction(&runs.root, target.path());
     assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign, "a link");
@@ -2543,10 +2543,10 @@ fn judging_the_roots_reads_runs_from_itself_and_refuses_one_not_as_made(#[fixtur
     // Owned by Administrators, as goetia's is, but inheriting where goetia's is protected.
     Descriptor::from_sddl("O:BA")
         .unwrap()
-        .create_each(std::slice::from_ref(&runs.root))
+        .create_each(std::slice::from_ref(&runs.root), &Judged::Unjudged)
         .unwrap();
     for refused in [
-        runs.judge_roots(|_| Ok(())).unwrap_err(),
+        runs.judge_roots(|_| Ok(Judged::Unjudged)).unwrap_err(),
         runs.ensure_roots(&disabled()).unwrap_err(),
     ] {
         assert!(
@@ -2567,11 +2567,11 @@ fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made(#[fixture(scm
     let goetia = dir.path().join("Goetia");
     Descriptor::for_folder()
         .unwrap()
-        .create_each(std::slice::from_ref(&goetia))
+        .create_each(std::slice::from_ref(&goetia), &Judged::Unjudged)
         .unwrap();
     Descriptor::for_folder()
         .unwrap()
-        .create_each(std::slice::from_ref(&runs.root))
+        .create_each(std::slice::from_ref(&runs.root), &Judged::Unjudged)
         .unwrap();
     let logs = goetia.join("logs");
     fs::create_dir(&logs).unwrap();
@@ -2580,7 +2580,7 @@ fn judging_the_roots_passes_over_a_logs_folder_that_is_not_as_made(#[fixture(scm
     let judged = runs
         .judge_roots(|path| {
             judged_paths.borrow_mut().push(path.to_path_buf());
-            Ok(())
+            Ok(Judged::Unjudged)
         })
         .unwrap();
 

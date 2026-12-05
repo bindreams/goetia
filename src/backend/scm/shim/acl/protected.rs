@@ -6,7 +6,7 @@
 //! inherited by what is made in it. `Descriptor` holds them as SDDL, the one place the spec's
 //! permissions are written down, and [`is_as_wanted`] compares what a file has with them.
 //! `Descriptor` also makes the folders, never adopting one that exists (`Descriptor::create_each`), and never
-//! through a link (`Descriptor::create_dir`).
+//! through a link but one the permission check judged (`Descriptor::create_each`, `Descriptor::create_dir`).
 //! The folder of the default logs and the logs in it are protected too: SYSTEM and Administrators alone,
 //! and on a log an entry for the account the shim runs as that lets it append and nothing else.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -59,10 +59,9 @@ mod system {
     };
 
     use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_DIRECTORY_FILE};
-    use windows_sys::Win32::Foundation::STATUS_REPARSE_POINT_NOT_RESOLVED;
 
-    use super::super::{ObjectKind, ObjectSecurity, system::describe};
-    use crate::backend::scm::dir::{Dir, SHARE_ALL, io_error};
+    use super::super::{Judged, ObjectKind, ObjectSecurity, system::describe};
+    use crate::backend::scm::dir::{Dir, SHARE_ALL};
     use crate::backend::scm::sid::{Sid, try_sid_display};
     use crate::backend::scm::wide::wide_null;
     use crate::error::{Error, Result};
@@ -259,11 +258,15 @@ mod system {
             Ok(unsafe { File::from_raw_handle(handle) })
         }
 
-        /// Creates the folder `path`, whose parent exists, with this descriptor. The parent is opened without
-        /// following a link and refused if it is one ([`io::ErrorKind::NotADirectory`]); the folder is made
-        /// relative to that handle ([`Descriptor::create_in`]). One that exists is
-        /// [`AlreadyExists`](io::ErrorKind::AlreadyExists).
+        /// Creates the folder `path` in a folder goetia made, with this descriptor. The parent is opened without
+        /// following a link and refused if it is one ([`Dir::open_own_to_make_in`]); the folder is made relative to
+        /// that handle ([`Descriptor::create_in`]). One that exists is [`AlreadyExists`](io::ErrorKind::AlreadyExists).
         pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
+            self.create_under(path, Dir::open_own_to_make_in)
+        }
+
+        /// [`Descriptor::create_dir`] of `path`, whose parent is opened by `open`.
+        fn create_under(&self, path: &Path, open: impl FnOnce(&Path) -> io::Result<Dir>) -> io::Result<()> {
             let path = std::path::absolute(path)?;
             let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
                 return Err(io::Error::new(
@@ -271,15 +274,11 @@ mod system {
                     format!("{} has no folder to be made in", path.display()),
                 ));
             };
-            let parent = Dir::open(parent).map_err(|e| match e.kind() {
-                io::ErrorKind::NotADirectory => made_through_link(parent),
-                _ => e,
-            })?;
-            self.create_in(&parent, name)
+            self.create_in(&open(parent)?, name)
         }
 
         /// Creates the folder `name` in `parent` with this descriptor, relative to `parent`'s handle, which needs
-        /// no right to add a folder (measured). A `parent` that has become a mount point or another link since it
+        /// no access of its own (measured). A `parent` that has become a mount point or another link since it
         /// was opened is refused ([`io::ErrorKind::NotADirectory`]): nothing is made where it leads.
         pub(in crate::backend::scm) fn create_in(&self, parent: &Dir, name: &OsStr) -> io::Result<()> {
             parent
@@ -292,16 +291,21 @@ mod system {
                     Some(self),
                 )
                 .map(drop)
-                .map_err(|status| match status {
-                    STATUS_REPARSE_POINT_NOT_RESOLVED => made_through_link(parent.path()),
-                    status => io_error(status),
-                })
+                .map_err(|status| parent.open_error(status))
         }
 
-        /// Creates each of `paths` in order, as folders with this descriptor, each with a call that
-        /// fails when it exists, so that goetia never adopts a folder it did not make: see [`created`].
-        pub(crate) fn create_each(&self, paths: &[PathBuf]) -> Result<()> {
-            for path in paths {
+        /// Creates each of `paths`, the missing folders of one path outermost first ([`missing_components`]), as
+        /// folders with this descriptor, each with a call that fails when it exists, so that goetia never adopts a
+        /// folder it did not make: see [`created`]. The first is made in the folder `parent` says the permission
+        /// check judged, through the links it judged and no other ([`Dir::open_to_make_in`]); each other in the
+        /// folder made before it ([`Descriptor::create_dir`]).
+        pub(crate) fn create_each(&self, paths: &[PathBuf], parent: &Judged) -> Result<()> {
+            let Some((first, rest)) = paths.split_first() else {
+                return Ok(());
+            };
+            self.create_under(first, |at| Dir::open_to_make_in(at, parent))
+                .map_err(|e| created(first, e))?;
+            for path in rest {
                 self.create_dir(path).map_err(|e| created(path, e))?;
             }
             Ok(())
@@ -344,17 +348,6 @@ mod system {
                 bInheritHandle: 0,
             }
         }
-    }
-
-    /// The refusal of a folder that would be made in `parent`, which is a link.
-    fn made_through_link(parent: &Path) -> io::Error {
-        io::Error::new(
-            io::ErrorKind::NotADirectory,
-            format!(
-                "{} is a link, and goetia makes no folder through one; name the folder by the path the link leads to",
-                parent.display()
-            ),
-        )
     }
 
     /// `sid` as SDDL spells it, or an error naming what the permissions were being built for.

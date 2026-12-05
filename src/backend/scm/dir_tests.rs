@@ -11,11 +11,16 @@ use super::*;
 use crate::backend::scm::shim::acl::acl_tests::windows::junction;
 use crate::backend::scm::test_support::{make_mount_point, set_reparse_point};
 
-/// A junction `link` in `dir`, to a folder holding the file `victim.txt`. Returns that folder, which
-/// is removed with the tempdir.
-fn linked(dir: &Path) -> tempfile::TempDir {
+/// A temporary folder holding `victim.txt` ("keep"), where a link that leads somewhere unexpected leads.
+pub(in crate::backend::scm) fn link_target() -> tempfile::TempDir {
     let target = tempfile::tempdir().unwrap();
     fs::write(target.path().join("victim.txt"), "keep").unwrap();
+    target
+}
+
+/// A junction `link` in `dir`, to a [`link_target`], which is returned and removed with its tempdir.
+fn linked(dir: &Path) -> tempfile::TempDir {
+    let target = link_target();
     junction(&dir.join("link"), target.path());
     target
 }
@@ -65,8 +70,7 @@ fn a_directory_that_becomes_a_mount_point_while_held_lists_nothing_and_opens_not
     let dir = tempfile::tempdir().unwrap();
     let held = dir.path().join("held");
     fs::create_dir(&held).unwrap();
-    let target = tempfile::tempdir().unwrap();
-    fs::write(target.path().join("victim.txt"), "keep").unwrap();
+    let target = link_target();
     let handle = Dir::open(&held).unwrap();
 
     make_mount_point(&held, target.path());

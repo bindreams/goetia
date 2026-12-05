@@ -12,7 +12,7 @@ use windows_sys::core::GUID;
 
 use super::link::reparse_tag;
 use super::shim::acl::{
-    Descriptor, file_owner, is_as_wanted, is_trusted, missing_components, open_unfollowed, read_path,
+    Descriptor, Judged, file_owner, is_as_wanted, is_trusted, missing_components, open_unfollowed, read_path,
     require_acls_under,
 };
 use super::wide::units_until_nul;
@@ -46,10 +46,11 @@ pub(crate) fn logs_folder(program_data: &Path) -> PathBuf {
 /// Each folder is judged by `judge` before it is made and after, so that what a folder inherits from
 /// its ancestors is judged once it is there, and what it is left as is judged whichever step found
 /// it: one that is there and does not pass, or that appears after it was found missing, is refused,
-/// never repaired or adopted. One that is there is held to how it is made before it is judged, so that one
-/// made otherwise (an older goetia's) is refused as such, whose remedy is to delete it, and not for the rights
-/// it holds as a result. Call it from every elevated write that registers a shim.
-pub(crate) fn make_goetia_folders(program_data: &Path, judge: impl Fn(&Path) -> Result<()>) -> Result<()> {
+/// never repaired or adopted. A folder is made in the folder the judgement before judged ([`Judged`]). One that is
+/// there is held to how it is made before it is judged, so that one made otherwise (an older goetia's) is refused as
+/// such, whose remedy is to delete it, and not for the rights it holds as a result. Call it from every elevated
+/// write that registers a shim.
+pub(crate) fn make_goetia_folders(program_data: &Path, judge: impl Fn(&Path) -> Result<Judged>) -> Result<()> {
     goetia_folders(program_data, judge, Making::Make).map(drop)
 }
 
@@ -118,7 +119,7 @@ pub(crate) fn ownership(folder: &Path) -> Result<FolderOwnership> {
 /// missing is [`FolderOutcome::Absent`], and `logs`, which holds no records, is not judged.
 pub(crate) fn goetia_folders(
     program_data: &Path,
-    judge: impl Fn(&Path) -> Result<()>,
+    judge: impl Fn(&Path) -> Result<Judged>,
     making: Making,
 ) -> Result<FolderOutcome> {
     let goetia = goetia_folder(program_data);
@@ -131,38 +132,44 @@ pub(crate) fn goetia_folders(
 }
 
 /// [`ensure_as_made`] of `folder`, which `judge` judges after, and which must sit on a volume that keeps permissions.
-/// A folder that is there is held to how `wanted` makes it first; one that is missing is judged before it is made
-/// too, so that nothing is made under a folder that does not pass.
 fn judged(
     folder: &Path,
     wanted: &Descriptor,
-    judge: &impl Fn(&Path) -> Result<()>,
+    judge: &impl Fn(&Path) -> Result<Judged>,
     making: Making,
 ) -> Result<FolderOutcome> {
-    let outcome = if missing_components(folder)?.is_empty() {
-        held_as_made(folder, wanted)?
-    } else {
-        judge(folder)?;
-        require_acls_under(folder)?;
-        ensure_as_made(folder, wanted, making)?
-    };
+    let outcome = ensure_as_made(folder, wanted, making, judge)?;
     judge(folder)?;
     Ok(outcome)
 }
 
 /// Makes `folder`, whose parent exists, with `wanted` when it is missing; one that is there must be as
 /// `wanted` makes it (owner, protection and entries) or it is refused ([`Error::FolderNotAsMade`]). A folder
-/// is never repaired or adopted, and one that appears after it was found missing is refused. Under
-/// [`Making::Nothing`] a folder that is missing is [`FolderOutcome::Absent`] and none is made.
-pub(crate) fn ensure_as_made(folder: &Path, wanted: &Descriptor, making: Making) -> Result<FolderOutcome> {
-    let missing = missing_components(folder)?;
-    if !missing.is_empty() {
-        return match making {
-            Making::Make => wanted.create_each(&missing).map(|()| FolderOutcome::Present),
-            Making::Nothing => Ok(FolderOutcome::Absent),
-        };
+/// is never repaired or adopted, and one that appears after it was found missing is refused. A missing folder is
+/// judged by `judge` first, which judges the folder it is made in, so that nothing is made under a folder that does
+/// not pass, and it is made in that folder as judged ([`Judged`]); one that appears while it is judged is held to how
+/// `wanted` makes it. Under [`Making::Nothing`] a folder that is missing is [`FolderOutcome::Absent`]: none is judged
+/// or made.
+pub(crate) fn ensure_as_made(
+    folder: &Path,
+    wanted: &Descriptor,
+    making: Making,
+    judge: &impl Fn(&Path) -> Result<Judged>,
+) -> Result<FolderOutcome> {
+    if missing_components(folder)?.is_empty() {
+        return held_as_made(folder, wanted);
     }
-    held_as_made(folder, wanted)
+    if making == Making::Nothing {
+        return Ok(FolderOutcome::Absent);
+    }
+    let parent = judge(folder)?;
+    require_acls_under(folder)?;
+    let missing = missing_components(folder)?;
+    if missing.is_empty() {
+        return held_as_made(folder, wanted);
+    }
+    wanted.create_each(&missing, &parent)?;
+    Ok(FolderOutcome::Present)
 }
 
 /// `Present` when `folder`, which is there, is as `wanted` makes it (owner, protection and entries), and

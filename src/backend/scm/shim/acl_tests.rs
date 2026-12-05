@@ -312,17 +312,34 @@ fn each_right_that_changes_a_file_is_refused_with_its_own_wording() {
     }
 }
 
-/// Extended attributes and timestamps are not what a process is made of, and neither changes the
-/// file's contents or who may change them.
+/// Extended attributes are not what a process is made of, and do not change the file's contents or who may change
+/// them.
 #[skuld::test]
-fn a_file_whose_extended_attributes_and_attributes_alone_can_be_written_is_accepted() {
+fn a_host_file_whose_extended_attributes_alone_can_be_written_is_accepted() {
+    let mut chain = stock_host_chain();
+    chain[0].dacl.as_mut().unwrap().push(allow(users(), FILE_WRITE_EA, 0));
+    assert!(verdict(&chain, None).is_ok());
+}
+
+/// The right to change a host file's attributes lets its holder set a reparse point on it, making it a link to
+/// another program; no stock install grants it.
+#[skuld::test]
+fn a_host_file_refuses_the_right_to_change_its_attributes() {
     let mut chain = stock_host_chain();
     chain[0]
         .dacl
         .as_mut()
         .unwrap()
-        .push(allow(users(), FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES, 0));
-    assert!(verdict(&chain, None).is_ok());
+        .push(allow(users(), FILE_WRITE_ATTRIBUTES, 0));
+    let refusal = refused(&chain);
+    assert_eq!(
+        (refusal.right, refusal.account, refusal.path),
+        (
+            MAKE_A_LINK_OF,
+            users(),
+            PathBuf::from(r"C:\Program Files\Goetia\goetia-shim.exe")
+        )
+    );
 }
 
 #[skuld::test]
@@ -382,7 +399,8 @@ fn a_host_file_is_reported_when_every_folder_is_safe() {
 }
 
 /// A link to a file is judged as a file, and so is the file it leads to; the folders on the way are
-/// judged as folders.
+/// judged as folders. `FolderCheck::check` reads this chain of a host link that a provider checks itself; an install
+/// refuses the link before it checks the host (`refuse_host_link`).
 #[skuld::test]
 fn a_file_the_chain_reaches_through_a_link_is_judged_as_a_file() {
     let link = file(r"C:\Goetia\host.exe", administrators(), vec![allow(system(), FULL, 0)]);
@@ -555,6 +573,7 @@ fn the_masks_and_phrases_are_these_literals() {
     assert_eq!(WRITE_TO, "write to");
     assert_eq!(ADD_ENTRIES_TO, "add entries to");
     assert_eq!(MAKE_A_JUNCTION_OF, "make a junction of");
+    assert_eq!(MAKE_A_LINK_OF, "make a link of");
     assert_eq!(FILE_ADD_FILE, 0x2);
     assert_eq!(FILE_ADD_SUBDIRECTORY, 0x4);
 }
@@ -897,7 +916,7 @@ pub(in crate::backend::scm) mod windows {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().canonicalize().unwrap().join("host.exe");
         std::fs::write(&exe, b"x").unwrap();
-        let chain = read_chain(&exe).unwrap();
+        let chain = read_chain(&exe).unwrap().0;
         assert_eq!(chain[0].path, display_path(&exe));
         assert_eq!(chain[0].kind, ObjectKind::File);
         assert_eq!(
@@ -929,7 +948,7 @@ pub(in crate::backend::scm) mod windows {
     fn the_chain_of_a_directory_runs_from_it_to_the_volume_root() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().canonicalize().unwrap();
-        let chain = read_chain(&target).unwrap();
+        let chain = read_chain(&target).unwrap().0;
         let paths: Vec<&Path> = chain.iter().map(|o| o.path.as_path()).collect();
         let want: Vec<PathBuf> = target.ancestors().map(display_path).collect();
         assert_eq!(paths, want.iter().map(PathBuf::as_path).collect::<Vec<_>>());
@@ -945,8 +964,9 @@ pub(in crate::backend::scm) mod windows {
     fn a_missing_target_is_represented_by_its_first_existing_ancestor() {
         let dir = tempfile::tempdir().unwrap();
         let existing = dir.path().canonicalize().unwrap();
-        let chain = read_chain(&existing.join("a").join("b")).unwrap();
+        let (chain, judged) = read_chain(&existing.join("a").join("b")).unwrap();
         assert_eq!(chain[0].path, display_path(&existing));
+        assert_eq!(judged, existing, "judged where the folder is made");
         // The ancestor is not the folder goetia writes into: goetia makes that in it, so it then holds it.
         assert!(
             chain.iter().all(|object| object.kind == ObjectKind::Folder),
@@ -964,7 +984,8 @@ pub(in crate::backend::scm) mod windows {
         let link = root.join("link");
         junction(&link, &real);
 
-        let chain = read_chain(&link).unwrap();
+        let (chain, judged) = read_chain(&link).unwrap();
+        assert_eq!(judged, real.canonicalize().unwrap(), "judged where the link leads");
         let kinds: Vec<(&Path, ObjectKind)> = chain.iter().map(|o| (o.path.as_path(), o.kind)).collect();
         assert_eq!(
             kinds[..2],
@@ -991,29 +1012,34 @@ pub(in crate::backend::scm) mod windows {
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
     }
 
-    /// A host file that is a link to a file is refused, naming the link, whatever the file it leads to is; under
-    /// `Disable` nothing is read. A host reached through a link to its folder is no link itself, and is judged.
+    /// A host that is a link of any kind is refused, naming it, whatever the file it leads to is and whatever
+    /// `CheckPermissions` is: a file symlink, and a symlink flagged as a directory that leads to a file. A host
+    /// reached through a link to its folder is no link itself. The permission check reads a host link as any
+    /// other object, so it never reports one of a folder.
     #[skuld::test]
-    fn a_host_file_that_is_a_link_is_refused() {
+    fn a_host_that_is_a_link_of_any_kind_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let host = root.join("host.exe");
         std::fs::write(&host, b"MZ").unwrap();
-        let link = root.join("link.exe");
-        std::os::windows::fs::symlink_file(&host, &link)
+        let (file_link, dir_link) = (root.join("file-link.exe"), root.join("dir-link.exe"));
+        std::os::windows::fs::symlink_file(&host, &file_link)
             .expect("creating a symlink needs Windows Developer Mode or an elevated token");
+        symlink(&host, &dir_link);
         let through = root.join("through");
         junction(&through, &root);
 
-        let refused = enabled().check(&link).unwrap_err();
-
-        assert!(
-            matches!(&refused, Error::ShimHostLink { path } if path == &link),
-            "{refused:?}"
-        );
-        assert!(disabled().check(&link).is_ok());
-        let judged = enabled().check(&through.join("host.exe")).unwrap_err();
-        assert!(matches!(judged, Error::FolderUnsafe { .. }), "{judged:?}");
+        for link in [&file_link, &dir_link] {
+            let refused = refuse_host_link(link).unwrap_err();
+            assert!(
+                matches!(&refused, Error::ShimHostLink { path } if path == link),
+                "{refused:?}"
+            );
+            let judged = enabled().check(link);
+            assert!(!matches!(judged, Err(Error::ShimHostLink { .. })), "{judged:?}");
+        }
+        refuse_host_link(&host).unwrap();
+        refuse_host_link(&through.join("host.exe")).unwrap();
     }
 
     /// A directory symlink at `link`, which takes Developer Mode or an elevated token.
@@ -1035,7 +1061,7 @@ pub(in crate::backend::scm) mod windows {
         let link = root.join("link");
         junction(&link, &real);
 
-        let paths = labels(&read_chain(&link).unwrap());
+        let paths = labels(&read_chain(&link).unwrap().0);
         assert!(paths.contains(&display_path(&link)), "{paths:?}");
         assert!(paths.contains(&display_path(&real)), "{paths:?}");
         let mut unique = paths.clone();
@@ -1059,7 +1085,7 @@ pub(in crate::backend::scm) mod windows {
         let outer = root.join("outer");
         junction(&outer, &middle);
 
-        let paths = labels(&read_chain(&outer).unwrap());
+        let paths = labels(&read_chain(&outer).unwrap().0);
         for held in [&outer, &middle, &inner, &real, &root] {
             assert!(
                 paths.contains(&display_path(held)),
@@ -1082,7 +1108,7 @@ pub(in crate::backend::scm) mod windows {
 
         // A loop has no final path, so the read fails; what matters is that the walk ended.
         let outcome = read_chain(&a);
-        assert!(outcome.is_err(), "{:?}", outcome.map(|c| labels(&c)));
+        assert!(outcome.is_err(), "{:?}", outcome.map(|(chain, _)| labels(&chain)));
     }
 
     #[skuld::test]
@@ -1096,7 +1122,7 @@ pub(in crate::backend::scm) mod windows {
         let link = root.join("link");
         symlink(&odd, &link);
 
-        let paths = labels(&read_chain(&link).unwrap());
+        let paths = labels(&read_chain(&link).unwrap().0);
         assert!(paths.contains(&display_path(&odd)), "{paths:?}");
     }
 
@@ -1120,7 +1146,7 @@ pub(in crate::backend::scm) mod windows {
 
         // An object is labelled by the first spelling it was reached by.
         let given = sublink.join("link");
-        let paths = labels(&read_chain(&given).unwrap());
+        let paths = labels(&read_chain(&given).unwrap().0);
         for held in [&given, &sublink, &foo, &last] {
             assert!(
                 paths.contains(&display_path(held)),
@@ -1184,7 +1210,7 @@ pub(in crate::backend::scm) mod windows {
         let root = dir.path().canonicalize().unwrap();
         let lower = PathBuf::from(display_path(&root).to_string_lossy().to_lowercase());
 
-        let paths = labels(&read_chain(&lower).unwrap());
+        let paths = labels(&read_chain(&lower).unwrap().0);
         let mut folded: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
         folded.sort();
         let before = folded.len();

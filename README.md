@@ -1604,9 +1604,12 @@ provider given to `Scm::with_shim`. `Scm::new()` has none: installing a
 `protocol: plain` daemon through it fails with "no shim provider configured",
 while `status`, `list`, `protocol: native` installs and `uninstall` work.
 `CheckPermissions::Disable` turns off only the permission check, of the host's
-folder and of the host file; the marker check, which requires the file to
-contain goetia's host code of the same version as the library, and the file
-verification always run. The check is the manager's alone: a sweep checks the
+folder and of the host file, which no other account may write, delete,
+re-permission, take over or change the attributes of (with that right it could
+make the file a link to another program); the marker check, which requires the
+file to contain goetia's host code of the same version as the library, and the
+file verification always run. So does the refusal of a host that is itself a
+link of any kind: register the file it leads to. The check is the manager's alone: a sweep checks the
 folder it deletes in with it too.
 
 Any program that ships a stock shim adds one file, `src/bin/goetia-shim.rs`:

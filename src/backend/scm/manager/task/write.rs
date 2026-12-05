@@ -34,7 +34,7 @@ use crate::backend::scm::manager::{
     registered_account_sid, registry, service_gate, written_user,
 };
 use crate::backend::scm::runs::{Runs, unfinished_change};
-use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck};
+use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, Judged};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::sid::{Sid, distinct, sid_from_parts};
 use crate::backend::scm::task_xml::{TaskXml, Token, builtin_sid};
@@ -475,11 +475,11 @@ fn whose(accounts: &[Sid]) -> &'static str {
 /// failure of the judgement fails the install.
 pub(in crate::backend::scm) fn refuse_held_records_at(id: &Id) -> Result<()> {
     let folders = FolderCheck::new(CheckPermissions::Enable);
-    refuse_held_records_in(&program_data()?, id, |path| folders.check(path))
+    refuse_held_records_in(&program_data()?, id, |path| folders.judge(path))
 }
 
 /// [`refuse_held_records_at`] under `program_data`, whose folders `judge` judges.
-fn refuse_held_records_in(program_data: &Path, id: &Id, judge: impl Fn(&Path) -> Result<()>) -> Result<()> {
+fn refuse_held_records_in(program_data: &Path, id: &Id, judge: impl Fn(&Path) -> Result<Judged>) -> Result<()> {
     let runs = Runs::of(program_data, id);
     match runs.judge_roots(judge) {
         Ok(FolderOutcome::Present) => refuse_held_records(id, &runs),

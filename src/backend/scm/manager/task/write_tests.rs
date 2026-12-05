@@ -225,7 +225,7 @@ fn held_records_are_refused_and_free_or_missing_ones_are_not() {
 
 /// A judge of the chain that fails (here with a sharing violation, which passes), for a test that shows whether the
 /// chain was judged at all.
-fn failing_judge(path: &Path) -> Result<()> {
+fn failing_judge(path: &Path) -> Result<Judged> {
     Err(Error::os_at(
         "read the permissions of",
         path,
@@ -264,7 +264,7 @@ fn a_service_create_goes_on_over_a_dangling_junction_at_goetia() {
     drop(gone);
     let folders = FolderCheck::new(CheckPermissions::Enable);
 
-    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path)).expect("a link at `Goetia` is not goetia's");
+    refuse_held_records_in(dir.path(), &id(), |path| folders.judge(path)).expect("a link at `Goetia` is not goetia's");
 }
 
 /// `runs` that is a link under goetia's own `Goetia` is not goetia's either: the install goes on and the chain is not
@@ -272,7 +272,7 @@ fn a_service_create_goes_on_over_a_dangling_junction_at_goetia() {
 #[skuld::test]
 fn a_service_create_goes_on_over_a_runs_folder_that_is_a_link(#[fixture(scm_group)] _group: &Group) {
     let dir = tempfile::tempdir().unwrap();
-    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(())).unwrap();
+    crate::backend::scm::folder::make_goetia_folders(dir.path(), |_| Ok(Judged::Unjudged)).unwrap();
     let gone = tempfile::tempdir().unwrap();
     junction(&dir.path().join("Goetia").join("runs"), gone.path());
     drop(gone);
@@ -353,11 +353,11 @@ fn a_service_create_over_judged_folders_with_a_held_pin_is_refused(#[fixture(scm
     let runs = Runs::of(dir.path(), &id());
     runs.ensure_roots(&folders).unwrap();
     runs.ensure(&[system()]).unwrap();
-    refuse_held_records_in(dir.path(), &id(), |path| folders.check(path)).expect("no pin is held");
+    refuse_held_records_in(dir.path(), &id(), |path| folders.judge(path)).expect("no pin is held");
 
     let pin = runs.hold().unwrap();
     let Err(Error::RunRecordsHeld { pin: named, .. }) =
-        refuse_held_records_in(dir.path(), &id(), |path| folders.check(path))
+        refuse_held_records_in(dir.path(), &id(), |path| folders.judge(path))
     else {
         panic!("a pin holds the records in judged folders")
     };

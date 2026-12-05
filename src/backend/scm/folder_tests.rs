@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
-use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, is_as_wanted, read_path};
+use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, Judged, is_as_wanted, read_path};
 use crate::backend::scm::sid::administrators;
 use crate::testing::cleanup;
 use crate::testing::groups::{Group, scm_group};
@@ -22,7 +22,7 @@ fn a_goetia_folder_that_is_there_and_is_not_as_made_is_refused_and_left_alone() 
     let goetia = goetia_folder(dir.path());
     fs::create_dir(&goetia).unwrap();
 
-    let refused = make_goetia_folders(dir.path(), |path| enabled().check(path)).unwrap_err();
+    let refused = make_goetia_folders(dir.path(), |path| enabled().judge(path)).unwrap_err();
 
     let Error::FolderNotAsMade { path } = &refused else {
         panic!("expected a refusal, got {refused:?}");
@@ -40,11 +40,11 @@ fn a_goetia_folder_made_the_old_inheriting_way_is_refused_as_not_as_made(#[fixtu
     let goetia = goetia_folder(dir.path());
     Descriptor::from_sddl("O:BA")
         .unwrap()
-        .create_each(std::slice::from_ref(&goetia))
+        .create_each(std::slice::from_ref(&goetia), &Judged::Unjudged)
         .unwrap();
 
     for making in [Making::Make, Making::Nothing] {
-        let refused = goetia_folders(dir.path(), |path| enabled().check(path), making).unwrap_err();
+        let refused = goetia_folders(dir.path(), |path| enabled().judge(path), making).unwrap_err();
         assert!(
             matches!(&refused, Error::FolderNotAsMade { path } if path == &goetia),
             "{making:?}: {refused:?}"
@@ -57,7 +57,7 @@ fn a_goetia_folder_made_the_old_inheriting_way_is_refused_as_not_as_made(#[fixtu
 fn make_goetia_as_an_install_does(program_data: &Path) {
     Descriptor::for_folder()
         .unwrap()
-        .create_each(&[goetia_folder(program_data)])
+        .create_each(&[goetia_folder(program_data)], &Judged::Unjudged)
         .unwrap();
 }
 
@@ -69,7 +69,7 @@ fn a_goetia_folder_as_made_in_an_unsafe_folder_is_refused_naming_that_folder(#[f
     let dir = tempfile::tempdir().unwrap();
     make_goetia_as_an_install_does(dir.path());
 
-    let refused = make_goetia_folders(dir.path(), |path| enabled().check(path)).unwrap_err();
+    let refused = make_goetia_folders(dir.path(), |path| enabled().judge(path)).unwrap_err();
 
     let Error::FolderUnsafe { path, .. } = &refused else {
         panic!("expected a refusal, got {refused:?}");
@@ -89,7 +89,7 @@ fn a_goetia_folder_that_appears_after_the_first_judgement_is_refused() {
         if path == goetia && !judged_goetia.replace(true) {
             fs::create_dir(&goetia).unwrap();
         }
-        Ok(())
+        Ok(Judged::Unjudged)
     })
     .unwrap_err();
 
@@ -109,7 +109,7 @@ fn a_logs_folder_that_is_there_and_is_not_as_made_is_refused_and_left_alone(#[fi
     make_goetia_as_an_install_does(dir.path());
     fs::create_dir(&logs).unwrap();
 
-    let refused = make_goetia_folders(dir.path(), |_| Ok(())).unwrap_err();
+    let refused = make_goetia_folders(dir.path(), |_| Ok(Judged::Unjudged)).unwrap_err();
 
     let Error::FolderNotAsMade { path } = &refused else {
         panic!("expected a refusal, got {refused:?}");
@@ -130,7 +130,7 @@ fn a_logs_folder_that_appears_after_the_first_judgement_is_refused(#[fixture(scm
         if path == logs && !judged_logs.replace(true) {
             fs::create_dir(&logs).unwrap();
         }
-        Ok(())
+        Ok(Judged::Unjudged)
     })
     .unwrap_err();
 
@@ -155,7 +155,7 @@ fn the_folders_are_made_owned_by_administrators_and_protected_and_each_is_judged
     let judged = RefCell::new(Vec::new());
     let judge = |path: &Path| {
         judged.borrow_mut().push(path.to_path_buf());
-        Ok(())
+        Ok(Judged::Unjudged)
     };
 
     make_goetia_folders(dir.path(), judge).unwrap();
@@ -274,7 +274,7 @@ fn a_folder_administrators_own_is_goetias_unless_it_is_a_link(#[fixture(scm_grou
     let goetia = goetia_folder(dir.path());
     Descriptor::for_folder()
         .unwrap()
-        .create_each(std::slice::from_ref(&goetia))
+        .create_each(std::slice::from_ref(&goetia), &Judged::Unjudged)
         .unwrap();
 
     assert_eq!(ownership(&goetia).unwrap(), FolderOwnership::Goetias);

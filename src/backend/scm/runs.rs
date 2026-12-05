@@ -67,7 +67,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 use self::files::DeleteOutcome;
 use super::dir::{Dir, SHARE_ALL};
 use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
-use super::shim::acl::{Descriptor, FolderCheck};
+use super::shim::acl::{Descriptor, FolderCheck, Judged};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};
 use crate::spec::Id;
@@ -403,15 +403,15 @@ impl Runs {
     /// does (`%ProgramData%` lets any user create a folder in it). None is ever adopted or repaired:
     ///
     /// - `Goetia` and `Goetia\logs` are [`make_goetia_folders`](super::folder::make_goetia_folders)'s, judged
-    ///   by `folders`: one that is missing is made, one that is there must pass over its whole chain or it is
-    ///   refused ([`Error::FolderUnsafe`]), and one that appears after it was found missing is refused too.
-    /// - `runs` that is missing is made with [`Descriptor::for_folder`]. One that is there must be as
-    ///   that is (owner, protection and entries), or it is refused ([`Error::FolderNotAsMade`]); so are
-    ///   `Goetia` and `logs`, which [`make_goetia_folders`](super::folder::make_goetia_folders) makes protected.
+    ///   by `folders`: one that is missing is made; one that is there is held to how it is made first, and refused
+    ///   when it is not as made ([`Error::FolderNotAsMade`]), then must pass over its whole chain or it is refused
+    ///   ([`Error::FolderUnsafe`]); one that appears after it was found missing is refused too.
+    /// - `runs` that is missing is made with [`Descriptor::for_folder`], in `Goetia` as `folders` judged it. One that
+    ///   is there must be as that is (owner, protection and entries), or it is refused ([`Error::FolderNotAsMade`]).
     ///
     /// Call it before [`Runs::ensure`] on every write of a task, since a reinstall may find them gone.
     pub(crate) fn ensure_roots(&self, folders: &FolderCheck) -> Result<()> {
-        self.roots(|path| folders.check(path), Making::Make).map(drop)
+        self.roots(|path| folders.judge(path), Making::Make).map(drop)
     }
 
     /// [`Runs::ensure_roots`] making nothing, for a caller that only reads records and must not read them under
@@ -421,7 +421,7 @@ impl Runs {
     /// is [`FolderOutcome::Foreign`], and nothing is judged. When both are goetia's, the verdict is the one
     /// `ensure_roots` reaches, with the same error (`judge` judges each folder), and every error is returned: the
     /// chain is goetia's own. `logs`, which holds no records, is not judged.
-    pub(crate) fn judge_roots(&self, judge: impl Fn(&Path) -> Result<()>) -> Result<FolderOutcome> {
+    pub(crate) fn judge_roots(&self, judge: impl Fn(&Path) -> Result<Judged>) -> Result<FolderOutcome> {
         self.roots(judge, Making::Nothing)
     }
 
@@ -441,7 +441,7 @@ impl Runs {
     /// The one judgement of the folders above the directory, which `making` says makes what is missing or not. Under
     /// [`Making::Nothing`] whose they are is read first, and a missing or foreign `Goetia` or `runs` is judged not at
     /// all: a trusted `Goetia` with no `runs` is `Absent` without `Goetia` being judged.
-    fn roots(&self, judge: impl Fn(&Path) -> Result<()>, making: Making) -> Result<FolderOutcome> {
+    fn roots(&self, judge: impl Fn(&Path) -> Result<Judged>, making: Making) -> Result<FolderOutcome> {
         if making == Making::Nothing {
             match self.ownership()? {
                 FolderOwnership::Missing => return Ok(FolderOutcome::Absent),
@@ -449,10 +449,10 @@ impl Runs {
                 FolderOwnership::Goetias => {}
             }
         }
-        if goetia_folders(self.program_data(), judge, making)? == FolderOutcome::Absent {
+        if goetia_folders(self.program_data(), &judge, making)? == FolderOutcome::Absent {
             return Ok(FolderOutcome::Absent);
         }
-        ensure_as_made(&self.root, &Descriptor::for_folder()?, making)
+        ensure_as_made(&self.root, &Descriptor::for_folder()?, making, &judge)
     }
 
     pub(crate) fn program_data(&self) -> &Path {

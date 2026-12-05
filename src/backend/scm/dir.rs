@@ -1,6 +1,7 @@
 //! A directory as one handle that never follows a link, and everything done to what is in it through that
 //! handle: a task's records directory, and the folder goetia makes a folder in
-//! ([`Descriptor::create_dir`](crate::backend::scm::shim::acl::Descriptor::create_dir)).
+//! ([`Descriptor::create_dir`](crate::backend::scm::shim::acl::Descriptor::create_dir)), which is opened following
+//! links only where the permission check judged where they lead ([`Dir::open_to_make_in`]).
 //!
 //! **The threat.** The account a task runs as holds `ADD_FILE` on its own empty directory, which is all it
 //! takes to make it a mount point to any folder (measured on windows-2022 and windows-2025); no permission
@@ -30,24 +31,26 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+    FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+    RtlDosPathNameToNtPathName_U_WithStatus,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_NO_MORE_FILES, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_OBJECT_NAME_INVALID,
     STATUS_REPARSE_POINT_NOT_RESOLVED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY, FILE_DISPOSITION_FLAG_DELETE,
+    DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileDispositionInfoEx,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx, READ_CONTROL, SYNCHRONIZE,
-    SetFileInformationByHandle, WRITE_DAC,
+    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::WindowsProgramming::RtlFreeUnicodeString;
 
 use crate::backend::scm::link::is_link;
-use crate::backend::scm::shim::acl::{Descriptor, file_id};
+use crate::backend::scm::shim::acl::{Descriptor, Judged, file_id};
 use crate::backend::scm::wide::wide_null;
 
 /// What every handle in a records directory shares: all of it. A holder that shared less would make
@@ -58,6 +61,12 @@ pub(in crate::backend::scm) const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_
 /// entries. Deleting an entry needs no more of it (`runs::files::delete`), and the
 /// directory itself is deleted through another handle (see the module's note).
 const ACCESS: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+/// What the handle on a directory goetia makes a folder in is opened for when it follows links: the right to add a
+/// folder, which the create needs of the directory anyway. The create is checked against the directory's permissions
+/// for the caller, not against the handle, and the final path is read with this alone; an open for no access is
+/// refused (all measured). So a directory that grants only that right is enough.
+const MAKE_IN: u32 = FILE_ADD_SUBDIRECTORY;
 
 /// The option of an [`open_in`](Dir::open_in) whose handle is read or written with `ReadFile` or
 /// `WriteFile`, which need it a synchronous handle; the access must then include `SYNCHRONIZE`. A handle
@@ -82,6 +91,16 @@ pub(in crate::backend::scm) struct Dir {
     file: File,
     path: PathBuf,
     link: bool,
+    purpose: Purpose,
+}
+
+/// What goetia holds a directory for, which says what a link found there means to the person told of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// A task's records, or a folder above them.
+    Records,
+    /// Making a folder in it.
+    Making,
 }
 
 impl Dir {
@@ -89,35 +108,69 @@ impl Dir {
     /// a directory is not goetia's ([`ErrorKind::NotADirectory`](io::ErrorKind::NotADirectory)). A directory
     /// that is not there is [`NotFound`](io::ErrorKind::NotFound).
     pub(in crate::backend::scm) fn open(path: &Path) -> io::Result<Dir> {
-        Self::open_with(path, ACCESS)?.not_a_link()
+        Self::open_with(path, ACCESS, Purpose::Records)?.not_a_link()
+    }
+
+    /// Opens the directory `path` to make folders in it relative to the handle, following links, as the permission
+    /// check judged it: one judged [`At`](Judged::At) a final path must be the directory there, so one that became a
+    /// link or leads elsewhere since is refused ([`NotADirectory`](io::ErrorKind::NotADirectory)); one
+    /// [`Unjudged`](Judged::Unjudged) is taken wherever its links lead. The handle asks for [`MAKE_IN`] alone.
+    pub(in crate::backend::scm) fn open_to_make_in(path: &Path, judged: &Judged) -> io::Result<Dir> {
+        let dir = Dir {
+            file: open_following(path)?,
+            path: path.to_path_buf(),
+            link: false,
+            purpose: Purpose::Making,
+        };
+        match judged {
+            Judged::At(at) if final_path(&dir.file)? != *at => Err(dir.link_error()),
+            _ => Ok(dir),
+        }
+    }
+
+    /// [`Dir::open`] of a directory goetia made, to make folders in it relative to the handle: a link there is not
+    /// goetia's and is refused. The handle asks only to read the attributes, which tell a link.
+    pub(in crate::backend::scm) fn open_own_to_make_in(path: &Path) -> io::Result<Dir> {
+        Self::open_with(path, FILE_READ_ATTRIBUTES, Purpose::Making)?.not_a_link()
     }
 
     /// [`Dir::open`] for a handle that will also write the directory's permissions.
     pub(super) fn open_for_dacl(path: &Path) -> io::Result<Dir> {
-        Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL)?.not_a_link()
+        Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL, Purpose::Records)?.not_a_link()
     }
 
     /// Opens `path`, which may be a link: the handle is on the link itself ([`Dir::is_link`]), never on what
     /// it points to. For the removal, which deletes a link, and for asking whether there is anything.
     pub(super) fn open_even_if_link(path: &Path) -> io::Result<Dir> {
-        Self::open_with(path, ACCESS)
+        Self::open_with(path, ACCESS, Purpose::Records)
     }
 
-    fn open_with(path: &Path, access: u32) -> io::Result<Dir> {
+    fn open_with(path: &Path, access: u32, purpose: Purpose) -> io::Result<Dir> {
         let file = OpenOptions::new()
             .access_mode(access)
             .share_mode(SHARE_ALL)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
-        Self::from_open(file, path.to_path_buf())
+        let link = is_link(&file)?;
+        Ok(Dir {
+            file,
+            path: path.to_path_buf(),
+            link,
+            purpose,
+        })
     }
 
-    /// `file`, which was opened without following a link, as the directory at `path`. It is a link when it
+    /// `file`, which was opened without following a link, as the records directory at `path`. It is a link when it
     /// has a reparse point whose tag is a name surrogate ([`is_link`]); a directory with any other tag is
     /// data goetia has no reason to refuse.
     pub(super) fn from_open(file: File, path: PathBuf) -> io::Result<Dir> {
         let link = is_link(&file)?;
-        Ok(Dir { file, path, link })
+        Ok(Dir {
+            file,
+            path,
+            link,
+            purpose: Purpose::Records,
+        })
     }
 
     fn not_a_link(self) -> io::Result<Dir> {
@@ -127,15 +180,20 @@ impl Dir {
         Ok(self)
     }
 
-    /// What goetia says of a directory that is a link where it made a directory.
+    /// What goetia says of a directory that is a link where it made a directory, or, to make a folder in, became one
+    /// or leads elsewhere than the permission check judged.
     pub(super) fn link_error(&self) -> io::Error {
-        io::Error::new(
-            io::ErrorKind::NotADirectory,
-            format!(
-                "{} is a link, which goetia did not make; uninstalling the task removes it",
-                self.path.display()
+        let path = self.path.display();
+        let message = match self.purpose {
+            Purpose::Records => {
+                format!("{path} is a link, which goetia did not make; uninstalling the task removes it")
+            }
+            Purpose::Making => format!(
+                "{path} became a link, or leads elsewhere than when goetia checked it, and goetia makes no folder \
+                 through it; install again to check it as it is now"
             ),
-        )
+        };
+        io::Error::new(io::ErrorKind::NotADirectory, message)
     }
 
     /// The error of an [`open_in`](Dir::open_in) that failed with `status`: a directory that became a link
@@ -242,40 +300,15 @@ impl Dir {
             MaximumLength: bytes,
             Buffer: units.as_mut_ptr(),
         };
-        let attributes = OBJECT_ATTRIBUTES {
-            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-            RootDirectory: self.file.as_raw_handle() as HANDLE,
-            ObjectName: &name,
-            Attributes: OBJ_CASE_INSENSITIVE,
-            SecurityDescriptor: descriptor.map_or(null(), |descriptor| {
-                descriptor.attributes().lpSecurityDescriptor.cast_const().cast()
-            }),
-            SecurityQualityOfService: null(),
-        };
-        let mut handle: HANDLE = null_mut();
-        let mut block = IO_STATUS_BLOCK::default();
-        // SAFETY: `attributes`, the name and the descriptor it points at and the handle it is relative to outlive
-        // the call; `handle` and `block` are valid out-pointers.
-        let status = unsafe {
-            NtCreateFile(
-                &mut handle,
-                access,
-                &attributes,
-                &mut block,
-                null(),
-                0,
-                share,
-                disposition,
-                options | FILE_OPEN_REPARSE_POINT,
-                null(),
-                0,
-            )
-        };
-        if status < 0 {
-            return Err(status);
-        }
-        // SAFETY: `handle` was just opened and nothing else owns it.
-        Ok(unsafe { File::from_raw_handle(handle.cast()) })
+        nt_create(
+            self.file.as_raw_handle() as HANDLE,
+            &name,
+            access,
+            share,
+            disposition,
+            options | FILE_OPEN_REPARSE_POINT,
+            descriptor,
+        )
     }
 
     /// Deletes the directory, which must be empty, or a link, which is deleted itself. It is done through a
@@ -300,6 +333,112 @@ impl Dir {
             )));
         }
         delete_by_disposition(&second)
+    }
+}
+
+/// Opens the directory `path`, following links, for [`MAKE_IN`] alone, shared for everything. `NtCreateFile` and not
+/// `CreateFileW`, which adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to what is asked, so that a directory that
+/// grants neither opens. A file is `NotADirectory`, in Windows' words.
+fn open_following(path: &Path) -> io::Result<File> {
+    let wide = wide_null(path)?;
+    let mut name = NtPath(UNICODE_STRING {
+        Length: 0,
+        MaximumLength: 0,
+        Buffer: null_mut(),
+    });
+    // SAFETY: `wide` is NUL-terminated; `name.0` is a valid out-pointer, which the call fills with a buffer `NtPath`
+    // frees; no file part is asked for.
+    let status = unsafe { RtlDosPathNameToNtPathName_U_WithStatus(wide.as_ptr(), &mut name.0, null_mut(), null()) };
+    if status < 0 {
+        return Err(io_error(status));
+    }
+    nt_create(
+        null_mut(),
+        &name.0,
+        MAKE_IN,
+        SHARE_ALL,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE,
+        None,
+    )
+    .map_err(io_error)
+}
+
+/// A path in the form `NtCreateFile` takes, as `RtlDosPathNameToNtPathName_U_WithStatus` allocated it, freed on drop.
+struct NtPath(UNICODE_STRING);
+
+impl Drop for NtPath {
+    fn drop(&mut self) {
+        // SAFETY: the buffer is null or the one the conversion allocated, and is freed once.
+        unsafe { RtlFreeUnicodeString(&mut self.0) };
+    }
+}
+
+/// `NtCreateFile` of `name`, relative to the directory `root` or, when it is null, a full NT path. See
+/// [`Dir::open_in`] for the rest; nothing is added to `options`.
+fn nt_create(
+    root: HANDLE,
+    name: &UNICODE_STRING,
+    access: u32,
+    share: u32,
+    disposition: u32,
+    options: u32,
+    descriptor: Option<&Descriptor>,
+) -> Result<File, NTSTATUS> {
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: root,
+        ObjectName: name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: descriptor.map_or(null(), |descriptor| {
+            descriptor.attributes().lpSecurityDescriptor.cast_const().cast()
+        }),
+        SecurityQualityOfService: null(),
+    };
+    let mut handle: HANDLE = null_mut();
+    let mut block = IO_STATUS_BLOCK::default();
+    // SAFETY: `attributes`, the name and the descriptor it points at and the handle it is relative to outlive the
+    // call; `handle` and `block` are valid out-pointers.
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access,
+            &attributes,
+            &mut block,
+            null(),
+            0,
+            share,
+            disposition,
+            options,
+            null(),
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(status);
+    }
+    // SAFETY: `handle` was just opened and nothing else owns it.
+    Ok(unsafe { File::from_raw_handle(handle.cast()) })
+}
+
+/// The final path of what `file` is open on, as `std::fs::canonicalize` gives it (normalized, with the drive letter:
+/// `\\?\C:\..`), so that the two compare equal for one directory.
+fn final_path(file: &File) -> io::Result<PathBuf> {
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let capacity = u32::try_from(buffer.len()).map_err(|_| io::Error::other("a final path too long to read"))?;
+        // SAFETY: `file` is a live handle; `buffer` is writable for `capacity` units.
+        let length =
+            unsafe { GetFinalPathNameByHandleW(file.as_raw_handle() as HANDLE, buffer.as_mut_ptr(), capacity, 0) };
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // A buffer too small is answered with the size it needs, the NUL included.
+        if length < capacity {
+            buffer.truncate(length as usize);
+            return Ok(PathBuf::from(OsString::from_wide(&buffer)));
+        }
+        buffer.resize(length as usize, 0);
     }
 }
 
@@ -336,4 +475,4 @@ pub(super) fn delete_by_disposition(file: &File) -> io::Result<()> {
 
 #[cfg(test)]
 #[path = "dir_tests.rs"]
-mod dir_tests;
+pub(in crate::backend::scm) mod dir_tests;

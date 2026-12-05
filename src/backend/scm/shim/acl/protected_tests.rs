@@ -119,9 +119,12 @@ mod windows {
     use super::super::system::created;
     use super::*;
     use crate::backend::scm::dir::Dir;
+    use crate::backend::scm::dir::dir_tests::link_target;
     use crate::backend::scm::shim::acl::acl_tests::windows::junction;
-    use crate::backend::scm::shim::acl::read_path;
-    use crate::backend::scm::test_support::make_mount_point;
+    use crate::backend::scm::shim::acl::{Judged, read_path};
+    use crate::backend::scm::sid::sid_display;
+    use crate::backend::scm::test_support::{make_mount_point, set_dacl};
+    use crate::elevation::test_support::process_user_sid;
     use crate::error::Error;
     use crate::testing::groups::{Group, scm_group};
 
@@ -319,7 +322,7 @@ mod windows {
 
         let refused = Descriptor::for_folder()
             .unwrap()
-            .create_each(&[made.clone(), taken.clone(), after.clone()])
+            .create_each(&[made.clone(), taken.clone(), after.clone()], &Judged::Unjudged)
             .unwrap_err();
 
         assert!(matches!(refused, Error::Step { .. }), "{refused:?}");
@@ -333,13 +336,6 @@ mod windows {
     /// Everyone has full control, inherited; no owner is named, so an unelevated token can make it.
     fn open_to_everyone() -> Descriptor {
         Descriptor::from_sddl("D:P(A;OICI;FA;;;WD)").unwrap()
-    }
-
-    /// A temporary folder holding `victim.txt`, where a link that leads somewhere unexpected leads.
-    fn link_target() -> tempfile::TempDir {
-        let target = tempfile::tempdir().unwrap();
-        std::fs::write(target.path().join("victim.txt"), "keep").unwrap();
-        target
     }
 
     /// The folder is made in its parent with the descriptor from the start: the parent's handle, which `Dir::open`
@@ -360,7 +356,7 @@ mod windows {
         );
     }
 
-    /// A parent that is a link (an account that may add entries to an empty folder can make it one) is refused,
+    /// A folder made in one goetia made (`create_dir`, which no check judged) whose parent is a link is refused,
     /// naming it, and nothing is made where it leads.
     #[skuld::test]
     fn a_folder_is_not_made_through_a_parent_that_is_a_link() {
@@ -379,16 +375,61 @@ mod windows {
         );
     }
 
-    /// The parent becomes a mount point after goetia opened it and before the folder is made in it, as the account
-    /// that may add entries to it can make it while it is empty: the folder is refused as made through a link, and
-    /// nothing is made where the mount point leads. Driven step by step, so no timing decides it.
+    /// The folder the check judged is reached through a link an administrator made (`%ProgramData%` moved to another
+    /// volume by a junction, say): the folder is made where the link leads, as the check judged it.
+    #[skuld::test]
+    fn a_folder_is_made_through_a_link_to_the_folder_the_check_judged() {
+        let target = link_target();
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        junction(&link, target.path());
+        let judged = Judged::At(target.path().canonicalize().unwrap());
+
+        open_to_everyone()
+            .create_each(&[link.join("made"), link.join("made").join("deeper")], &judged)
+            .unwrap();
+
+        assert!(target.path().join("made").join("deeper").is_dir());
+    }
+
+    /// The parent the check judged becomes a mount point before goetia opens it, as an account that may add entries
+    /// to it can make it while it is empty: it now leads elsewhere than the check judged, so it is refused, naming
+    /// it, and nothing is made where it leads. Driven step by step, so no timing decides it.
+    #[skuld::test]
+    fn a_folder_is_not_made_in_a_parent_that_became_a_mount_point_after_it_was_judged() {
+        let target = link_target();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let judged = Judged::At(parent.canonicalize().unwrap());
+
+        make_mount_point(&parent, target.path());
+        let refused = open_to_everyone()
+            .create_each(&[parent.join("made")], &judged)
+            .unwrap_err();
+
+        let Error::Os { source, .. } = &refused else {
+            panic!("expected the create's error, got {refused:?}");
+        };
+        let source = source.downcast_ref::<io::Error>().expect("an I/O error");
+        assert_eq!(source.kind(), io::ErrorKind::NotADirectory, "{source}");
+        assert!(source.to_string().contains(&parent.display().to_string()), "{source}");
+        assert!(
+            !target.path().join("made").exists(),
+            "nothing was made where the mount point leads"
+        );
+    }
+
+    /// The parent becomes a mount point after goetia opened it and before the folder is made in it: the folder is
+    /// refused as made through a link, and nothing is made where the mount point leads. Driven step by step, so no
+    /// timing decides it.
     #[skuld::test]
     fn a_folder_is_not_made_in_a_parent_that_becomes_a_mount_point_while_it_is_held() {
         let target = link_target();
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("parent");
         std::fs::create_dir(&parent).unwrap();
-        let held = Dir::open(&parent).unwrap();
+        let held = Dir::open_to_make_in(&parent, &Judged::At(parent.canonicalize().unwrap())).unwrap();
 
         make_mount_point(&parent, target.path());
         let refused = open_to_everyone()
@@ -401,5 +442,66 @@ mod windows {
             !target.path().join("made").exists(),
             "nothing was made where the mount point leads"
         );
+    }
+
+    /// A parent that grants this account only the right to add a folder (as `C:\` grants Authenticated Users) is
+    /// enough: the parent's handle asks for no right of its own.
+    #[skuld::test]
+    fn a_folder_is_made_in_a_parent_that_grants_only_the_right_to_add_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let judged = Judged::At(parent.canonicalize().unwrap());
+        let _restored = Restored(&parent);
+        let user = sid_display(&process_user_sid());
+        set_dacl(
+            &Descriptor::from_sddl(&format!("D:P(A;;0x4;;;{user})")).unwrap(),
+            &parent,
+        )
+        .unwrap();
+
+        open_to_everyone().create_each(&[parent.join("made")], &judged).unwrap();
+
+        assert!(parent.join("made").is_dir());
+    }
+
+    /// A parent Windows calls no directory (a symlink flagged as a directory that leads to a file, followed) keeps
+    /// Windows' own words (`ERROR_DIRECTORY`): only a link refusal says the parent is a link. Making a symlink takes Developer Mode
+    /// or an elevated token.
+    #[skuld::test]
+    fn a_parent_that_is_no_directory_is_refused_in_windows_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let link = dir.path().join("link");
+        std::os::windows::fs::symlink_dir(&file, &link)
+            .expect("creating a symlink needs Windows Developer Mode or an elevated token");
+
+        let judged = open_to_everyone()
+            .create_each(&[link.join("made")], &Judged::Unjudged)
+            .unwrap_err();
+
+        let Error::Os { source, .. } = &judged else {
+            panic!("expected the create's error, got {judged:?}");
+        };
+        let source = source.downcast_ref::<io::Error>().expect("an I/O error");
+        assert_eq!(source.raw_os_error(), Some(267), "{source}");
+    }
+
+    /// Gives this account full control of the folder again when dropped, so that its tempdir can be removed.
+    struct Restored<'a>(&'a Path);
+
+    impl Drop for Restored<'_> {
+        fn drop(&mut self) {
+            let user = sid_display(&process_user_sid());
+            let restored =
+                Descriptor::from_sddl(&format!("D:P(A;OICI;FA;;;{user})")).map(|full| set_dacl(&full, self.0));
+            if !matches!(restored, Ok(Ok(()))) {
+                eprintln!(
+                    "warning: could not restore the permissions of {}: {restored:?}",
+                    self.0.display()
+                );
+            }
+        }
     }
 }
