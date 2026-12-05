@@ -115,6 +115,7 @@ mod windows {
     use std::path::Path;
 
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_CANT_RESOLVE_FILENAME};
+    use windows_sys::Win32::Security::{DISABLE_MAX_PRIVILEGE, TOKEN_IMPERSONATE, TOKEN_QUERY};
 
     use super::super::system::appeared;
     use super::*;
@@ -128,7 +129,7 @@ mod windows {
     };
     use crate::backend::scm::sid::sid_display;
     use crate::backend::scm::test_support::{NarrowedDacl, make_mount_point};
-    use crate::elevation::test_support::process_user_sid;
+    use crate::elevation::test_support::{ThreadTokenReset, process_user_sid, restricted_token_copy};
     use crate::error::Error;
     use crate::testing::groups::{Group, scm_group};
 
@@ -608,7 +609,19 @@ mod windows {
             }
         }
 
-        match (registered, refuse_host_link(&host)) {
+        let refused = {
+            // An elevated token's `SeBackupPrivilege` opens a file with backup semantics whatever its permissions, so
+            // the unreadable host is read as an unelevated account reads it: by this token with its privileges removed.
+            let _unelevated = (kind == Host::Unreadable).then(|| {
+                ThreadTokenReset::impersonate(&restricted_token_copy(
+                    DISABLE_MAX_PRIVILEGE,
+                    &mut [],
+                    TOKEN_QUERY | TOKEN_IMPERSONATE,
+                ))
+            });
+            refuse_host_link(&host)
+        };
+        match (registered, refused) {
             (true, Ok(())) => None,
             (true, Err(e)) => Some(format!("refused: {}", said(&e))),
             (false, Ok(())) => Some("let through".into()),

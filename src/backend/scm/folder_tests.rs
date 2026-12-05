@@ -160,7 +160,8 @@ fn owner_and_protection_of(folder: &Path) -> (Vec<u8>, bool) {
     (security.owner, security.protected)
 }
 
-/// Making the folders names Administrators as their owner, which only an elevated token may.
+/// A missing folder is judged before it is made and after; one that is there, as on a second call, is held as made
+/// and then judged once. Making the folders names Administrators as their owner, which only an elevated token may.
 #[skuld::test]
 fn the_folders_are_made_owned_by_administrators_and_protected_and_each_is_judged_before_and_after(
     #[fixture(scm_group)] _group: &Group,
@@ -201,9 +202,9 @@ fn the_folders_are_made_owned_by_administrators_and_protected_and_each_is_judged
     judged.borrow_mut().clear();
     make_goetia_folders(dir.path(), judge).unwrap();
     assert_eq!(
-        judged.borrow().len(),
-        4,
-        "a second call adopts what it made, judging it"
+        *judged.borrow(),
+        [goetia, logs],
+        "a second call adopts what it made, judging each once it is held as made"
     );
 }
 
