@@ -373,7 +373,10 @@ mod windows {
 
         assert_eq!(refused.kind(), io::ErrorKind::NotADirectory, "{refused}");
         assert!(refused.to_string().contains(&link.display().to_string()), "{refused}");
-        assert!(!target.path().join("made").exists(), "nothing was made where the link leads");
+        assert!(
+            !target.path().join("made").exists(),
+            "nothing was made where the link leads"
+        );
     }
 
     /// The parent becomes a mount point after goetia opened it and before the folder is made in it, as the account
@@ -394,6 +397,9 @@ mod windows {
 
         assert_eq!(refused.kind(), io::ErrorKind::NotADirectory, "{refused}");
         assert!(refused.to_string().contains(&parent.display().to_string()), "{refused}");
-        assert!(!target.path().join("made").exists(), "nothing was made where the mount point leads");
+        assert!(
+            !target.path().join("made").exists(),
+            "nothing was made where the mount point leads"
+        );
     }
 }

@@ -64,8 +64,8 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
 use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
-use super::dir::{Dir, SHARE_ALL};
 use self::files::DeleteOutcome;
+use super::dir::{Dir, SHARE_ALL};
 use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
 use super::shim::acl::{Descriptor, FolderCheck};
 use super::sid::{Sid, distinct};

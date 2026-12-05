@@ -18,9 +18,9 @@ use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, STATUS_DELETE_PENDING};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
 
+use super::dir::{Dir, SHARE_ALL};
 use super::folder::logs_folder;
 use super::link::{is_link, standard_info};
-use super::dir::{Dir, SHARE_ALL};
 use super::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, ObjectId, index_at};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};
