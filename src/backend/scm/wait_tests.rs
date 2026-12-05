@@ -3602,14 +3602,14 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
     }
 }
 
-/// The `forget` of a [`start_on`] whose start is not refused for a logon: it is never called.
+/// The `forget` of a `start_on` whose start is not refused for a logon: it is never called.
 #[cfg(windows)]
 fn never_forgets() -> bool {
     panic!("only a start refused for a logon forgets the prompt's answer")
 }
 
 /// A start Windows refuses because the account cannot log on (`ERROR_SERVICE_LOGON_FAILED`, which a wrong password
-/// gives) is [`Error::ServiceLogonFailed`], whether the start waits or not. It forgets the prompt's answer for the
+/// gives) is `Error::ServiceLogonFailed`, whether the start waits or not. It forgets the prompt's answer for the
 /// account once, and says whether the prompt asks again as the forgetting answers. Another refusal forgets nothing.
 #[cfg(windows)]
 #[skuld::test]
