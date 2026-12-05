@@ -2,19 +2,17 @@
 //! `StartCalendarInterval` entry it arms, a `Registered` line with the entry's next fire, so the earliest of
 //! them is the timer's next fire, and `next_run` (which goetia computes, as launchd reports none) must be it.
 //!
-//! The lines are read from a `log stream` that is attached before the timer is armed. Every wait here is on
-//! the log's own lines, with no cap: the suite's watchdog is its bound. (The canary is logged again while it
-//! has not come back; see `Registrations::start`.)
+//! The lines are read from the log's store with `log show`, not from a live `log stream`: a stream drops
+//! lines that come faster than it delivers them, and a wait for a dropped line never ends. The store is read
+//! again until it holds a line for every entry, with no cap: the suite's watchdog is its bound.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use goetia::backend::launchd::manager::Launchd;
 use goetia::manager::ServiceManager as _;
 use goetia::testing::{system_zone, task};
+use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 
@@ -22,83 +20,36 @@ use crate::launchd::{Guard, print_job};
 use crate::support::cron_oracle::assert_next_run_strict;
 use crate::support::tasks::{id_of, task_status};
 use crate::support::{self, Group, cmd, launchd_group};
-use crate::tasks::ChildGuard;
 
-/// How long the canary waits for a line before another is logged. Not a measure of anything: a canary that
-/// is not lost is not logged twice, and one logged twice does no harm.
-const RELOG: Duration = Duration::from_millis(100);
-
-/// The `Registered` lines of UserEventAgent, from a `log stream` that is attached when [`start`] returns.
-///
-/// [`start`]: Registrations::start
-struct Registrations {
-    lines: mpsc::Receiver<String>,
-    _stream: ChildGuard,
-}
-
-impl Registrations {
-    fn start() -> Self {
-        // `2>&1`: the stream's first output, whichever of its two streams it goes to, shows that it runs.
-        let mut stream = Command::new("/bin/sh")
-            .args([
-                "-c",
-                "exec log stream --level debug --style compact --predicate 'eventMessage CONTAINS \"StartCalendarInterval\"' 2>&1",
-            ])
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn `log stream`");
-        let stdout = stream.stdout.take().expect("a piped stdout");
-        let (sender, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let registrations = Self {
-            lines,
-            _stream: ChildGuard(stream),
-        };
-
-        // The first line is the stream's own, printed before the stream is subscribed to the log (measured: a
-        // line logged straight after it was lost). The second, a column header, is printed with the first
-        // event the stream delivers, and with none to deliver (the canary was lost) it never comes: in the
-        // measured run it came 55 s later, with an unrelated event. So the canary is logged again once `RELOG`
-        // has passed since the last one, whether or not other lines arrive meanwhile. That spacing proves
-        // nothing about the stream: the wait ends only on the canary coming back. A `logger` that fails, or a
-        // stream that ends, ends the test.
-        registrations.next_line();
-        let canary = format!("StartCalendarInterval canary {}", std::process::id());
-        let log_canary = || {
-            cmd::run("logger", &[canary.as_str()]).expect_ok();
-            std::time::Instant::now()
-        };
-        let mut logged = log_canary();
-        loop {
-            match registrations.lines.recv_timeout(RELOG.saturating_sub(logged.elapsed())) {
-                Ok(line) if line.contains(&canary) => return registrations,
-                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if logged.elapsed() >= RELOG {
-                        logged = log_canary();
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("`log stream` ended"),
-            }
-        }
-    }
-
-    fn next_line(&self) -> String {
-        self.lines.recv().expect("`log stream` ended")
-    }
-
-    /// The next fire of each of the `count` entries of the job `label`, one per `Registered` line, read in
-    /// `zone` and not before `after`.
-    fn next_fires(&self, label: &str, count: usize, zone: &TimeZone, after: SystemTime) -> Vec<SystemTime> {
-        let prefix = format!("Registered StartCalendarInterval: {label}.");
+/// The next fire of each of the `count` entries of the job `label`, from the `Registered` lines logged since
+/// `after`, read in `zone`. An entry registered twice (it fired meanwhile) has its last line's fire.
+pub(crate) fn registered_fires(label: &str, count: usize, zone: &TimeZone, after: SystemTime) -> Vec<SystemTime> {
+    let prefix = format!("Registered StartCalendarInterval: {label}.");
+    let predicate = format!("eventMessage CONTAINS \"{prefix}\"");
+    // Whole seconds, rounded down: `--start` takes no fraction.
+    let start = Timestamp::try_from(after)
+        .expect("a clock reading jiff can hold")
+        .to_zoned(TimeZone::UTC)
+        .strftime("%Y-%m-%d %H:%M:%S%z")
+        .to_string();
+    loop {
+        let shown = cmd::run(
+            "log",
+            &[
+                "show",
+                "--info",
+                "--debug",
+                "--style",
+                "compact",
+                "--start",
+                &start,
+                "--predicate",
+                &predicate,
+            ],
+        )
+        .expect_ok();
         let mut fires = BTreeMap::new();
-        while fires.len() < count {
-            let line = self.next_line();
+        for line in shown.stdout.lines() {
             let Some((_, rest)) = line.split_once(prefix.as_str()) else {
                 continue;
             };
@@ -107,7 +58,13 @@ impl Registrations {
                 .unwrap_or_else(|| panic!("a `Registered` line with no date: {line}"));
             fires.insert(entry.to_string(), fire_of(date, zone, after));
         }
-        fires.into_values().collect()
+        assert!(
+            fires.len() <= count,
+            "more entries registered than `print` lists:\n{shown}"
+        );
+        if fires.len() == count {
+            return fires.into_values().collect();
+        }
     }
 }
 
@@ -140,8 +97,7 @@ fn fire_of(date: &str, zone: &TimeZone, after: SystemTime) -> SystemTime {
 }
 
 /// `next_run` of a timer with 180 entries (nine hours, four minutes, five weekdays) is the earliest of the
-/// next fires launchd registered for them. The timer is armed after the stream is attached, and the lines
-/// awaited are as many as `print` lists entries.
+/// next fires launchd registered for them. The lines awaited are as many as `print` lists entries.
 #[skuld::test]
 fn next_run_is_the_earliest_fire_launchd_registered(#[fixture(launchd_group)] _group: &Group) {
     const SCHEDULE: &str = "*/15 9-17 * * 1-5";
@@ -153,14 +109,13 @@ fn next_run_is_the_earliest_fire_launchd_registered(#[fixture(launchd_group)] _g
         &mgr,
         &task(&id, ["/bin/sleep", "300"].map(String::from).to_vec(), Some(SCHEDULE)),
     );
-    let registrations = Registrations::start();
     let zone = system_zone().expect("the system time zone");
 
     let before = SystemTime::now();
     mgr.enable(&task_id).expect("enable");
     let listed = print_job(&timer).stdout.matches("descriptor = ").count();
     assert_eq!(listed, 180, "`print` lists the entries of `{SCHEDULE}`");
-    let fires = registrations.next_fires(&timer, listed, &zone, before);
+    let fires = registered_fires(&timer, listed, &zone, before);
     let earliest = *fires.iter().min().expect("a fire");
     let status = task_status(&mgr, &task_id);
     let after = SystemTime::now();

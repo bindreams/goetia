@@ -1,0 +1,38 @@
+# TEMPORARY measurement for fix/launchd-calendar-hang, removed before the final push.
+name: TMP calendar probe
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: cargo-nextest@0.9.149
+      - run: cargo nextest archive --locked --archive-file nextest-archive.tar.zst
+      - name: Probe passes
+        shell: bash
+        env:
+          GOETIA_TEST_LAUNCHD_CONSENT: "1"
+        run: |
+          set -uo pipefail
+          nextest="$(command -v cargo-nextest)"
+          run() { # run <flood> <filter>
+            sudo --preserve-env=GOETIA_TEST_LAUNCHD_CONSENT PROBE_FLOOD="$1" \
+              "$nextest" nextest run --archive-file nextest-archive.tar.zst --profile ci --no-capture \
+              -E "binary(launchd_integration) & test(/$2/)" 2>&1 | grep -E 'PROBE|PASS|FAIL|TIMEOUT|panicked'
+          }
+          for i in $(seq 1 15); do echo "=== plain pass $i"; run 0 probe_stream_against_log_show; done
+          for i in $(seq 1 10); do echo "=== flood pass $i"; run 200000 probe_stream_against_log_show; done
+          for i in $(seq 1 15); do echo "=== fixed test pass $i"; run 0 next_run_is_the_earliest_fire_launchd_registered; done
