@@ -405,10 +405,13 @@ fn an_install_over_a_runs_folder_that_became_a_link_is_refused_as_goetias_folder
     fake.finish();
 }
 
-// a link, whichever path finds it ---------------------------------------------------------------------------------
+// a link, whichever path finds it -------------------------------------------------------------------------------------
 
 /// What a row's path did under `root`, the refusal it should be (variant and fields) and that refusal's words.
 type Refused = (Result<()>, Error, String);
+
+/// A row: the path that finds the link, and what it does under a fresh root.
+type Row = (&'static str, fn(&Path) -> Refused);
 
 /// A link where goetia expects one of its own folders, or the service host, is refused as that folder's link whichever
 /// path finds it: one variant and one wording per folder, whose way out is that folder's. The refusal is the innermost
@@ -416,7 +419,7 @@ type Refused = (Result<()>, Error, String);
 /// `Dir::remove` is not a row: it is refused in the records directory's words (filed).
 #[skuld::test]
 fn a_link_is_refused_as_the_folder_it_stands_at_whichever_path_finds_it() {
-    let rows: [(&str, fn(&Path) -> Refused); 6] = [
+    let rows: [Row; 6] = [
         ("records directory, by an install", records_by_install),
         ("records directory, by an account change", records_by_account_change),
         ("`runs`, by an install", runs_by_install),
@@ -2048,7 +2051,14 @@ fn what_the_records_will_refuse_is_refused_before_the_delete() {
             )
             .unwrap_err();
 
-        assert!(matches!(failed, Error::Os { .. }), "{what}: {failed:?}");
+        if what == "a link at runs" {
+            assert!(
+                matches!(&failed, Error::RecordsDirLink { path } if *path == records_dir(&dir)),
+                "{what}: {failed:?}"
+            );
+        } else {
+            assert!(matches!(failed, Error::Os { .. }), "{what}: {failed:?}");
+        }
         let report = failed.report().to_string();
         for phrase in says {
             assert_eq!(report.contains(phrase), phrase == own, "{what}: `{phrase}` in {report}");
