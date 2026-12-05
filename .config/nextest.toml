@@ -13,10 +13,8 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 status-level = "skip"
 final-status-level = "skip"
 
-# The calendar test waits for a timer's real fire: up to four minutes from its start (a lead of at most
-# three, then the minute the fire names). A setup of S that reaches the fire re-plans with a lead of up
-# to 2S plus a minute, so one re-plan takes about 3S plus two minutes: eleven for a three-minute setup,
-# the longest first lead. The kill is the only bound on a machine always slower than the lead.
+# The calendar test waits for a timer's real fire, up to four minutes (a lead of at most three, then
+# the fire's minute). One re-plan after an S-minute setup takes about 3S+2 minutes: eleven for S=3.
 [[profile.ci.overrides]]
 filter = 'test(=calendar::next_run_is_when_launchd_runs_the_job)'
 slow-timeout = { period = "60s", terminate-after = 12 }

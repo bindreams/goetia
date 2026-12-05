@@ -1,7 +1,8 @@
 //! A calendar timer against launchd's own run of its job. launchd reports no next fire, so goetia computes
-//! `next_run`, and the job must run in the minute it names. `next_run`'s search across days, weekdays and
-//! DST is tested in `src/backend/launchd/next_tests.rs` against launchd's measured behaviour; this test
-//! pins agreement with real launchd for the first fire.
+//! `next_run`, and the job's command must run in the minute it names. `next_run`'s search across days and
+//! weekdays is tested against launchd's next fire measured at ten clocks in `src/backend/launchd/next_tests.rs`
+//! (`next_fire_matches_launchds_measured_next_fire`), with its DST cases beside it; this test pins agreement
+//! with real launchd for the first fire.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,17 +15,22 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::launchd::{Guard, holds_a_run, print_field, print_job};
+use crate::support::cron_oracle::{assert_next_run_strict_time, strict_next_runs_of};
 use crate::support::tasks::{id_of, sh, task_status};
 use crate::support::{self, Group, launchd_group, wait};
 use crate::tasks::runs_of;
 
 const MINUTE: Duration = Duration::from_secs(60);
-/// The least lead from planning to the first fire: a margin for launchd to arm the timer.
+/// The least lead from planning to the first fire.
 const LEAD_FLOOR: Duration = Duration::from_secs(120);
+/// The least time from enable returning to the first fire for an attempt to count: launchd arms the timer
+/// after enable returns. Where UserEventAgent logged its registration, it came at most 1.22 s after
+/// bootstrap over 60 standalone runs, and 0.55-0.85 s after in the suite; the registrations it did not log
+/// are known only to have finished within a 2-3 minute lead.
+const ARM_MARGIN: Duration = Duration::from_secs(60);
 
-/// When the job's run began, by the second its command wrote to `ran`; `None` while `ran` holds no whole
-/// line.
-fn started(ran: &Path) -> Option<SystemTime> {
+/// When the job's command ran, by the second it wrote to `ran`; `None` while `ran` holds no whole line.
+fn ran_at(ran: &Path) -> Option<SystemTime> {
     let text = match std::fs::read_to_string(ran) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
@@ -49,6 +55,11 @@ fn relative(time: Timestamp, first: Timestamp) -> String {
     format!("{:.1?} {side}", gap.unsigned_abs())
 }
 
+/// A field's values from `from` up, `step` apart, at most `n`, below `end`: never a wrap to one before `from`.
+fn forward(from: i8, step: usize, n: usize, end: i8) -> Vec<i8> {
+    (from..end).step_by(step).take(n).collect()
+}
+
 /// A timer installed and enabled for one attempt, with what the test checks it against. Dropping it
 /// uninstalls the timer, then removes `dir`.
 struct Armed {
@@ -57,23 +68,25 @@ struct Armed {
     id: String,
     timer: String,
     schedule: String,
+    entries: usize,
     first: Timestamp,
     enabled: Timestamp,
     next_run: SystemTime,
     ran: PathBuf,
 }
 
-/// How one call of [`arm`] went.
+/// The result of [`arm`].
 enum ArmOutcome {
     Armed(Armed),
-    /// Setup reached the first fire and `next_run` named a later entry. The attempt is uninstalled; the
+    /// Enable returned less than [`ARM_MARGIN`] before the first fire. The attempt is uninstalled; the
     /// next one plans with this lead.
     Replan(Duration),
 }
 
-/// Plans a timer whose earliest entry is `first`, the first whole minute more than `min_lead` ahead,
-/// installs and enables it, and reads its `next_run`. Panics if status returned before `first` with a
-/// `next_run` other than `first`.
+/// Plans a timer whose earliest entry after now, `first`, is the first whole minute more than `min_lead`
+/// ahead (earlier only where the clocks go back before it), installs and enables it, and reads its
+/// `next_run`. Panics if `next_run` is not the earliest entry after some instant
+/// between enable and status returning.
 fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
     let id = support::random_test_id();
     let task_id = id_of(&id);
@@ -81,21 +94,23 @@ fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
 
     let now = Timestamp::now();
     let ahead = now.checked_add(min_lead).expect("a time");
-    let first = Timestamp::from_second(ahead.as_second() / 60 * 60 + 60).expect("a time");
+    let planned = Timestamp::from_second(ahead.as_second() / 60 * 60 + 60)
+        .expect("a time")
+        .to_zoned(zone.clone());
+    // Each field runs forward from `planned`, so every other entry is later in the same Sunday-first week,
+    // and the one before `planned` is more than two days back.
+    let fields = [
+        forward(planned.minute(), 15, 4, 60),
+        forward(planned.hour(), 1, 9, 24),
+        forward(planned.weekday().to_sunday_zero_offset(), 1, 5, 7),
+    ];
+    let entries = fields.iter().map(Vec::len).product();
+    let [minutes, hours, weekdays] = fields.map(|field| field.iter().map(i8::to_string).collect::<Vec<_>>().join(","));
+    let schedule = format!("{minutes} {hours} * * {weekdays}");
+    // `planned`, unless the clocks go back in between and repeat an entry's local time before it.
+    let [first, _] = strict_next_runs_of(&schedule, &task_id, now.into(), now.into());
+    let first = at(first);
     let lead = Duration::try_from(first.duration_since(now)).expect("a fire ahead");
-    let local = first.to_zoned(zone.clone());
-    let list = |base: i8, step: i8, n: i8, modulo: i8| {
-        (0..n)
-            .map(|k| ((base + step * k) % modulo).to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    let schedule = format!(
-        "{} {} * * {}",
-        list(local.minute(), 15, 4, 60),
-        list(local.hour(), 1, 9, 24),
-        list(local.weekday().to_sunday_zero_offset(), 1, 5, 7),
-    );
     let dir = tempfile::tempdir().expect("tempdir");
     let ran = dir.path().join("ran");
     let mut command = sh(r#"date +%s >> "$1""#);
@@ -109,9 +124,8 @@ fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
         .next_run
         .unwrap_or_else(|| panic!("an armed timer has a next run: {status:?}"));
 
-    // `next_run` is the first entry strictly after goetia read the time. Naming `first`, it was computed
-    // before `first` and after enable returned, so the wait holds whenever status returned. A status that
-    // returned before `first` must name it.
+    // goetia read the clock between `enabled` and `returned`, so a status that returned before `first`
+    // must name it.
     if at(next_run) != first {
         assert!(
             returned >= first,
@@ -120,38 +134,40 @@ fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
             relative(enabled, first),
             relative(returned, first),
         );
-        // Twice the setup, so a slow machine converges on a lead it fits instead of drawing again.
-        let setup = returned.duration_since(now).unsigned_abs();
-        let next_lead = (setup * 2).max(LEAD_FLOOR);
-        eprintln!(
-            "{timer}: setup took {setup:.1?} against a lead of {lead:.1?}: enable returned {} the first fire {first}, status returned {} it, naming next_run {}. Planning again with a lead of at least {next_lead:.1?}; the test re-plans until a setup fits or it is killed, and outside the `ci` profile nothing else bounds it",
-            relative(enabled, first),
-            relative(returned, first),
-            at(next_run),
-        );
-        return ArmOutcome::Replan(next_lead);
+        assert_next_run_strict_time(Some(next_run), &schedule, &task_id, enabled.into(), returned.into());
+    } else if Duration::try_from(first.duration_since(enabled)).is_ok_and(|margin| margin >= ARM_MARGIN) {
+        return ArmOutcome::Armed(Armed {
+            _guard: guard,
+            _dir: dir,
+            id,
+            timer,
+            schedule,
+            entries,
+            first,
+            enabled,
+            next_run,
+            ran,
+        });
     }
-    ArmOutcome::Armed(Armed {
-        _guard: guard,
-        _dir: dir,
-        id,
-        timer,
-        schedule,
-        first,
-        enabled,
-        next_run,
-        ran,
-    })
+    // Twice the setup, so a slow machine converges on a lead it fits instead of drawing again.
+    let setup = returned.duration_since(now).unsigned_abs();
+    let next_lead = (setup * 2).max(LEAD_FLOOR);
+    eprintln!(
+        "{timer}: setup took {setup:.1?} against a lead of {lead:.1?}: enable returned {} the first fire {first}, {ARM_MARGIN:?} needed; status returned {} it, naming next_run {}. Planning again with a lead of at least {next_lead:.1?}",
+        relative(enabled, first),
+        relative(returned, first),
+        at(next_run),
+    );
+    ArmOutcome::Replan(next_lead)
 }
 
-/// `next_run` of a timer with 180 entries (four minutes, nine hours, five weekdays) is when launchd runs
-/// the job: its run begins in the minute `next_run` names.
+/// `next_run` of a timer with up to 180 entries (up to four minutes, nine hours and five weekdays) is when
+/// launchd runs the job: its command runs in the minute `next_run` names.
 #[skuld::test]
 fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Group) {
     let mgr = Launchd::new();
     let zone = system_zone().expect("the system time zone");
-    // A slow machine re-plans until one setup fits in its lead; the test's kill bounds a machine that
-    // never does.
+    // Unbounded: the `ci` profile's kill bounds a machine whose setup never fits.
     let mut lead = LEAD_FLOOR;
     let armed = loop {
         match arm(&mgr, &zone, lead) {
@@ -163,6 +179,7 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
         ref id,
         ref timer,
         ref schedule,
+        entries,
         first,
         enabled,
         next_run,
@@ -172,7 +189,7 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
 
     let listed = print_job(timer).stdout.matches("descriptor = ").count();
     assert_eq!(
-        listed, 180,
+        listed, entries,
         "{timer}: `launchctl print` lists the entries of `{schedule}`"
     );
 
@@ -181,7 +198,7 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
     // line; any other state, or none, ends it.
     let end = next_run + MINUTE;
     let waiting = Instant::now();
-    let mut began = None;
+    let mut wrote = None;
     let mut state = None;
     wait::until_paced(Duration::from_millis(100), || {
         // `print` is read before the file: a run it shows ended had written its line by then.
@@ -190,12 +207,12 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
             state = Some(print_field(&printed, "state = ").map(str::to_string));
             holds_a_run(&printed)
         });
-        began = started(ran);
-        began.is_some() || in_run == Some(false)
+        wrote = ran_at(ran);
+        wrote.is_some() || in_run == Some(false)
     });
-    let Some(began) = began else {
+    let Some(wrote) = wrote else {
         panic!(
-            "{timer}: the job did not run in the minute of next_run {} (first fire {first} of `{schedule}`; enable returned {} it; waited {:.1?}); `launchctl print`: job state {:?}, runs: timer {}, job {}",
+            "{timer}: the job did not run in the minute of next_run {} (first fire {first} of `{schedule}`; enable returned {} it, {ARM_MARGIN:?} needed; waited {:.1?}); `launchctl print`: job state {:?}, runs: timer {}, job {}",
             at(next_run),
             relative(enabled, first),
             waiting.elapsed(),
@@ -205,9 +222,9 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
         );
     };
     assert!(
-        (next_run..end).contains(&began),
-        "{timer}: the job's run began at {}, not in the minute of next_run {} (first fire {first} of `{schedule}`; enable returned {} it)",
-        at(began),
+        (next_run..end).contains(&wrote),
+        "{timer}: the job's command ran at {}, not in the minute of next_run {} (first fire {first} of `{schedule}`; enable returned {} it)",
+        at(wrote),
         at(next_run),
         relative(enabled, first),
     );
