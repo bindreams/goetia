@@ -1577,8 +1577,8 @@ change it, it asks at that point, which may be while it holds the machine's inst
 command that takes that lock waits until you answer: installs of tasks and `protocol: plain` services, a
 `protocol: native` service that replaces a task, and uninstalls. After a cancelled prompt, every daemon
 of the command that runs as that account fails with nothing of it changed. After Ctrl+C, the daemon that asked
-fails with nothing of it changed and the command stops: the daemons after it are not tried, and `install --enable
---start` does not start.
+fails with nothing of it changed and the command stops: the daemons after it are not tried, `install --enable
+--start` does not start, and the command exits `0xC000013A`, as a console process ended by Ctrl+C does.
 
 ## The service host on Windows
 
@@ -2393,6 +2393,7 @@ Two rules come before the numbers:
 | `3`   | drift         | A determinate "installed state differs from the manifest" answer. Only `diff` returns it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Nothing; app-specific.                                                                                    |
 | `4`   | indeterminate | A question goetia could not answer about an id: its state, whether it is occupied at all, or the outcome of a request goetia did not wait out — it stopped waiting, never waited, or lost track of it — or whether a request reached the manager at all, when goetia lost the tool carrying it after it may have started; or whether a start the manager accepted took effect, when its state then read back as not established; or, on launchd, which definition a job loaded during `install` holds, or what took a plist's place after `install` booted out a job. | The LSB init-script convention's "service status unknown".                                                |
 | `5`   | conflict      | An installed artifact was modified outside goetia and `--force` was not given. See below: `--force` is not always the remedy.                                                                                                                                                                                                                                                                                                                                                                                                                                         | Nothing; app-specific — which is why `5` is the code that moved rather than usage errors.                 |
+| `0xC000013A` | interrupted | Windows only: a person pressed Ctrl+C at a password prompt, and the command stopped. It is the code Windows gives a console process ended by Ctrl+C; cmd shows it as `-1073741510`. | `STATUS_CONTROL_C_EXIT`, the exit code of a console process ended by Ctrl+C. |
 | `run` | the run's own | `daemon run` of a task, once the run has ended: the program's exit code, or `128` plus the signal that ended it. A program's `1` and `4` and goetia's own are indistinguishable. When goetia could not run the task, or could not tell how the run ended, it exits `1` or `4` as above. Outside the precedence below.                                                                                                                                                                                                                                                 | The program's own status.                                                                                 |
 
 `2` and `4` are the two that must not be renumbered for tidiness: both are
@@ -2403,7 +2404,7 @@ tied to a convention outside goetia.
 When more than one outcome applies in the same run, the winner is:
 
 ```
-1 > 4 > 5 > 3 > 0
+0xC000013A > 1 > 4 > 5 > 3 > 0
 ```
 
 **This is a rule about which outcome wins, not an ordering of the

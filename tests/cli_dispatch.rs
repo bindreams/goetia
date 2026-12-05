@@ -2047,8 +2047,12 @@ fn install_reports_enable_and_start_failures_and_exits_nonzero() {
     assert!(err.contains("start"), "{err}");
 }
 
-/// Ctrl+C at a password prompt stops the command: the id that asked fails, saying so, and the ids after it are not
-/// tried.
+/// What a command a person stopped at a password prompt exits with: what a console's Ctrl+C gives,
+/// STATUS_CONTROL_C_EXIT on Windows and 128 plus SIGINT elsewhere, so a script tells it from a failure.
+const INTERRUPTED: i32 = if cfg!(windows) { 0xC000_013A_u32 as i32 } else { 130 };
+
+/// Ctrl+C at a password prompt stops the command: the id that asked fails, saying so, the ids after it are not tried,
+/// and the command exits as an interrupted one.
 #[skuld::test]
 fn an_interrupted_prompt_stops_the_command_at_the_next_id() {
     let mgr = FlakyManager {
@@ -2062,7 +2066,7 @@ fn an_interrupted_prompt_stops_the_command_at_the_next_id() {
     let (code, out, err) = dispatch_with(&["goetia", "daemon", "enable", "frpc", "later"], &mgr, &|| true);
 
     assert_eq!(
-        code, 1,
+        code, INTERRUPTED,
         "stdout:
 {out}
 stderr:
@@ -2117,7 +2121,7 @@ command: [frpc]
     );
 
     assert_eq!(
-        code, 1,
+        code, INTERRUPTED,
         "stdout:
 {out}
 stderr:

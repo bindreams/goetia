@@ -315,7 +315,8 @@ pub(crate) fn run_worded_verb(call: WordedVerbCall<'_>, out: &mut dyn Write, err
             Err(e) => {
                 print_error(err, Some(id.as_str()), "", &e);
                 codes.push(ExitCode::of(&e));
-                // Ctrl+C at a password prompt stops the command, as it stops one that was not asking.
+                // Ctrl+C at a password prompt stops the command: the ids after it are not tried, and the command
+                // returns `ExitCode::Interrupted`, a console's Ctrl+C code, once what it holds is dropped.
                 if e.interrupted() {
                     break;
                 }
