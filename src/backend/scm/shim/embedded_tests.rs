@@ -370,7 +370,9 @@ mod windows {
         let judged_at = RefCell::new(None);
         let judge = |path: &Path| -> Result<Judged> {
             let at = read_chain(path)?.1;
-            if judged_at.replace(Some(at.clone())).is_none() {
+            let mut first = judged_at.borrow_mut();
+            if first.is_none() {
+                *first = Some(at.clone());
                 make_mount_point(&parent, target.path());
             }
             Ok(Judged::At(at))

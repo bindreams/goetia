@@ -332,12 +332,14 @@ pub(crate) enum Judged {
 
 /// Refuses a service host at `path` that is a link of any kind, a name-surrogate reparse point whether flagged as a
 /// file or a directory ([`Error::ShimHostLink`]): goetia registers the file itself, whatever [`CheckPermissions`] is.
-/// A host that is not there, which the provider was to place, is [`Error::ShimHostMissing`], and one whose type cannot
-/// be read an error naming it: never a pass. Reading the type takes only the right to read the host's attributes.
+/// A host whose folder holds no such name, which the provider was to place, is [`Error::ShimHostMissing`], and one
+/// whose type cannot be read (its folder among them, missing or unreachable) an error naming it: never a pass. Reading the type takes only the right to read the host's attributes.
 #[cfg(windows)]
 pub(crate) fn refuse_host_link(path: &Path) -> Result<()> {
     let file = system::open_for(path, windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
+        // Only the host's own name: a missing or unreachable folder on the way (`ERROR_PATH_NOT_FOUND`,
+        // `ERROR_BAD_NETPATH`, also `NotFound`) is a failed read, not a host the provider did not place.
+        if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32) {
             Error::ShimHostMissing {
                 path: path.to_path_buf(),
             }

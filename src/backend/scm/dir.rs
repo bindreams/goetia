@@ -12,11 +12,11 @@
 //!
 //! Measured: a handle held while the account makes the directory a mount point stays on the directory
 //! itself. Its listing is empty and every open relative to it, a create too, fails with
-//! `STATUS_REPARSE_POINT_NOT_RESOLVED`, so nothing reaches the target; [`Dir::open_error`] and
-//! [`ParentDir::create_error`] read that status as a link, except on a directory nothing judged
-//! ([`Judged::Unjudged`]), where it stays Windows' error (`ERROR_CANT_RESOLVE_FILENAME`, 1921). Every child is opened
-//! relative to the handle by its bare name ([`Dir::open_in`]), which does not follow a link either. There is no
-//! operation on a child by its path.
+//! `STATUS_REPARSE_POINT_NOT_RESOLVED`, so nothing reaches the target; [`Dir::open_error`] reads that status as a
+//! link at a task's records directory, and [`ParentDir::create`] as one at the folder it makes in, except on a
+//! directory nothing judged ([`Judged::Unjudged`]), where it stays Windows' error (`ERROR_CANT_RESOLVE_FILENAME`,
+//! 1921). Every child is opened relative to the handle by its bare name ([`Dir::open_in`]), which does not follow a
+//! link either. There is no operation on a child by its path.
 //!
 //! The handle is opened without `DELETE`: one with it stopped the account's rename of a record on
 //! windows-2022. The directory is deleted through a second handle opened relative to its parent
@@ -33,7 +33,7 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
     RtlDosPathNameToNtPathName_U_WithStatus,
 };
 use windows_sys::Win32::Foundation::{
@@ -104,9 +104,13 @@ impl Dir {
         Self::open_with(path, ACCESS)?.not_a_link()
     }
 
-    /// [`Dir::open`] for a handle that will also write the directory's permissions.
-    pub(super) fn open_for_dacl(path: &Path) -> io::Result<Dir> {
-        Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL)?.not_a_link()
+    /// [`Dir::open`] for a handle that will also write the directory's permissions. A failed open names `path`; the
+    /// link refusal, whose words name it already, is [`Error::RawOs`].
+    pub(super) fn open_for_dacl(path: &Path) -> crate::error::Result<Dir> {
+        Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL)
+            .map_err(|e| Error::os_at("open", path, e))?
+            .not_a_link()
+            .map_err(|os| Error::RawOs { os })
     }
 
     /// Opens `path`, which may be a link: the handle is on the link itself ([`Dir::is_link`]), never on what
@@ -239,7 +243,7 @@ impl Dir {
     /// Nothing is added to `access`: a handle that is read or written asks for `SYNCHRONIZE` and passes
     /// [`SYNCHRONOUS_IO`]; one for a delete, a rename or a query has neither
     /// (`runs::files::delete`). The error is the `NTSTATUS`, which tells a pending delete
-    /// from a refusal where the Win32 code does not; [`Dir::open_error`] words it.
+    /// from a refusal where the Win32 code does not; [`Dir::open_error`] words it, and [`ParentDir::create`] its own.
     pub(in crate::backend::scm) fn open_in(
         &self,
         name: &OsStr,
@@ -359,16 +363,27 @@ impl ParentDir {
         })
     }
 
-    /// The handle, to make a folder in relative to it.
-    pub(in crate::backend::scm) fn dir(&self) -> &Dir {
-        &self.dir
+    /// Creates the folder `name` in this directory, relative to its handle, with `descriptor`'s owner and permissions
+    /// from the start. Its errors are [`ParentDir::create_error`]'s.
+    pub(in crate::backend::scm) fn create(&self, name: &OsStr, descriptor: &Descriptor) -> crate::error::Result<()> {
+        self.dir
+            .open_in(
+                name,
+                FILE_READ_ATTRIBUTES,
+                SHARE_ALL,
+                FILE_CREATE,
+                FILE_DIRECTORY_FILE,
+                Some(descriptor),
+            )
+            .map(drop)
+            .map_err(|status| self.create_error(name, status))
     }
 
     /// The error of the create of the folder `name` in this directory that failed with `status`. One that exists is
     /// [`Error::AlreadyExists`]. A directory that became a link while held is refused as [`ParentDir::open_own`] and
     /// [`ParentDir::open_judged`] refuse one, except one nothing judged, whose error is Windows'. Anything else is
     /// what Windows calls it.
-    pub(in crate::backend::scm) fn create_error(&self, name: &OsStr, status: NTSTATUS) -> Error {
+    fn create_error(&self, name: &OsStr, status: NTSTATUS) -> Error {
         let made = self.dir.path.join(name);
         let path = self.dir.path.clone();
         match &self.opened {

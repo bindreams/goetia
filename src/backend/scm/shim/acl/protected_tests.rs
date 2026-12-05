@@ -539,6 +539,8 @@ mod windows {
         DirFlaggedSymlink,
         /// Nothing, which the provider should have placed.
         Missing,
+        /// A name in a folder that is not there: the path, not the host, is what is missing.
+        InMissingFolder,
         /// A file whose link state this account cannot read: neither it nor its folder grants it a right.
         Unreadable,
         /// A file that grants this account every right but reading its permissions.
@@ -556,6 +558,7 @@ mod windows {
             (Host::FileSymlink, false),
             (Host::DirFlaggedSymlink, false),
             (Host::Missing, false),
+            (Host::InMissingFolder, false),
             (Host::Unreadable, false),
             (Host::PermissionsUnreadable, true),
         ];
@@ -596,6 +599,7 @@ mod windows {
                 }
             }
             Host::Missing => {}
+            Host::InMissingFolder => host = dir.path().join("absent").join("host.exe"),
             Host::Unreadable => {
                 std::fs::write(&host, b"MZ").unwrap();
                 _narrowed.push(NarrowedDacl::new(&host, "D:P"));
@@ -627,7 +631,11 @@ mod windows {
             (false, Ok(())) => Some("let through".into()),
             (false, Err(Error::ShimHostLink { path })) if path == host => None,
             (false, Err(Error::ShimHostMissing { path })) if kind == Host::Missing && path == host => None,
-            (false, Err(Error::Os { path: Some(path), .. })) if kind == Host::Unreadable && path == host => None,
+            (false, Err(Error::Os { path: Some(path), .. }))
+                if matches!(kind, Host::Unreadable | Host::InMissingFolder) && path == host =>
+            {
+                None
+            }
             (false, Err(e)) => Some(format!("refused for another reason: {e:?}")),
         }
     }

@@ -475,9 +475,11 @@ impl Runs {
     pub(crate) fn ensure(&self, principals: &[Sid]) -> Result<()> {
         let permissions = Descriptor::for_runs(&distinct(principals))?;
         match permissions.create_dir(&self.dir) {
-            Err(Error::AlreadyExists { .. }) => Dir::open_for_dacl(&self.dir)
-                .and_then(|dir| permissions.set_dacl_of(dir.file()))
-                .map_err(|e| Error::os_at("set the permissions of", &self.dir, e)),
+            Err(Error::AlreadyExists { .. }) => Dir::open_for_dacl(&self.dir).and_then(|dir| {
+                permissions
+                    .set_dacl_of(dir.file())
+                    .map_err(|e| Error::os_at("set the permissions of", &self.dir, e))
+            }),
             made => made,
         }?;
         self.reopen()

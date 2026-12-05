@@ -311,7 +311,8 @@ pub enum Error {
 
     /// A folder goetia made, and was to make a folder in, is a link. Nothing was made. No OS call failed.
     #[error(
-        "refusing to make a folder in {}: it is a link, which goetia did not make",
+        "refusing to make a folder in {}: it is a link, which goetia did not make; delete the link (goetia makes the \
+         folder again) and run the command again",
         path.display()
     )]
     OwnFolderLink { path: PathBuf },
@@ -383,7 +384,8 @@ pub enum Error {
     )]
     ShimHostLink { path: PathBuf },
 
-    /// A shim provider named a service host at `path` and placed no file there. No OS call failed.
+    /// A shim provider named a service host at `path`, in a folder that holds no such name: Windows answered
+    /// `ERROR_FILE_NOT_FOUND` to the open.
     #[error("the shim provider placed no file at {}, the service host it named", path.display())]
     ShimHostMissing { path: PathBuf },
 

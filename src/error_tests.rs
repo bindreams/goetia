@@ -1218,13 +1218,14 @@ fn report_of_a_folder_not_as_judged_names_both_paths_and_the_way_out() {
 }
 
 #[skuld::test]
-fn report_of_a_link_at_goetias_own_folder_names_it() {
+fn report_of_a_link_at_goetias_own_folder_names_it_and_the_way_out() {
     let e = Error::OwnFolderLink {
         path: PathBuf::from(r"C:\p\runs"),
     };
     assert_eq!(
         e.report().to_string(),
-        r"refusing to make a folder in C:\p\runs: it is a link, which goetia did not make"
+        "refusing to make a folder in C:\\p\\runs: it is a link, which goetia did not make; delete the link (goetia \
+         makes the folder again) and run the command again"
     );
 }
 

@@ -59,10 +59,8 @@ mod system {
         SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
     };
 
-    use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_DIRECTORY_FILE};
-
     use super::super::{Judged, ObjectKind, ObjectSecurity, system::describe};
-    use crate::backend::scm::dir::{ParentDir, SHARE_ALL};
+    use crate::backend::scm::dir::ParentDir;
     use crate::backend::scm::sid::{Sid, try_sid_display};
     use crate::backend::scm::wide::wide_null;
     use crate::error::{Error, Result};
@@ -281,20 +279,9 @@ mod system {
 
         /// Creates the folder `name` in `parent` with this descriptor, relative to `parent`'s handle, which needs
         /// no access of its own (measured). A `parent` that has become a mount point or another link since it
-        /// was opened is refused, and nothing is made where it leads ([`ParentDir::create_error`]).
+        /// was opened is refused, and nothing is made where it leads ([`ParentDir::create`]).
         pub(in crate::backend::scm) fn create_in(&self, parent: &ParentDir, name: &OsStr) -> Result<()> {
-            parent
-                .dir()
-                .open_in(
-                    name,
-                    FILE_READ_ATTRIBUTES,
-                    SHARE_ALL,
-                    FILE_CREATE,
-                    FILE_DIRECTORY_FILE,
-                    Some(self),
-                )
-                .map(drop)
-                .map_err(|status| parent.create_error(name, status))
+            parent.create(name, self)
         }
 
         /// Creates each of `paths`, the missing folders of one path outermost first ([`missing_components`]), as
