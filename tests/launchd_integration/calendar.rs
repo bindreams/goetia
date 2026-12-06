@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 use goetia::backend::launchd::manager::Launchd;
 use goetia::manager::ServiceManager as _;
 use goetia::testing::{system_zone, task};
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::launchd::{Guard, holds_a_run, print_field, print_job};
 use crate::support::cron_oracle::{assert_next_run_strict_time, strict_next_runs_of};
@@ -60,6 +60,20 @@ fn forward(from: i8, step: usize, n: usize, end: i8) -> Vec<i8> {
     (from..end).step_by(step).take(n).collect()
 }
 
+/// Whether `zone` moves its offset forward, skipping local times, at a transition after `from` and at or
+/// before `to`.
+fn clocks_jump_forward(zone: &TimeZone, from: Timestamp, to: Timestamp) -> bool {
+    zone.following(from)
+        .take_while(|transition| transition.timestamp() <= to)
+        .any(|transition| {
+            let before = transition
+                .timestamp()
+                .checked_sub(SignedDuration::from_nanos(1))
+                .expect("a time");
+            transition.offset() > zone.to_offset(before)
+        })
+}
+
 /// A timer installed and enabled for one attempt, with what the test checks it against. Dropping it
 /// uninstalls the timer, then removes `dir`.
 struct Armed {
@@ -85,8 +99,9 @@ enum ArmOutcome {
 
 /// Plans a timer whose earliest entry after now, `first`, is the first whole minute more than `min_lead`
 /// ahead (earlier only where the clocks go back before it), installs and enables it, and reads its
-/// `next_run`. Panics if `next_run` is not the earliest entry after some instant
-/// between enable and status returning.
+/// `next_run`. Panics if `next_run` is not the earliest entry after some instant between enable and status
+/// returning, unless the clocks jump forward (a DST gap) between enable and the entry after that range: launchd
+/// fires a local time the gap skips at the gap's end, which the cron oracle never names.
 fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
     let id = support::random_test_id();
     let task_id = id_of(&id);
@@ -125,7 +140,9 @@ fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
         .unwrap_or_else(|| panic!("an armed timer has a next run: {status:?}"));
 
     // goetia read the clock between `enabled` and `returned`, so a status that returned before `first`
-    // must name it.
+    // must name it. `gap_until` is the end of the window holding a DST gap that kept the check below from
+    // judging `next_run`.
+    let mut gap_until = None;
     if at(next_run) != first {
         assert!(
             returned >= first,
@@ -135,10 +152,13 @@ fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
             relative(returned, first),
         );
         // The oracle never names a local time a DST gap skips, where launchd fires at the gap's end, so the
-        // check is exact only with no transition from `enabled` to the later of the two answers.
+        // check is exact only with no gap from `enabled` to the oracle's entry after its range.
         let [_, upper] = strict_next_runs_of(&schedule, &task_id, enabled.into(), returned.into());
-        let end = at(next_run).max(at(upper));
-        if zone.following(enabled).next().is_none_or(|t| t.timestamp() > end) {
+        let [beyond, _] = strict_next_runs_of(&schedule, &task_id, upper, upper);
+        let beyond = at(beyond);
+        if clocks_jump_forward(zone, enabled, beyond) {
+            gap_until = Some(beyond);
+        } else {
             assert_next_run_strict_time(Some(next_run), &schedule, &task_id, enabled.into(), returned.into());
         }
     } else if Duration::try_from(first.duration_since(enabled)).is_ok_and(|margin| margin >= ARM_MARGIN) {
@@ -158,8 +178,11 @@ fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
     // Twice the setup, so a slow machine converges on a lead it fits instead of drawing again.
     let setup = returned.duration_since(now).unsigned_abs();
     let next_lead = (setup * 2).max(LEAD_FLOOR);
+    let unchecked = gap_until.map_or(String::new(), |end| {
+        format!(" (not checked against the cron: the clocks jump forward between enable and {end})")
+    });
     eprintln!(
-        "{timer}: setup took {setup:.1?} against a lead of {lead:.1?}: enable returned {} the first fire {first}, {ARM_MARGIN:?} needed; status returned {} it, naming next_run {}. Planning again with a lead of at least {next_lead:.1?}",
+        "{timer}: setup took {setup:.1?} against a lead of {lead:.1?}: enable returned {} the first fire {first}, {ARM_MARGIN:?} needed; status returned {} it, naming next_run {}{unchecked}. Planning again with a lead of at least {next_lead:.1?}",
         relative(enabled, first),
         relative(returned, first),
         at(next_run),
