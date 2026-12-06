@@ -3071,9 +3071,13 @@ pub(crate) struct TimerRead {
     pub(crate) state: TimerState,
     /// `NextElapseUSecRealtime`, to the microsecond.
     pub(crate) next: Option<SystemTime>,
-    /// `LastTriggerUSec`, to the microsecond: `None` for a timer that remembers no elapse.
+    /// `LastTriggerUSec`, to the microsecond: `None` for a timer that remembers no elapse. Starting a
+    /// timer loads it from the stamp, and a run made up for a missed time sets it, so `None` after an arm
+    /// is the proof that neither happened, with no wait for a run that did not come.
     pub(crate) last_trigger: Option<SystemTime>,
 }
+
+const SYSTEMD1: &str = "org.freedesktop.systemd1";
 
 /// `busctl --system --json=short <args>`'s reply: its `data`.
 fn busctl(args: &[&str]) -> Value {
@@ -3084,63 +3088,85 @@ fn busctl(args: &[&str]) -> Value {
     reply.get("data").cloned().unwrap_or_else(|| panic!("no data in {run}"))
 }
 
-/// `id`'s timer, from one `GetAll` of every interface's properties over the bus, so its state and its
-/// times are of one instant. `systemctl show` would print the times to the second.
-///
-/// Panics on a waiting timer with no next elapse: it would never fire.
-pub(crate) fn timer_read(id: &str) -> TimerRead {
-    const SYSTEMD1: &str = "org.freedesktop.systemd1";
-    let unit = format!("{id}.timer");
-    let path = busctl(&[
-        "call",
-        SYSTEMD1,
-        "/org/freedesktop/systemd1",
-        "org.freedesktop.systemd1.Manager",
-        "LoadUnit",
-        "s",
-        &unit,
-    ]);
-    let path = path[0]
-        .as_str()
-        .unwrap_or_else(|| panic!("LoadUnit {unit} answered {path}"));
-    let all = busctl(&[
-        "call",
-        SYSTEMD1,
-        path,
-        "org.freedesktop.DBus.Properties",
-        "GetAll",
-        "s",
-        "",
-    ]);
-    let property = |name: &str| &all[0][name]["data"];
-    let text = |name: &str| {
-        property(name)
+/// `id`'s timer as the manager's bus object, read over the bus by hand. This is the independent check
+/// of goetia's `Busctl` (the unit's object path, the `0` and `NEVER` readings of no time), so it shares
+/// none of its code.
+struct TimerObject {
+    unit: String,
+    path: String,
+}
+
+impl TimerObject {
+    /// Asks the manager where it keeps `id`'s timer, loading it for the answer.
+    fn load(id: &str) -> TimerObject {
+        let unit = format!("{id}.timer");
+        let reply = busctl(&[
+            "call",
+            SYSTEMD1,
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "LoadUnit",
+            "s",
+            &unit,
+        ]);
+        let path = reply[0]
             .as_str()
-            .unwrap_or_else(|| panic!("no {name} of {unit} in {all}"))
-    };
-    // The manager answers `0` or `USEC_INFINITY` for no time.
-    let time = |name: &str| {
-        let micros = property(name)
-            .as_u64()
-            .unwrap_or_else(|| panic!("no {name} of {unit} in {all}"));
-        (micros != 0 && micros != u64::MAX).then(|| SystemTime::UNIX_EPOCH + Duration::from_micros(micros))
-    };
-    let state = match (text("ActiveState"), text("SubState")) {
-        ("active", "waiting") => TimerState::Waiting,
-        ("active", "running") => TimerState::Running,
-        ("active", "elapsed") => TimerState::Elapsed,
-        (active, sub) => TimerState::Other(format!("{active}/{sub}")),
-    };
-    let read = TimerRead {
-        state,
-        next: time("NextElapseUSecRealtime"),
-        last_trigger: time("LastTriggerUSec"),
-    };
-    assert!(
-        !(read.state == TimerState::Waiting && read.next.is_none()),
-        "{unit} waits with no next elapse: {read:?}"
-    );
-    read
+            .unwrap_or_else(|| panic!("LoadUnit {unit} answered {reply}"))
+            .to_string();
+        TimerObject { unit, path }
+    }
+
+    /// The timer, from one `GetAll` of every interface's properties, so its state and its times are of
+    /// one instant. `systemctl show` would print the times to the second.
+    ///
+    /// Panics on a waiting timer with no next elapse: it would never fire.
+    fn read(&self) -> TimerRead {
+        let TimerObject { unit, path } = self;
+        let all = busctl(&[
+            "call",
+            SYSTEMD1,
+            path,
+            "org.freedesktop.DBus.Properties",
+            "GetAll",
+            "s",
+            "",
+        ]);
+        let property = |name: &str| &all[0][name]["data"];
+        let text = |name: &str| {
+            property(name)
+                .as_str()
+                .unwrap_or_else(|| panic!("no {name} of {unit} in {all}"))
+        };
+        // The manager answers `0` or `USEC_INFINITY` for no time.
+        let time = |name: &str| {
+            let micros = property(name)
+                .as_u64()
+                .unwrap_or_else(|| panic!("no {name} of {unit} in {all}"));
+            (micros != 0 && micros != u64::MAX).then(|| SystemTime::UNIX_EPOCH + Duration::from_micros(micros))
+        };
+        let state = match (text("ActiveState"), text("SubState")) {
+            ("active", "waiting") => TimerState::Waiting,
+            ("active", "running") => TimerState::Running,
+            ("active", "elapsed") => TimerState::Elapsed,
+            (active, sub) => TimerState::Other(format!("{active}/{sub}")),
+        };
+        let read = TimerRead {
+            state,
+            next: time("NextElapseUSecRealtime"),
+            last_trigger: time("LastTriggerUSec"),
+        };
+        assert!(
+            !(read.state == TimerState::Waiting && read.next.is_none()),
+            "{unit} waits with no next elapse: {read:?}"
+        );
+        read
+    }
+}
+
+/// `id`'s timer, read once by [`TimerObject`], which reads the bus by hand and not through goetia's
+/// `Busctl`: it is the independent check of `Busctl`.
+pub(crate) fn timer_read(id: &str) -> TimerRead {
+    TimerObject::load(id).read()
 }
 
 /// The first status of `id` that `accept` takes, and `id`'s timer as [`timer_read`] found it just after
@@ -3151,9 +3177,10 @@ fn status_between_timer_reads(
     id: &Id,
     mut accept: impl FnMut(&TaskStatus, &TimerRead, &TimerRead) -> bool,
 ) -> (TaskStatus, TimerRead) {
-    let mut before = timer_read(id.as_str());
+    let timer = TimerObject::load(id.as_str());
+    let mut before = timer.read();
     let status = status_until(mgr, id, |status| {
-        let after = timer_read(id.as_str());
+        let after = timer.read();
         let accepted = accept(status, &before, &after);
         before = after;
         accepted

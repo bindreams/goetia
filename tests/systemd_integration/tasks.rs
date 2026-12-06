@@ -350,14 +350,6 @@ fn plant_stale_stamp(id: &str) {
     cmd::run("touch", &["-d", "-2 hours", &stamp_path(id).to_string_lossy()]).expect_ok();
 }
 
-/// When systemd last elapsed `id`'s timer, as it holds it now: empty for a timer that remembers no
-/// elapse. Starting a timer loads it from the stamp, and a run made up for a missed time sets it, so an
-/// empty answer after an arm is the proof that neither happened, with no wait for a run that did not come.
-fn last_trigger(id: &str) -> String {
-    let [shown] = show_properties(&format!("{id}.timer"), ["LastTriggerUSec"]);
-    shown
-}
-
 /// Arming a task again makes up no run its schedule named while goetia's `disable` had it disarmed: the
 /// arm clears the timer's stamp first, and the timer then remembers no elapse and waits for the next
 /// time its schedule names. The stamp is planted two hours old, and the schedule's time was a minute ago.
@@ -380,8 +372,8 @@ fn arming_a_disabled_task_makes_up_no_run_for_the_time_it_was_disarmed(#[fixture
     let after = SystemTime::now();
 
     assert_eq!(
-        last_trigger(&id),
-        "",
+        timer_read(&id).last_trigger,
+        None,
         "the timer remembers no elapse: nothing was made up"
     );
     assert!(status.common.enabled, "{status:?}");
@@ -414,8 +406,8 @@ fn a_stamp_left_by_uninstall_is_cleared_by_the_next_arm_of_the_id(#[fixture(syst
     // is being made up.
     assert_next_run(&status, &schedule, &task_id, before, after);
     assert_eq!(
-        last_trigger(&id),
-        "",
+        timer_read(&id).last_trigger,
+        None,
         "the timer remembers no elapse: nothing was made up"
     );
 }
@@ -483,9 +475,8 @@ fn install_over_an_armed_task_with_a_schedule_already_past_makes_up_no_run(#[fix
         .expect("install");
     plant_stale_stamp(&id);
     cmd::run("systemctl", &["enable", "--now", &format!("{id}.timer")]).expect_ok();
-    assert_ne!(
-        last_trigger(&id),
-        "",
+    assert!(
+        timer_read(&id).last_trigger.is_some(),
         "the precondition: an armed timer that remembers an elapse"
     );
 
@@ -499,8 +490,8 @@ fn install_over_an_armed_task_with_a_schedule_already_past_makes_up_no_run(#[fix
 
     assert!(matches!(outcome, Outcome::Update { .. }), "{outcome:?}");
     assert_eq!(
-        last_trigger(&id),
-        "",
+        timer_read(&id).last_trigger,
+        None,
         "the timer remembers no elapse: nothing was made up"
     );
     assert!(status.common.enabled, "{status:?}");
@@ -602,7 +593,7 @@ fn the_timer_fires_by_itself(#[fixture(systemd_group)] _group: &Group) {
     let running = task_status(&mgr, &task_id);
     assert_eq!(running.common.state, State::Running, "{running:?}");
     assert!(
-        !last_trigger(&id).is_empty(),
+        timer_read(&id).last_trigger.is_some(),
         "the timer that started the run remembers its elapse"
     );
 
