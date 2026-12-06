@@ -78,8 +78,8 @@ struct Armed {
 /// The result of [`arm`].
 enum ArmOutcome {
     Armed(Armed),
-    /// Enable returned less than [`ARM_MARGIN`] before the first fire. The attempt is uninstalled; the
-    /// next one plans with this lead.
+    /// Enable returned less than [`ARM_MARGIN`] before the first fire, or status returned past it naming a
+    /// later entry. The attempt is uninstalled; the next one plans with this lead.
     Replan(Duration),
 }
 
@@ -134,7 +134,13 @@ fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
             relative(enabled, first),
             relative(returned, first),
         );
-        assert_next_run_strict_time(Some(next_run), &schedule, &task_id, enabled.into(), returned.into());
+        // The oracle never names a local time a DST gap skips, where launchd fires at the gap's end, so the
+        // check is exact only with no transition from `enabled` to the later of the two answers.
+        let [_, upper] = strict_next_runs_of(&schedule, &task_id, enabled.into(), returned.into());
+        let end = at(next_run).max(at(upper));
+        if zone.following(enabled).next().is_none_or(|t| t.timestamp() > end) {
+            assert_next_run_strict_time(Some(next_run), &schedule, &task_id, enabled.into(), returned.into());
+        }
     } else if Duration::try_from(first.duration_since(enabled)).is_ok_and(|margin| margin >= ARM_MARGIN) {
         return ArmOutcome::Armed(Armed {
             _guard: guard,
@@ -165,6 +171,8 @@ fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
 /// launchd runs the job: its command runs in the minute `next_run` names.
 #[skuld::test]
 fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Group) {
+    // `zone` is /etc/localtime's, and the cron oracle reads libc's local time, which follows `TZ`.
+    support::assert_no_tz();
     let mgr = Launchd::new();
     let zone = system_zone().expect("the system time zone");
     // Unbounded: the `ci` profile's kill bounds a machine whose setup never fits.
@@ -227,5 +235,23 @@ fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Grou
         at(wrote),
         at(next_run),
         relative(enabled, first),
+    );
+}
+
+/// `launchctl print` lists all 180 entries of `*/15 9-17 * * 1-5` (four minutes, nine hours, five
+/// weekdays), the largest calendar `next_run_is_when_launchd_runs_the_job` can draw.
+#[skuld::test]
+fn launchd_lists_every_entry_of_a_180_entry_timer(#[fixture(launchd_group)] _group: &Group) {
+    let mgr = Launchd::new();
+    let id = support::random_test_id();
+    let timer = format!("{id}@timer");
+    let schedule = "*/15 9-17 * * 1-5";
+    let _guard = Guard::install(&mgr, &task(&id, sh("true"), Some(schedule)));
+    mgr.enable(&id_of(&id)).expect("enable");
+
+    let listed = print_job(&timer).stdout.matches("descriptor = ").count();
+    assert_eq!(
+        listed, 180,
+        "{timer}: `launchctl print` lists the entries of `{schedule}`"
     );
 }
