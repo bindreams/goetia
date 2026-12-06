@@ -10,7 +10,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "cli")]
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use goetia::backend::Identity;
 use goetia::backend::systemd::generate;
@@ -3030,6 +3030,19 @@ pub(crate) fn started_invocations(id: &str) -> Vec<String> {
                 .to_string()
         })
         .collect()
+}
+
+/// When the manager started the one run of `id`'s unit: the realtime of its one `Starting` entry,
+/// which `goetia` reports as `last_run`. Panics unless the unit has exactly one such entry.
+pub(crate) fn started_at(id: &str) -> SystemTime {
+    let starting = manager_entries(&starting_matches(id));
+    let [entry] = starting.as_slice() else {
+        panic!("a unit run once has one Starting entry: {starting:?}");
+    };
+    let micros: u64 = field(entry, "__REALTIME_TIMESTAMP")
+        .and_then(|micros| micros.parse().ok())
+        .expect("an entry has a time");
+    SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
 }
 
 /// Blocks until the journal holds a `Starting` entry for a run of `id`'s unit. Each turn syncs journald

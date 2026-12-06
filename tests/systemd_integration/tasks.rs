@@ -24,7 +24,7 @@ use goetia::spec::{DaemonSpec, HashSeed, Schedule, TaskSpec};
 
 use crate::linux::{
     CreatedRoot, FROM_PID_1, STARTING, UNIT_DIR_EXCLUSIVE, armed_status, create_root, exiting, field, main_pid,
-    manager_entries, output_entries, show_properties, started_invocations, starting_matches, timer_path, timer_state,
+    manager_entries, output_entries, show_properties, started_at, started_invocations, timer_path, timer_state,
     timer_wants_symlink, unit_of,
 };
 use crate::support::cleanup::{remove_or_warn, warn_left_behind};
@@ -574,8 +574,10 @@ fn dropping_the_schedule_disarms_the_timer(#[fixture(systemd_group)] _group: &Gr
 /// minute can turn between `enable` and the read). Its subject is the fire, so that read is judged by
 /// the timer's state: a next run names the minute of the fire, and none is confirmed to be a timer whose
 /// run is in flight (the run is held, so it is until `release`). Either way the run is the timer's,
-/// since the test starts nothing, and `last_run` lies in the minute from the timer's own last trigger
-/// (which, when the first read named a next run, lies in that run's minute). The task is disabled before
+/// since the test starts nothing, and when the first read named a next run, the timer's own last trigger
+/// lies in that run's minute. `last_run` is the time of the run's one "Starting" entry: the timer and
+/// the journal stamp from different processes, and the wall clock of a VM can step back between them,
+/// so the two are not compared. The task is disabled before
 /// `release`, so the timer cannot fire a second run that nobody releases; that leaves no re-arming to
 /// check here, which `a_task_is_installed_armed_run_reported_and_uninstalled` does.
 #[skuld::test]
@@ -617,11 +619,7 @@ fn the_timer_fires_by_itself(#[fixture(systemd_group)] _group: &Group) {
     held.release();
     let finished = status_with_result(&mgr, &task_id);
     assert_eq!(finished.last_result, Some(Exit::Code(0)), "{finished:?}");
-    let fired = finished.last_run.expect("a run that ended started");
-    assert!(
-        fired >= trigger && fired < trigger + minute,
-        "last_run {fired:?} is not in the minute from the timer's trigger {trigger:?}"
-    );
+    assert_eq!(finished.last_run, Some(started_at(&id)), "{finished:?}");
 }
 
 /// `disable` stops the schedule, not the run in flight.
@@ -663,18 +661,7 @@ fn status_after_a_successful_run_reads_exit_0_from_the_journal(#[fixture(systemd
 
     let status = status_with_result(&mgr, &task_id);
     assert_eq!(status.last_result, Some(Exit::Code(0)), "{status:?}");
-    let starting = manager_entries(&starting_matches(&id));
-    let [entry] = starting.as_slice() else {
-        panic!("a task run once has one Starting entry: {starting:?}");
-    };
-    let micros: u64 = field(entry, "__REALTIME_TIMESTAMP")
-        .and_then(|micros| micros.parse().ok())
-        .expect("an entry has a time");
-    assert_eq!(
-        status.last_run,
-        Some(SystemTime::UNIX_EPOCH + Duration::from_micros(micros)),
-        "{status:?}"
-    );
+    assert_eq!(status.last_run, Some(started_at(&id)), "{status:?}");
     assert_eq!(status.common.state, State::Idle, "{status:?}");
 }
 
