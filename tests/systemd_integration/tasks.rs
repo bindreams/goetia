@@ -22,10 +22,12 @@ use goetia::manager::{Budget, Exit, Installed, RunInFlight, ServiceManager, Stat
 use goetia::spec::User;
 use goetia::spec::{DaemonSpec, HashSeed, Schedule, TaskSpec};
 
+#[cfg(feature = "cli")]
+use crate::linux::manager_entries;
 use crate::linux::{
     CreatedRoot, FROM_PID_1, STARTING, UNIT_DIR_EXCLUSIVE, armed_status, create_root, exiting, field, main_pid,
-    manager_entries, output_entries, show_properties, started_at, started_invocations, timer_path, timer_state,
-    timer_wants_symlink, unit_of,
+    output_entries, show_properties, started_at, started_invocations, timer_path, timer_state, timer_wants_symlink,
+    unit_of,
 };
 use crate::support::cleanup::{remove_or_warn, warn_left_behind};
 use crate::support::cron_oracle::assert_next_run;
