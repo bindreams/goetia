@@ -3064,9 +3064,22 @@ fn timer_read(id: &str) -> (String, String) {
     (format!("{active}/{sub}"), next)
 }
 
-/// `id`'s timer as `ActiveState/SubState`: [`timer_read`]'s first answer.
-pub(crate) fn timer_state(id: &str) -> String {
-    timer_read(id).0
+/// The status of `id`, and `id`'s timer as [`timer_read`] found it both just before and just after that
+/// status read, so the status was read of that state of the timer. A status read the timer changed
+/// under is made again; the wait ends on two timer reads that agree, and has no cap.
+pub(crate) fn status_in_steady_timer(mgr: &dyn ServiceManager, id: &Id) -> (TaskStatus, (String, String)) {
+    let mut before = timer_read(id.as_str());
+    let mut steady = None;
+    let status = status_until(mgr, id, |_| {
+        let after = timer_read(id.as_str());
+        let agree = after == before;
+        before = after;
+        if agree {
+            steady = Some(before.clone());
+        }
+        agree
+    });
+    (status, steady.expect("the wait ends on timer reads that agree"))
 }
 
 /// The status of `id`'s armed timer once it reports a next run and `ready` accepts it. For a read right

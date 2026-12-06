@@ -26,8 +26,8 @@ use goetia::spec::{DaemonSpec, HashSeed, Schedule, TaskSpec};
 use crate::linux::manager_entries;
 use crate::linux::{
     CreatedRoot, FROM_PID_1, STARTING, UNIT_DIR_EXCLUSIVE, armed_status, create_root, exiting, field, main_pid,
-    output_entries, show_properties, started_at, started_invocations, timer_path, timer_state, timer_wants_symlink,
-    unit_of,
+    output_entries, show_properties, started_at, started_invocations, status_in_steady_timer, timer_path,
+    timer_wants_symlink, unit_of,
 };
 use crate::support::cleanup::{remove_or_warn, warn_left_behind};
 use crate::support::cron_oracle::assert_next_run;
@@ -358,19 +358,29 @@ fn last_trigger(id: &str) -> String {
     shown
 }
 
-/// [`last_trigger`] as a time, to the whole second `systemctl show` prints it in (the second it falls
-/// in, so never later than the elapse): `None` for a timer that remembers no elapse.
+/// [`last_trigger`] as a [`shown_time`]: `None` for a timer that remembers no elapse.
 fn last_trigger_time(id: &str) -> Option<SystemTime> {
-    let shown = last_trigger(id);
+    shown_time(&last_trigger(id))
+}
+
+/// A time as `systemctl show` prints it, which is to the whole second it falls in (so never later than
+/// the time itself): `None` for an empty print.
+fn shown_time(shown: &str) -> Option<SystemTime> {
     if shown.is_empty() {
         return None;
     }
-    let secs = cmd::run("date", &["-d", &shown, "+%s"]).expect_ok().stdout;
+    let secs = cmd::run("date", &["-d", shown, "+%s"]).expect_ok().stdout;
     let secs = secs
         .trim()
         .parse()
         .unwrap_or_else(|_| panic!("`date` read {shown:?} as {secs:?}, not as seconds"));
     Some(UNIX_EPOCH + Duration::from_secs(secs))
+}
+
+/// `time` cut to the whole second it falls in, as [`shown_time`] has it.
+fn to_the_second(time: SystemTime) -> SystemTime {
+    let since = time.duration_since(UNIX_EPOCH).expect("a time after the epoch");
+    UNIX_EPOCH + Duration::from_secs(since.as_secs())
 }
 
 /// Arming a task again makes up no run its schedule named while goetia's `disable` had it disarmed: the
@@ -572,16 +582,14 @@ fn dropping_the_schedule_disarms_the_timer(#[fixture(systemd_group)] _group: &Gr
 }
 
 /// The timer starts the task by itself: the test starts nothing, and blocks on the program's own
-/// announcement. The first read is of an armed timer, or of a timer that has fired already (the
-/// minute can turn between `enable` and the read). Its subject is the fire, so that read is judged by
-/// the timer's state: a next run names the minute of the fire, and none is confirmed to be a timer whose
-/// run is in flight (the run is held, so it is until `release`). Either way the run is the timer's,
-/// since the test starts nothing, and when the first read named a next run, the timer's own last trigger
-/// lies in that run's minute. `last_run` is the time of the run's one "Starting" entry: the timer and
-/// the journal stamp from different processes, and the wall clock of a VM can step back between them,
-/// so the two are not compared. The task is disabled before
-/// `release`, so the timer cannot fire a second run that nobody releases; that leaves no re-arming to
-/// check here, which `a_task_is_installed_armed_run_reported_and_uninstalled` does.
+/// announcement. The first status is read in one state of the timer, and its next run is the timer's
+/// own: the elapse an armed timer waits for, or none for a timer that has fired already (the minute can
+/// turn between `enable` and the read), whose run is in flight until `release`. The run is the timer's,
+/// since the test starts nothing, and `last_run` is the time of its one "Starting" entry. No time one
+/// process stamped is compared with one another process stamped: the wall clock of a VM can step back
+/// between them. The task is disabled before `release`, so the timer cannot fire a second run that
+/// nobody releases; that leaves no re-arming to check here, which
+/// `a_task_is_installed_armed_run_reported_and_uninstalled` does.
 #[skuld::test]
 fn the_timer_fires_by_itself(#[fixture(systemd_group)] _group: &Group) {
     let id = support::random_test_id();
@@ -592,29 +600,28 @@ fn the_timer_fires_by_itself(#[fixture(systemd_group)] _group: &Group) {
     mgr.install(&task(&id, held.command.clone(), Some("* * * * *")), false)
         .expect("install");
     mgr.enable(&task_id).expect("enable");
-    // `None` is a timer that fired after `enable` and before this read: its run is in flight, and
-    // systemd reports no next run then. Confirmed by the timer's own state, which holds until `release`.
-    let scheduled = task_status(&mgr, &task_id).next_run;
-    if scheduled.is_none() {
-        assert_eq!(
-            timer_state(&id),
-            "active/running",
-            "no next run is a timer whose run is in flight"
-        );
+    let (armed, (timer, next)) = status_in_steady_timer(&mgr, &task_id);
+    match timer.as_str() {
+        "active/waiting" => assert_eq!(
+            armed.next_run.map(to_the_second),
+            shown_time(&next),
+            "the next run is the elapse the timer waits for: {armed:?}"
+        ),
+        "active/running" => assert_eq!(
+            armed.next_run, None,
+            "a timer whose run is in flight has no next run: {armed:?}"
+        ),
+        other => panic!("the timer is {other} after `enable`: {armed:?}"),
     }
 
     held.wait_started();
 
     let running = task_status(&mgr, &task_id);
     assert_eq!(running.common.state, State::Running, "{running:?}");
-    let trigger = last_trigger_time(&id).expect("the timer that started the run remembers its elapse");
-    let minute = Duration::from_secs(60);
-    if let Some(scheduled) = scheduled {
-        assert!(
-            trigger >= scheduled && trigger < scheduled + minute,
-            "the timer fired at {trigger:?}, not in the minute of the next run {scheduled:?} it named"
-        );
-    }
+    assert!(
+        !last_trigger(&id).is_empty(),
+        "the timer that started the run remembers its elapse"
+    );
 
     // A run in flight carries on, and the timer cannot fire again until it has ended.
     mgr.disable(&task_id).expect("disable");
