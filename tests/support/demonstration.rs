@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::cmd::{Run, try_run_command};
+use super::cmd::{Run, run_command};
 use super::list_json;
 
 /// A POSIX `TZ` that `jiff` reads on every platform: five and a half hours ahead of UTC, in no zone database.
@@ -119,7 +119,7 @@ impl Cli {
     }
 
     pub fn run(&self, args: &[&str]) -> Run {
-        try_run_command(&mut self.command(args)).unwrap_or_else(|e| panic!("{e}"))
+        run_command(&mut self.command(args))
     }
 
     /// `goetia daemon <args>`, which must exit 0.
