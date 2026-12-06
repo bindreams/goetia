@@ -9,7 +9,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -26,9 +25,9 @@ use goetia::spec::{DaemonSpec, HashSeed, Schedule, TaskSpec};
 #[cfg(feature = "cli")]
 use crate::linux::manager_entries;
 use crate::linux::{
-    CreatedRoot, FROM_PID_1, STARTING, UNIT_DIR_EXCLUSIVE, armed_status, create_root, exiting, field, main_pid,
-    output_entries, show_properties, started_at, started_invocations, status_in_steady_timer, timer_path,
-    timer_wants_symlink, unit_of,
+    CreatedRoot, FROM_PID_1, STARTING, TimerState, UNIT_DIR_EXCLUSIVE, armed_status, create_root, exiting, field,
+    main_pid, output_entries, show_properties, started_at, started_invocations, status_in_steady_timer, timer_path,
+    timer_read, timer_wants_symlink, unit_of,
 };
 use crate::support::cleanup::{remove_or_warn, warn_left_behind};
 use crate::support::cron_oracle::assert_next_run;
@@ -329,7 +328,7 @@ fn the_rendered_on_calendar_fires_at_the_resolved_fields(#[fixture(systemd_group
         // clock steps back between the fire and this read.
         let status = armed_status(&mgr, &id_of(&id));
         let now = SystemTime::now();
-        let after = last_trigger_time(&id).map_or(now, |fired| fired.max(now));
+        let after = timer_read(&id).last_trigger.map_or(now, |fired| fired.max(now));
 
         assert_next_run(&status, text, &id_of(&id), before, after);
     }
@@ -357,36 +356,6 @@ fn plant_stale_stamp(id: &str) {
 fn last_trigger(id: &str) -> String {
     let [shown] = show_properties(&format!("{id}.timer"), ["LastTriggerUSec"]);
     shown
-}
-
-/// [`last_trigger`] as a [`shown_time`]: `None` for a timer that remembers no elapse.
-fn last_trigger_time(id: &str) -> Option<SystemTime> {
-    shown_time(&last_trigger(id))
-}
-
-/// A time as [`show_properties`] prints it, in UTC and to the whole second it falls in (so never later
-/// than the time itself): `None` for an empty print.
-fn shown_time(shown: &str) -> Option<SystemTime> {
-    if shown.is_empty() {
-        return None;
-    }
-    let mut date = Command::new("date");
-    date.env("TZ", "UTC").args(["-d", shown, "+%s"]);
-    let secs = cmd::try_run_command(&mut date)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .expect_ok()
-        .stdout;
-    let secs = secs
-        .trim()
-        .parse()
-        .unwrap_or_else(|_| panic!("`date` read {shown:?} as {secs:?}, not as seconds"));
-    Some(UNIX_EPOCH + Duration::from_secs(secs))
-}
-
-/// `time` cut to the whole second it falls in, as [`shown_time`] has it.
-fn to_the_second(time: SystemTime) -> SystemTime {
-    let since = time.duration_since(UNIX_EPOCH).expect("a time after the epoch");
-    UNIX_EPOCH + Duration::from_secs(since.as_secs())
 }
 
 /// Arming a task again makes up no run its schedule named while goetia's `disable` had it disarmed: the
@@ -588,14 +557,23 @@ fn dropping_the_schedule_disarms_the_timer(#[fixture(systemd_group)] _group: &Gr
 }
 
 /// The timer starts the task by itself: the test starts nothing, and blocks on the program's own
-/// announcement. The first status is read in one state of the timer, and its next run is the timer's
-/// own: the elapse an armed timer waits for, or none for a timer that has fired already (the minute can
-/// turn between `enable` and the read), whose run is in flight until `release`. The run is the timer's,
-/// since the test starts nothing, and `last_run` is the time of its one "Starting" entry. No time one
-/// process stamped is compared with one another process stamped: the wall clock of a VM can step back
-/// between them. The task is disabled before `release`, so the timer cannot fire a second run that
-/// nobody releases; that leaves no re-arming to check here, which
-/// `a_task_is_installed_armed_run_reported_and_uninstalled` does.
+/// announcement. The first status is read while the timer's state holds steady, and its next run must
+/// be the timer's own: the elapse an armed timer waits for, or none for a timer that has already fired
+/// (the minute can turn between `enable` and the read) and whose run is in flight until `release`. The
+/// run is the timer's, since the test starts nothing, and `last_run` must be the time of its one
+/// "Starting" entry, not a time near the timer's trigger: the wall clock of a VM can step back between
+/// the manager's stamp and journald's.
+///
+/// It does not check when the timer fired. What would make it fire at another time has its own test:
+/// a run made up on arm (`arming_a_disabled_task_makes_up_no_run_for_the_time_it_was_disarmed`,
+/// `a_stamp_left_by_uninstall_is_cleared_by_the_next_arm_of_the_id`,
+/// `install_over_an_armed_task_with_a_schedule_already_past_makes_up_no_run`), the keys goetia renders
+/// (`timer_unit_text_is_exact` in `generate_tests.rs`) and the calendar fields
+/// (`the_rendered_on_calendar_fires_at_the_resolved_fields`).
+///
+/// The task is disabled before `release`, so the timer cannot fire a second run that nobody releases;
+/// that leaves no re-arming to check here, which `a_task_is_installed_armed_run_reported_and_uninstalled`
+/// does.
 #[skuld::test]
 fn the_timer_fires_by_itself(#[fixture(systemd_group)] _group: &Group) {
     let id = support::random_test_id();
@@ -606,18 +584,17 @@ fn the_timer_fires_by_itself(#[fixture(systemd_group)] _group: &Group) {
     mgr.install(&task(&id, held.command.clone(), Some("* * * * *")), false)
         .expect("install");
     mgr.enable(&task_id).expect("enable");
-    let (armed, (timer, next)) = status_in_steady_timer(&mgr, &task_id);
-    match timer.as_str() {
-        "active/waiting" => assert_eq!(
-            armed.next_run.map(to_the_second),
-            shown_time(&next),
+    let (armed, timer) = status_in_steady_timer(&mgr, &task_id);
+    match timer.state {
+        TimerState::Waiting => assert_eq!(
+            armed.next_run, timer.next,
             "the next run is the elapse the timer waits for: {armed:?}"
         ),
-        "active/running" => assert_eq!(
+        TimerState::Running => assert_eq!(
             armed.next_run, None,
             "a timer whose run is in flight has no next run: {armed:?}"
         ),
-        other => panic!("the timer is {other} after `enable`: {armed:?}"),
+        TimerState::Elapsed | TimerState::Other(_) => panic!("the timer is {timer:?} after `enable`: {armed:?}"),
     }
 
     held.wait_started();
