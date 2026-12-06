@@ -902,10 +902,10 @@ fn as_user(spec: DaemonSpec, user: User) -> DaemonSpec {
     }
 }
 
-/// A refusal whose account names no one (it no longer exists) forgets every answer: the account that refused cannot
-/// be told, so each account is asked again.
+/// A refusal that names no account forgets every answer: the account that refused cannot be told, so each account
+/// is asked again.
 #[skuld::test]
-fn a_refusal_whose_account_is_gone_forgets_every_answer() {
+fn a_refusal_that_names_no_account_forgets_every_answer() {
     assert!(
         std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
         "this test needs GOETIA_SERVICE_PASSWORD unset"
