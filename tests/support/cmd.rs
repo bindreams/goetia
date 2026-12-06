@@ -73,7 +73,12 @@ pub fn try_run_command(command: &mut Command) -> Result<Run, String> {
 }
 
 pub fn run(program: &str, args: &[&str]) -> Run {
-    try_run(program, args).unwrap_or_else(|e| panic!("{e}"))
+    run_command(Command::new(program).args(args))
+}
+
+/// [`run`] for a `command` the caller has set up (an environment, a working directory).
+pub fn run_command(command: &mut Command) -> Run {
+    try_run_command(command).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Cleanup that never panics: runs every command of `argvs` in one [`retrying`] attempt, so a guard

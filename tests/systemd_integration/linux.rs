@@ -8,9 +8,8 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "cli")]
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use goetia::backend::Identity;
 use goetia::backend::systemd::generate;
@@ -639,11 +638,11 @@ fn killing_a_stopped_unit_is_not_running(#[fixture(systemd_group)] _group: &Grou
 /// The values of the properties `names` of `unit` (a full unit name), from one `systemctl show`, in the
 /// order of `names`. A property with no value reads as the empty string.
 pub(crate) fn show_properties<const N: usize>(unit: &str, names: [&str; N]) -> [String; N] {
-    let mut args = vec!["show".to_string()];
-    args.extend(names.iter().map(|name| format!("--property={name}")));
-    args.push(unit.to_string());
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run = cmd::run("systemctl", &args).expect_ok();
+    let mut show = Command::new("systemctl");
+    show.arg("show");
+    show.args(names.iter().map(|name| format!("--property={name}")));
+    show.arg(unit);
+    let run = cmd::run_command(&mut show).expect_ok();
     names.map(|name| {
         run.stdout
             .lines()
@@ -3032,6 +3031,20 @@ pub(crate) fn started_invocations(id: &str) -> Vec<String> {
         .collect()
 }
 
+/// When the manager started the one run of `id`'s unit: the realtime of its one `Starting` entry,
+/// which `goetia` reports as `last_run`. Panics unless the unit has exactly one such entry.
+pub(crate) fn started_at(id: &str) -> SystemTime {
+    let starting = manager_entries(&starting_matches(id));
+    let [entry] = starting.as_slice() else {
+        panic!("a unit run once has one Starting entry: {starting:?}");
+    };
+    let micros = field(entry, "__REALTIME_TIMESTAMP").unwrap_or_else(|| panic!("no __REALTIME_TIMESTAMP in {entry:?}"));
+    let micros: u64 = micros
+        .parse()
+        .unwrap_or_else(|e| panic!("__REALTIME_TIMESTAMP {micros:?} of {entry:?}: {e}"));
+    SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
+}
+
 /// Blocks until the journal holds a `Starting` entry for a run of `id`'s unit. Each turn syncs journald
 /// and reads [`started_invocations`] (one query); the wait ends on the entry itself and has no cap.
 #[cfg(feature = "cli")]
@@ -3039,52 +3052,175 @@ pub(crate) fn wait_for_started(id: &str) {
     wait::until_paced(Duration::from_millis(100), || !started_invocations(id).is_empty());
 }
 
-/// What systemd says of `id`'s timer from one `show`: its `ActiveState/SubState` and its
-/// `NextElapseUSecRealtime` (empty or `n/a` for a timer with none). A timer reads `active/waiting` when
-/// armed, `active/running` from its fire until the run it started has ended (it has no next elapse then),
-/// and `active/elapsed` when no time of its schedule is left.
-fn timer_read(id: &str) -> (String, String) {
-    let [active, sub, next] = show_properties(
-        &format!("{id}.timer"),
-        ["ActiveState", "SubState", "NextElapseUSecRealtime"],
-    );
-    (format!("{active}/{sub}"), next)
+/// The states of a timer the tests tell apart, from its `ActiveState` and `SubState`.
+#[derive(Debug, PartialEq)]
+pub(crate) enum TimerState {
+    /// `active/waiting`: armed, with a next elapse.
+    Waiting,
+    /// `active/running`: from its fire until the run it started has ended. It has no next elapse then.
+    Running,
+    /// `active/elapsed`: no time of its schedule is left.
+    Elapsed,
+    /// Any other `ActiveState/SubState`.
+    Other(String),
 }
 
-/// `id`'s timer as `ActiveState/SubState`: [`timer_read`]'s first answer.
-pub(crate) fn timer_state(id: &str) -> String {
-    timer_read(id).0
+/// One state of a timer, as the manager held it at one instant.
+#[derive(Debug, PartialEq)]
+pub(crate) struct TimerRead {
+    pub(crate) state: TimerState,
+    /// `NextElapseUSecRealtime`, to the microsecond.
+    pub(crate) next: Option<SystemTime>,
+    /// `LastTriggerUSec`, to the microsecond: `None` for a timer that remembers no elapse. Starting a
+    /// timer loads it from the stamp, and a run made up for a missed time sets it, so `None` after an arm
+    /// is the proof that neither happened, with no wait for a run that did not come.
+    pub(crate) last_trigger: Option<SystemTime>,
+}
+
+const SYSTEMD1: &str = "org.freedesktop.systemd1";
+
+/// `busctl --system --json=short <args>`'s reply: its `data`.
+fn busctl(args: &[&str]) -> Value {
+    let mut busctl = Command::new("busctl");
+    busctl.args(["--system", "--json=short"]).args(args);
+    let run = cmd::run_command(&mut busctl).expect_ok();
+    let reply: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|e| panic!("{e}: {run}"));
+    reply.get("data").cloned().unwrap_or_else(|| panic!("no data in {run}"))
+}
+
+/// `id`'s timer as the manager's bus object, read over the bus by hand. This is the independent check
+/// of goetia's `Busctl` (the unit's object path, the `0` and `NEVER` readings of no time), so it shares
+/// none of its code.
+struct TimerObject {
+    unit: String,
+    path: String,
+}
+
+impl TimerObject {
+    /// Asks the manager where it keeps `id`'s timer, loading it for the answer.
+    fn load(id: &str) -> TimerObject {
+        let unit = format!("{id}.timer");
+        let reply = busctl(&[
+            "call",
+            SYSTEMD1,
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "LoadUnit",
+            "s",
+            &unit,
+        ]);
+        let path = reply[0]
+            .as_str()
+            .unwrap_or_else(|| panic!("LoadUnit {unit} answered {reply}"))
+            .to_string();
+        TimerObject { unit, path }
+    }
+
+    /// The timer, from one `GetAll` of every interface's properties, so its state and its times are of
+    /// one instant. `systemctl show` would print the times to the second.
+    ///
+    /// Panics on a waiting timer with no next elapse: it would never fire.
+    fn read(&self) -> TimerRead {
+        let TimerObject { unit, path } = self;
+        let all = busctl(&[
+            "call",
+            SYSTEMD1,
+            path,
+            "org.freedesktop.DBus.Properties",
+            "GetAll",
+            "s",
+            "",
+        ]);
+        let property = |name: &str| &all[0][name]["data"];
+        let text = |name: &str| {
+            property(name)
+                .as_str()
+                .unwrap_or_else(|| panic!("no {name} of {unit} in {all}"))
+        };
+        // The manager answers `0` or `USEC_INFINITY` for no time.
+        let time = |name: &str| {
+            let micros = property(name)
+                .as_u64()
+                .unwrap_or_else(|| panic!("no {name} of {unit} in {all}"));
+            (micros != 0 && micros != u64::MAX).then(|| SystemTime::UNIX_EPOCH + Duration::from_micros(micros))
+        };
+        let state = match (text("ActiveState"), text("SubState")) {
+            ("active", "waiting") => TimerState::Waiting,
+            ("active", "running") => TimerState::Running,
+            ("active", "elapsed") => TimerState::Elapsed,
+            (active, sub) => TimerState::Other(format!("{active}/{sub}")),
+        };
+        let read = TimerRead {
+            state,
+            next: time("NextElapseUSecRealtime"),
+            last_trigger: time("LastTriggerUSec"),
+        };
+        assert!(
+            !(read.state == TimerState::Waiting && read.next.is_none()),
+            "{unit} waits with no next elapse: {read:?}"
+        );
+        read
+    }
+}
+
+/// `id`'s timer, read once by [`TimerObject`], which reads the bus by hand and not through goetia's
+/// `Busctl`: it is the independent check of `Busctl`.
+pub(crate) fn timer_read(id: &str) -> TimerRead {
+    TimerObject::load(id).read()
+}
+
+/// The first status of `id` that `accept` takes, and `id`'s timer as [`timer_read`] found it just after
+/// that read. `accept` gets each status with the timer reads just before and just after it; the wait
+/// has no cap.
+fn status_between_timer_reads(
+    mgr: &dyn ServiceManager,
+    id: &Id,
+    mut accept: impl FnMut(&TaskStatus, &TimerRead, &TimerRead) -> bool,
+) -> (TaskStatus, TimerRead) {
+    let timer = TimerObject::load(id.as_str());
+    let mut before = timer.read();
+    let status = status_until(mgr, id, |status| {
+        let after = timer.read();
+        let accepted = accept(status, &before, &after);
+        before = after;
+        accepted
+    });
+    (status, before)
+}
+
+/// The status of `id`, and `id`'s timer as [`timer_read`] found it both just before and just after that
+/// status read. A status read the timer changed under is made again; the wait has no cap.
+pub(crate) fn status_in_steady_timer(mgr: &dyn ServiceManager, id: &Id) -> (TaskStatus, TimerRead) {
+    status_between_timer_reads(mgr, id, |_, before, after| before == after)
 }
 
 /// The status of `id`'s armed timer once it reports a next run and `ready` accepts it. For a read right
 /// after an `enable` of a schedule that can come due while the test runs: a timer whose run is in flight
 /// has no next run, so a read of none is not yet an answer.
 ///
-/// The timer is read between every two status reads. A read of none is legitimate when the timer was
+/// Each status comes from [`status_between_timer_reads`]. A read of none is legitimate when the timer was
 /// `active/running` (the wait goes on) or changed under the read (the run ended between the timer's read
 /// and goetia's). It is goetia's wrong answer when the timer was `active/waiting` for the same next
 /// elapse at both ends of the read: the test fails naming it, and does not wait for a next run that
 /// will not come. A timer in any other state will not arm again, and the test fails naming it.
 fn armed_status_where(mgr: &dyn ServiceManager, id: &Id, ready: impl Fn(&TaskStatus) -> bool) -> TaskStatus {
-    let mut before = timer_read(id.as_str());
-    status_until(mgr, id, |status| {
-        let after = timer_read(id.as_str());
+    let (status, _) = status_between_timer_reads(mgr, id, |status, before, after| {
         if status.next_run.is_none() {
-            for (state, _) in [&before, &after] {
+            for read in [before, after] {
                 assert!(
-                    matches!(state.as_str(), "active/running" | "active/waiting"),
-                    "the timer of {id} is {state} and will not arm again: {status:?}"
+                    matches!(read.state, TimerState::Running | TimerState::Waiting),
+                    "the timer of {id} is {read:?} and will not arm again: {status:?}"
                 );
             }
             assert!(
-                !(before == after && after.0 == "active/waiting"),
+                !(before == after && after.state == TimerState::Waiting),
                 "goetia read no next run of a timer that was waiting for {:?} before and after the read: {status:?}",
-                after.1
+                after.next
             );
         }
-        before = after;
         status.next_run.is_some() && ready(status)
-    })
+    });
+    status
 }
 
 /// [`armed_status_where`] with nothing more asked of the status.
