@@ -8,7 +8,6 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "cli")]
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
