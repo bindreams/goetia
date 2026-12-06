@@ -254,6 +254,29 @@ fn strictly_after() {
     }
 }
 
+/// launchd's next fire, read from UserEventAgent's `Registered` lines for jobs bootstrapped at each clock (zone GMT;
+/// macOS 26.7.2 (25G332), image macos-26-arm64 20261102.0473.1): the knowledge-base note "launchctl print lists every
+/// StartCalendarInterval dict as an event trigger descriptor, without times, and UserEventAgent logs one Registered
+/// line per dict with its next fire", its clocks as set by `programs/launchd-calendar-registration.sh`.
+#[skuld::test]
+fn next_fire_matches_launchds_measured_next_fire() {
+    // (schedule, clock, launchd's next fire). 2027-01-04 is a Monday.
+    for (text, clock, expected) in [
+        ("*/15 9-17 * * 1-5", "2027-01-04T08:50:10Z", "2027-01-04T09:00:00Z"),
+        ("*/15 9-17 * * 1-5", "2027-01-04T09:07:20Z", "2027-01-04T09:15:00Z"),
+        ("*/15 9-17 * * 1-5", "2027-01-08T17:46:00Z", "2027-01-11T09:00:00Z"),
+        ("*/15 9-17 * * 1-5", "2027-01-09T12:00:00Z", "2027-01-11T09:00:00Z"),
+        ("*/15 9-17 * * 1-5", "2027-01-10T23:59:30Z", "2027-01-11T09:00:00Z"),
+        ("0 3 1,15 * *", "2027-01-14T12:00:00Z", "2027-01-15T03:00:00Z"),
+        ("0 3 1,15 * *", "2027-01-15T03:05:00Z", "2027-02-01T03:00:00Z"),
+        ("0 3 1,15 * *", "2027-01-31T23:50:00Z", "2027-02-01T03:00:00Z"),
+        ("0 3 1,15 * *", "2027-02-14T12:00:00Z", "2027-02-15T03:00:00Z"),
+        ("0 3 1,15 * *", "2027-12-15T04:00:00Z", "2028-01-01T03:00:00Z"),
+    ] {
+        assert_eq!(next_utc(text, "GMT", clock), expected, "{text} at {clock}");
+    }
+}
+
 // Across DST ==========================================================================================================
 // launchd's measured behaviour in America/New_York (macOS 26.7.2; the knowledge-base notes on a gap and on a fold,
 // and the 12 of 66 (clock x schedule) cases that goetia's earlier model got wrong), as literal expectations.

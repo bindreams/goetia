@@ -13,9 +13,8 @@ use std::fs;
 use std::io::{BufRead as _, BufReader};
 #[cfg(feature = "cli")]
 use std::os::unix::fs::PermissionsExt as _;
-use std::process::Child;
 #[cfg(feature = "cli")]
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -50,7 +49,7 @@ fn timer_of(id: &str) -> String {
 }
 
 /// How many times launchd has started the job `label`.
-fn runs_of(label: &str) -> u64 {
+pub(crate) fn runs_of(label: &str) -> u64 {
     let printed = print_job(label).stdout;
     print_field(&printed, "runs = ")
         .and_then(|runs| runs.parse().ok())
@@ -80,8 +79,10 @@ impl Drop for StopOnDrop {
 }
 
 /// Kills and reaps a child process on drop.
-pub(crate) struct ChildGuard(pub(crate) Child);
+#[cfg(feature = "cli")]
+struct ChildGuard(Child);
 
+#[cfg(feature = "cli")]
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         drop(self.0.kill());

@@ -269,10 +269,7 @@ pub fn instant(text: &str) -> SystemTime {
 /// manager reads a schedule in (the test's process sets no `TZ`). The armed task has a next fire that far
 /// away and nothing fires while it is read. A clock step of 12 hours is outside what the lanes do.
 pub fn daily_in_half_a_day() -> String {
-    assert!(
-        std::env::var_os("TZ").is_none(),
-        "the test process has a `TZ`, and the manager reads a schedule in /etc/localtime, not in `TZ`"
-    );
+    super::assert_no_tz();
     let at = jiff::Zoned::now()
         .checked_add(jiff::Span::new().hours(12))
         .expect("12 hours from now");

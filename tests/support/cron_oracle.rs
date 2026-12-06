@@ -57,8 +57,9 @@ pub fn assert_next_run_time(next_run: Option<SystemTime>, text: &str, id: &Id, b
     assert_in(next_run, text, &expected_next_runs(text, id, before, after));
 }
 
-/// `next_run` is the next minute after `before` or the next after `after`, and never the minute at or
-/// before `before`: for launchd, whose `next_run` goetia computes from the clock it reads.
+/// `next_run` is the next minute after some instant in `[before, after]`: a minute the schedule names
+/// from the next after `before` to the next after `after`, both included, and never the minute at or
+/// before `before`. For launchd, whose `next_run` goetia computes from the clock it reads.
 pub fn assert_next_run_strict(status: &TaskStatus, text: &str, id: &Id, before: SystemTime, after: SystemTime) {
     assert_next_run_strict_time(status.next_run, text, id, before, after);
 }
@@ -71,7 +72,12 @@ pub fn assert_next_run_strict_time(
     before: SystemTime,
     after: SystemTime,
 ) {
-    assert_in(next_run, text, &strict_next_runs(&parse(text, id), before, after));
+    let schedule = parse(text, id);
+    let [lower, upper] = strict_next_runs(&schedule, before, after);
+    assert!(
+        next_run.is_some_and(|next| (lower..=upper).contains(&next) && names_time(&schedule, next)),
+        "`{text}`: next_run {next_run:?}, the cron says a minute it names from {lower:?} to {upper:?}"
+    );
 }
 
 fn assert_in(next_run: Option<SystemTime>, text: &str, expected: &[SystemTime]) {
@@ -104,6 +110,12 @@ pub fn latest_minute_at_or_before(schedule: &Schedule, at: SystemTime) -> System
         minute -= MINUTE;
     }
     UNIX_EPOCH + Duration::from_secs(minute)
+}
+
+/// Whether `time` is a whole minute that `schedule` names.
+fn names_time(schedule: &Schedule, time: SystemTime) -> bool {
+    let since = time.duration_since(UNIX_EPOCH).expect("a time after the epoch");
+    since.subsec_nanos() == 0 && since.as_secs().is_multiple_of(MINUTE) && names(schedule, since.as_secs())
 }
 
 fn names(schedule: &Schedule, epoch_secs: u64) -> bool {
