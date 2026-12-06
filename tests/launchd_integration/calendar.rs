@@ -1,176 +1,280 @@
-//! A calendar timer against what launchd itself registered for it. UserEventAgent logs, for every
-//! `StartCalendarInterval` entry it arms, a `Registered` line with the entry's next fire, so the earliest of
-//! them is the timer's next fire, and `next_run` (which goetia computes, as launchd reports none) must be it.
-//!
-//! The lines are read from a `log stream` that is attached before the timer is armed. Every wait here is on
-//! the log's own lines, with no cap: the suite's watchdog is its bound. (The canary is logged again while it
-//! has not come back; see `Registrations::start`.)
+//! A calendar timer against launchd's own run of its job. launchd reports no next fire, so goetia computes
+//! `next_run`, and the job's command must run in the minute it names. `next_run`'s search across days and
+//! weekdays is tested against launchd's next fire measured at ten clocks in `src/backend/launchd/next_tests.rs`
+//! (`next_fire_matches_launchds_measured_next_fire`), with its DST cases beside it; this test pins agreement
+//! with real launchd for the first fire.
 
-use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use goetia::backend::launchd::manager::Launchd;
 use goetia::manager::ServiceManager as _;
 use goetia::testing::{system_zone, task};
-use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 
-use crate::launchd::{Guard, print_job};
-use crate::support::cron_oracle::assert_next_run_strict;
-use crate::support::tasks::{id_of, task_status};
-use crate::support::{self, Group, cmd, launchd_group};
-use crate::tasks::ChildGuard;
+use crate::launchd::{Guard, holds_a_run, print_field, print_job};
+use crate::support::cron_oracle::{assert_next_run_strict_time, strict_next_runs_of};
+use crate::support::tasks::{id_of, sh, task_status};
+use crate::support::{self, Group, launchd_group, wait};
+use crate::tasks::runs_of;
 
-/// How long the canary waits for a line before another is logged. Not a measure of anything: a canary that
-/// is not lost is not logged twice, and one logged twice does no harm.
-const RELOG: Duration = Duration::from_millis(100);
+const MINUTE: Duration = Duration::from_secs(60);
+/// The least lead from planning to the first fire.
+const LEAD_FLOOR: Duration = Duration::from_secs(120);
+/// The least time from enable returning to the first fire for an attempt to count: launchd arms the timer
+/// after enable returns. Where UserEventAgent logged its registration, it came at most 1.22 s after
+/// bootstrap over 60 standalone runs, and 0.55-0.85 s after in the suite; the registrations it did not log
+/// are known only to have finished within a 2-3 minute lead.
+const ARM_MARGIN: Duration = Duration::from_secs(60);
 
-/// The `Registered` lines of UserEventAgent, from a `log stream` that is attached when [`start`] returns.
-///
-/// [`start`]: Registrations::start
-struct Registrations {
-    lines: mpsc::Receiver<String>,
-    _stream: ChildGuard,
+/// When the job's command ran, by the second it wrote to `ran`; `None` while `ran` holds no whole line.
+fn ran_at(ran: &Path) -> Option<SystemTime> {
+    let text = match std::fs::read_to_string(ran) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => panic!("read {}: {e}", ran.display()),
+    };
+    // The line is whole once its newline is written: a read can land mid-write.
+    let (line, _) = text.split_once('\n')?;
+    let second = line
+        .parse()
+        .unwrap_or_else(|e| panic!("the job wrote {line:?}, not a second: {e}"));
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(second))
 }
 
-impl Registrations {
-    fn start() -> Self {
-        // `2>&1`: the stream's first output, whichever of its two streams it goes to, shows that it runs.
-        let mut stream = Command::new("/bin/sh")
-            .args([
-                "-c",
-                "exec log stream --level debug --style compact --predicate 'eventMessage CONTAINS \"StartCalendarInterval\"' 2>&1",
-            ])
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn `log stream`");
-        let stdout = stream.stdout.take().expect("a piped stdout");
-        let (sender, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let registrations = Self {
-            lines,
-            _stream: ChildGuard(stream),
-        };
-
-        // The first line is the stream's own, printed before the stream is subscribed to the log (measured: a
-        // line logged straight after it was lost). The second, a column header, is printed with the first
-        // event the stream delivers, and with none to deliver (the canary was lost) it never comes: in the
-        // measured run it came 55 s later, with an unrelated event. So the canary is logged again once `RELOG`
-        // has passed since the last one, whether or not other lines arrive meanwhile. That spacing proves
-        // nothing about the stream: the wait ends only on the canary coming back. A `logger` that fails, or a
-        // stream that ends, ends the test.
-        registrations.next_line();
-        let canary = format!("StartCalendarInterval canary {}", std::process::id());
-        let log_canary = || {
-            cmd::run("logger", &[canary.as_str()]).expect_ok();
-            std::time::Instant::now()
-        };
-        let mut logged = log_canary();
-        loop {
-            match registrations.lines.recv_timeout(RELOG.saturating_sub(logged.elapsed())) {
-                Ok(line) if line.contains(&canary) => return registrations,
-                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if logged.elapsed() >= RELOG {
-                        logged = log_canary();
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("`log stream` ended"),
-            }
-        }
-    }
-
-    fn next_line(&self) -> String {
-        self.lines.recv().expect("`log stream` ended")
-    }
-
-    /// The next fire of each of the `count` entries of the job `label`, one per `Registered` line, read in
-    /// `zone` and not before `after`.
-    fn next_fires(&self, label: &str, count: usize, zone: &TimeZone, after: SystemTime) -> Vec<SystemTime> {
-        let prefix = format!("Registered StartCalendarInterval: {label}.");
-        let mut fires = BTreeMap::new();
-        while fires.len() < count {
-            let line = self.next_line();
-            let Some((_, rest)) = line.split_once(prefix.as_str()) else {
-                continue;
-            };
-            let (entry, date) = rest
-                .split_once(": ")
-                .unwrap_or_else(|| panic!("a `Registered` line with no date: {line}"));
-            fires.insert(entry.to_string(), fire_of(date, zone, after));
-        }
-        fires.into_values().collect()
-    }
+fn at(time: SystemTime) -> Timestamp {
+    Timestamp::try_from(time).expect("a time jiff holds")
 }
 
-/// The instant of a date as UserEventAgent writes it:
-/// `Monday, January 4, 2027 at 9:00:00 AM Greenwich Mean Time`, where a narrow no-break space (U+202F)
-/// stands before `AM` or `PM`. The zone's name is not read: `zone`, the machine's zone as goetia reads it,
-/// turns the fields into an instant.
-///
-/// A time the zone repeats (the clocks go back) is two instants, and the text does not say which. The fire is
-/// the first of them that is after `after`, the clock read before launchd was told to register: launchd
-/// registers the first instant after its own clock.
-fn fire_of(date: &str, zone: &TimeZone, after: SystemTime) -> SystemTime {
-    let text = date.replace('\u{202f}', " ");
-    // The words up to `AM` or `PM`; what follows is the zone's name.
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let end = words
-        .iter()
-        .position(|word| matches!(*word, "AM" | "PM"))
-        .unwrap_or_else(|| panic!("a date with no AM or PM: {date:?}"));
-    let local = words[..=end].join(" ");
-    let civil = DateTime::strptime("%A, %B %d, %Y at %I:%M:%S %p", &local)
-        .unwrap_or_else(|e| panic!("a date this test cannot read: {date:?}: {e}"));
-
-    let ambiguous = zone.to_ambiguous_timestamp(civil);
-    [ambiguous.earlier(), ambiguous.later()]
-        .into_iter()
-        .map(|instant| SystemTime::from(instant.unwrap_or_else(|e| panic!("{date:?} is not an instant: {e}"))))
-        .find(|&instant| instant > after)
-        .unwrap_or_else(|| panic!("{date:?} is not after the clock read before launchd registered it"))
+/// How far `time` lies from `first`, such as "12.3s before".
+fn relative(time: Timestamp, first: Timestamp) -> String {
+    let gap = first.duration_since(time);
+    let side = if gap.is_negative() { "after" } else { "before" };
+    format!("{:.1?} {side}", gap.unsigned_abs())
 }
 
-/// `next_run` of a timer with 180 entries (nine hours, four minutes, five weekdays) is the earliest of the
-/// next fires launchd registered for them. The timer is armed after the stream is attached, and the lines
-/// awaited are as many as `print` lists entries.
-#[skuld::test]
-fn next_run_is_the_earliest_fire_launchd_registered(#[fixture(launchd_group)] _group: &Group) {
-    const SCHEDULE: &str = "*/15 9-17 * * 1-5";
+/// A field's values from `from` up, `step` apart, at most `n`, below `end`: never a wrap to one before `from`.
+fn forward(from: i8, step: usize, n: usize, end: i8) -> Vec<i8> {
+    (from..end).step_by(step).take(n).collect()
+}
+
+/// Whether `zone` moves its offset forward, skipping local times, at a transition after `from` and at or
+/// before `to`.
+fn clocks_jump_forward(zone: &TimeZone, from: Timestamp, to: Timestamp) -> bool {
+    zone.following(from)
+        .take_while(|transition| transition.timestamp() <= to)
+        .any(|transition| {
+            let before = transition
+                .timestamp()
+                .checked_sub(SignedDuration::from_nanos(1))
+                .expect("a time");
+            transition.offset() > zone.to_offset(before)
+        })
+}
+
+/// A timer installed and enabled for one attempt, with what the test checks it against. Dropping it
+/// uninstalls the timer, then removes `dir`.
+struct Armed {
+    _guard: Guard,
+    _dir: tempfile::TempDir,
+    id: String,
+    timer: String,
+    schedule: String,
+    entries: usize,
+    first: Timestamp,
+    enabled: Timestamp,
+    next_run: SystemTime,
+    ran: PathBuf,
+}
+
+/// The result of [`arm`].
+enum ArmOutcome {
+    Armed(Armed),
+    /// Enable returned less than [`ARM_MARGIN`] before the first fire, or status returned past it naming a
+    /// later entry. The attempt is uninstalled; the next one plans with this lead.
+    Replan(Duration),
+}
+
+/// Plans a timer whose earliest entry after now, `first`, is the first whole minute more than `min_lead`
+/// ahead (earlier only where the clocks go back before it), installs and enables it, and reads its
+/// `next_run`. Panics if `next_run` is not the earliest entry after some instant between enable and status
+/// returning, unless the clocks jump forward (a DST gap) between enable and the entry after that range: launchd
+/// fires a local time the gap skips at the gap's end, which the cron oracle never names.
+fn arm(mgr: &Launchd, zone: &TimeZone, min_lead: Duration) -> ArmOutcome {
     let id = support::random_test_id();
     let task_id = id_of(&id);
     let timer = format!("{id}@timer");
-    let mgr = Launchd::new();
-    let _guard = Guard::install(
-        &mgr,
-        &task(&id, ["/bin/sleep", "300"].map(String::from).to_vec(), Some(SCHEDULE)),
-    );
-    let registrations = Registrations::start();
-    let zone = system_zone().expect("the system time zone");
 
-    let before = SystemTime::now();
+    let now = Timestamp::now();
+    let ahead = now.checked_add(min_lead).expect("a time");
+    let planned = Timestamp::from_second(ahead.as_second() / 60 * 60 + 60)
+        .expect("a time")
+        .to_zoned(zone.clone());
+    // Each field runs forward from `planned`, so every other entry is later in the same Sunday-first week,
+    // and the one before `planned` is more than two days back.
+    let fields = [
+        forward(planned.minute(), 15, 4, 60),
+        forward(planned.hour(), 1, 9, 24),
+        forward(planned.weekday().to_sunday_zero_offset(), 1, 5, 7),
+    ];
+    let entries = fields.iter().map(Vec::len).product();
+    let [minutes, hours, weekdays] = fields.map(|field| field.iter().map(i8::to_string).collect::<Vec<_>>().join(","));
+    let schedule = format!("{minutes} {hours} * * {weekdays}");
+    // `planned`, unless the clocks go back in between and repeat an entry's local time before it.
+    let [first, _] = strict_next_runs_of(&schedule, &task_id, now.into(), now.into());
+    let first = at(first);
+    let lead = Duration::try_from(first.duration_since(now)).expect("a fire ahead");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ran = dir.path().join("ran");
+    let mut command = sh(r#"date +%s >> "$1""#);
+    command.extend(["sh".to_string(), ran.to_str().expect("a UTF-8 temp path").to_string()]);
+    let guard = Guard::install(mgr, &task(&id, command, Some(&schedule)));
     mgr.enable(&task_id).expect("enable");
-    let listed = print_job(&timer).stdout.matches("descriptor = ").count();
-    assert_eq!(listed, 180, "`print` lists the entries of `{SCHEDULE}`");
-    let fires = registrations.next_fires(&timer, listed, &zone, before);
-    let earliest = *fires.iter().min().expect("a fire");
-    let status = task_status(&mgr, &task_id);
-    let after = SystemTime::now();
+    let enabled = Timestamp::now();
+    let status = task_status(mgr, &task_id);
+    let returned = Timestamp::now();
+    let next_run = status
+        .next_run
+        .unwrap_or_else(|| panic!("an armed timer has a next run: {status:?}"));
 
-    // launchd armed the entries before `status` read the clock. When its earliest fire is still ahead at
-    // the end, no fire time lay between the two reads, so goetia's answer is that fire. When it is not, a
-    // fire time passed between them, and `next_run` is the next one after the one that passed.
-    if earliest > after {
-        assert_eq!(status.next_run, Some(earliest), "{status:?}");
-    } else {
-        assert_next_run_strict(&status, SCHEDULE, &task_id, before, after);
+    // goetia read the clock between `enabled` and `returned`, so a status that returned before `first`
+    // must name it. `gap_until` is the end of the window holding a DST gap that kept the check below from
+    // judging `next_run`.
+    let mut gap_until = None;
+    if at(next_run) != first {
+        assert!(
+            returned >= first,
+            "{timer}: next_run {} is not the first fire {first} of `{schedule}`; the lead was {lead:.1?}, enable returned {} it, status returned {} it",
+            at(next_run),
+            relative(enabled, first),
+            relative(returned, first),
+        );
+        // The oracle never names a local time a DST gap skips, where launchd fires at the gap's end, so the
+        // check is exact only with no gap from `enabled` to the oracle's entry after its range.
+        let [_, upper] = strict_next_runs_of(&schedule, &task_id, enabled.into(), returned.into());
+        let [beyond, _] = strict_next_runs_of(&schedule, &task_id, upper, upper);
+        let beyond = at(beyond);
+        if clocks_jump_forward(zone, enabled, beyond) {
+            gap_until = Some(beyond);
+        } else {
+            assert_next_run_strict_time(Some(next_run), &schedule, &task_id, enabled.into(), returned.into());
+        }
+    } else if Duration::try_from(first.duration_since(enabled)).is_ok_and(|margin| margin >= ARM_MARGIN) {
+        return ArmOutcome::Armed(Armed {
+            _guard: guard,
+            _dir: dir,
+            id,
+            timer,
+            schedule,
+            entries,
+            first,
+            enabled,
+            next_run,
+            ran,
+        });
     }
+    // Twice the setup, so a slow machine converges on a lead it fits instead of drawing again.
+    let setup = returned.duration_since(now).unsigned_abs();
+    let next_lead = (setup * 2).max(LEAD_FLOOR);
+    let unchecked = gap_until.map_or(String::new(), |end| {
+        format!(" (not checked against the cron: the clocks jump forward between enable and {end})")
+    });
+    eprintln!(
+        "{timer}: setup took {setup:.1?} against a lead of {lead:.1?}: enable returned {} the first fire {first}, {ARM_MARGIN:?} needed; status returned {} it, naming next_run {}{unchecked}. Planning again with a lead of at least {next_lead:.1?}",
+        relative(enabled, first),
+        relative(returned, first),
+        at(next_run),
+    );
+    ArmOutcome::Replan(next_lead)
+}
+
+/// `next_run` of a timer with up to 180 entries (up to four minutes, nine hours and five weekdays) is when
+/// launchd runs the job: its command runs in the minute `next_run` names.
+#[skuld::test]
+fn next_run_is_when_launchd_runs_the_job(#[fixture(launchd_group)] _group: &Group) {
+    // `zone` is /etc/localtime's, and the cron oracle reads libc's local time, which follows `TZ`.
+    support::assert_no_tz();
+    let mgr = Launchd::new();
+    let zone = system_zone().expect("the system time zone");
+    // Unbounded: the `ci` profile's kill bounds a machine whose setup never fits.
+    let mut lead = LEAD_FLOOR;
+    let armed = loop {
+        match arm(&mgr, &zone, lead) {
+            ArmOutcome::Armed(armed) => break armed,
+            ArmOutcome::Replan(next) => lead = next,
+        }
+    };
+    let Armed {
+        ref id,
+        ref timer,
+        ref schedule,
+        entries,
+        first,
+        enabled,
+        next_run,
+        ref ran,
+        ..
+    } = armed;
+
+    let listed = print_job(timer).stdout.matches("descriptor = ").count();
+    assert_eq!(
+        listed, entries,
+        "{timer}: `launchctl print` lists the entries of `{schedule}`"
+    );
+
+    // The run is launchd's, not ours, so the wait has a failure bound: the end of the minute `next_run`
+    // names. Past it, the wait goes on only while `print` shows the job holding a run, which writes its
+    // line; any other state, or none, ends it.
+    let end = next_run + MINUTE;
+    let waiting = Instant::now();
+    let mut wrote = None;
+    let mut state = None;
+    wait::until_paced(Duration::from_millis(100), || {
+        // `print` is read before the file: a run it shows ended had written its line by then.
+        let in_run = (SystemTime::now() >= end).then(|| {
+            let printed = print_job(id).stdout;
+            state = Some(print_field(&printed, "state = ").map(str::to_string));
+            holds_a_run(&printed)
+        });
+        wrote = ran_at(ran);
+        wrote.is_some() || in_run == Some(false)
+    });
+    let Some(wrote) = wrote else {
+        panic!(
+            "{timer}: the job did not run in the minute of next_run {} (first fire {first} of `{schedule}`; enable returned {} it, {ARM_MARGIN:?} needed; waited {:.1?}); `launchctl print`: job state {:?}, runs: timer {}, job {}",
+            at(next_run),
+            relative(enabled, first),
+            waiting.elapsed(),
+            state.flatten(),
+            runs_of(timer),
+            runs_of(id),
+        );
+    };
+    assert!(
+        (next_run..end).contains(&wrote),
+        "{timer}: the job's command ran at {}, not in the minute of next_run {} (first fire {first} of `{schedule}`; enable returned {} it)",
+        at(wrote),
+        at(next_run),
+        relative(enabled, first),
+    );
+}
+
+/// `launchctl print` lists all 180 entries of `*/15 9-17 * * 1-5` (four minutes, nine hours, five
+/// weekdays), the largest calendar `next_run_is_when_launchd_runs_the_job` can draw.
+#[skuld::test]
+fn launchd_lists_every_entry_of_a_180_entry_timer(#[fixture(launchd_group)] _group: &Group) {
+    let mgr = Launchd::new();
+    let id = support::random_test_id();
+    let timer = format!("{id}@timer");
+    let schedule = "*/15 9-17 * * 1-5";
+    let _guard = Guard::install(&mgr, &task(&id, sh("true"), Some(schedule)));
+    mgr.enable(&id_of(&id)).expect("enable");
+
+    let listed = print_job(&timer).stdout.matches("descriptor = ").count();
+    assert_eq!(
+        listed, 180,
+        "{timer}: `launchctl print` lists the entries of `{schedule}`"
+    );
 }
