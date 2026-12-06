@@ -9,6 +9,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -363,13 +364,18 @@ fn last_trigger_time(id: &str) -> Option<SystemTime> {
     shown_time(&last_trigger(id))
 }
 
-/// A time as `systemctl show` prints it, which is to the whole second it falls in (so never later than
-/// the time itself): `None` for an empty print.
+/// A time as [`show_properties`] prints it, in UTC and to the whole second it falls in (so never later
+/// than the time itself): `None` for an empty print.
 fn shown_time(shown: &str) -> Option<SystemTime> {
     if shown.is_empty() {
         return None;
     }
-    let secs = cmd::run("date", &["-d", shown, "+%s"]).expect_ok().stdout;
+    let mut date = Command::new("date");
+    date.env("TZ", "UTC").args(["-d", shown, "+%s"]);
+    let secs = cmd::try_run_command(&mut date)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .expect_ok()
+        .stdout;
     let secs = secs
         .trim()
         .parse()

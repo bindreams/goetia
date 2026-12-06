@@ -637,13 +637,16 @@ fn killing_a_stopped_unit_is_not_running(#[fixture(systemd_group)] _group: &Grou
 }
 
 /// The values of the properties `names` of `unit` (a full unit name), from one `systemctl show`, in the
-/// order of `names`. A property with no value reads as the empty string.
+/// order of `names`. A property with no value reads as the empty string. A time is printed in UTC (the
+/// run has `TZ=UTC`): a local zone's abbreviation, and its fall-back hour, can be ambiguous.
 pub(crate) fn show_properties<const N: usize>(unit: &str, names: [&str; N]) -> [String; N] {
-    let mut args = vec!["show".to_string()];
-    args.extend(names.iter().map(|name| format!("--property={name}")));
-    args.push(unit.to_string());
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run = cmd::run("systemctl", &args).expect_ok();
+    let mut show = Command::new("systemctl");
+    show.env("TZ", "UTC").arg("show");
+    show.args(names.iter().map(|name| format!("--property={name}")));
+    show.arg(unit);
+    let run = cmd::try_run_command(&mut show)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .expect_ok();
     names.map(|name| {
         run.stdout
             .lines()
@@ -3064,22 +3067,29 @@ fn timer_read(id: &str) -> (String, String) {
     (format!("{active}/{sub}"), next)
 }
 
+/// The status of `id` that `accept` takes, and `id`'s timer as [`timer_read`] found it just after that
+/// status read. The timer is read between every two status reads, and `accept` is handed each status
+/// with the timer reads on both sides of it. The wait has no cap.
+fn status_between_timer_reads(
+    mgr: &dyn ServiceManager,
+    id: &Id,
+    mut accept: impl FnMut(&TaskStatus, &(String, String), &(String, String)) -> bool,
+) -> (TaskStatus, (String, String)) {
+    let mut before = timer_read(id.as_str());
+    let status = status_until(mgr, id, |status| {
+        let after = timer_read(id.as_str());
+        let accepted = accept(status, &before, &after);
+        before = after;
+        accepted
+    });
+    (status, before)
+}
+
 /// The status of `id`, and `id`'s timer as [`timer_read`] found it both just before and just after that
 /// status read, so the status was read of that state of the timer. A status read the timer changed
 /// under is made again; the wait ends on two timer reads that agree, and has no cap.
 pub(crate) fn status_in_steady_timer(mgr: &dyn ServiceManager, id: &Id) -> (TaskStatus, (String, String)) {
-    let mut before = timer_read(id.as_str());
-    let mut steady = None;
-    let status = status_until(mgr, id, |_| {
-        let after = timer_read(id.as_str());
-        let agree = after == before;
-        before = after;
-        if agree {
-            steady = Some(before.clone());
-        }
-        agree
-    });
-    (status, steady.expect("the wait ends on timer reads that agree"))
+    status_between_timer_reads(mgr, id, |_, before, after| before == after)
 }
 
 /// The status of `id`'s armed timer once it reports a next run and `ready` accepts it. For a read right
@@ -3092,11 +3102,9 @@ pub(crate) fn status_in_steady_timer(mgr: &dyn ServiceManager, id: &Id) -> (Task
 /// elapse at both ends of the read: the test fails naming it, and does not wait for a next run that
 /// will not come. A timer in any other state will not arm again, and the test fails naming it.
 fn armed_status_where(mgr: &dyn ServiceManager, id: &Id, ready: impl Fn(&TaskStatus) -> bool) -> TaskStatus {
-    let mut before = timer_read(id.as_str());
-    status_until(mgr, id, |status| {
-        let after = timer_read(id.as_str());
+    let (status, _) = status_between_timer_reads(mgr, id, |status, before, after| {
         if status.next_run.is_none() {
-            for (state, _) in [&before, &after] {
+            for (state, _) in [before, after] {
                 assert!(
                     matches!(state.as_str(), "active/running" | "active/waiting"),
                     "the timer of {id} is {state} and will not arm again: {status:?}"
@@ -3108,9 +3116,9 @@ fn armed_status_where(mgr: &dyn ServiceManager, id: &Id, ready: impl Fn(&TaskSta
                 after.1
             );
         }
-        before = after;
         status.next_run.is_some() && ready(status)
-    })
+    });
+    status
 }
 
 /// [`armed_status_where`] with nothing more asked of the status.
