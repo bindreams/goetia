@@ -126,6 +126,15 @@ pub fn random_test_id() -> String {
     format!("goetia-test-{:016x}", rand::rng().random::<u64>())
 }
 
+/// Panics if the test process has a `TZ`: the manager reads a schedule in the machine's zone, while
+/// `jiff`'s and libc's local time in this process would follow `TZ`.
+pub fn assert_no_tz() {
+    assert!(
+        std::env::var_os("TZ").is_none(),
+        "the test process has a `TZ`, and the manager reads a schedule in /etc/localtime, not in `TZ`"
+    );
+}
+
 /// The host's `%ProgramData%`, as the library locates it.
 #[cfg(windows)]
 pub fn program_data() -> PathBuf {

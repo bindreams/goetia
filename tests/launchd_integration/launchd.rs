@@ -248,6 +248,16 @@ pub(crate) fn print_field<'a>(printed: &'a str, key: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
+/// Whether a `launchctl print` body shows the job holding a run: queued (`spawn scheduled`), forked and
+/// exec-ing (`xpcproxy` or `trampoline`, with a pid) or `running`.
+pub(crate) fn holds_a_run(printed: &str) -> bool {
+    match print_field(printed, "state = ") {
+        Some("spawn scheduled" | "running") => true,
+        Some("xpcproxy" | "trampoline") => print_field(printed, "pid = ").is_some(),
+        _ => false,
+    }
+}
+
 /// How long a failing `launchctl print` is retried before the test gives up on it. A failure bound
 /// surfaced to a human, not a synchronization: `print` can fail transiently while launchd records a
 /// run's exit.
@@ -1470,16 +1480,11 @@ fn a_bounded_start_of_a_crash_looping_job_reports_a_wait_timeout(#[fixture(launc
     // still running asserts nothing: goetia left it on doubt, or its kill is not yet reaped.
     if !kickstart_is_running(&spec.common().id) {
         let printed = print_job(&id).stdout;
-        let state = print_field(&printed, "state = ");
-        let holds_start = match state {
-            Some("spawn scheduled" | "running") => true,
-            Some("xpcproxy" | "trampoline") => print_field(&printed, "pid = ").is_some(),
-            _ => false,
-        };
         assert!(
-            holds_start,
-            "start ended its kickstart but the job holds no start (state {state:?}):
-{printed}"
+            holds_a_run(&printed),
+            "start ended its kickstart but the job holds no start (state {:?}):
+{printed}",
+            print_field(&printed, "state = "),
         );
     }
 }
