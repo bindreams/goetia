@@ -64,29 +64,297 @@ fn sid_rejects_a_malformed_sid_string() {
     );
 }
 
-// service_password ====================================================================================================
+// password ============================================================================================================
 
-#[skuld::test]
-fn password_var_absent_is_none() {
-    assert_eq!(parse_password_var(Err(std::env::VarError::NotPresent)).unwrap(), None);
+/// What a [`Stated`] prompt answers.
+#[derive(Clone, Copy)]
+enum Answer {
+    Typed(&'static str),
+    /// Asking failed (a cancelled prompt).
+    Failed,
+}
+
+/// What a [`Stated`] prompt was asked: the account, its SID, the daemon and its kind.
+type Asked = (String, Sid, String, DaemonKind);
+
+/// A prompt that answers as the test states and records each request it was asked.
+struct Stated {
+    answer: Answer,
+    asked: std::sync::Mutex<Vec<Asked>>,
+}
+
+impl Stated {
+    fn new(answer: Answer) -> Self {
+        Self {
+            answer,
+            asked: Default::default(),
+        }
+    }
+
+    fn asked(&self) -> Vec<Asked> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl PasswordPrompt for Stated {
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
+        let asked = (
+            request.account.to_owned(),
+            request.sid.to_vec(),
+            request.id.to_string(),
+            request.kind,
+        );
+        self.asked.lock().unwrap().push(asked);
+        match self.answer {
+            Answer::Typed(password) => Ok(password.to_owned()),
+            Answer::Failed => Err(Error::os(
+                "ask",
+                std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"),
+            )),
+        }
+    }
+}
+
+fn nightly() -> Id {
+    Id::try_from("nightly".to_string()).unwrap()
+}
+
+/// The SID the tests give alice.
+fn alices_sid() -> Sid {
+    sid_from_parts(5, &[21, 1, 2, 3, 1001])
+}
+
+/// Alice, as the lookup of a user account finds her.
+fn alice() -> UserSid {
+    UserSid {
+        sid: alices_sid(),
+        account: "alice".to_owned(),
+    }
+}
+
+/// What the prompt is asked for alice's password, for task `nightly`.
+fn asked_for_alice() -> Asked {
+    ("alice".to_owned(), alices_sid(), "nightly".to_owned(), DaemonKind::Task)
+}
+
+/// The password of alice, for task `nightly`, over `var`, asking `prompt`. Her SID is looked up only to ask.
+fn password_of_alice(
+    var: std::result::Result<String, std::env::VarError>,
+    prompt: std::result::Result<&Stated, PromptAbsence>,
+) -> Result<String> {
+    let id = nightly();
+    let prompt = prompt.map(|prompt| prompt as &dyn PasswordPrompt);
+    password_from(var, prompt, "alice", &id, DaemonKind::Task, || Ok(alices_sid()))
+}
+
+fn not_unicode() -> std::env::VarError {
+    use std::os::windows::ffi::OsStringExt as _;
+    // An unpaired surrogate: not representable as `String`, but a valid `OsString` on Windows.
+    std::env::VarError::NotUnicode(std::ffi::OsString::from_wide(&[0xD800]))
 }
 
 #[skuld::test]
-fn password_var_present_is_some() {
+fn the_variable_is_the_password_and_the_prompt_is_not_asked() {
+    let prompt = Stated::new(Answer::Typed("typed"));
     assert_eq!(
-        parse_password_var(Ok("hunter2".to_string())).unwrap(),
-        Some("hunter2".to_string())
+        password_of_alice(Ok("hunter2".to_string()), Ok(&prompt)).unwrap(),
+        "hunter2"
     );
+    assert_eq!(prompt.asked(), [], "the variable takes precedence");
+}
+
+/// The prompt is asked for the account by its SID, which the caller found, and its answer is the password.
+#[skuld::test]
+fn without_the_variable_the_prompt_is_asked_for_the_account_and_its_answer_is_the_password() {
+    let prompt = Stated::new(Answer::Typed("typed"));
+    assert_eq!(
+        password_of_alice(Err(std::env::VarError::NotPresent), Ok(&prompt)).unwrap(),
+        "typed"
+    );
+    assert_eq!(prompt.asked(), [asked_for_alice()]);
+}
+
+/// The account's SID is found only to ask: with the variable set, or nobody to ask, it is not looked for, and a
+/// failed lookup fails the ask.
+#[skuld::test]
+fn the_sid_is_looked_up_only_to_ask() {
+    let id = nightly();
+    let prompt = Stated::new(Answer::Typed("typed"));
+    for (var, prompt) in [
+        (Ok("hunter2".to_owned()), Ok(&prompt as &dyn PasswordPrompt)),
+        (Err(not_unicode()), Ok(&prompt)),
+        (Err(std::env::VarError::NotPresent), Err(PromptAbsence::Declined)),
+    ] {
+        let _ = password_from(var, prompt, "alice", &id, DaemonKind::Task, || {
+            panic!("the SID was looked up with nothing to ask")
+        });
+    }
+
+    let failed = password_from(
+        Err(std::env::VarError::NotPresent),
+        Ok(&prompt),
+        "alice",
+        &id,
+        DaemonKind::Task,
+        || Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
+    );
+    assert!(
+        matches!(&failed, Err(Error::Os { what, .. }) if what == "resolve SID"),
+        "{failed:?}"
+    );
+    assert_eq!(prompt.asked(), []);
+}
+
+#[skuld::test]
+fn an_empty_variable_or_answer_is_the_empty_password() {
+    assert_eq!(
+        password_of_alice(Ok(String::new()), Err(PromptAbsence::NoPrompt)).unwrap(),
+        ""
+    );
+    let prompt = Stated::new(Answer::Typed(""));
+    assert_eq!(
+        password_of_alice(Err(std::env::VarError::NotPresent), Ok(&prompt)).unwrap(),
+        ""
+    );
+}
+
+/// Without the variable and with nobody to ask, the password is required, saying why nobody was asked: no prompt
+/// (a library caller), or a caller that cannot or will not ask.
+#[skuld::test]
+fn without_the_variable_or_a_prompt_the_password_is_required() {
+    for absence in [
+        PromptAbsence::NoPrompt,
+        PromptAbsence::Declined,
+        PromptAbsence::NoConsole,
+        PromptAbsence::StderrRedirected,
+        PromptAbsence::NoConsoleAndStderrRedirected,
+        PromptAbsence::DeclinedWithoutConsole,
+    ] {
+        let err = password_of_alice(Err(std::env::VarError::NotPresent), Err(absence)).unwrap_err();
+        assert!(
+            matches!(&err, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: a } if account == "alice" && *a == absence),
+            "{err:?}"
+        );
+    }
+}
+
+/// What the read of an install made ahead of its lock finds.
+#[derive(Clone, Copy)]
+enum Plan {
+    Writes,
+    WritesNothing,
+    Fails,
+}
+
+/// What the account's lookup finds.
+#[derive(Clone, Copy)]
+enum Lookup {
+    User,
+    /// No account, or one that is no user: the write refuses it.
+    NoUser,
+    /// The lookup itself failed (a domain controller out of reach).
+    Fails,
+}
+
+/// [`ask_ahead`]'s contract, case by case: what is planned, looked up and asked, and when the install fails.
+#[skuld::test]
+fn ahead_of_an_install_the_prompt_is_asked_only_for_a_write() {
+    let unset = || Err(std::env::VarError::NotPresent);
+    let typed = Answer::Typed("typed");
+    let (writes, user) = (Plan::Writes, Lookup::User);
+    // (variable, prompt, plan, lookup, planned, looked up, asked, fails)
+    for (var, answer, plan, lookup, planned, looked_up, asked, fails) in [
+        (
+            Ok("hunter2".to_owned()),
+            typed,
+            writes,
+            user,
+            false,
+            false,
+            false,
+            false,
+        ),
+        (Err(not_unicode()), typed, writes, user, false, false, false, false),
+        (unset(), typed, Plan::WritesNothing, user, true, false, false, false),
+        (unset(), typed, Plan::Fails, user, true, true, true, false),
+        (unset(), typed, writes, Lookup::NoUser, true, true, false, false),
+        (unset(), typed, writes, Lookup::Fails, true, true, false, true),
+        (unset(), typed, writes, user, true, true, true, false),
+        (unset(), Answer::Failed, writes, user, true, true, true, true),
+    ] {
+        let prompt = Stated::new(answer);
+        let (plans, lookups) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let plan = || {
+            plans.set(plans.get() + 1);
+            match plan {
+                Plan::Writes => Ok(true),
+                Plan::WritesNothing => Ok(false),
+                Plan::Fails => Err(Error::os("read the installed task", std::io::Error::other("refused"))),
+            }
+        };
+        let lookup = || {
+            lookups.set(lookups.get() + 1);
+            match lookup {
+                Lookup::User => Ok(alice()),
+                Lookup::NoUser => Err(Error::AccountLookup {
+                    detail: "no such account".to_owned(),
+                    source: None,
+                }),
+                Lookup::Fails => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
+            }
+        };
+        let ahead = ask_ahead_from(var, &prompt, "alice", &nightly(), DaemonKind::Task, plan, lookup);
+        assert_eq!(ahead.is_err(), fails, "{ahead:?}");
+        assert_eq!(plans.get(), usize::from(planned));
+        assert_eq!(lookups.get(), usize::from(looked_up));
+        let expected = if asked { vec![asked_for_alice()] } else { vec![] };
+        assert_eq!(prompt.asked(), expected, "asked by the SID the lookup found");
+    }
+}
+
+/// A read ahead that failed is what made the install look the account up and ask: when either then fails, the
+/// install fails with the read's failure first, which may be the cause, and the lookup's or the prompt's after it.
+#[skuld::test]
+fn a_failed_read_ahead_is_reported_with_the_lookup_or_ask_that_then_failed() {
+    let typed = Answer::Typed("typed");
+    // (lookup fails, prompt, what failed after the read)
+    for (lookup_fails, answer, then_what) in [(false, Answer::Failed, "ask"), (true, typed, "resolve SID")] {
+        let prompt = Stated::new(answer);
+        let plan = || Err(Error::os("read the installed task", std::io::Error::other("refused")));
+        let lookup = || match lookup_fails {
+            false => Ok(alice()),
+            true => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
+        };
+        let err = ask_ahead_from(
+            Err(std::env::VarError::NotPresent),
+            &prompt,
+            "alice",
+            &nightly(),
+            DaemonKind::Task,
+            plan,
+            lookup,
+        )
+        .unwrap_err();
+        let Error::Both { first, then } = &err else {
+            panic!("the read's failure is not reported: {err:?}");
+        };
+        assert!(
+            matches!(&**first, Error::Os { what, .. } if what == "read the installed task"),
+            "{err:?}"
+        );
+        assert!(
+            matches!(&**then, Error::Os { what, .. } if what == then_what),
+            "{err:?}"
+        );
+    }
 }
 
 #[skuld::test]
 fn password_var_not_unicode_errs_rather_than_downgrading_to_none() {
-    use std::os::windows::ffi::OsStringExt as _;
-    // An unpaired surrogate: not representable as `String`, but a valid
-    // `OsString` on Windows.
-    let not_unicode = std::ffi::OsString::from_wide(&[0xD800]);
-    let err = parse_password_var(Err(std::env::VarError::NotUnicode(not_unicode)))
+    let prompt = Stated::new(Answer::Typed("typed"));
+    let err = password_of_alice(Err(not_unicode()), Ok(&prompt))
         .expect_err("malformed password must not silently become \"no password\"");
+    assert_eq!(prompt.asked(), [], "a malformed variable is set: nothing is asked");
     assert!(matches!(err, Error::InvalidPassword { .. }), "{err:?}");
     assert_eq!(
         err.report().to_string(),

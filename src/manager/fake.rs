@@ -907,7 +907,13 @@ impl crate::backend::Backend for Fake {
     }
 
     /// An opaque id, then no manager. Before `read`, which has no way to say a manager is missing.
-    fn begin_install(&self, spec: &DaemonSpec, _desired: &String, _reservation: &mut ()) -> Result<FakeScope> {
+    fn begin_install(
+        &self,
+        spec: &DaemonSpec,
+        _desired: &String,
+        _writes: impl FnOnce() -> Result<bool>,
+        _reservation: &mut (),
+    ) -> Result<FakeScope> {
         let state = self.state.lock().expect("Fake mutex poisoned");
         if state.opaque.contains(spec.common().id.as_str()) {
             return Err(Store::undetermined(&spec.common().id));

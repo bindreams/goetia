@@ -1436,6 +1436,7 @@ impl backend::Backend for Launchd {
         &self,
         _spec: &DaemonSpec,
         _desired: &Plists,
+        _writes: impl FnOnce() -> Result<bool>,
         _reservation: &mut Reservation,
     ) -> Result<CreatedDirs> {
         Ok(CreatedDirs::default())
