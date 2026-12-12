@@ -10,12 +10,12 @@ use std::sync::Arc;
 use super::*;
 use crate::backend::scm::parameters::Stray;
 use crate::backend::scm::test_support::{SHIM_HEX, blob_of};
+use crate::error::PromptAbsence;
 use crate::manager::{RunInFlight, ServiceManager};
 use crate::shim::{CheckPermissions, HostCommand, SweepFailure};
 use crate::spec::{AccountId, DaemonFields, DaemonSpec, Restart, ServiceFields, ServiceSpec, User};
 use crate::testing::{FakeProvider, command};
 use crate::testing::{base_fields, service_fields};
-use skuld::{EnvGuard, env};
 use windows_sys::Win32::System::Registry::REG_DWORD;
 
 fn dummy_reg(account: Option<&str>) -> ScmRegistration {
@@ -875,10 +875,91 @@ fn managed_begin_install_takes_no_lock_and_calls_no_provider() {
     let spec = daemon_spec(Restart::Never);
     let desired = mgr.render(&spec).unwrap();
 
-    let scope = mgr.begin_install(&spec, &desired, &mut ()).unwrap();
+    let scope = mgr.begin_install(&spec, &desired, || Ok(true), &mut ()).unwrap();
 
     assert!(scope.is_none(), "a managed install holds no lock");
     assert_eq!(*calls.lock().unwrap(), Vec::<&str>::new());
+}
+
+/// A prompt no test expects to be asked.
+struct NeverAsked;
+
+impl PasswordPrompt for NeverAsked {
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
+        panic!("the password of `{}` was asked for", request.account)
+    }
+}
+
+/// `spec` with its daemon run as `user`.
+fn as_user(spec: DaemonSpec, user: User) -> DaemonSpec {
+    match spec {
+        DaemonSpec::Service(service) => {
+            let mut fields = service.into_fields();
+            fields.common.user = user;
+            ServiceSpec::new(fields).map(DaemonSpec::from).unwrap()
+        }
+        DaemonSpec::Task(_) => crate::backend::scm::test_support::task_spec_as(user, Some("30 3 * * *")),
+    }
+}
+
+/// A refusal that names no account forgets every answer: the account that refused cannot be told, so each account
+/// is asked again.
+#[skuld::test]
+fn a_refusal_that_names_no_account_forgets_every_answer() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let host = command(r"C:\app\app.exe");
+    let (provider, _) = FakeProvider::new(host.clone(), host);
+    let prompt = identity::Stated::answering(
+        ["alice's", "bob's", "alice's again", "bob's again"]
+            .into_iter()
+            .map(|answer| Ok(answer.to_owned()))
+            .collect(),
+    );
+    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());
+    let id = Id::try_from("frpc").unwrap();
+    let password = |account: &str, rid: u32| {
+        let sid = crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, rid]);
+        mgr.password(&id, DaemonKind::Service, account, || Ok(sid)).unwrap()
+    };
+    assert_eq!(password("alice", 1001), "alice's");
+    assert_eq!(password("bob", 1002), "bob's");
+
+    mgr.forget_refused(|| Ok(None));
+
+    assert_eq!(password("alice", 1001), "alice's again");
+    assert_eq!(password("bob", 1002), "bob's again");
+    assert_eq!(*prompt.asked.lock().unwrap(), ["alice", "bob", "alice", "bob"]);
+}
+
+/// With a prompt there to ask, an install of a daemon whose account needs no password reads nothing ahead and asks
+/// nobody: LocalSystem, a built-in or a virtual account, as a `protocol: native` or a `protocol: plain` service, and a
+/// task of a built-in.
+#[skuld::test]
+fn an_install_whose_account_needs_no_password_reads_nothing_ahead_and_asks_nobody() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let host = command(r"C:\app\app.exe");
+    let (provider, _) = FakeProvider::new(host.clone(), host);
+    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(NeverAsked);
+    let native = daemon_spec(Restart::Never);
+    let task = crate::backend::scm::test_support::task_spec(Some("30 3 * * *"));
+    let mut specs = vec![native.clone(), simple_daemon(), task.clone()];
+    for user in ["LocalService", r"NT AUTHORITY\NetworkService", r"NT SERVICE\frpc"] {
+        specs.push(as_user(native.clone(), User::Name(user.to_owned())));
+        specs.push(as_user(simple_daemon(), User::Name(user.to_owned())));
+    }
+    specs.push(as_user(task, User::Name("LocalService".to_owned())));
+
+    for spec in &specs {
+        let desired = mgr.render(spec).unwrap();
+        mgr.ask_ahead_of(spec, &desired, || panic!("read ahead for {desired:?}"))
+            .unwrap();
+    }
 }
 
 /// A provided host that is the rendered one is accepted.
@@ -1628,6 +1709,106 @@ fn an_uninstall_takes_the_install_lock_before_it_reads_the_image() {
     );
 }
 
+/// A lock that records its taking as `"lock"` and its release as `"unlock"`.
+struct Held<'a>(&'a std::cell::RefCell<Vec<&'static str>>);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push("unlock");
+    }
+}
+
+/// A hosted install's steps up to its scope, in the order [`hosted_scope`] takes them, with the step named by
+/// `fails` failing. Returns what was done, in order, including the release of the lock it returns.
+fn hosted_steps(fails: Option<&'static str>) -> (Vec<&'static str>, bool) {
+    let done = std::cell::RefCell::new(vec![]);
+    let step = |name: &'static str| {
+        done.borrow_mut().push(name);
+        match fails == Some(name) {
+            true => Err(Error::os(name, std::io::Error::other("failed"))),
+            false => Ok(()),
+        }
+    };
+    let scope = hosted_scope(
+        || {
+            step("lock")?;
+            Ok(Held(&done))
+        },
+        || step("folders"),
+        || step("refuse"),
+        || step("ask"),
+        || step("provide"),
+    );
+    let ok = scope.is_ok();
+    drop(scope);
+    (done.into_inner(), ok)
+}
+
+/// A hosted install never asks for the password under the install lock: goetia's folders are made under it and it
+/// is let go before the refusals and the ask, then taken again for the rest of the install, which makes the folders
+/// again and provides the host under it. A failed step ends the install with every lock let go.
+#[skuld::test]
+fn a_hosted_install_asks_outside_the_install_lock() {
+    for (fails, done) in [
+        (
+            None,
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "provide", "unlock",
+            ][..],
+        ),
+        (Some("folders"), &["lock", "folders", "unlock"]),
+        (Some("refuse"), &["lock", "folders", "unlock", "refuse"]),
+        (Some("ask"), &["lock", "folders", "unlock", "refuse", "ask"]),
+        (
+            Some("provide"),
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "provide", "unlock",
+            ],
+        ),
+    ] {
+        assert_eq!(hosted_steps(fails), (done.to_vec(), fails.is_none()), "{fails:?} fails");
+    }
+}
+
+/// A manager with nobody to ask reads nothing ahead of an install, so it looks no account up either (the lookup
+/// follows the read), and its write is refused for want of the password, naming why nobody was asked.
+#[skuld::test]
+fn a_manager_with_nobody_to_ask_reads_nothing_ahead_and_its_write_requires_the_password() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let id = Id::try_from("frpc").unwrap();
+    for absence in [
+        PromptAbsence::NoPrompt,
+        PromptAbsence::Declined,
+        PromptAbsence::NoConsole,
+        PromptAbsence::StderrRedirected,
+        PromptAbsence::NoConsoleAndStderrRedirected,
+        PromptAbsence::DeclinedWithoutConsole,
+    ] {
+        let mgr = Scm::new().without_password_prompt(absence);
+        mgr.ask_ahead(
+            &id,
+            DaemonKind::Task,
+            Some("alice"),
+            Some(identity::Written::Name("alice")),
+            || panic!("read ahead with nobody to ask"),
+        )
+        .unwrap();
+
+        let refused = mgr
+            .password(&id, DaemonKind::Task, "alice", || {
+                panic!("looked up a SID with nobody to ask")
+            })
+            .unwrap_err();
+        assert!(
+            matches!(&refused, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: a } if account == "alice" && *a == absence),
+            "{refused:?}"
+        );
+    }
+}
+
 /// A host that could not be read is not "no shim": it is reported, and no process is held for it. A
 /// host that is not a shim file by name is neither held nor reported, and nothing of it is swept.
 #[skuld::test]
@@ -1864,13 +2045,18 @@ fn a_service_is_known_to_have_had_its_preshutdown_time_set_only_by_a_blob_that_s
 // apply refuses an account that is no user ============================================================================
 
 /// `apply` looks the account up, and refuses one that is no user, before it asks for the password: asking
-/// first would answer `PasswordRequired` here, where `GOETIA_SERVICE_PASSWORD` is unset. The variable is not
-/// set, so a regression cannot reach a real grant or service. The names that need no password (`NT SERVICE\`,
-/// `""`, `NT AUTHORITY\SYSTEM`) skip the check and are refused by `identity::require_user_account` alone;
-/// see `identity_tests.rs`.
+/// first would answer `PasswordRequired` here. No password is given, so a regression cannot reach a real grant
+/// or service. The names that need no password (`NT SERVICE\`, `""`, `NT AUTHORITY\SYSTEM`) skip the check and
+/// are refused by `identity::require_user_account` alone; see `identity_tests.rs`.
 #[skuld::test]
-fn apply_refuses_an_account_that_is_no_user_before_the_password(#[fixture(env)] env: &EnvGuard) {
-    env.remove("GOETIA_SERVICE_PASSWORD");
+fn apply_refuses_an_account_that_is_no_user_before_the_password() {
+    let no_password = |account: &str, _sid: &[u8]| -> Result<String> {
+        Err(Error::PasswordRequired {
+            account: account.to_owned(),
+            kind: DaemonKind::Service,
+            absence: PromptAbsence::NoPrompt,
+        })
+    };
     for name in [r"\", r".\", "Administrators", "Users", "goetia-no-such-account-7f3a"] {
         assert!(
             generate::account_needs_password(Some(name)),
@@ -1881,6 +2067,7 @@ fn apply_refuses_an_account_that_is_no_user_before_the_password(#[fixture(env)] 
             &dummy_reg(Some(name)),
             Some(identity::Written::Name(name)),
             None,
+            Password::Read(&no_password),
         )
         .expect_err(name);
         assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");

@@ -82,32 +82,56 @@ impl TaskSnapshot {
     /// for any other reason than "no such account": such a difference is not known, so the blob's account stands
     /// until a lookup answers, and a line on stderr says the check was skipped.
     ///
-    /// The one comparison `read` shows and `enable` and `disable` refuse by, the latter only for a registration
-    /// that stays under the blob's account ([`StoredAccount::Blob`](super::write::StoredAccount)). Compares the
-    /// blob's account with the principal of the stored XML, which is read once. An error when the blob did not
-    /// decode, when its user names no task account, and when the XML's principal cannot be read.
+    /// The comparison `read` shows. Compares the blob's account with the principal of the stored XML, which is read
+    /// once. An error when the blob did not decode, when its user names no task account, and when the XML's
+    /// principal cannot be read.
     pub(super) fn other_account(
         &self,
         lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
     ) -> Result<Option<String>> {
+        let (_, compared) = self.compared_account(lookup)?;
+        compared.or_else(|e| {
+            // Not `eprintln!`, which panics when the write fails: this is a fallback that fails nothing.
+            let _ = writeln!(io::stderr(), "{}", unchecked_warning(&self.id, &e));
+            Ok(None)
+        })
+    }
+
+    /// [`Self::other_account`] for `enable` and `disable`, which refuse by it a registration that stays under the
+    /// blob's account ([`StoredAccount::Blob`](super::write::StoredAccount)), with the blob it decoded. A lookup that
+    /// cannot answer fails it, as it fails an install ([`Self::stored`]): registered again unchecked, the task could
+    /// move to another account.
+    pub(super) fn checked_account(
+        &self,
+        lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
+    ) -> Result<(&Blob, Option<String>)> {
+        let (blob, compared) = self.compared_account(lookup)?;
+        let other = compared.map_err(|e| Error::Step {
+            what: format!("check the account the task `{}` is registered for", self.id),
+            source: Box::new(e),
+        })?;
+        Ok((blob, other))
+    }
+
+    /// The comparison of [`Self::other_account`] and the blob it decoded, with a lookup that could not answer kept
+    /// apart as the inner error.
+    fn compared_account(
+        &self,
+        lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
+    ) -> Result<(&Blob, Result<Option<String>>)> {
         let blob = self.blob.as_ref().map_err(Error::kept)?;
         let common = blob.spec.common();
         let TaskAccount::User(name) = account_of(&common.id, &common.user)? else {
-            return Ok(None);
+            return Ok((blob, Ok(None)));
         };
         let principal = TaskXml::principal(&self.registered.xml).map_err(|e| Error::Step {
             what: format!("read the principal of the registration of `{}`", self.id),
             source: Box::new(e),
         })?;
         let Some(text) = principal_text(principal) else {
-            return Ok(Some(NO_PRINCIPAL.to_owned()));
+            return Ok((blob, Ok(Some(NO_PRINCIPAL.to_owned()))));
         };
-        let written = written_user(&common.user);
-        compared(&text, &name, written, lookup).or_else(|e| {
-            // Not `eprintln!`, which panics when the write fails: this is a fallback that fails nothing.
-            let _ = writeln!(io::stderr(), "{}", unchecked_warning(&self.id, &e));
-            Ok(None)
-        })
+        Ok((blob, compared(&text, &name, written_user(&common.user), lookup)))
     }
 
     /// Whether the task has triggers and is itself enabled.

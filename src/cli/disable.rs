@@ -5,6 +5,7 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
+use super::interactive::InteractiveArgs;
 use super::support::{IdVerbCall, run_id_verb};
 use crate::error::Result;
 use crate::manager::ServiceManager;
@@ -14,6 +15,8 @@ pub struct Args {
     /// Daemon ids to disable at boot. Does not stop them if running.
     #[arg(required = true)]
     pub ids: Vec<String>,
+    #[command(flatten)]
+    pub interactive: InteractiveArgs,
 }
 
 pub fn run(

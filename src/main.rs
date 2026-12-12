@@ -31,7 +31,9 @@ fn main() {
     // comment for why (`install --dry-run` and `show`/`diff -f` need no manager and no elevation,
     // and only a Windows `install --dry-run` of a `protocol: plain` daemon needs the host command).
     #[cfg(windows)]
-    let get_manager = || goetia::cli::manager(stock_shim());
+    let interactive = cli.interactive();
+    #[cfg(windows)]
+    let get_manager = || goetia::cli::manager(stock_shim(), interactive);
     #[cfg(not(windows))]
     let get_manager = || goetia::manager::native();
     let is_elevated = goetia::cli::is_elevated;

@@ -181,7 +181,8 @@ fn stock_shim() -> impl goetia::shim::ShimProvider {
 fn main() {
     let cli = goetia::cli::Cli::parse();
 
-    let get_manager = || goetia::cli::manager(stock_shim());
+    let interactive = cli.interactive();
+    let get_manager = || goetia::cli::manager(stock_shim(), interactive);
     let is_elevated = goetia::cli::is_elevated;
     let host = || stock_shim().preview();
 

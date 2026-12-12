@@ -1,5 +1,9 @@
 //! A local account a test creates and removes.
 
+use std::sync::{Arc, Mutex};
+
+use goetia::backend::scm::manager::{PasswordPrompt, PasswordRequest};
+
 use super::{cleanup, cmd};
 
 /// A local account, deleted on drop.
@@ -28,7 +32,7 @@ impl LocalUserGuard {
         &self.name
     }
 
-    fn sid(&self) -> Vec<u8> {
+    pub fn sid(&self) -> Vec<u8> {
         goetia::testing::sid_for_account_name(&self.name)
             .unwrap_or_else(|e| panic!("resolve the SID of `{}`: {}", self.name, e.report()))
     }
@@ -53,5 +57,62 @@ impl Drop for LocalUserGuard {
             &[&["user", &self.name, "/delete"]],
             |run| run.stderr.contains("2221"),
         ));
+    }
+}
+
+/// A prompt that answers [`LocalUserGuard::PASSWORD`] (after the answers [`Self::answering_first`] states) and records
+/// each ask as `"ask"` in a call list, such as a `FakeProvider`'s, so the list shows when it was asked among the
+/// install's steps. The manager asks it once per account.
+pub struct RecordingPrompt {
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    /// The SID of the account of each ask, in order.
+    asked: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The answers given before [`LocalUserGuard::PASSWORD`], in order.
+    first: Mutex<Vec<&'static str>>,
+}
+
+impl RecordingPrompt {
+    pub fn new(calls: &Arc<Mutex<Vec<&'static str>>>) -> Self {
+        Self {
+            calls: Arc::clone(calls),
+            asked: Arc::default(),
+            first: Mutex::default(),
+        }
+    }
+
+    /// This prompt, giving `answers` before [`LocalUserGuard::PASSWORD`].
+    pub fn answering_first(self, answers: &[&'static str]) -> Self {
+        Self {
+            first: Mutex::new(answers.to_vec()),
+            ..self
+        }
+    }
+
+    /// The SIDs of the accounts of its asks, in order; it outlives the prompt the manager holds.
+    pub fn asked(&self) -> Arc<Mutex<Vec<Vec<u8>>>> {
+        Arc::clone(&self.asked)
+    }
+}
+
+impl PasswordPrompt for RecordingPrompt {
+    fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
+        self.asked.lock().unwrap().push(request.sid.to_vec());
+        self.calls.lock().unwrap().push("ask");
+        let mut first = self.first.lock().unwrap();
+        let answer = if first.is_empty() {
+            LocalUserGuard::PASSWORD
+        } else {
+            first.remove(0)
+        };
+        Ok(answer.to_owned())
+    }
+}
+
+/// A prompt no test expects to be asked.
+pub struct NeverAsked;
+
+impl PasswordPrompt for NeverAsked {
+    fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
+        panic!("the password of `{}` was asked for", request.account)
     }
 }

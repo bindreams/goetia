@@ -43,7 +43,7 @@ use crate::common::{
 };
 use crate::install_helper::INSTALL_AS;
 use crate::support::cleanup::{self, DirGuard};
-use crate::support::{self, ConnectBack, Group, LocalUserGuard, WorldReadableExe, scm_group};
+use crate::support::{self, ConnectBack, Group, LocalUserGuard, RecordingPrompt, WorldReadableExe, scm_group};
 
 // Folders and files ===================================================================================================
 
@@ -902,6 +902,56 @@ fn install_refuses_a_host_named_by_a_relative_path(#[fixture(scm_group)] _group:
     match mgr.install(&spec, false) {
         Err(Error::ShimPathRelative { path }) => assert_eq!(path, PathBuf::from(r"bin\host.exe")),
         other => panic!("a relative host must be refused, got {other:?}"),
+    }
+}
+
+/// The password of a real account is asked before the install takes the install lock, for a service and a task
+/// alike, so no install on the machine waits while a person types: the prompt is asked before the provider's
+/// `sweep`, the first call an install makes of it under the lock. The provider then provides a host the render does
+/// not name, which fails the install before anything is registered.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn the_password_is_asked_before_the_install_lock_is_taken(#[fixture(scm_group)] _group: &Group) {
+    use goetia::spec::{DaemonFields, TaskFields, TaskSpec};
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so the prompt is asked"
+    );
+    let user = LocalUserGuard::create_random();
+    let dir = DirGuard::new(tempfile::tempdir().expect("tempdir").keep());
+    let id = support::random_test_id();
+    let common = DaemonFields {
+        user: User::Name(user.name().to_owned()),
+        ..support::base_fields(&id, fixture_command("report", &["1"])).common
+    };
+    let service = ServiceSpec::new(ServiceFields {
+        common: common.clone(),
+        protocol: Protocol::Plain,
+        ..support::base_fields(&id, Vec::new())
+    })
+    .map(DaemonSpec::from)
+    .unwrap();
+    let task = TaskSpec::new(TaskFields {
+        common,
+        schedule: None,
+        stop_action: Default::default(),
+    })
+    .map(DaemonSpec::from)
+    .unwrap();
+
+    for spec in [service, task] {
+        let (rendered, provided) = (dir.path().join("rendered.exe"), dir.path().join("provided.exe"));
+        let (provider, calls) = FakeProvider::new(command(&rendered), command(&provided));
+        let mgr =
+            Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(RecordingPrompt::new(&calls));
+
+        let failed = mgr.install(&spec, false);
+        assert!(matches!(failed, Err(Error::ShimHostMismatch { .. })), "{failed:?}");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["preview", "ask", "sweep", "provide"],
+            "{}",
+            spec.kind()
+        );
     }
 }
 
