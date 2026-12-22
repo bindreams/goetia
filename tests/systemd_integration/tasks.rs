@@ -22,10 +22,12 @@ use goetia::manager::{Budget, Exit, Installed, RunInFlight, ServiceManager, Stat
 use goetia::spec::User;
 use goetia::spec::{DaemonSpec, HashSeed, Schedule, TaskSpec};
 
+#[cfg(feature = "cli")]
+use crate::linux::manager_entries;
 use crate::linux::{
-    CreatedRoot, FROM_PID_1, STARTING, UNIT_DIR_EXCLUSIVE, armed_status, create_root, exiting, field, main_pid,
-    manager_entries, output_entries, show_properties, started_invocations, starting_matches, timer_path, timer_state,
-    timer_wants_symlink, unit_of,
+    CreatedRoot, FROM_PID_1, STARTING, TimerState, UNIT_DIR_EXCLUSIVE, armed_status, create_root, exiting, field,
+    main_pid, output_entries, show_properties, started_at, started_invocations, status_in_steady_timer, timer_path,
+    timer_read, timer_wants_symlink, unit_of,
 };
 use crate::support::cleanup::{remove_or_warn, warn_left_behind};
 use crate::support::cron_oracle::assert_next_run;
@@ -326,7 +328,7 @@ fn the_rendered_on_calendar_fires_at_the_resolved_fields(#[fixture(systemd_group
         // clock steps back between the fire and this read.
         let status = armed_status(&mgr, &id_of(&id));
         let now = SystemTime::now();
-        let after = last_trigger_time(&id).map_or(now, |fired| fired.max(now));
+        let after = timer_read(&id).last_trigger.map_or(now, |fired| fired.max(now));
 
         assert_next_run(&status, text, &id_of(&id), before, after);
     }
@@ -346,29 +348,6 @@ fn daily_at(when: &str) -> String {
 /// Gives `id`'s timer a stamp from two hours ago, so a schedule time since then is a missed one.
 fn plant_stale_stamp(id: &str) {
     cmd::run("touch", &["-d", "-2 hours", &stamp_path(id).to_string_lossy()]).expect_ok();
-}
-
-/// When systemd last elapsed `id`'s timer, as it holds it now: empty for a timer that remembers no
-/// elapse. Starting a timer loads it from the stamp, and a run made up for a missed time sets it, so an
-/// empty answer after an arm is the proof that neither happened, with no wait for a run that did not come.
-fn last_trigger(id: &str) -> String {
-    let [shown] = show_properties(&format!("{id}.timer"), ["LastTriggerUSec"]);
-    shown
-}
-
-/// [`last_trigger`] as a time, to the whole second `systemctl show` prints it in (the second it falls
-/// in, so never later than the elapse): `None` for a timer that remembers no elapse.
-fn last_trigger_time(id: &str) -> Option<SystemTime> {
-    let shown = last_trigger(id);
-    if shown.is_empty() {
-        return None;
-    }
-    let secs = cmd::run("date", &["-d", &shown, "+%s"]).expect_ok().stdout;
-    let secs = secs
-        .trim()
-        .parse()
-        .unwrap_or_else(|_| panic!("`date` read {shown:?} as {secs:?}, not as seconds"));
-    Some(UNIX_EPOCH + Duration::from_secs(secs))
 }
 
 /// Arming a task again makes up no run its schedule named while goetia's `disable` had it disarmed: the
@@ -393,8 +372,8 @@ fn arming_a_disabled_task_makes_up_no_run_for_the_time_it_was_disarmed(#[fixture
     let after = SystemTime::now();
 
     assert_eq!(
-        last_trigger(&id),
-        "",
+        timer_read(&id).last_trigger,
+        None,
         "the timer remembers no elapse: nothing was made up"
     );
     assert!(status.common.enabled, "{status:?}");
@@ -427,8 +406,8 @@ fn a_stamp_left_by_uninstall_is_cleared_by_the_next_arm_of_the_id(#[fixture(syst
     // is being made up.
     assert_next_run(&status, &schedule, &task_id, before, after);
     assert_eq!(
-        last_trigger(&id),
-        "",
+        timer_read(&id).last_trigger,
+        None,
         "the timer remembers no elapse: nothing was made up"
     );
 }
@@ -496,9 +475,8 @@ fn install_over_an_armed_task_with_a_schedule_already_past_makes_up_no_run(#[fix
         .expect("install");
     plant_stale_stamp(&id);
     cmd::run("systemctl", &["enable", "--now", &format!("{id}.timer")]).expect_ok();
-    assert_ne!(
-        last_trigger(&id),
-        "",
+    assert!(
+        timer_read(&id).last_trigger.is_some(),
         "the precondition: an armed timer that remembers an elapse"
     );
 
@@ -512,8 +490,8 @@ fn install_over_an_armed_task_with_a_schedule_already_past_makes_up_no_run(#[fix
 
     assert!(matches!(outcome, Outcome::Update { .. }), "{outcome:?}");
     assert_eq!(
-        last_trigger(&id),
-        "",
+        timer_read(&id).last_trigger,
+        None,
         "the timer remembers no elapse: nothing was made up"
     );
     assert!(status.common.enabled, "{status:?}");
@@ -570,14 +548,23 @@ fn dropping_the_schedule_disarms_the_timer(#[fixture(systemd_group)] _group: &Gr
 }
 
 /// The timer starts the task by itself: the test starts nothing, and blocks on the program's own
-/// announcement. The first read is of an armed timer, or of a timer that has fired already (the
-/// minute can turn between `enable` and the read). Its subject is the fire, so that read is judged by
-/// the timer's state: a next run names the minute of the fire, and none is confirmed to be a timer whose
-/// run is in flight (the run is held, so it is until `release`). Either way the run is the timer's,
-/// since the test starts nothing, and `last_run` lies in the minute from the timer's own last trigger
-/// (which, when the first read named a next run, lies in that run's minute). The task is disabled before
-/// `release`, so the timer cannot fire a second run that nobody releases; that leaves no re-arming to
-/// check here, which `a_task_is_installed_armed_run_reported_and_uninstalled` does.
+/// announcement. The first status is read while the timer's state holds steady, and its next run must
+/// be the timer's own: the elapse an armed timer waits for, or none for a timer that has already fired
+/// (the minute can turn between `enable` and the read) and whose run is in flight until `release`. The
+/// run is the timer's, since the test starts nothing, and `last_run` must be the time of its one
+/// "Starting" entry, not a time near the timer's trigger: the wall clock of a VM can step back between
+/// the manager's stamp and journald's.
+///
+/// It does not check when the timer fired. What would make it fire at another time has its own test:
+/// a run made up on arm (`arming_a_disabled_task_makes_up_no_run_for_the_time_it_was_disarmed`,
+/// `a_stamp_left_by_uninstall_is_cleared_by_the_next_arm_of_the_id`,
+/// `install_over_an_armed_task_with_a_schedule_already_past_makes_up_no_run`), the keys goetia renders
+/// (`timer_unit_text_is_exact` in `generate_tests.rs`) and the calendar fields
+/// (`the_rendered_on_calendar_fires_at_the_resolved_fields`).
+///
+/// The task is disabled before `release`, so the timer cannot fire a second run that nobody releases;
+/// that leaves no re-arming to check here, which `a_task_is_installed_armed_run_reported_and_uninstalled`
+/// does.
 #[skuld::test]
 fn the_timer_fires_by_itself(#[fixture(systemd_group)] _group: &Group) {
     let id = support::random_test_id();
@@ -588,40 +575,34 @@ fn the_timer_fires_by_itself(#[fixture(systemd_group)] _group: &Group) {
     mgr.install(&task(&id, held.command.clone(), Some("* * * * *")), false)
         .expect("install");
     mgr.enable(&task_id).expect("enable");
-    // `None` is a timer that fired after `enable` and before this read: its run is in flight, and
-    // systemd reports no next run then. Confirmed by the timer's own state, which holds until `release`.
-    let scheduled = task_status(&mgr, &task_id).next_run;
-    if scheduled.is_none() {
-        assert_eq!(
-            timer_state(&id),
-            "active/running",
-            "no next run is a timer whose run is in flight"
-        );
+    let (armed, timer) = status_in_steady_timer(&mgr, &task_id);
+    match timer.state {
+        TimerState::Waiting => assert_eq!(
+            armed.next_run, timer.next,
+            "the next run is the elapse the timer waits for: {armed:?}"
+        ),
+        TimerState::Running => assert_eq!(
+            armed.next_run, None,
+            "a timer whose run is in flight has no next run: {armed:?}"
+        ),
+        TimerState::Elapsed | TimerState::Other(_) => panic!("the timer is {timer:?} after `enable`: {armed:?}"),
     }
 
     held.wait_started();
 
     let running = task_status(&mgr, &task_id);
     assert_eq!(running.common.state, State::Running, "{running:?}");
-    let trigger = last_trigger_time(&id).expect("the timer that started the run remembers its elapse");
-    let minute = Duration::from_secs(60);
-    if let Some(scheduled) = scheduled {
-        assert!(
-            trigger >= scheduled && trigger < scheduled + minute,
-            "the timer fired at {trigger:?}, not in the minute of the next run {scheduled:?} it named"
-        );
-    }
+    assert!(
+        timer_read(&id).last_trigger.is_some(),
+        "the timer that started the run remembers its elapse"
+    );
 
     // A run in flight carries on, and the timer cannot fire again until it has ended.
     mgr.disable(&task_id).expect("disable");
     held.release();
     let finished = status_with_result(&mgr, &task_id);
     assert_eq!(finished.last_result, Some(Exit::Code(0)), "{finished:?}");
-    let fired = finished.last_run.expect("a run that ended started");
-    assert!(
-        fired >= trigger && fired < trigger + minute,
-        "last_run {fired:?} is not in the minute from the timer's trigger {trigger:?}"
-    );
+    assert_eq!(finished.last_run, Some(started_at(&id)), "{finished:?}");
 }
 
 /// `disable` stops the schedule, not the run in flight.
@@ -663,18 +644,7 @@ fn status_after_a_successful_run_reads_exit_0_from_the_journal(#[fixture(systemd
 
     let status = status_with_result(&mgr, &task_id);
     assert_eq!(status.last_result, Some(Exit::Code(0)), "{status:?}");
-    let starting = manager_entries(&starting_matches(&id));
-    let [entry] = starting.as_slice() else {
-        panic!("a task run once has one Starting entry: {starting:?}");
-    };
-    let micros: u64 = field(entry, "__REALTIME_TIMESTAMP")
-        .and_then(|micros| micros.parse().ok())
-        .expect("an entry has a time");
-    assert_eq!(
-        status.last_run,
-        Some(SystemTime::UNIX_EPOCH + Duration::from_micros(micros)),
-        "{status:?}"
-    );
+    assert_eq!(status.last_run, Some(started_at(&id)), "{status:?}");
     assert_eq!(status.common.state, State::Idle, "{status:?}");
 }
 

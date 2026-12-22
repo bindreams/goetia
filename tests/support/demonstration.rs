@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::cmd::{Run, try_run_command};
+use super::cmd::{Run, run_command};
 use super::list_json;
 
 /// A POSIX `TZ` that `jiff` reads on every platform: five and a half hours ahead of UTC, in no zone database.
@@ -119,7 +119,7 @@ impl Cli {
     }
 
     pub fn run(&self, args: &[&str]) -> Run {
-        try_run_command(&mut self.command(args)).unwrap_or_else(|e| panic!("{e}"))
+        run_command(&mut self.command(args))
     }
 
     /// `goetia daemon <args>`, which must exit 0.
@@ -269,10 +269,7 @@ pub fn instant(text: &str) -> SystemTime {
 /// manager reads a schedule in (the test's process sets no `TZ`). The armed task has a next fire that far
 /// away and nothing fires while it is read. A clock step of 12 hours is outside what the lanes do.
 pub fn daily_in_half_a_day() -> String {
-    assert!(
-        std::env::var_os("TZ").is_none(),
-        "the test process has a `TZ`, and the manager reads a schedule in /etc/localtime, not in `TZ`"
-    );
+    super::assert_no_tz();
     let at = jiff::Zoned::now()
         .checked_add(jiff::Span::new().hours(12))
         .expect("12 hours from now");
