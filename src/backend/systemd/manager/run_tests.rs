@@ -1269,6 +1269,7 @@ fn a_partial_trailing_line_is_discarded_and_reread_after_the_cursor() {
         ["/bin/sh", "-c", &follower_script(&pid), "journalctl"]
             .map(String::from)
             .to_vec(),
+        Vec::new(),
     );
     let mut streaming = Streaming::start(OutputSource::Journal(output_over(Arc::new(journal))));
 

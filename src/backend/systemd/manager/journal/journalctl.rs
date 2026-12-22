@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,11 +24,11 @@ pub(in crate::backend::systemd::manager) struct Journalctl {
 
 impl Journalctl {
     pub(in crate::backend::systemd::manager) fn native() -> Journalctl {
-        Journalctl::of(vec!["journalctl".to_string()])
+        Journalctl::of(vec!["journalctl".to_string()], Vec::new())
     }
 
     /// The journal as `program` answers it, with the arguments of a query after `program`'s own.
-    pub(in crate::backend::systemd::manager) fn of(program: Vec<String>) -> Journalctl {
+    pub(in crate::backend::systemd::manager) fn of(program: Vec<String>, _directories: Vec<PathBuf>) -> Journalctl {
         debug_assert!(!program.is_empty(), "a program to run");
         let client = Real::new(program.clone(), environment);
         Journalctl { program, client }
