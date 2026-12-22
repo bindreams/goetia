@@ -10,8 +10,8 @@ use windows_sys::Win32::Security::SidTypeUser;
 use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows_sys::Win32::System::Console::{
     CAPSLOCK_ON, ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer, GetStdHandle, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT,
-    KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE,
-    SetStdHandle, WriteConsoleInputW,
+    KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED, MOUSE_EVENT, STD_ERROR_HANDLE, STD_HANDLE,
+    STD_INPUT_HANDLE, SetStdHandle, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -131,37 +131,41 @@ fn pipe() -> (PipeReader, PipeWriter) {
 const VK_BACK: u16 = 0x08;
 const VK_RETURN: u16 = 0x0D;
 const VK_MENU: u16 = 0x12;
+const VK_ESCAPE: u16 = 0x1B;
 const VK_LEFT: u16 = 0x25;
 
-/// A press of the key `vk` that types `unit`.
-fn press(vk: u16, unit: u16) -> KEY_EVENT_RECORD {
-    KEY_EVENT_RECORD {
-        bKeyDown: 1,
-        wRepeatCount: 1,
-        wVirtualKeyCode: vk,
-        wVirtualScanCode: 0,
-        uChar: KEY_EVENT_RECORD_0 { UnicodeChar: unit },
-        dwControlKeyState: 0,
+/// The key `vk` going down (`times` over, when it is held) or up. The event carries `unit`.
+fn key(down: bool, times: u16, vk: u16, unit: u16, state: u32) -> INPUT_RECORD {
+    INPUT_RECORD {
+        EventType: KEY_EVENT as u16,
+        Event: INPUT_RECORD_0 {
+            KeyEvent: KEY_EVENT_RECORD {
+                bKeyDown: down.into(),
+                wRepeatCount: times,
+                wVirtualKeyCode: vk,
+                wVirtualScanCode: 0,
+                uChar: KEY_EVENT_RECORD_0 { UnicodeChar: unit },
+                dwControlKeyState: state,
+            },
+        },
     }
+}
+
+fn press(vk: u16, unit: u16) -> INPUT_RECORD {
+    key(true, 1, vk, unit, 0)
+}
+
+fn release(vk: u16, unit: u16) -> INPUT_RECORD {
+    key(false, 1, vk, unit, 0)
 }
 
 /// Ctrl+C as it comes with Caps Lock on.
-fn ctrl_c() -> KEY_EVENT_RECORD {
-    KEY_EVENT_RECORD {
-        dwControlKeyState: LEFT_CTRL_PRESSED | CAPSLOCK_ON,
-        ..press(u16::from(b'C'), 3)
-    }
+fn ctrl_c() -> INPUT_RECORD {
+    key(true, 1, u16::from(b'C'), 3, LEFT_CTRL_PRESSED | CAPSLOCK_ON)
 }
 
-/// Queues `events` in the console `keys`, as its keyboard would.
-fn queue(keys: &File, events: &[KEY_EVENT_RECORD]) {
-    let records: Vec<INPUT_RECORD> = events
-        .iter()
-        .map(|&event| INPUT_RECORD {
-            EventType: KEY_EVENT as u16,
-            Event: INPUT_RECORD_0 { KeyEvent: event },
-        })
-        .collect();
+/// Queues `records` in the console `keys`, as its keyboard would.
+fn queue(keys: &File, records: &[INPUT_RECORD]) {
     let mut written = 0;
     // SAFETY: `keys` is open; `records` holds the count passed beside it; `written` is a valid out-pointer.
     let ok = unsafe {
@@ -178,7 +182,7 @@ fn queue(keys: &File, events: &[KEY_EVENT_RECORD]) {
 
 /// Asks [`Terminal`], with `stdin` as its standard input, on the console `keys` with `events` queued, and nothing else:
 /// the answer, and what it showed. The console's mode is as it was, before the first assertion can fail.
-fn asked_on(keys: &File, stdin: &File, events: &[KEY_EVENT_RECORD]) -> (Result<String, PromptError>, String) {
+fn asked_on(keys: &File, stdin: &File, events: &[INPUT_RECORD]) -> (Result<String, PromptError>, String) {
     // SAFETY: `keys` is open.
     assert_ne!(unsafe { FlushConsoleInputBuffer(keys.as_raw_handle()) }, 0);
     queue(keys, events);
@@ -220,8 +224,8 @@ fn a_command_has_a_console_when_its_stdin_and_stderr_are_one() {
     });
 }
 
-/// On a real console, keys queued in it as a keyboard queues them: Enter gives what was typed, Ctrl+C interrupts, and
-/// the console's mode is changed only for the ask.
+/// On a real console, keys queued in it as a keyboard queues them: Enter gives what was typed, Ctrl+C interrupts, Esc
+/// cancels, and the console's mode is changed only for the ask.
 #[skuld::test]
 fn the_prompt_reads_a_real_console_and_puts_its_mode_back() {
     on_its_own_console("the_prompt_reads_a_real_console_and_puts_its_mode_back", || {
@@ -237,21 +241,26 @@ fn the_prompt_reads_a_real_console_and_puts_its_mode_back() {
 
         // Off, as a shell has it: with it on, the console turns an arrow into its escape sequence as it is queued.
         set_mode(keys.as_handle(), before & !ENABLE_VIRTUAL_TERMINAL_INPUT).unwrap();
-        let mut events: Vec<_> = "p\u{44F}\u{1F511}".encode_utf16().map(|unit| press(0, unit)).collect();
+        let mut events = vec![
+            press(0, u16::from(b'p')),
+            release(0, u16::from(b'p')),
+            press(0, 0x44F),
+            // Not a key, whatever its other bytes say.
+            INPUT_RECORD {
+                EventType: MOUSE_EVENT as u16,
+                ..press(0, u16::from(b'm'))
+            },
+        ];
+        // Alt and a number on the keypad: the unit comes with the release of Alt, and its press carries none.
+        for unit in "\u{1F511}\u{E4}".encode_utf16() {
+            events.extend([press(VK_MENU, 0), release(VK_MENU, unit)]);
+        }
         events.extend([
             press(VK_LEFT, 0),
             press(0, u16::from(b'x')),
             press(VK_BACK, 8),
-            // Alt and a number on the keypad: the character comes with the release of Alt.
-            KEY_EVENT_RECORD {
-                bKeyDown: 0,
-                ..press(VK_MENU, 0xE4)
-            },
             // A key held down.
-            KEY_EVENT_RECORD {
-                wRepeatCount: 2,
-                ..press(0, u16::from(b'k'))
-            },
+            key(true, 2, 0, u16::from(b'k'), 0),
             press(VK_RETURN, 13),
             // Not read. It ends the ask of a reader that missed Enter, which would wait for good.
             ctrl_c(),
@@ -260,11 +269,15 @@ fn the_prompt_reads_a_real_console_and_puts_its_mode_back() {
         assert_eq!(answer.expect("an answer"), "p\u{44F}\u{1F511}\u{E4}kk");
         assert_eq!(
             shown,
-            "Password of task account `alice` for `nightly`: ****\u{8} \u{8}***\r\n"
+            "Password of task account `alice` for `nightly`: *****\u{8} \u{8}**\r\n"
         );
 
         let (answer, _) = asked_on(&keys, &keys, &[press(0, u16::from(b'a')), ctrl_c()]);
         assert!(matches!(answer, Err(PromptError::Interrupted)), "{answer:?}");
+
+        // The Ctrl+C is not read. It ends the ask of a reader that missed Esc.
+        let (answer, _) = asked_on(&keys, &keys, &[press(VK_ESCAPE, 0x1B), ctrl_c()]);
+        assert!(matches!(answer, Err(PromptError::Cancelled)), "{answer:?}");
     });
 }
 

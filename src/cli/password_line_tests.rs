@@ -42,10 +42,10 @@ fn enter_submits_what_was_typed_and_a_star_is_shown_per_character() {
             "**\u{8} \u{8}",
         ),
         ("Backspace on an empty line", keys("\u{8}a"), "a", "*"),
-        // Every control character with no meaning here: the others of Ctrl+letter, Tab, Ctrl+Enter, Esc, a C1 one.
+        // Every control character with no meaning here: the others of Ctrl+letter, Tab, Ctrl+Enter, a C1 one.
         (
             "control characters",
-            keys("a\u{0}\u{1}\u{2}\u{5}\u{6}\u{7}\t\n\u{B}\u{C}\u{E}\u{F}\u{10}\u{16}\u{1A}\u{1B}\u{1F}\u{85}b"),
+            keys("a\u{0}\u{1}\u{2}\u{5}\u{6}\u{7}\t\n\u{B}\u{C}\u{E}\u{F}\u{10}\u{16}\u{1A}\u{1C}\u{1F}\u{85}b"),
             "ab",
             "**",
         ),
@@ -79,16 +79,18 @@ fn an_empty_line_is_refused_and_asked_again() {
     assert_eq!(shown, format!("Password: \r\n{refused}*\u{8} \u{8}\r\n{refused}*\r\n"));
 }
 
-/// Ctrl+C and Ctrl+D end the ask at once, whatever was typed, and leave the cursor on a new line.
+/// Ctrl+C, Ctrl+D and Esc end the ask at once, whatever was typed, and leave the cursor on a new line.
 #[skuld::test]
-fn ctrl_c_interrupts_and_ctrl_d_cancels() {
+fn ctrl_c_interrupts_and_ctrl_d_or_esc_cancels() {
     let (answer, shown) = typed(&keys("a\u{3}"));
     assert!(matches!(answer, Err(PromptError::Interrupted)), "{answer:?}");
     assert_eq!(shown, "Password: *\r\n");
 
-    let (answer, shown) = typed(&keys("a\u{4}"));
-    assert!(matches!(answer, Err(PromptError::Cancelled)), "{answer:?}");
-    assert_eq!(shown, "Password: *\r\n");
+    for (key, unit) in [("Ctrl+D", 0x04), ("Esc", 0x1B)] {
+        let (answer, shown) = typed(&[0x61, unit]);
+        assert!(matches!(answer, Err(PromptError::Cancelled)), "{key}: {answer:?}");
+        assert_eq!(shown, "Password: *\r\n", "{key}");
+    }
 }
 
 /// A console that cannot be read fails the ask with the read's error.
