@@ -249,8 +249,8 @@ impl Scm {
         )
     }
 
-    /// [`Self::password`] for daemon `id` of `kind`, as a write takes it ([`Password::Read`]): by the account's name and
-    /// SID.
+    /// [`Self::password`] for daemon `id` of `kind`, as a write takes it ([`Password::Read`]): by the account's name
+    /// and SID.
     fn password_reader<'a>(&'a self, id: &'a Id, kind: DaemonKind) -> impl Fn(&str, &[u8]) -> Result<String> + 'a {
         move |account, sid| self.password(id, kind, account, || Ok(sid.to_vec()))
     }
@@ -445,15 +445,15 @@ impl Scm {
     /// `spec` in goetia's logs folder ([`default_log::refuse_logs_in_folder`]), and one that others can change the path
     /// of or whose folder is missing ([`check_log`], which `daemon` serves with the account the daemon runs as, and
     /// `account` names as the install registers it; `daemon` is called only for a `logs:`, and is a lookup that changes
-    /// nothing). Once it is taken again, the files nothing references are swept (by the provider, in a folder that exists and passes the folder check:
-    /// see [`sweep_folder`]), and the host is provided and checked before anything is read: `provide` must return
-    /// `rendered`, the host the definition registers (the flow's render, from the provider's `preview`: a sibling
-    /// shim upgraded while the install waited on the lock would otherwise register a file that was never placed), an
-    /// absolute path that passes the folder check (which walks it and its ancestors), to a file carrying this
-    /// library's marker. A sweep that cannot read what is referenced or cannot delete a file does not fail the
-    /// install: the file is not what the install needs, and the next sweep finds it. The install flow has rendered
-    /// the definition already, so every refusal `render_for_install` can make (the previewed host's path, an
-    /// account, `restart: always`) has come before the lock is taken or the provider writes. `protocol: native` has
+    /// nothing). Once it is taken again, the files nothing references are swept (by the provider, in a folder that
+    /// exists and passes the folder check: see [`sweep_folder`]), and the host is provided and checked before anything
+    /// is read: `provide` must return `rendered`, the host the definition registers (the flow's render, from the
+    /// provider's `preview`: a sibling shim upgraded while the install waited on the lock would otherwise register a
+    /// file that was never placed), an absolute path that passes the folder check (which walks it and its ancestors),
+    /// to a file carrying this library's marker. A sweep that cannot read what is referenced or cannot delete a file
+    /// does not fail the install: the file is not what the install needs, and the next sweep finds it. The install flow
+    /// has rendered the definition already, so every refusal `render_for_install` can make (the previewed host's path,
+    /// an account, `restart: always`) has come before the lock is taken or the provider writes. `protocol: native` has
     /// no host, so nothing is held or checked: its preconditions are `apply`'s, before any write.
     fn begin_hosted_install(
         &self,
