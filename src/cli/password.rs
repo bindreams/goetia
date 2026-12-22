@@ -7,7 +7,7 @@ use std::io::{self, IsTerminal as _, Write as _};
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle};
 
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MB_USEGLYPHCHARS, MultiByteToWideChar};
+use windows_sys::Win32::Globalization::{CP_UTF8, MB_ERR_INVALID_CHARS, MB_USEGLYPHCHARS, MultiByteToWideChar};
 use windows_sys::Win32::System::Console::{
     ALTNUMPAD_BIT, CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
     ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetConsoleOutputCP, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
@@ -108,6 +108,9 @@ fn set_mode(console: BorrowedHandle<'_>, mode: CONSOLE_MODE) -> io::Result<()> {
 /// The Alt key, as `winuser.h` numbers it.
 const VK_MENU: u16 = 0x12;
 
+/// The code page of GB18030.
+const GB18030: u32 = 54936;
+
 /// What is typed on a console, one UTF-16 unit at a time.
 struct Typing<'a> {
     keys: BorrowedHandle<'a>,
@@ -159,23 +162,19 @@ fn typed(record: &INPUT_RECORD) -> Option<(u16, u16)> {
 }
 
 /// The UTF-16 unit of `raw`, a character of `code_page`: one byte, or two with the first in the high byte. `None`
-/// where the conversion fails, as it does for 65001, which takes neither flag.
+/// where the bytes are no character.
 fn unit_of_raw(raw: u16, code_page: u32) -> Option<u16> {
     let bytes = raw.to_be_bytes();
     let bytes = &bytes[usize::from(bytes[0] == 0)..];
+    // Without the first flag, bytes that are no character become a substitute one. The second gives a control character's
+    // glyph, as the console's own reader does; UTF-8 and GB18030 refuse it.
+    let flags = match code_page {
+        CP_UTF8 | GB18030 => MB_ERR_INVALID_CHARS,
+        _ => MB_ERR_INVALID_CHARS | MB_USEGLYPHCHARS,
+    };
     let mut unit = 0;
     // SAFETY: `bytes` has the length passed beside it; `unit` has room for the one unit asked for.
-    let written = unsafe {
-        MultiByteToWideChar(
-            code_page,
-            // Without the second, bytes that are no character become a substitute one.
-            MB_USEGLYPHCHARS | MB_ERR_INVALID_CHARS,
-            bytes.as_ptr(),
-            bytes.len() as i32,
-            &mut unit,
-            1,
-        )
-    };
+    let written = unsafe { MultiByteToWideChar(code_page, flags, bytes.as_ptr(), bytes.len() as i32, &mut unit, 1) };
     (written == 1).then_some(unit)
 }
 

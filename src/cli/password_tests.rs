@@ -315,7 +315,7 @@ fn a_raw_character_is_converted_from_the_output_code_page() {
         let (answer, _) = asked_on(&keys, &keys, &events);
         assert_eq!(answer.expect("an answer"), "\u{E1}\u{DF}\u{E1}");
 
-        // 65001 has no conversion with glyphs: nothing is typed, and no star shows.
+        // 0xE1 alone is no character of UTF-8: nothing is typed, and no star shows.
         output_page(65001);
         let events = [
             marked(false, VK_MENU),
@@ -335,6 +335,14 @@ fn a_raw_character_is_converted_from_the_output_code_page() {
 fn a_raw_character_of_two_bytes_is_converted_as_a_pair() {
     assert_eq!(unit_of_raw(0x82A0, 932), Some(0x3042));
     assert_eq!(unit_of_raw(0x8120, 932), None);
+}
+
+/// UTF-8 and GB18030 refuse a flag that the other code pages take.
+#[skuld::test]
+fn a_raw_character_is_converted_from_utf_8_and_gb18030() {
+    assert_eq!(unit_of_raw(0x41, 65001), Some(0x41));
+    assert_eq!(unit_of_raw(0xE1, 65001), None);
+    assert_eq!(unit_of_raw(0xB0A1, 54936), Some(0x554A));
 }
 
 /// `<con` gives a program a console for its standard input, open for reading only, which cannot change the console's
