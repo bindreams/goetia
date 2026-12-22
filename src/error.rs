@@ -215,7 +215,7 @@ pub enum Error {
         absence: PromptAbsence,
     },
 
-    /// The person asked for a real account's password cancelled the prompt (Ctrl+D): that account goes
+    /// The person asked for a real account's password cancelled the prompt (Ctrl+D or Esc): that account goes
     /// without one.
     #[error("the prompt for the password of {kind} account `{account}` was cancelled")]
     PromptCancelled {

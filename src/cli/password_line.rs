@@ -8,7 +8,7 @@ use crate::error::PromptError;
 /// echoed nor acted on by the console; `write` shows text where the person looks.
 ///
 /// Enter submits; an empty line is refused and asked again. Backspace deletes a character (`Ctrl+Backspace` too).
-/// Ctrl+C interrupts and Ctrl+D cancels. Every other control character is ignored, and so is half a surrogate pair.
+/// Ctrl+C interrupts; Ctrl+D and Esc cancel. Every other control character is ignored, and so is half a surrogate pair.
 /// Each character shows as a `*`. A failure of `read` or `write` fails the ask, except beside an interrupt.
 pub(super) fn read_password(
     message: &str,
@@ -60,7 +60,7 @@ fn read_line(
         match typed {
             '\r' => return Ok(End::Submitted),
             '\u{3}' => return Ok(End::Interrupted),
-            '\u{4}' => return Ok(End::Cancelled),
+            '\u{4}' | '\u{1B}' => return Ok(End::Cancelled),
             '\u{8}' | '\u{7F}' => {
                 if password.pop().is_some() {
                     show(write, "\u{8} \u{8}")?;

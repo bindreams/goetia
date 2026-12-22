@@ -130,7 +130,6 @@ fn pipe() -> (PipeReader, PipeWriter) {
 // The virtual keys the tests press, as `winuser.h` numbers them.
 const VK_BACK: u16 = 0x08;
 const VK_RETURN: u16 = 0x0D;
-const VK_MENU: u16 = 0x12;
 const VK_ESCAPE: u16 = 0x1B;
 const VK_LEFT: u16 = 0x25;
 
@@ -162,6 +161,12 @@ fn release(vk: u16, unit: u16) -> INPUT_RECORD {
 /// Ctrl+C as it comes with Caps Lock on.
 fn ctrl_c() -> INPUT_RECORD {
     key(true, 1, u16::from(b'C'), 3, LEFT_CTRL_PRESSED | CAPSLOCK_ON)
+}
+
+/// A press with a repeat count of 0 is still a press.
+#[skuld::test]
+fn a_press_repeated_no_times_types_once() {
+    assert_eq!(typed(&key(true, 0, 0, u16::from(b'a'), 0)), Some((u16::from(b'a'), 1)));
 }
 
 /// Queues `records` in the console `keys`, as its keyboard would.

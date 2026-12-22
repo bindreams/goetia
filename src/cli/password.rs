@@ -6,10 +6,12 @@ use std::fs::File;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle};
 
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
-    GetConsoleMode, ReadConsoleW, SetConsoleMode,
+    GetConsoleMode, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW, SetConsoleMode,
 };
+use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 
 use super::interactive::Console;
 use super::password_line::{failed, read_password};
@@ -36,9 +38,10 @@ impl PasswordPrompt for Terminal {
         let input = File::options().read(true).write(true).open("CONIN$").map_err(failed)?;
         let keys = input.as_handle();
         let _raw = RawMode::enter(keys).map_err(failed)?;
+        let mut typing = Typing::on(keys);
         read_password(
             &message(request),
-            || read_unit(keys),
+            || typing.next_unit(),
             |text| io::stderr().write_all(text.as_bytes()),
         )
     }
@@ -65,8 +68,8 @@ struct RawMode<'a> {
 }
 
 impl<'a> RawMode<'a> {
-    /// What the console does with a key itself, all off here. With virtual terminal input on, an arrow key would type
-    /// the letters of its escape sequence.
+    /// What the console does with a key itself, all off here. With virtual terminal input on, an arrow key would come
+    /// as its escape sequence, whose Esc cancels.
     const COOKED: CONSOLE_MODE =
         ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT;
 
@@ -100,25 +103,70 @@ fn set_mode(console: BorrowedHandle<'_>, mode: CONSOLE_MODE) -> io::Result<()> {
     done(unsafe { SetConsoleMode(console.as_raw_handle(), mode) })
 }
 
-/// The next UTF-16 unit typed on `keys`, waiting for one.
-fn read_unit(keys: BorrowedHandle<'_>) -> io::Result<u16> {
-    let mut unit = 0u16;
-    let mut read = 0;
-    // SAFETY: `keys` is open for the call; `unit` has room for the one unit asked for, and `read` is a valid
-    // out-pointer. No control structure is given.
-    done(unsafe {
-        ReadConsoleW(
-            keys.as_raw_handle(),
-            (&raw mut unit).cast(),
-            1,
-            &mut read,
-            std::ptr::null(),
-        )
-    })?;
-    match read {
-        0 => Err(io::Error::other("the console's input gave nothing")),
-        _ => Ok(unit),
+/// The Alt key, as `winuser.h` numbers it.
+const VK_MENU: u16 = 0x12;
+
+/// What is typed on a console, one UTF-16 unit at a time.
+struct Typing<'a> {
+    keys: BorrowedHandle<'a>,
+    unit: u16,
+    /// How many times `unit` is still to be given: a key held down can come as one record.
+    left: u16,
+}
+
+impl<'a> Typing<'a> {
+    fn on(keys: BorrowedHandle<'a>) -> Self {
+        Self { keys, unit: 0, left: 0 }
     }
+
+    /// The next unit, waiting for one.
+    fn next_unit(&mut self) -> io::Result<u16> {
+        while self.left == 0 {
+            if let Some((unit, times)) = typed(&next_record(self.keys)?) {
+                (self.unit, self.left) = (unit, times);
+            }
+        }
+        self.left -= 1;
+        Ok(self.unit)
+    }
+}
+
+/// The unit `record` types, and how many times. A key types as it goes down, except that a character given by its
+/// number (Alt and the keypad) comes as Alt goes up.
+fn typed(record: &INPUT_RECORD) -> Option<(u16, u16)> {
+    if u32::from(record.EventType) != KEY_EVENT {
+        return None;
+    }
+    // SAFETY: the record's type says that it holds a key event.
+    let key = unsafe { record.Event.KeyEvent };
+    // SAFETY: `ReadConsoleInputW` gives the character as a UTF-16 unit; any bits are a `u16`.
+    let unit = unsafe { key.uChar.UnicodeChar };
+    let times = match (key.bKeyDown != 0, key.wVirtualKeyCode) {
+        (true, _) => key.wRepeatCount.max(1),
+        (false, VK_MENU) => 1,
+        (false, _) => return None,
+    };
+    // A key that types nothing carries 0. Passed on, it would part the halves of a surrogate pair.
+    (unit != 0).then_some((unit, times))
+}
+
+/// The next record of the console `keys`, waiting for one.
+///
+/// The wait is on the handle, never inside the read: a console without the fix of microsoft/terminal#18816 can leave
+/// a read asleep on keys that came as it began to wait. Nothing else reads the console during the ask, so the read
+/// finds the record that ended the wait.
+fn next_record(keys: BorrowedHandle<'_>) -> io::Result<INPUT_RECORD> {
+    // SAFETY: `keys` is open for the call.
+    if unsafe { WaitForSingleObject(keys.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut record = INPUT_RECORD::default();
+    let mut read = 0;
+    // SAFETY: `keys` is open for the call; `record` has room for the one record asked for, and `read` is a valid
+    // out-pointer.
+    done(unsafe { ReadConsoleInputW(keys.as_raw_handle(), &mut record, 1, &mut read) })?;
+    debug_assert_eq!(read, 1, "a read that succeeds gives a record");
+    Ok(record)
 }
 
 /// The result of a console call, which returns `0` on failure, with the thread's last error.

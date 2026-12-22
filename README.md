@@ -1532,7 +1532,7 @@ registers it again. It never reads a password from `goetia.yaml`. The password c
    not valid Unicode fails the command.
 2. A prompt on the console, when the command asks (below). It names the account and the daemon, and
    draws one `*` for each character typed; Backspace deletes one. An empty line is refused with "a
-   password is required" and asked again. Ctrl+D cancels the prompt; Ctrl+C stops the command.
+   password is required" and asked again. Ctrl+D or Esc cancels the prompt; Ctrl+C stops the command.
 3. Neither: the command fails before it changes anything, naming the account.
 
 cmd and Windows PowerShell 5.1 cannot give a variable an empty value: `set GOETIA_SERVICE_PASSWORD=`
