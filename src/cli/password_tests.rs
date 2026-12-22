@@ -176,16 +176,16 @@ fn queue(keys: &File, events: &[KEY_EVENT_RECORD]) {
     assert_eq!(written as usize, records.len());
 }
 
-/// Asks [`Terminal`] on the console `keys` with `events` queued, and nothing else: the answer, and what it showed. The
-/// console's mode is as it was, before the first assertion can fail.
-fn asked_on(keys: &File, events: &[KEY_EVENT_RECORD]) -> (Result<String, PromptError>, String) {
+/// Asks [`Terminal`], with `stdin` as its standard input, on the console `keys` with `events` queued, and nothing else:
+/// the answer, and what it showed. The console's mode is as it was, before the first assertion can fail.
+fn asked_on(keys: &File, stdin: &File, events: &[KEY_EVENT_RECORD]) -> (Result<String, PromptError>, String) {
     // SAFETY: `keys` is open.
     assert_ne!(unsafe { FlushConsoleInputBuffer(keys.as_raw_handle()) }, 0);
     queue(keys, events);
     let before = mode(keys.as_handle()).unwrap();
     let (mut shown, screen) = pipe();
 
-    let answer = redirected(keys, &screen, || {
+    let answer = redirected(stdin, &screen, || {
         Terminal.ask(&PasswordRequest {
             account: "alice",
             sid: &process_user_sid(),
@@ -256,15 +256,40 @@ fn the_prompt_reads_a_real_console_and_puts_its_mode_back() {
             // Not read. It ends the ask of a reader that missed Enter, which would wait for good.
             ctrl_c(),
         ]);
-        let (answer, shown) = asked_on(&keys, &events);
+        let (answer, shown) = asked_on(&keys, &keys, &events);
         assert_eq!(answer.expect("an answer"), "p\u{44F}\u{1F511}\u{E4}kk");
         assert_eq!(
             shown,
             "Password of task account `alice` for `nightly`: ****\u{8} \u{8}***\r\n"
         );
 
-        let (answer, _) = asked_on(&keys, &[press(0, u16::from(b'a')), ctrl_c()]);
+        let (answer, _) = asked_on(&keys, &keys, &[press(0, u16::from(b'a')), ctrl_c()]);
         assert!(matches!(answer, Err(PromptError::Interrupted)), "{answer:?}");
+    });
+}
+
+/// `<con` gives a program a console for its standard input, open for reading only, which cannot change the console's
+/// mode. The prompt reads the console all the same, and puts its mode back.
+#[skuld::test]
+fn the_prompt_reads_with_a_read_only_stdin() {
+    on_its_own_console("the_prompt_reads_with_a_read_only_stdin", || {
+        let keys = open("CONIN$");
+        let read_only = File::open("CONIN$").expect("open CONIN$ for reading");
+        assert!(is_console(read_only.as_handle()), "precondition: a console");
+        let as_it_is = mode(read_only.as_handle()).unwrap();
+        assert!(
+            set_mode(read_only.as_handle(), as_it_is).is_err(),
+            "precondition: its mode cannot be changed"
+        );
+
+        let events = [
+            press(0, u16::from(b'a')),
+            press(VK_RETURN, 13),
+            // Not read. It ends the ask of a reader that missed Enter, which would wait for good.
+            ctrl_c(),
+        ];
+        let (answer, _) = asked_on(&keys, &read_only, &events);
+        assert_eq!(answer.expect("an answer"), "a");
     });
 }
 
