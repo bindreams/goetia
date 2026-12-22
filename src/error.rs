@@ -336,13 +336,12 @@ pub enum Error {
     /// A folder goetia makes for itself exists and is not as goetia makes it (its owner, whether its
     /// permissions are inherited, and its entries). It is refused, never repaired: goetia cannot tell
     /// who made it or what is in it. No OS call failed.
-    #[error(
-        "refusing {}: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for \
-         it; delete the folder (goetia makes it again; it holds the records of finished runs and the daemons' \
-         default logs, so keep any you want first) and run the command again",
-        path.display()
-    )]
-    FolderNotAsMade { path: PathBuf },
+    #[error("{}", Written(self))]
+    FolderNotAsMade {
+        path: PathBuf,
+        /// Boxed, so that the error stays small: see `clippy::result_large_err`.
+        found: Box<OwnFolderFound>,
+    },
 
     /// The folder goetia was to make a folder in is not the one the permission check judged, at `judged`: it, or a
     /// link on the way to it, changed after the check. Nothing was made. No OS call failed.
@@ -1234,6 +1233,7 @@ impl Error {
             Error::OutputAlsoFailed { id, shown, .. } => Some(output_also_failed_message(id, shown)),
             Error::RawOs { os } => Some(raw_os_message(os)),
             Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
+            Error::FolderNotAsMade { path, found } => Some(folder_not_as_made_message(path, found)),
             Error::ProcessWaitTimeout {
                 id,
                 pid,
@@ -1279,7 +1279,6 @@ impl Error {
             | Error::TaskPasswordRejected { .. }
             | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
-            | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
             | Error::OwnFolderLink { .. }
             | Error::RecordsDirLink { .. }
@@ -1470,6 +1469,20 @@ pub struct MissingLogFolder {
     pub missing: PathBuf,
     pub account: String,
     pub statements: Vec<String>,
+}
+
+/// What [`Error::FolderNotAsMade`] found where a folder of goetia's own is to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnFolderFound {
+    /// A link, or something that is no folder: no command mends it.
+    NotAFolder,
+    /// A folder whose owner or permissions are not those goetia gives it.
+    Folder {
+        /// What differs, a line each.
+        differences: Vec<String>,
+        /// The command that gives the folder goetia's owner and permissions.
+        command: String,
+    },
 }
 
 /// What an object that [`Error::FolderUnsafe`] refuses is for, which decides what the refusal says follows from
@@ -1852,6 +1865,39 @@ pub(crate) fn statement_lines(statements: &[String]) -> Pieces<'_> {
             .text(PRINTED_STATEMENT_INDENT)
             .text(statement.as_str())
     })
+}
+
+/// How [`Error::FolderNotAsMade`] starts each difference it lists, which is not how a statement to run starts
+/// ([`PRINTED_STATEMENT_INDENT`]).
+const LISTED_ITEM: &str = "  - ";
+
+/// [`Error::FolderNotAsMade`]'s message.
+fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pieces<'a> {
+    let refusal = format!(
+        "refusing {}: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it",
+        path.display()
+    );
+    let OwnFolderFound::Folder { differences, command } = found else {
+        return Pieces::new().text(refusal).text(
+            "; delete the folder (goetia makes it again; it holds the records of finished runs and the daemons' \
+             default logs, so keep any you want first) and run the command again",
+        );
+    };
+    differences
+        .iter()
+        .fold(
+            Pieces::new().text(refusal).text(". What differs:"),
+            |lines, difference| lines.line_break().text(LISTED_ITEM).text(difference.as_str()),
+        )
+        .line_break()
+        .text(
+            "An older goetia may have made the folder this way, or somebody changed it. First make sure the folder has \
+             not been tampered with: that it is still a folder and not a link, and that nothing is in it that you do \
+             not expect. Then run this command in an elevated Command Prompt or PowerShell, and after it the \
+             goetia command again. This one gives the folder goetia's owner and permissions, and keeps the logs and \
+             records in it:",
+        )
+        .then(statement_lines(std::slice::from_ref(command)))
 }
 
 /// [`Error::StaleJobBootedOut`]'s message.

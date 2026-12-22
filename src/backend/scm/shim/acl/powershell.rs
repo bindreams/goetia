@@ -1,0 +1,71 @@
+//! Text of the PowerShell commands a refusal prints for a person to paste.
+
+/// The command that makes Administrators the owner of the folder `path` (UTF-16) and `dacl` (SDDL, `D:P(..)..`) all its
+/// permissions, whatever it had. It is one line that means the same typed at a cmd prompt and at a PowerShell one, and
+/// needs an elevated token.
+///
+/// - `takeown` first: an administrator may always take ownership, and an owner may always change the permissions.
+/// - The permissions are set by one call, never reset and then narrowed, so nobody gains a right in between.
+/// - PowerShell would expand a `$` in the double quotes before the command runs, so what a variable would hold is kept
+///   in the application domain. No cmdlet is used: started from a cmd that PowerShell 7 started, Windows PowerShell
+///   loads PowerShell 7's.
+pub(crate) fn restoring_command(path: &[u16], dacl: &str) -> String {
+    let path = shell_quoted(path);
+    format!(
+        "powershell -NoProfile -Command \"takeown /F {path} /A; \
+         [AppDomain]::CurrentDomain.SetData('acl', [System.Security.AccessControl.DirectorySecurity]::new()); \
+         [AppDomain]::CurrentDomain.GetData('acl').SetSecurityDescriptorSddlForm('{dacl}', 'Access'); \
+         [System.IO.Directory]::SetAccessControl({path}, [AppDomain]::CurrentDomain.GetData('acl'))\""
+    )
+}
+
+/// `path` (UTF-16, which need not be valid) as a PowerShell expression that survives the double quotes of a command
+/// line in cmd and in PowerShell: [`powershell_quoted`], with each character either would expand or end the quotes at,
+/// and each that is not printable ASCII, given by its number. `path` is absolute, so its first character is neither.
+fn shell_quoted(path: &[u16]) -> String {
+    let plain = |unit: u16| {
+        u8::try_from(unit)
+            .ok()
+            .filter(|byte| matches!(byte, b' '..=b'~') && !matches!(byte, b'"' | b'$' | b'%' | b'`'))
+            .map(char::from)
+    };
+    debug_assert!(path.first().is_some_and(|&unit| plain(unit).is_some()));
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    for &unit in path {
+        match plain(unit) {
+            Some(c) => text.push(c),
+            None => {
+                if !text.is_empty() {
+                    parts.push(powershell_quoted(&std::mem::take(&mut text)));
+                }
+                parts.push(format!("[char]0x{unit:04X}"));
+            }
+        }
+    }
+    if !text.is_empty() {
+        parts.push(powershell_quoted(&text));
+    }
+    match &parts[..] {
+        [whole] => whole.clone(),
+        _ => format!("({})", parts.join(" + ")),
+    }
+}
+
+/// `path` as a PowerShell string that holds it as it is: in single quotes, in which nothing is expanded, with each
+/// character PowerShell reads as a single quote (`'` and the typographic `‘’‚‛`) doubled.
+pub(super) fn powershell_quoted(path: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in path.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
+}
+
+#[cfg(test)]
+#[path = "powershell_tests.rs"]
+mod powershell_tests;

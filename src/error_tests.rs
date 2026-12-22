@@ -5,8 +5,8 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderKind, PromptAbsence, PutBackFound,
-    RunReading, SharedError, VersionReading,
+    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderFound, OwnFolderKind, PromptAbsence,
+    PutBackFound, RunReading, SharedError, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
@@ -217,7 +217,10 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             right: OWN,
             role: Box::new(FolderRole::Shim),
         },
-        Error::FolderNotAsMade { path: PathBuf::new() },
+        Error::FolderNotAsMade {
+            path: PathBuf::new(),
+            found: Box::new(OwnFolderFound::NotAFolder),
+        },
         Error::FolderNotAsJudged {
             path: PathBuf::new(),
             judged: PathBuf::new(),
@@ -1319,9 +1322,32 @@ fn report_of_an_unsafe_daemon_log_gives_the_route_to_a_path_that_passes() {
 }
 
 #[skuld::test]
-fn report_of_a_folder_that_is_not_as_made_names_the_path_and_the_way_out() {
+fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_command() {
     let e = Error::FolderNotAsMade {
         path: PathBuf::from("/p"),
+        found: Box::new(OwnFolderFound::Folder {
+            differences: vec!["owner: a; goetia sets b".to_string(), "missing: c".to_string()],
+            command: "mend /p".to_string(),
+        }),
+    };
+    assert_eq!(
+        e.report().to_string(),
+        "refusing /p: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. \
+         What differs:\n  - owner: a; goetia sets b\n  - missing: c\nAn older goetia may have made the folder this \
+         way, or somebody changed it. First make sure the folder has not been tampered with: that it is still a folder \
+         and not a link, and that nothing is in it that you do not expect. Then run this command in an elevated Command \
+         Prompt or PowerShell, and after it the goetia command again. This one gives the folder goetia's owner and \
+         permissions, and keeps the logs and records in it:\n    mend /p"
+    );
+    assert!(std::error::Error::source(&e).is_none());
+}
+
+/// A command would act on what a link leads to.
+#[skuld::test]
+fn report_of_a_link_in_the_place_of_goetias_folder_names_the_path_and_the_way_out() {
+    let e = Error::FolderNotAsMade {
+        path: PathBuf::from("/p"),
+        found: Box::new(OwnFolderFound::NotAFolder),
     };
     let text = e.report().to_string();
     assert!(

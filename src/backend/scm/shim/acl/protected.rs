@@ -46,7 +46,8 @@ mod system {
         ERROR_ALREADY_EXISTS, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{
         ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
@@ -62,7 +63,7 @@ mod system {
     use super::super::{Judged, ObjectKind, ObjectSecurity, system::describe};
     use crate::backend::scm::dir::ParentDir;
     use crate::backend::scm::sid::{Sid, try_sid_display};
-    use crate::backend::scm::wide::wide_null;
+    use crate::backend::scm::wide::{units_until_nul, wide_null};
     use crate::error::{Error, OwnFolderKind, Result};
 
     /// Administrators own it; SYSTEM (`SY`) and Administrators (`BA`) have full control (`FA`),
@@ -230,6 +231,35 @@ mod system {
             // SAFETY: `owner` and `dacl` point into `self.raw`, which is live for the call; the DACL
             // is null only when the descriptor has none, which `describe` reports as a NULL DACL.
             unsafe { describe(self.raw, owner, dacl, PathBuf::new(), ObjectKind::File) }
+        }
+
+        /// This descriptor's DACL as SDDL (`D:P(..)..`), in which an account is a SID or an abbreviation of one, never
+        /// a name.
+        pub(crate) fn dacl_sddl(&self) -> Result<String> {
+            let mut text: *mut u16 = std::ptr::null_mut();
+            // SAFETY: `self.raw` is live until `drop`; `text` is a valid out-pointer, and the length is not asked for.
+            let ok = unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    self.raw,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(Error::os(
+                    "write the permissions of a descriptor as SDDL",
+                    io::Error::last_os_error(),
+                ));
+            }
+            // SAFETY: on success `text` is a NUL-terminated string that is live until freed below, which is once,
+            // after the last read.
+            Ok(unsafe {
+                let sddl = String::from_utf16_lossy(units_until_nul(text));
+                LocalFree(text.cast());
+                sddl
+            })
         }
 
         /// Creates `path`, which must not exist, for writing, with this descriptor. The file is

@@ -15,6 +15,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL,
 };
 
+use super::powershell::powershell_quoted;
 use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
 use crate::backend::scm::manager::identity;
@@ -220,20 +221,6 @@ pub(crate) fn missing_folder_statements(folders: &[&str], daemon_sid: &str) -> V
         )
     }));
     statements
-}
-
-/// `path` as a PowerShell string that holds it as it is: in single quotes, in which nothing is expanded, with each
-/// character PowerShell reads as a single quote (`'` and the typographic `‘’‚‛`) doubled.
-fn powershell_quoted(path: &str) -> String {
-    let mut quoted = String::from("'");
-    for c in path.chars() {
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
-            quoted.push(c);
-        }
-        quoted.push(c);
-    }
-    quoted.push('\'');
-    quoted
 }
 
 /// Why a log's folder that does not resolve is not there.

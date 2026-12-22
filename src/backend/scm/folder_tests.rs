@@ -17,7 +17,7 @@ fn enabled() -> FolderCheck {
 
 /// A `Goetia` that is there and is not as goetia makes it (here inheriting, as goetia made it before it was protected,
 /// and owned by this account, as a standard user can make it in `%ProgramData%`) is refused as not as made, naming
-/// it, under the real judgement, whose remedy is to delete it: the rights it holds for being made otherwise are not
+/// it, under the real judgement: the rights it holds for being made otherwise are not
 /// what is reported. Nothing is made in it.
 #[skuld::test]
 fn a_goetia_folder_that_is_there_and_is_not_as_made_is_refused_and_left_alone() {

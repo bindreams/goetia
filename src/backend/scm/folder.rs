@@ -2,8 +2,9 @@
 //! are asked for, never built from an environment variable a process may have changed.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStringExt as _;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -12,11 +13,12 @@ use windows_sys::core::GUID;
 
 use super::link::reparse_tag;
 use super::shim::acl::{
-    Descriptor, Judged, file_owner, is_as_wanted, is_trusted, missing_components, open_unfollowed, read_path,
-    require_acls_under,
+    Descriptor, Judged, account_name, differences, display_path, file_owner, is_as_wanted, is_trusted,
+    missing_components, open_unfollowed, read_path, require_acls_under, restoring_command,
 };
+use super::sid::administrators;
 use super::wide::units_until_nul;
-use crate::error::{Error, Result};
+use crate::error::{Error, OwnFolderFound, Result};
 
 /// The machine's `%ProgramData%`: where goetia keeps what its services and tasks write (the shim's
 /// log, the run records). The one answer to the question; nothing else reads the environment for it.
@@ -34,6 +36,11 @@ pub(crate) fn logs_folder(program_data: &Path) -> PathBuf {
     goetia_folder(program_data).join("logs")
 }
 
+/// `<program_data>\Goetia\runs`: what holds the run records of every task.
+pub(crate) fn runs_folder(program_data: &Path) -> PathBuf {
+    goetia_folder(program_data).join("runs")
+}
+
 /// Makes `Goetia` and `Goetia\logs` under `program_data`. `Goetia` is made with [`Descriptor::for_folder`]
 /// (protected; SYSTEM and Administrators full control, Everyone read and execute), so that no other account can add
 /// to it or change its attributes, which while it is empty makes it a junction; `logs` with
@@ -48,7 +55,7 @@ pub(crate) fn logs_folder(program_data: &Path) -> PathBuf {
 /// it. A missing folder is made in the folder that judgement judged ([`Judged`]); one that appears while its parent is
 /// judged is held to how it is made, and one that appears after that (as it is made) is refused, never adopted. One
 /// that is there is held to how it is made before it is judged, so that one made otherwise (an older goetia's) is
-/// refused as not as made (delete it), not for the rights it holds. Call it from every elevated write that registers a
+/// refused as not as made, not for the rights it holds. Call it from every elevated write that registers a
 /// shim.
 pub(crate) fn make_goetia_folders(program_data: &Path, judge: impl Fn(&Path) -> Result<Judged>) -> Result<()> {
     goetia_folders(program_data, judge, Making::Make).map(drop)
@@ -103,12 +110,7 @@ pub(crate) fn ownership(folder: &Path) -> Result<FolderOwnership> {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(FolderOwnership::Foreign),
         Err(e) => return Err(Error::os_at("read the owner of", folder, e)),
     };
-    let reparse = reparse_tag(&file).map_err(|e| Error::os_at("read the type of", folder, e))?;
-    let directory = file
-        .metadata()
-        .map_err(|e| Error::os_at("read the type of", folder, e))?
-        .is_dir();
-    if reparse.is_some() || !directory || !is_trusted(&file_owner(&file, folder)?) {
+    if !is_plain_directory(&file, folder)? || !is_trusted(&file_owner(&file, folder)?) {
         return Ok(FolderOwnership::Foreign);
     }
     Ok(FolderOwnership::Goetias)
@@ -122,6 +124,7 @@ pub(crate) fn goetia_folders(
     judge: impl Fn(&Path) -> Result<Judged>,
     making: Making,
 ) -> Result<FolderOutcome> {
+    let judge = |path: &Path| judge_own(program_data, path, &judge);
     let goetia = goetia_folder(program_data);
     let found = judged(&goetia, &Descriptor::for_folder()?, &judge, making)?;
     if found == FolderOutcome::Absent || making == Making::Nothing {
@@ -172,16 +175,67 @@ pub(crate) fn ensure_as_made(
     Ok(FolderOutcome::Present)
 }
 
+/// `judge`'s judgement of `path`, which is one of goetia's own folders under `program_data`. One of those folders that
+/// it finds unsafe was changed since it was held to how goetia makes it, and is refused as one that is not as made.
+pub(crate) fn judge_own(program_data: &Path, path: &Path, judge: &impl Fn(&Path) -> Result<Judged>) -> Result<Judged> {
+    judge(path).or_else(|e| {
+        if let Error::FolderUnsafe { path: refused, .. } = &e {
+            for (folder, wanted) in own_folders(program_data)? {
+                if *refused == display_path(&folder) {
+                    held_as_made(&folder, &wanted)?;
+                }
+            }
+        }
+        Err(e)
+    })
+}
+
+/// Goetia's own folders under `program_data`, with what makes each.
+fn own_folders(program_data: &Path) -> Result<[(PathBuf, Descriptor); 3]> {
+    Ok([
+        (goetia_folder(program_data), Descriptor::for_folder()?),
+        (logs_folder(program_data), Descriptor::for_logs()?),
+        (runs_folder(program_data), Descriptor::for_folder()?),
+    ])
+}
+
 /// `Present` when `folder`, which is there, is as `wanted` makes it (owner, protection and entries), and
 /// [`Error::FolderNotAsMade`] when it is not. Reads only.
 fn held_as_made(folder: &Path, wanted: &Descriptor) -> Result<FolderOutcome> {
-    if is_as_wanted(&read_path(folder)?, &wanted.wanted()?) {
-        Ok(FolderOutcome::Present)
-    } else {
-        Err(Error::FolderNotAsMade {
-            path: folder.to_path_buf(),
-        })
+    let (actual, expected) = (read_path(folder)?, wanted.wanted()?);
+    if is_as_wanted(&actual, &expected) {
+        return Ok(FolderOutcome::Present);
     }
+    let file = open_unfollowed(folder).map_err(|e| Error::os_at("read the type of", folder, e))?;
+    let found = if is_plain_directory(&file, folder)? {
+        debug_assert_eq!(expected.owner, administrators(), "the command makes them the owner");
+        // The command names the path as text, and Windows PowerShell takes no `\\?\` form.
+        let path: Vec<u16> =
+            display_path(&std::path::absolute(folder).map_err(|e| Error::os_at("resolve", folder, e))?)
+                .as_os_str()
+                .encode_wide()
+                .collect();
+        OwnFolderFound::Folder {
+            differences: differences(&actual, &expected, account_name),
+            command: restoring_command(&path, &wanted.dacl_sddl()?),
+        }
+    } else {
+        OwnFolderFound::NotAFolder
+    };
+    Err(Error::FolderNotAsMade {
+        path: folder.to_path_buf(),
+        found: Box::new(found),
+    })
+}
+
+/// Whether `file`, which [`open_unfollowed`] opened at `path`, is a directory and no link or other reparse point.
+fn is_plain_directory(file: &File, path: &Path) -> Result<bool> {
+    let reparse = reparse_tag(file).map_err(|e| Error::os_at("read the type of", path, e))?;
+    let directory = file
+        .metadata()
+        .map_err(|e| Error::os_at("read the type of", path, e))?
+        .is_dir();
+    Ok(reparse.is_none() && directory)
 }
 
 /// The folder `id` names, for the machine. `name` stands for it in an error.

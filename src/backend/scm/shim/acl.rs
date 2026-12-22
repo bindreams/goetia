@@ -39,14 +39,20 @@
 //! three, since a writer that is the shim's own account gains nothing by redirecting its own appends.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod difference;
 #[cfg(windows)]
 mod log;
+mod powershell;
 mod protected;
 
+#[cfg(windows)]
+pub(crate) use difference::differences;
 #[cfg(windows)]
 pub(crate) use log::check_log;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub(crate) use log::missing_folder_statements;
+#[cfg(windows)]
+pub(crate) use powershell::restoring_command;
 
 use std::path::PathBuf;
 

@@ -66,7 +66,10 @@ use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
 use self::files::DeleteOutcome;
 use super::dir::{Dir, ParentDir, SHARE_ALL};
-use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
+use super::folder::{
+    FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, judge_own, ownership,
+    runs_folder,
+};
 use super::shim::acl::{Descriptor, FolderCheck, Judged};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, OwnFolderKind, Result};
@@ -390,7 +393,7 @@ pub(crate) enum PauseKind {
 impl Runs {
     /// The records of task `id` under `program_data`: `<program_data>\Goetia\runs\<id>`.
     pub(crate) fn of(program_data: &std::path::Path, id: &Id) -> Runs {
-        let runs = goetia_folder(program_data).join("runs");
+        let runs = runs_folder(program_data);
         Runs {
             id: id.to_string(),
             dir: runs.join(id.to_string()),
@@ -452,7 +455,9 @@ impl Runs {
         if goetia_folders(self.program_data(), &judge, making)? == FolderOutcome::Absent {
             return Ok(FolderOutcome::Absent);
         }
-        ensure_as_made(&self.root, &Descriptor::for_folder()?, making, &judge)
+        ensure_as_made(&self.root, &Descriptor::for_folder()?, making, &|path| {
+            judge_own(self.program_data(), path, &judge)
+        })
     }
 
     pub(crate) fn program_data(&self) -> &Path {

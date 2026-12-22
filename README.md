@@ -1659,9 +1659,37 @@ reads Task Scheduler, not these), and a later run prunes the older records.
 the shim folder's permissions and `Goetia\logs` for SYSTEM and Administrators
 alone, and judges each with the shim folder's permission check. An `install` of a
 task also makes `Goetia\runs` with the shim folder's permissions; the permission
-check does not judge it, and it is held only to how `install` makes it. One of
-these that is there and is not as `install` makes it is refused, never repaired:
-delete it by hand and run `install` again.
+check does not judge it, and it is held only to how `install` makes it.
+
+### Refusal of goetia's own folders on Windows
+
+`install` refuses `%ProgramData%\Goetia`, `Goetia\logs` or `Goetia\runs` when it is there with
+another owner or other permissions than `install` gives it, and changes nothing. A
+`Goetia` made by goetia 0.4.0 or earlier is refused this way, because it inherits the
+permissions of `%ProgramData%`, which let every user add to it. The error names the
+folder, lists what differs, and ends with a command that gives the folder goetia's
+owner and permissions:
+
+```
+refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. What differs:
+  - inheritance is on: the folder takes permissions from the folder it is in; goetia turns that off
+  - should not be there: CREATOR OWNER allowed: full control (everything in it, not the folder itself)
+  - should not be there: BUILTIN\Users allowed: read and execute (this folder and everything in it)
+  - should not be there: BUILTIN\Users allowed: create files, create folders, write extended attributes, write attributes (this folder and the folders in it)
+  - missing: Everyone allowed: read and execute (this folder and everything in it)
+```
+
+1. Make sure the folder has not been tampered with: it is a folder and not a link, and
+   it holds nothing you do not expect. An account that could change the folder may have
+   put something in it, and a program that already has the folder open keeps its access
+   after the permissions change.
+2. Paste the command into an elevated Command Prompt or PowerShell. It makes
+   Administrators the owner and replaces all of the folder's permissions. The logs and
+   run records in the folder stay.
+3. Run `install` again. It checks each folder in turn, so it may refuse the next one.
+
+A link or a file in the place of one of these folders is refused without a command:
+delete it, and `install` makes the folder.
 
 ### Shipping the shim from a library
 
@@ -1994,13 +2022,6 @@ A directory on a volume that keeps no permissions (FAT) never passes. A director
 under `C:\` or `%ProgramData%` does not pass either: it inherits rights for other users. Changes made after
 `install` are not judged, except that the shim refuses a link at the log's name each time it opens the log. To
 use goetia's own log instead, remove `logs:`.
-
-A `%ProgramData%\Goetia` made by an earlier goetia inherits what
-`%ProgramData%` gives, so every user can add to it, and goetia refuses it, as it
-does a `Goetia\logs` that every user can read. To upgrade, stop the services and
-tasks an earlier goetia installed, delete `%ProgramData%\Goetia` (keep any log
-you want from `logs` first), and run `goetia daemon install` for each daemon
-again.
 
 `sc query` shows the difference between your command failing and the shim
 failing:
