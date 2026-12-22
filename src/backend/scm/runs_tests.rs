@@ -2431,7 +2431,7 @@ fn a_goetia_folder_that_is_there_and_is_not_as_made_is_refused_and_left_alone() 
 
     let refused = runs.ensure_roots(&enabled()).unwrap_err();
 
-    let Error::FolderNotAsMade { path } = &refused else {
+    let Error::FolderNotAsMade { path, .. } = &refused else {
         panic!("expected a refusal, got {refused:?}");
     };
     assert_eq!(path, &goetia);
@@ -2455,7 +2455,7 @@ fn a_runs_folder_that_is_there_and_is_not_as_wanted_is_refused_and_left_alone(#[
 
     let refused = runs.ensure_roots(&disabled()).unwrap_err();
 
-    let Error::FolderNotAsMade { path } = &refused else {
+    let Error::FolderNotAsMade { path, .. } = &refused else {
         panic!("expected a refusal, got {refused:?}");
     };
     assert_eq!(path, &root);
@@ -2508,7 +2508,7 @@ fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
     assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign);
     let refused = runs.ensure_roots(&enabled()).unwrap_err();
     assert!(
-        matches!(&refused, Error::FolderNotAsMade { path } if path == &goetia),
+        matches!(&refused, Error::FolderNotAsMade { path, .. } if path == &goetia),
         "{refused:?}"
     );
     assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
@@ -2552,7 +2552,7 @@ fn judging_the_roots_reads_runs_from_itself_and_refuses_one_not_as_made(#[fixtur
         runs.ensure_roots(&disabled()).unwrap_err(),
     ] {
         assert!(
-            matches!(&refused, Error::FolderNotAsMade { path } if path == &runs.root),
+            matches!(&refused, Error::FolderNotAsMade { path, .. } if path == &runs.root),
             "{refused:?}"
         );
     }
