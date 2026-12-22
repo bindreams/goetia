@@ -165,7 +165,7 @@ winreg = "0.56"
 # protected DACL a shim file is created with, and `%ProgramFiles%` (`SHGetKnownFolderPath`, whose
 # string `CoTaskMemFree` releases: `Win32_System_Com`), and the `NtOpenFile` status that tells a file
 # whose delete is pending from one a permission protects (`Wdk_Storage_FileSystem`, `Win32_System_IO`;
-# `scm::runs::files`).
+# `scm::runs::files`). `Win32_Globalization` converts a raw character typed at the password prompt (`cli::password`).
 #
 # The shim (`src/backend/scm/shim/run/`) adds `Win32_System_EventLog`, the
 # version-skew/log-path-denied fallback channel — see
@@ -175,6 +175,7 @@ winreg = "0.56"
 # request itself.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Authentication_Identity",

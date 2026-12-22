@@ -11,7 +11,7 @@ use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows_sys::Win32::System::Console::{
     CAPSLOCK_ON, ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer, GetStdHandle, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT,
     KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED, MOUSE_EVENT, STD_ERROR_HANDLE, STD_HANDLE,
-    STD_INPUT_HANDLE, SetStdHandle, WriteConsoleInputW,
+    STD_INPUT_HANDLE, SetConsoleCP, SetConsoleOutputCP, SetStdHandle, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -284,6 +284,57 @@ fn the_prompt_reads_a_real_console_and_puts_its_mode_back() {
         let (answer, _) = asked_on(&keys, &keys, &[press(VK_ESCAPE, 0x1B), ctrl_c()]);
         assert!(matches!(answer, Err(PromptError::Cancelled)), "{answer:?}");
     });
+}
+
+/// A character the console marks as raw is one of its output code page, not of its input one, and is converted as the
+/// console's own reader converts it. Only the release of Alt is.
+#[skuld::test]
+fn a_raw_character_is_converted_from_the_output_code_page() {
+    on_its_own_console("a_raw_character_is_converted_from_the_output_code_page", || {
+        let keys = open("CONIN$");
+        // The code pages are not put back: the console is this process's own, and ends with it.
+        let output_page = |page| {
+            // SAFETY: takes no pointer.
+            assert_ne!(unsafe { SetConsoleOutputCP(page) }, 0, "{}", io::Error::last_os_error());
+        };
+        output_page(437);
+        // SAFETY: takes no pointer.
+        assert_ne!(unsafe { SetConsoleCP(1252) }, 0, "{}", io::Error::last_os_error());
+        // 0xE1 is U+00DF in code page 437, and U+00E1 in 1252 and as a UTF-16 unit.
+        let marked = |down, vk| key(down, 1, vk, 0xE1, ALTNUMPAD_BIT);
+        let events = [
+            marked(true, 0),
+            press(VK_MENU, 0),
+            marked(false, VK_MENU),
+            press(VK_MENU, 0),
+            release(VK_MENU, 0xE1),
+            press(VK_RETURN, 13),
+            // Not read. It ends the ask of a reader that missed Enter, which would wait for good.
+            ctrl_c(),
+        ];
+        let (answer, _) = asked_on(&keys, &keys, &events);
+        assert_eq!(answer.expect("an answer"), "\u{E1}\u{DF}\u{E1}");
+
+        // 65001 has no conversion with glyphs: nothing is typed, and no star shows.
+        output_page(65001);
+        let events = [
+            marked(false, VK_MENU),
+            press(0, u16::from(b'a')),
+            press(VK_RETURN, 13),
+            ctrl_c(),
+        ];
+        let (answer, shown) = asked_on(&keys, &keys, &events);
+        assert_eq!(answer.expect("an answer"), "a");
+        assert_eq!(shown, "Password of task account `alice` for `nightly`: *\r\n");
+    });
+}
+
+/// A raw character of two bytes has the first in its high byte. A pair that is no character of the code page types
+/// nothing, not a substitute.
+#[skuld::test]
+fn a_raw_character_of_two_bytes_is_converted_as_a_pair() {
+    assert_eq!(unit_of_raw(0x82A0, 932), Some(0x3042));
+    assert_eq!(unit_of_raw(0x8120, 932), None);
 }
 
 /// `<con` gives a program a console for its standard input, open for reading only, which cannot change the console's

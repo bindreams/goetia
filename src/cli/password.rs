@@ -7,9 +7,11 @@ use std::io::{self, IsTerminal as _, Write as _};
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle};
 
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MB_USEGLYPHCHARS, MultiByteToWideChar};
 use windows_sys::Win32::System::Console::{
-    CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
-    GetConsoleMode, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW, SetConsoleMode,
+    ALTNUMPAD_BIT, CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetConsoleOutputCP, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
+    SetConsoleMode,
 };
 use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 
@@ -132,22 +134,49 @@ impl<'a> Typing<'a> {
 }
 
 /// The unit `record` types, and how many times. A key types as it goes down, except that a character given by its
-/// number (Alt and the keypad) comes as Alt goes up.
+/// number (Alt and the keypad) comes as Alt goes up, and is converted if the console marks it as raw.
 fn typed(record: &INPUT_RECORD) -> Option<(u16, u16)> {
     if u32::from(record.EventType) != KEY_EVENT {
         return None;
     }
     // SAFETY: the record's type says that it holds a key event.
     let key = unsafe { record.Event.KeyEvent };
-    // SAFETY: `ReadConsoleInputW` gives the character as a UTF-16 unit; any bits are a `u16`.
+    // SAFETY: the character is a UTF-16 unit, or a raw one where `ALTNUMPAD_BIT` marks Alt's release; any bits are a
+    // `u16`.
     let unit = unsafe { key.uChar.UnicodeChar };
-    let times = match (key.bKeyDown != 0, key.wVirtualKeyCode) {
-        (true, _) => key.wRepeatCount.max(1),
-        (false, VK_MENU) => 1,
+    let (unit, times) = match (key.bKeyDown != 0, key.wVirtualKeyCode) {
+        (true, _) => (unit, key.wRepeatCount.max(1)),
+        (false, VK_MENU) if key.dwControlKeyState & ALTNUMPAD_BIT != 0 => {
+            // The output code page, not the input one: it is what the console's own reader converts with.
+            // SAFETY: takes no pointer.
+            (unit_of_raw(unit, unsafe { GetConsoleOutputCP() })?, 1)
+        }
+        (false, VK_MENU) => (unit, 1),
         (false, _) => return None,
     };
     // A key that types nothing carries 0. Passed on, it would part the halves of a surrogate pair.
     (unit != 0).then_some((unit, times))
+}
+
+/// The UTF-16 unit of `raw`, a character of `code_page`: one byte, or two with the first in the high byte. `None`
+/// where the conversion fails, as it does for 65001, which takes neither flag.
+fn unit_of_raw(raw: u16, code_page: u32) -> Option<u16> {
+    let bytes = raw.to_be_bytes();
+    let bytes = &bytes[usize::from(bytes[0] == 0)..];
+    let mut unit = 0;
+    // SAFETY: `bytes` has the length passed beside it; `unit` has room for the one unit asked for.
+    let written = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            // Without the second, bytes that are no character become a substitute one.
+            MB_USEGLYPHCHARS | MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            &mut unit,
+            1,
+        )
+    };
+    (written == 1).then_some(unit)
 }
 
 /// The next record of the console `keys`, waiting for one.
