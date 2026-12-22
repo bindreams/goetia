@@ -200,6 +200,12 @@ struct Store {
     calls: Vec<(&'static str, String)>,
     /// The id of every `read_for_install`, kept apart from `calls`: a read is no request to the manager.
     install_reads: Vec<String>,
+    /// Whether `begin_install` asks whether the install writes: see [`Fake::seed_reads_ahead`].
+    reads_ahead: bool,
+    /// What each of those asks was told.
+    read_ahead: Vec<bool>,
+    /// What `installed` warns of at an id, if seeded: see [`Fake::seed_installed_warning`].
+    installed_warnings: BTreeMap<String, String>,
     prepared: Vec<(Vec<Step>, Budget)>,
     /// What a run of each task does, by id; absent means a clean exit and no output.
     run_scripts: BTreeMap<String, RunScript>,
@@ -537,6 +543,24 @@ impl Fake {
     pub fn seed_installed_fails(&self, id: &str, error: impl Fn() -> Error + Send + Sync + 'static) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         state.installed_fails.insert(id.to_string(), Failure(Arc::new(error)));
+    }
+
+    /// Test-only seeding: reading back what is installed at `id` warns with `line`, as a Windows task's does when
+    /// the account it is registered for cannot be looked up.
+    pub fn seed_installed_warning(&self, id: &str, line: &str) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        state.installed_warnings.insert(id.to_string(), line.to_string());
+    }
+
+    /// Test-only seeding: `begin_install` asks whether the install writes, as SCM's does to ask for a password
+    /// before its lock.
+    pub fn seed_reads_ahead(&self) {
+        self.state.lock().expect("Fake mutex poisoned").reads_ahead = true;
+    }
+
+    /// What each install that [read ahead](Self::seed_reads_ahead) was told, in order.
+    pub fn read_ahead(&self) -> Vec<bool> {
+        self.state.lock().expect("Fake mutex poisoned").read_ahead.clone()
     }
 
     /// Test-only seeding: what `uninstall` of an id that is not installed cleans up (see
@@ -911,9 +935,15 @@ impl crate::backend::Backend for Fake {
         &self,
         spec: &DaemonSpec,
         _desired: &String,
-        _writes: impl FnOnce() -> Result<bool>,
+        writes: impl FnOnce() -> Result<bool>,
         _reservation: &mut (),
     ) -> Result<FakeScope> {
+        // Not under the mutex: `writes` reads through this fake.
+        let reads_ahead = self.state.lock().expect("Fake mutex poisoned").reads_ahead;
+        if reads_ahead {
+            let writes = writes()?;
+            self.state.lock().expect("Fake mutex poisoned").read_ahead.push(writes);
+        }
         let state = self.state.lock().expect("Fake mutex poisoned");
         if state.opaque.contains(spec.common().id.as_str()) {
             return Err(Store::undetermined(&spec.common().id));
@@ -999,6 +1029,7 @@ impl crate::backend::Backend for Fake {
                 .get(id.as_str())
                 .cloned()
                 .unwrap_or(ExternalConfig::Absent),
+            warning: state.installed_warnings.get(id.as_str()).cloned(),
         })
     }
 

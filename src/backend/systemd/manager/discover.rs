@@ -480,6 +480,7 @@ pub(super) fn installed(snapshot: &Fragment) -> Result<InstalledDefinition<Units
     Ok(InstalledDefinition {
         definition: units,
         external: dropin_external_config(id, &dirs),
+        warning: None,
     })
 }
 

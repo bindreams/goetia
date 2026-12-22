@@ -423,6 +423,9 @@ impl<S> ScanEntry<S> {
 pub(crate) struct InstalledDefinition<D> {
     pub definition: D,
     pub external: ExternalConfig,
+    /// A line for the person about what the read could not check. The caller says it, not the backend: an install
+    /// reads more than once, and only the read that decides is reported.
+    pub warning: Option<String>,
 }
 
 /// How a [`Backend::write`] went.

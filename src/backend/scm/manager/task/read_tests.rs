@@ -384,7 +384,9 @@ fn the_account_of_a_task_whose_blob_will_not_decode_is_not_compared() {
     let (_, mut snapshot) = alices(OLD_SID);
     snapshot.blob = Err(Arc::new(Error::blob("test")));
 
-    let compared = snapshot.other_account(knowing(&[("alice", NEW_SID), (OLD_SID, OLD_SID)]));
+    let compared = snapshot
+        .other_account(knowing(&[("alice", NEW_SID), (OLD_SID, OLD_SID)]))
+        .map(|(_, compared)| compared);
 
     assert!(compared.is_err(), "{compared:?}");
 }
@@ -434,24 +436,34 @@ fn the_account_a_registration_is_for_is_compared_whatever_the_xml_reads_as() {
     let (start, end) = (xml.find("<Actions").unwrap(), xml.find("</Actions>").unwrap());
     xml.replace_range(start..end + "</Actions>".len(), "");
 
-    let compared = snapshot.other_account(knowing(&[("alice", NEW_SID), (OLD_SID, OLD_SID)]));
+    let (_, compared) = snapshot
+        .other_account(knowing(&[("alice", NEW_SID), (OLD_SID, OLD_SID)]))
+        .unwrap();
 
     assert_eq!(compared.unwrap(), Some(OLD_SID.to_owned()));
 }
 
-/// The line on stderr that says a lookup could not answer names the task and the failure.
+/// A read whose lookup could not answer warns, naming the task and the failure, for its caller to say; one whose
+/// lookups answered has nothing to warn of.
 #[skuld::test]
-fn the_warning_of_an_account_that_could_not_be_checked_names_the_task_and_the_failure() {
-    let line = unchecked_warning(&id(), &denied("alice"));
+fn a_read_whose_account_could_not_be_checked_warns_naming_the_task_and_the_failure() {
+    let (_, snapshot) = alices(OLD_SID);
+    let scm = Scm::new();
+
+    let unchecked = scm.task_installed_with(&snapshot, |name, _| Err(denied(name))).unwrap();
+    let checked = scm
+        .task_installed_with(&snapshot, knowing(&[("alice", OLD_SID), (OLD_SID, OLD_SID)]))
+        .unwrap();
 
     assert_eq!(
-        line,
-        format!(
+        unchecked.warning,
+        Some(format!(
             "warning: the account the task `nightly` is registered for could not be checked, so it is taken to be \
              the one its user names: {}",
-            denied("alice").report()
-        )
+            denied(OLD_SID).report()
+        ))
     );
+    assert_eq!(checked.warning, None);
 }
 
 /// A `user.id` the install resolves as a SID string is resolved so by the read, whatever its case: the same

@@ -24,22 +24,30 @@ struct Found<S> {
     ownership: Ownership,
     external: ExternalConfig,
     snapshot: Option<S>,
+    /// [`InstalledDefinition::warning`](crate::backend::InstalledDefinition::warning) of the read, if one was made.
+    warning: Option<String>,
 }
 
 /// Classify `read` as `decide` wants it. A foreign id is never compared.
 fn classify<B: Backend>(b: &B, read: ReadOutcome<B::Snapshot>) -> Found<B::Snapshot> {
-    let (ownership, external, snapshot) = match read {
-        ReadOutcome::Absent => (Ownership::Absent, ExternalConfig::Absent, None),
-        ReadOutcome::Foreign { .. } => (Ownership::Foreign, ExternalConfig::Absent, None),
-        ReadOutcome::Marked(snapshot) => {
-            let (ownership, external) = judge(b, &snapshot);
-            (ownership, external, Some(snapshot))
-        }
-    };
-    Found {
+    let unmarked = |ownership| Found {
         ownership,
-        external,
-        snapshot,
+        external: ExternalConfig::Absent,
+        snapshot: None,
+        warning: None,
+    };
+    match read {
+        ReadOutcome::Absent => unmarked(Ownership::Absent),
+        ReadOutcome::Foreign { .. } => unmarked(Ownership::Foreign),
+        ReadOutcome::Marked(snapshot) => {
+            let (ownership, external, warning) = judge(b, &snapshot);
+            Found {
+                ownership,
+                external,
+                snapshot: Some(snapshot),
+                warning,
+            }
+        }
     }
 }
 
@@ -66,10 +74,17 @@ impl RegenerationFailure {
 }
 
 /// A marked service's ownership: its embedded spec must name the requested id, and is regenerated
-/// against the snapshot and compared with what is installed.
-fn judge<B: Backend>(b: &B, snapshot: &B::Snapshot) -> (Ownership, ExternalConfig) {
+/// against the snapshot and compared with what is installed. The last of the three is the read's
+/// [`InstalledDefinition::warning`](crate::backend::InstalledDefinition::warning).
+fn judge<B: Backend>(b: &B, snapshot: &B::Snapshot) -> (Ownership, ExternalConfig, Option<String>) {
     let id = snapshot.id();
-    let unusable = |reason, recovery| (Ownership::OursUnusable { reason, recovery }, ExternalConfig::Absent);
+    let unusable = |reason, recovery| {
+        (
+            Ownership::OursUnusable { reason, recovery },
+            ExternalConfig::Absent,
+            None,
+        )
+    };
     let uninstall_advice = || Some(decide::unusable_recovery(id.as_str()));
 
     let blob = match snapshot.blob() {
@@ -84,6 +99,7 @@ fn judge<B: Backend>(b: &B, snapshot: &B::Snapshot) -> (Ownership, ExternalConfi
                 installed: blob.spec.common().id.clone(),
             },
             ExternalConfig::Absent,
+            None,
         );
     }
     // Read first: a backend that reads what is installed to regenerate (SCM) would otherwise report
@@ -93,6 +109,7 @@ fn judge<B: Backend>(b: &B, snapshot: &B::Snapshot) -> (Ownership, ExternalConfi
         Ok(on_disk) => on_disk,
         Err(e) => return unusable(Reason::failed(e), None),
     };
+    let warning = on_disk.warning;
     match b.regenerate(&blob.spec, snapshot) {
         Ok(regenerated) => (
             Ownership::Ours {
@@ -101,14 +118,18 @@ fn judge<B: Backend>(b: &B, snapshot: &B::Snapshot) -> (Ownership, ExternalConfi
                 on_disk: on_disk.definition.to_string(),
             },
             on_disk.external,
+            warning,
         ),
-        Err(e) => match RegenerationFailure::of(e) {
-            RegenerationFailure::HostUnreadable(read) => unusable(Reason::failed(read), None),
-            RegenerationFailure::SpecUnregenerable(e) => unusable(
-                Reason::because("cannot regenerate the embedded spec", e),
-                uninstall_advice(),
-            ),
-        },
+        Err(e) => {
+            let (ownership, external, _) = match RegenerationFailure::of(e) {
+                RegenerationFailure::HostUnreadable(read) => unusable(Reason::failed(read), None),
+                RegenerationFailure::SpecUnregenerable(e) => unusable(
+                    Reason::because("cannot regenerate the embedded spec", e),
+                    uninstall_advice(),
+                ),
+            };
+            (ownership, external, warning)
+        }
     }
 }
 
@@ -177,18 +198,29 @@ pub(crate) fn install<B: Backend>(
     force: bool,
     reservation: &mut B::Reservation,
 ) -> Result<Outcome> {
+    install_with(b, spec, force, reservation, &mut io::stderr())
+}
+
+/// [`install`], with its warnings written to `err`.
+fn install_with<B: Backend>(
+    b: &B,
+    spec: &DaemonSpec,
+    force: bool,
+    reservation: &mut B::Reservation,
+    err: &mut dyn Write,
+) -> Result<Outcome> {
     // Rendered once, before the scope: what a backend takes or writes in `begin_install` (SCM's
     // lock and its provider's file) is never taken for an install that cannot be rendered.
     let desired = b.render_for_install(spec)?;
     let desired_text = desired.to_string();
-    // Read ahead of the scope only if `begin_install` calls it; the read under the scope decides.
+    // Read ahead of the scope only if `begin_install` calls it; the read under the scope decides, and alone warns.
     let planned =
-        || plan(b, spec, &desired_text, force).map(|(outcome, _)| disposition(&outcome) == Disposition::Write);
+        || plan(b, spec, &desired_text, force).map(|planned| disposition(&planned.outcome) == Disposition::Write);
     let mut scope = b.begin_install(spec, &desired, planned, reservation)?;
 
     // No cap: `Raced` is a state change the backend detected, not a wait for time to pass.
     loop {
-        let (outcome, snapshot) = plan(b, spec, &desired_text, force)?;
+        let (outcome, snapshot) = plan(b, spec, &desired_text, force)?.warned(err);
         match disposition(&outcome) {
             Disposition::Write => {
                 let written = b.write(spec, &desired, &outcome, snapshot.as_ref(), &mut scope, reservation);
@@ -247,9 +279,29 @@ fn disposition(outcome: &Outcome) -> Disposition {
     }
 }
 
-/// What an install of `spec` that renders `desired` finds now, under `force`: `decide`'s outcome, with the
-/// snapshot a write takes.
-fn plan<B: Backend>(b: &B, spec: &DaemonSpec, desired: &str, force: bool) -> Result<(Outcome, Option<B::Snapshot>)> {
+/// What an install finds ([`plan`]).
+struct Plan<S> {
+    /// `decide`'s.
+    outcome: Outcome,
+    /// What a write takes.
+    snapshot: Option<S>,
+    /// The read's warning, which nothing has said yet.
+    warning: Option<String>,
+}
+
+impl<S> Plan<S> {
+    /// The outcome and the snapshot, once the warning, if any, is written to `err`. A failed write is ignored: it
+    /// fails nothing the install does.
+    fn warned(self, err: &mut dyn Write) -> (Outcome, Option<S>) {
+        if let Some(warning) = self.warning {
+            let _ = writeln!(err, "{warning}");
+        }
+        (self.outcome, self.snapshot)
+    }
+}
+
+/// What an install of `spec` that renders `desired` finds now, under `force`.
+fn plan<B: Backend>(b: &B, spec: &DaemonSpec, desired: &str, force: bool) -> Result<Plan<B::Snapshot>> {
     let found = classify(b, b.read_for_install(spec)?);
     let outcome = decide::decide(
         &found.ownership,
@@ -259,14 +311,18 @@ fn plan<B: Backend>(b: &B, spec: &DaemonSpec, desired: &str, force: bool) -> Res
         force,
         &found.external,
     );
-    Ok((outcome, found.snapshot))
+    Ok(Plan {
+        outcome,
+        snapshot: found.snapshot,
+        warning: found.warning,
+    })
 }
 
 /// Always as if `force` were `false`: the forced outcome would hide the conflict `--force` exists
 /// to let a user decide about.
 pub(crate) fn preview<B: Backend>(b: &B, spec: &DaemonSpec) -> Result<Outcome> {
     let desired = b.render_for_install(spec)?.to_string();
-    plan(b, spec, &desired, false).map(|(outcome, _)| outcome)
+    Ok(plan(b, spec, &desired, false)?.warned(&mut io::stderr()).0)
 }
 
 // status and list =====================================================================================================

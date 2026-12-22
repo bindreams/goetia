@@ -5,7 +5,7 @@
 //! may not decode, and the marker alone is proof of ownership.
 
 use std::cell::Cell;
-use std::io::{self, Write as _};
+use std::io;
 use std::sync::Arc;
 
 use super::api::{Instance, Registered};
@@ -76,36 +76,15 @@ impl TaskSnapshot {
         })
     }
 
-    /// What the registration is for, when that is not the account the blob's user names now: the registered
-    /// SID's text, the principal's text marked as naming no account ([`unmapped`]), or [`NO_PRINCIPAL`] when
-    /// there is none. `None` when it is for that account, when the account is built in, and when a lookup fails
-    /// for any other reason than "no such account": such a difference is not known, so the blob's account stands
-    /// until a lookup answers, and a line on stderr says the check was skipped.
-    ///
-    /// The comparison `read` shows. Compares the blob's account with the principal of the stored XML, which is read
-    /// once. An error when the blob did not decode, when its user names no task account, and when the XML's
-    /// principal cannot be read.
-    pub(super) fn other_account(
-        &self,
-        lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
-    ) -> Result<Option<String>> {
-        let (_, compared) = self.compared_account(lookup)?;
-        compared.or_else(|e| {
-            // Not `eprintln!`, which panics when the write fails: this is a fallback that fails nothing.
-            let _ = writeln!(io::stderr(), "{}", unchecked_warning(&self.id, &e));
-            Ok(None)
-        })
-    }
-
-    /// [`Self::other_account`] for `enable` and `disable`, which refuse by it a registration that stays under the
-    /// blob's account ([`StoredAccount::Blob`](super::write::StoredAccount)), with the blob it decoded. A lookup that
-    /// cannot answer fails it, as it fails an install ([`Self::stored`]): registered again unchecked, the task could
-    /// move to another account.
+    /// [`Self::other_account`]'s answer and the decoded blob, for `enable` and `disable`, which refuse on it when the
+    /// registration stays under the blob's account ([`StoredAccount::Blob`](super::write::StoredAccount)). A lookup
+    /// that cannot answer fails it, as it fails an install ([`Self::stored`]): registered again unchecked, the task
+    /// could move to another account.
     pub(super) fn checked_account(
         &self,
         lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
     ) -> Result<(&Blob, Option<String>)> {
-        let (blob, compared) = self.compared_account(lookup)?;
+        let (blob, compared) = self.other_account(lookup)?;
         let other = compared.map_err(|e| Error::Step {
             what: format!("check the account the task `{}` is registered for", self.id),
             source: Box::new(e),
@@ -113,9 +92,14 @@ impl TaskSnapshot {
         Ok((blob, other))
     }
 
-    /// The comparison of [`Self::other_account`] and the blob it decoded, with a lookup that could not answer kept
-    /// apart as the inner error.
-    fn compared_account(
+    /// The decoded blob, and what the registration is for when that is not the account the blob's user names now: the
+    /// registered SID's text, the principal's text marked as naming no account ([`unmapped`]), or [`NO_PRINCIPAL`]
+    /// when there is none. `None` when it is for that account, and when the account is built in. The inner error is a
+    /// lookup that failed for any other reason than "no such account": whether the two differ is not known.
+    ///
+    /// Compares the blob's account with the principal of the stored XML, which is read once. An error when the blob
+    /// did not decode, when its user names no task account, and when the XML's principal cannot be read.
+    fn other_account(
         &self,
         lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
     ) -> Result<(&Blob, Result<Option<String>>)> {
@@ -257,23 +241,29 @@ impl Scm {
 
     /// The definition as installed: the stored XML read back, showing the account the task is registered for
     /// ([`TaskSnapshot::other_account`]) in place of the blob's when they differ. A lookup failure other than
-    /// "no such account" shows the blob's account. The armed state is no part of it.
+    /// "no such account" shows the blob's account, with a warning that the check was skipped. The armed state is no
+    /// part of it.
     pub(super) fn task_installed_with(
         &self,
         snapshot: &TaskSnapshot,
         lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
     ) -> Result<InstalledDefinition<WindowsDefinition>> {
         let mut definition = snapshot.definition()?;
-        let registered = snapshot.other_account(lookup).map_err(|e| Error::InstalledUnreadable {
+        let (_, compared) = snapshot.other_account(lookup).map_err(|e| Error::InstalledUnreadable {
             id: snapshot.id.as_str().to_string(),
             source: Box::new(e),
         })?;
+        let (registered, warning) = match compared {
+            Ok(registered) => (registered, None),
+            Err(e) => (None, Some(unchecked_warning(&snapshot.id, &e))),
+        };
         if let Some(shown) = registered {
             definition = definition.shown_for(shown);
         }
         Ok(InstalledDefinition {
             definition: WindowsDefinition::Task(definition),
             external: ExternalConfig::Absent,
+            warning,
         })
     }
 

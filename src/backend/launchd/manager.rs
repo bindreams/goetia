@@ -1485,6 +1485,7 @@ impl backend::Backend for Launchd {
             // launchd has no drop-in or override that alters a job without touching its plist.
             // Enablement lives in the plist's directory, outside the compared surface.
             external: ExternalConfig::Absent,
+            warning: None,
         })
     }
 

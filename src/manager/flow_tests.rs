@@ -156,6 +156,65 @@ fn install_refuses_a_failed_comparison_with_its_error_alone() {
     }
 }
 
+/// A backend that asks before its scope whether the install writes (SCM, to ask a person for a password) is told
+/// yes for the outcomes that write the definition alone: a conflict or a refusal would throw the password away.
+#[skuld::test]
+fn an_install_read_ahead_says_whether_it_writes() {
+    let (mine, theirs) = (mk("frpc"), mk_as("frpc", "svc"));
+    type Seed<'a> = &'a dyn Fn(&Fake);
+    let edited: Seed = &|fake| fake.install_then_hand_edit(&mk("frpc"), "# hand-added directive\n");
+    let cases: [(&str, Seed, bool, bool); 9] = [
+        ("Create", &|_| (), false, true),
+        ("Update", &|fake| fake.seed_installed_as("frpc", &theirs), false, true),
+        ("Stale", &|fake| fake.seed_stale(&mine, "0.0.1"), false, true),
+        ("UpToDate", &|fake| fake.seed_installed_as("frpc", &mine), false, false),
+        ("Conflict", edited, false, false),
+        ("a forced Update", edited, true, true),
+        (
+            "RefuseForeign",
+            &|fake| fake.seed_foreign("frpc", "unrelated\n"),
+            false,
+            false,
+        ),
+        (
+            "RefuseOtherDaemon",
+            &|fake| fake.seed_installed_as("frpc", &mk("FRPC")),
+            false,
+            false,
+        ),
+        ("RefuseUnusable", &|fake| fake.seed_unusable("frpc"), false, false),
+    ];
+    for (outcome, seed, force, writes) in cases {
+        let fake = Fake::new();
+        seed(&fake);
+        fake.seed_reads_ahead();
+
+        let installed = fake.install(&mine, force).unwrap();
+
+        let named = outcome.strip_prefix("a forced ").unwrap_or(outcome);
+        assert!(format!("{installed:?}").starts_with(named), "{outcome}: {installed:?}");
+        assert_eq!(fake.read_ahead(), [writes], "{outcome}");
+    }
+}
+
+/// What the read of the installed definition warns of is said once by an install that read ahead of its scope too:
+/// by the read that decides.
+#[skuld::test]
+fn an_install_that_read_ahead_warns_once() {
+    const WARNING: &str = "warning: the account could not be checked";
+    let fake = Fake::new();
+    fake.seed_installed_as("frpc", &mk_as("frpc", "svc"));
+    fake.seed_installed_warning("frpc", WARNING);
+    fake.seed_reads_ahead();
+    let mut err = Vec::new();
+
+    let outcome = install_with(&fake, &mk("frpc"), false, &mut (), &mut err).unwrap();
+
+    assert!(matches!(outcome, Outcome::Update { .. }), "{outcome:?}");
+    assert_eq!(fake.read_ahead(), [true], "it read ahead");
+    assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
+}
+
 /// The write must notice the id changed since it was read. A flow that retried the write with the
 /// stale read would overwrite what appeared.
 #[skuld::test]

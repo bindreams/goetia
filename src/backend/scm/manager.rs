@@ -567,6 +567,7 @@ impl Scm {
         Ok(InstalledDefinition {
             definition,
             external: ExternalConfig::Absent,
+            warning: None,
         })
     }
 
@@ -877,6 +878,7 @@ impl Backend for Scm {
                 self.service_installed(snapshot).map(|installed| InstalledDefinition {
                     definition: WindowsDefinition::Service(installed.definition),
                     external: installed.external,
+                    warning: installed.warning,
                 })
             }
             WindowsSnapshot::Task(snapshot) => self.task_installed(snapshot),
