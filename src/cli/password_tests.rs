@@ -319,6 +319,11 @@ fn a_raw_character_is_converted_from_the_output_code_page() {
         output_page(65001);
         let events = [
             marked(false, VK_MENU),
+            // Alt+013 and Alt+03, marked and not: neither Enter nor Ctrl+C.
+            key(false, 1, VK_MENU, 13, ALTNUMPAD_BIT),
+            release(VK_MENU, 13),
+            key(false, 1, VK_MENU, 3, ALTNUMPAD_BIT),
+            release(VK_MENU, 3),
             press(0, u16::from(b'a')),
             press(VK_RETURN, 13),
             ctrl_c(),

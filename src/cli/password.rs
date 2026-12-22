@@ -137,7 +137,8 @@ impl<'a> Typing<'a> {
 }
 
 /// The unit `record` types, and how many times. A key types as it goes down, except that a character given by its
-/// number (Alt and the keypad) comes as Alt goes up, and is converted if the console marks it as raw.
+/// number (Alt and the keypad) comes as Alt goes up, and is converted if the console marks it as raw. A control character
+/// given so types nothing.
 fn typed(record: &INPUT_RECORD) -> Option<(u16, u16)> {
     if u32::from(record.EventType) != KEY_EVENT {
         return None;
@@ -149,12 +150,20 @@ fn typed(record: &INPUT_RECORD) -> Option<(u16, u16)> {
     let unit = unsafe { key.uChar.UnicodeChar };
     let (unit, times) = match (key.bKeyDown != 0, key.wVirtualKeyCode) {
         (true, _) => (unit, key.wRepeatCount.max(1)),
-        (false, VK_MENU) if key.dwControlKeyState & ALTNUMPAD_BIT != 0 => {
-            // The output code page, not the input one: it is what the console's own reader converts with.
-            // SAFETY: takes no pointer.
-            (unit_of_raw(unit, unsafe { GetConsoleOutputCP() })?, 1)
+        (false, VK_MENU) => {
+            let unit = if key.dwControlKeyState & ALTNUMPAD_BIT != 0 {
+                // The output code page, not the input one: it is what the console's own reader converts with.
+                // SAFETY: takes no pointer.
+                unit_of_raw(unit, unsafe { GetConsoleOutputCP() })?
+            } else {
+                unit
+            };
+            // Alt+013 gives Enter's character and Alt+03 Ctrl+C's: a number typed for a password must not end it.
+            if char::from_u32(unit.into()).is_some_and(char::is_control) {
+                return None;
+            }
+            (unit, 1)
         }
-        (false, VK_MENU) => (unit, 1),
         (false, _) => return None,
     };
     // A key that types nothing carries 0. Passed on, it would part the halves of a surrogate pair.
