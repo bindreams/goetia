@@ -902,10 +902,10 @@ fn as_user(spec: DaemonSpec, user: User) -> DaemonSpec {
     }
 }
 
-/// A refusal that names no account forgets every answer: the account that refused cannot be told, so each account
-/// is asked again.
+/// A refusal forgets the answer of the account it names, which is asked again, and no other's. One that names no
+/// account forgets every answer: the account that refused cannot be told.
 #[skuld::test]
-fn a_refusal_that_names_no_account_forgets_every_answer() {
+fn a_refusal_forgets_the_answer_of_its_account_or_every_answer_when_it_names_none() {
     assert!(
         std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
         "this test needs GOETIA_SERVICE_PASSWORD unset"
@@ -913,25 +913,31 @@ fn a_refusal_that_names_no_account_forgets_every_answer() {
     let host = command(r"C:\app\app.exe");
     let (provider, _) = FakeProvider::new(host.clone(), host);
     let prompt = identity::Stated::answering(
-        ["alice's", "bob's", "alice's again", "bob's again"]
+        ["alice's", "bob's", "alice's again", "alice's third", "bob's again"]
             .into_iter()
             .map(|answer| Ok(answer.to_owned()))
             .collect(),
     );
     let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());
     let id = Id::try_from("frpc").unwrap();
+    let sid = |rid: u32| crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, rid]);
     let password = |account: &str, rid: u32| {
-        let sid = crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, rid]);
-        mgr.password(&id, DaemonKind::Service, account, || Ok(sid)).unwrap()
+        mgr.password(&id, DaemonKind::Service, account, || Ok(sid(rid)))
+            .unwrap()
     };
     assert_eq!(password("alice", 1001), "alice's");
     assert_eq!(password("bob", 1002), "bob's");
 
-    mgr.forget_refused(|| Ok(None));
+    mgr.forget_refused(|| Ok(Some(sid(1001))));
 
     assert_eq!(password("alice", 1001), "alice's again");
+    assert_eq!(password("bob", 1002), "bob's");
+
+    mgr.forget_refused(|| Ok(None));
+
+    assert_eq!(password("alice", 1001), "alice's third");
     assert_eq!(password("bob", 1002), "bob's again");
-    assert_eq!(*prompt.asked.lock().unwrap(), ["alice", "bob", "alice", "bob"]);
+    assert_eq!(*prompt.asked.lock().unwrap(), ["alice", "bob", "alice", "alice", "bob"]);
 }
 
 /// With a prompt there to ask, an install of a daemon whose account needs no password reads nothing ahead and asks
@@ -1719,12 +1725,14 @@ impl Drop for Held<'_> {
 }
 
 /// A hosted install's steps up to its scope, in the order [`hosted_scope`] takes them, with the step named by
-/// `fails` failing. Returns what was done, in order, including the release of the lock it returns.
-fn hosted_steps(fails: Option<&'static str>) -> (Vec<&'static str>, bool) {
+/// `fails` failing the nth time it is taken. Returns what was done, in order, including the release of the lock it
+/// returns.
+fn hosted_steps(fails: Option<(&'static str, usize)>) -> (Vec<&'static str>, bool) {
     let done = std::cell::RefCell::new(vec![]);
     let step = |name: &'static str| {
         done.borrow_mut().push(name);
-        match fails == Some(name) {
+        let nth = done.borrow().iter().filter(|done| **done == name).count();
+        match fails == Some((name, nth)) {
             true => Err(Error::os(name, std::io::Error::other("failed"))),
             false => Ok(()),
         }
@@ -1746,23 +1754,36 @@ fn hosted_steps(fails: Option<&'static str>) -> (Vec<&'static str>, bool) {
 
 /// A hosted install never asks for the password under the install lock: goetia's folders are made under it and it
 /// is let go before the refusals and the ask, then taken again for the rest of the install, which makes the folders
-/// again and provides the host under it. A failed step ends the install with every lock let go.
+/// again, refuses again (what the refusals judge may have changed while a person typed) and provides the host under
+/// it. A failed step ends the install with every lock let go.
 #[skuld::test]
 fn a_hosted_install_asks_outside_the_install_lock() {
     for (fails, done) in [
         (
             None,
             &[
-                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "provide", "unlock",
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "refuse", "provide", "unlock",
             ][..],
         ),
-        (Some("folders"), &["lock", "folders", "unlock"]),
-        (Some("refuse"), &["lock", "folders", "unlock", "refuse"]),
-        (Some("ask"), &["lock", "folders", "unlock", "refuse", "ask"]),
+        (Some(("folders", 1)), &["lock", "folders", "unlock"]),
+        (Some(("refuse", 1)), &["lock", "folders", "unlock", "refuse"]),
+        (Some(("ask", 1)), &["lock", "folders", "unlock", "refuse", "ask"]),
         (
-            Some("provide"),
+            Some(("folders", 2)),
             &[
-                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "provide", "unlock",
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "unlock",
+            ],
+        ),
+        (
+            Some(("refuse", 2)),
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "refuse", "unlock",
+            ],
+        ),
+        (
+            Some(("provide", 1)),
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "refuse", "provide", "unlock",
             ],
         ),
     ] {

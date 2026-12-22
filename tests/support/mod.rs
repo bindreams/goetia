@@ -15,6 +15,8 @@ pub mod cron_oracle;
 #[cfg(feature = "cli")]
 pub mod demonstration;
 pub mod failed_install;
+#[cfg(windows)]
+pub mod install_lock;
 pub mod kill;
 pub mod list_json;
 #[cfg(windows)]

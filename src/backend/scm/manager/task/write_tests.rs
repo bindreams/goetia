@@ -3208,7 +3208,8 @@ fn registered_passwords(fake: &Fake) -> Vec<Option<String>> {
 }
 
 /// A password Task Scheduler rejects fails its install, and the next install as that account asks again and
-/// registers with the new answer: a typo is not kept for the rest of the command.
+/// registers with the new answer: a typo is not kept for the rest of the command. Another account, whose answer
+/// nothing refused, is not asked again.
 #[skuld::test]
 fn a_rejected_password_is_asked_again_at_the_next_install_of_its_account() {
     assert!(
@@ -3222,8 +3223,17 @@ fn a_rejected_password_is_asked_again_at_the_next_install_of_its_account() {
     let fake = Fake::new();
     fake.on_register(Err(rejected()));
     fake.on_register(Ok(Registration::Created));
-    let prompt = identity::Stated::answering(vec![Ok("typo".to_owned()), Ok("right".to_owned())]);
+    let prompt = identity::Stated::answering(vec![
+        Ok("bob's".to_owned()),
+        Ok("typo".to_owned()),
+        Ok("right".to_owned()),
+    ]);
     let mgr = scm(&fake).with_password_prompt(prompt.clone());
+    let bobs = || {
+        let bob = sid_from_parts(5, &[21, 1, 2, 3, 1002]);
+        mgr.password(&id(), DaemonKind::Task, BOB, || Ok(bob)).unwrap()
+    };
+    assert_eq!(bobs(), "bob's");
     let install = || {
         mgr.task_write_with(&spec, &definition(&spec), None, &runs, &mut Running(vec![]), |_| {
             Ok(Prepared {
@@ -3237,7 +3247,8 @@ fn a_rejected_password_is_asked_again_at_the_next_install_of_its_account() {
     assert!(matches!(first, Err(Error::TaskPasswordRejected { .. })), "{first:?}");
     install().unwrap();
 
-    assert_eq!(*prompt.asked.lock().unwrap(), [ALICE, ALICE]);
+    assert_eq!(bobs(), "bob's");
+    assert_eq!(*prompt.asked.lock().unwrap(), [BOB, ALICE, ALICE]);
     assert_eq!(
         registered_passwords(&fake),
         [Some("typo".to_owned()), Some("right".to_owned())]
@@ -3561,6 +3572,88 @@ fn arming_registers_the_task_as_it_stands_after_the_password_is_asked() {
             "armed {armed}: the change is kept: {xml}"
         );
         assert_eq!(TaskXml::armed(xml), armed, "{xml}");
+        fake.finish();
+    }
+}
+
+/// A task uninstalled while the password is typed is [`Error::NotInstalled`], and nothing is registered in its place.
+#[skuld::test]
+fn arming_a_task_that_went_while_the_password_is_asked_is_not_installed() {
+    for armed in [true, false] {
+        let (_, snapshot) = user_task(ALICE, ALICE, !armed);
+        let fake = Fake::new();
+        fake.on_get(Ok(None));
+        let (_dir, runs) = records();
+
+        let gone = scm(&fake)
+            .task_set_armed_with(&snapshot, armed, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
+            .unwrap_err();
+
+        assert!(
+            matches!(&gone, Error::NotInstalled { id } if id == "nightly"),
+            "armed {armed}: {gone:?}"
+        );
+        assert_eq!(
+            fake.calls().len(),
+            1,
+            "armed {armed}: only read again: {:?}",
+            fake.calls()
+        );
+        fake.finish();
+    }
+}
+
+/// A task installed again without a schedule while the password is typed has nothing for `enable` to arm: it is
+/// refused as it would have been before the ask.
+#[skuld::test]
+fn enable_of_a_task_that_lost_its_schedule_while_the_password_is_asked_is_refused() {
+    let (_, snapshot) = user_task(ALICE, ALICE, false);
+    let unscheduled = task_spec_as(User::Id(AccountId::Sid(ALICE.to_owned())), None);
+    let fake = Fake::new();
+    fake.on_get(Ok(Some(registered_task(&unscheduled, false))));
+    let (_dir, runs) = records();
+
+    let refused = scm(&fake)
+        .task_set_armed_with(&snapshot, true, &runs, sid_of_account, |_, _| Ok("secret".to_owned()))
+        .unwrap_err();
+
+    assert!(
+        refused.to_string().contains(crate::manager::flow::NOTHING_TO_ARM),
+        "{refused}"
+    );
+    assert_eq!(fake.calls().len(), 1, "only read again: {:?}", fake.calls());
+    fake.finish();
+}
+
+/// A task installed again as another user while the password is typed is registered as that user, with that user's
+/// password: the first one's is never sent with it.
+#[skuld::test]
+fn arming_a_task_that_changed_accounts_while_the_password_is_asked_asks_for_the_new_accounts() {
+    for armed in [true, false] {
+        let (_, alices) = user_task(ALICE, ALICE, !armed);
+        let (_, bobs) = user_task(BOB, BOB, !armed);
+        let fake = Fake::new();
+        fake.on_get(Ok(Some(bobs.registered().clone())))
+            .on_get(Ok(Some(bobs.registered().clone())))
+            .on_register(Ok(Registration::Created));
+        let (_dir, runs) = records();
+
+        scm(&fake)
+            .task_set_armed_with(&alices, armed, &runs, sid_of_account, |account, _| {
+                Ok(format!("the password of {account}"))
+            })
+            .unwrap();
+
+        let calls = fake.calls();
+        let Some(Call::Register { who, password, .. }) = calls.last() else {
+            panic!("armed {armed}: registers: {calls:?}");
+        };
+        assert_eq!(who, &TaskAccount::User(BOB.to_owned()), "armed {armed}");
+        assert_eq!(
+            password.as_deref(),
+            Some(&*format!("the password of {BOB}")),
+            "armed {armed}"
+        );
         fake.finish();
     }
 }

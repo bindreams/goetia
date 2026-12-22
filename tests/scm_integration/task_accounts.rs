@@ -9,7 +9,7 @@ use goetia::decide::Outcome;
 use goetia::error::Error;
 use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State, Step};
 use goetia::shim::CheckPermissions;
-use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
+use goetia::spec::{AccountId, DaemonFields, DaemonKind, DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
 use goetia::testing::{FakeProvider, shown_sid, sid_for_account_name, sid_of};
 
 use crate::fixture::FIXTURE;
@@ -216,7 +216,9 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
     let calls = calls.lock().unwrap().clone();
     let at = |call| calls.iter().position(|c| *c == call);
     assert!(
-        at("ask").is_some() && at("ask") < at("sweep"),
+        at(RecordingPrompt::ASK).is_some()
+            && at(RecordingPrompt::ASK) < at("sweep")
+            && at(RecordingPrompt::ASK_UNDER_LOCK).is_none(),
         "asked before the lock: {calls:?}"
     );
     assert_principal(id, &third_sid);
@@ -407,8 +409,9 @@ fn a_real_users_service_is_registered_with_the_prompts_answer(#[fixture(scm_grou
 }
 
 /// SCM takes a wrong password at the write and refuses the service's start with error 1069
-/// (`ERROR_SERVICE_LOGON_FAILED`): `install --start` installs the service and its start fails, and the manager then
-/// asks again for the next service of the account, which installs with the new answer.
+/// (`ERROR_SERVICE_LOGON_FAILED`): `install --start` installs the service and its start fails, and so does the start of
+/// a `restart --timeout 0`. After either, the manager asks again for the next service of the account, which installs
+/// with the new answer.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_service_whose_start_refuses_the_password_fails_and_the_next_install_asks_again(
     #[fixture(scm_group)] _group: &Group,
@@ -419,6 +422,14 @@ fn a_service_whose_start_refuses_the_password_fails_and_the_next_install_asks_ag
     );
     // Declared first, so the account goes after the services.
     let user = LocalUserGuard::create_random();
+    for start in [Step::Start, Step::RequestStartAfterStop] {
+        a_start_that_refuses_the_password_has_it_asked_again(&user, start);
+    }
+}
+
+/// [`a_service_whose_start_refuses_the_password_fails_and_the_next_install_asks_again`] for the verb that spends
+/// `start`.
+fn a_start_that_refuses_the_password_has_it_asked_again(user: &LocalUserGuard, start: Step) {
     let (typo, retyped) = (test_id(), test_id());
     let host = ServiceAccountHost::new(&typo);
     let _guards = [ServiceGuard::new(typo.as_str()), ServiceGuard::new(retyped.as_str())];
@@ -440,17 +451,20 @@ fn a_service_whose_start_refuses_the_password_fails_and_the_next_install_asks_ag
     };
 
     let mut sequence = mgr
-        .prepare(&[Step::Install, Step::Start], Budget::Unbounded)
+        .prepare(&[Step::Install, start], Budget::Unbounded)
         .unwrap_or_else(|e| panic!("prepare: {}", e.report()));
     let installed = sequence
         .install(&spec(&typo), false)
         .unwrap_or_else(|e| panic!("install with the wrong password: {}", e.report()));
     assert!(matches!(installed, Outcome::Create), "{installed:?}");
-    let refused = sequence.start(&typo, Budget::Unbounded);
+    let refused = match start {
+        Step::RequestStartAfterStop => sequence.request_start_after_stop(&typo),
+        _ => sequence.start(&typo, Budget::Unbounded),
+    };
     drop(sequence);
     assert!(
         matches!(&refused, Err(e) if matches!(e.cause(), Error::ServiceLogonFailed { .. })),
-        "{refused:?}"
+        "{start:?}: {refused:?}"
     );
 
     let installed = mgr
@@ -460,13 +474,76 @@ fn a_service_whose_start_refuses_the_password_fails_and_the_next_install_asks_ag
     assert_eq!(
         *asked.lock().unwrap(),
         [user.sid(), user.sid()],
-        "asked again after the refusal"
+        "{start:?}: asked again after the refusal"
     );
 
     for id in [&typo, &retyped] {
         mgr.uninstall(id, RunInFlight::Stop)
             .unwrap_or_else(|e| panic!("uninstall {id}: {}", e.report()));
     }
+}
+
+/// An install that changes a real user's daemon from a service into a task, and back, asks for the password of the kind
+/// it installs, once and without the install lock, and registers the daemon to run as the user.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_real_users_daemon_changes_its_kind_through_the_prompt(#[fixture(scm_group)] _group: &Group) {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so each write asks the prompt"
+    );
+    // Declared first, so the account goes after the daemon, whose logon it is.
+    let user = LocalUserGuard::create_random();
+    let id = &test_id();
+    let host = ServiceAccountHost::new(id);
+    let _guard = ServiceGuard::new(id.as_str());
+    let command = vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()];
+    let base = support::base_fields(id.as_str(), command.clone());
+    let service = ServiceSpec::new(ServiceFields {
+        common: DaemonFields {
+            user: User::Name(format!(r".\{}", user.name())),
+            ..base.common
+        },
+        protocol: Protocol::Plain,
+        ..base
+    })
+    .map(DaemonSpec::from)
+    .expect("a valid service");
+    let task = task_spec(id, command, Some(SCHEDULE), User::Name(user.name().to_owned()), None);
+
+    for spec in [&service, &task, &service] {
+        let kind = spec.kind();
+        let calls = Arc::default();
+        let prompt = RecordingPrompt::new(&calls);
+        let (asked, kinds) = (prompt.asked(), prompt.kinds());
+
+        host.manager()
+            .with_password_prompt(prompt)
+            .install(spec, false)
+            .unwrap_or_else(|e| panic!("install as a {kind}: {}", e.report()));
+
+        assert_eq!(*asked.lock().unwrap(), [user.sid()], "{kind}: asked once, for the user");
+        assert_eq!(*kinds.lock().unwrap(), [kind]);
+        assert_eq!(*calls.lock().unwrap(), [RecordingPrompt::ASK], "{kind}");
+        assert_eq!(
+            task_exists(id),
+            kind == DaemonKind::Task,
+            "{kind}: the other kind is gone"
+        );
+        match kind {
+            DaemonKind::Task => assert_principal(id, &shown_sid(&user.sid())),
+            DaemonKind::Service => {
+                let registered = crate::common::query_account_name(id.as_str()).expect("the service names an account");
+                assert_eq!(
+                    sid_for_account_name(&registered).expect("the registered account resolves"),
+                    user.sid(),
+                    "the service runs as the user, not `{registered}`"
+                );
+            }
+        }
+    }
+    host.manager()
+        .uninstall(id, RunInFlight::Stop)
+        .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
 }
 
 /// An install that finds a real user's task up to date reads no password (the task is not registered again) and

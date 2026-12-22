@@ -32,10 +32,7 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
 };
-use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, SYNCHRONIZE};
-use windows_sys::Win32::System::Threading::{
-    CreateMutexW, MUTEX_ALL_ACCESS, OpenMutexW, ReleaseMutex, WaitForSingleObject,
-};
+use windows_sys::Win32::System::Threading::{CreateMutexW, MUTEX_ALL_ACCESS, ReleaseMutex, WaitForSingleObject};
 
 use crate::common::{
     LogDir, ShimGuard, ShimProcess, UNIT_DIR_EXCLUSIVE, embedded_manager, embedded_shim, fixture_command,
@@ -43,7 +40,9 @@ use crate::common::{
 };
 use crate::install_helper::INSTALL_AS;
 use crate::support::cleanup::{self, DirGuard};
-use crate::support::{self, ConnectBack, Group, LocalUserGuard, RecordingPrompt, WorldReadableExe, scm_group};
+use crate::support::{
+    self, ConnectBack, Group, LocalUserGuard, RecordingPrompt, WorldReadableExe, install_lock, scm_group,
+};
 
 // Folders and files ===================================================================================================
 
@@ -906,8 +905,8 @@ fn install_refuses_a_host_named_by_a_relative_path(#[fixture(scm_group)] _group:
 }
 
 /// The password of a real account is asked before the install takes the install lock, for a service and a task
-/// alike, so no install on the machine waits while a person types: the prompt is asked before the provider's
-/// `sweep`, the first call an install makes of it under the lock. The provider then provides a host the render does
+/// alike, so no install on the machine waits while a person types: the asking thread does not hold it, and the prompt
+/// is asked before the provider's `sweep`, the first call an install makes of it under the lock. The provider then provides a host the render does
 /// not name, which fails the install before anything is registered.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn the_password_is_asked_before_the_install_lock_is_taken(#[fixture(scm_group)] _group: &Group) {
@@ -948,7 +947,7 @@ fn the_password_is_asked_before_the_install_lock_is_taken(#[fixture(scm_group)] 
         assert!(matches!(failed, Err(Error::ShimHostMismatch { .. })), "{failed:?}");
         assert_eq!(
             *calls.lock().unwrap(),
-            ["preview", "ask", "sweep", "provide"],
+            ["preview", RecordingPrompt::ASK, "sweep", "provide"],
             "{}",
             spec.kind()
         );
@@ -1039,23 +1038,6 @@ impl ShimProvider for Gated {
     }
 }
 
-/// The lock's name.
-const LOCK_NAME: &str = r"Global\goetia-shim";
-
-/// The lock, opened to read its permissions and to wait on it.
-fn open_lock() -> OwnedHandle {
-    let name = wide_null(LOCK_NAME).unwrap();
-    // SAFETY: `name` is NUL-terminated; the handle is checked, then owned.
-    let raw = unsafe { OpenMutexW(SYNCHRONIZE | READ_CONTROL, 0, name.as_ptr()) };
-    assert!(
-        !raw.is_null(),
-        "open the install lock: {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: a valid handle `OpenMutexW` just returned and nothing else owns.
-    unsafe { OwnedHandle::from_raw_handle(raw) }
-}
-
 /// Runs an install of a `protocol: plain` service on its own thread, which stops inside the
 /// provider's `provide`, where the lock is held, and calls `probe` with the lock opened then. The
 /// install is then let go and must succeed. Returns the lock, opened. A probe that panics lets the
@@ -1085,7 +1067,7 @@ fn probing_the_lock_during_an_install(probe: impl FnOnce(&OwnedHandle)) -> Owned
             Event::Provided => {}
             Event::Installed(result) => panic!("the install ended before `provide`: {result:?}"),
         }
-        let lock = open_lock();
+        let lock = install_lock::open().unwrap_or_else(|e| panic!("open the install lock: {e}"));
         probe(&lock);
         release.send(()).expect("the provider is waiting");
         match happened.recv().expect("the install reports") {
@@ -1250,7 +1232,7 @@ fn lock_made_by_this_user(dacl: &str) -> OwnedHandle {
         lpSecurityDescriptor: descriptor,
         bInheritHandle: 0,
     };
-    let name = wide_null(LOCK_NAME).unwrap();
+    let name = wide_null(install_lock::NAME).unwrap();
     // SAFETY: `attributes` points at `descriptor`, live for the call; `name` is NUL-terminated.
     let raw = unsafe { CreateMutexW(&attributes, 0, name.as_ptr()) };
     // SAFETY: read straight after the call; `descriptor` is freed once, after its last use.
@@ -1261,7 +1243,7 @@ fn lock_made_by_this_user(dacl: &str) -> OwnedHandle {
         (last == ERROR_ALREADY_EXISTS, created)
     };
     assert!(!raw.is_null(), "create the lock as {sid}: {created}");
-    assert!(!existed, "`{LOCK_NAME}` existed before this test made it");
+    assert!(!existed, "`{}` existed before this test made it", install_lock::NAME);
     // SAFETY: a valid handle `CreateMutexW` just returned and nothing else owns.
     unsafe { OwnedHandle::from_raw_handle(raw) }
 }

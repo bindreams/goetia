@@ -3,8 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use goetia::backend::scm::manager::{PasswordPrompt, PasswordRequest};
+use goetia::spec::DaemonKind;
 
-use super::{cleanup, cmd};
+use super::{cleanup, cmd, install_lock};
 
 /// A local account, deleted on drop.
 pub struct LocalUserGuard {
@@ -61,21 +62,28 @@ impl Drop for LocalUserGuard {
 }
 
 /// A prompt that answers [`LocalUserGuard::PASSWORD`] (after the answers [`Self::answering_first`] states) and records
-/// each ask as `"ask"` in a call list, such as a `FakeProvider`'s, so the list shows when it was asked among the
-/// install's steps. The manager asks it once per account.
+/// each ask in a call list, such as a `FakeProvider`'s, so the list shows when it was asked among the install's
+/// steps: as [`Self::ASK`], or as [`Self::ASK_UNDER_LOCK`] when the asking thread holds the install lock. The manager
+/// asks it once per account.
 pub struct RecordingPrompt {
     calls: Arc<Mutex<Vec<&'static str>>>,
     /// The SID of the account of each ask, in order.
     asked: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The kind of the daemon of each ask, in order.
+    kinds: Arc<Mutex<Vec<DaemonKind>>>,
     /// The answers given before [`LocalUserGuard::PASSWORD`], in order.
     first: Mutex<Vec<&'static str>>,
 }
 
 impl RecordingPrompt {
+    pub const ASK: &'static str = "ask";
+    pub const ASK_UNDER_LOCK: &'static str = "ask under the install lock";
+
     pub fn new(calls: &Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             calls: Arc::clone(calls),
             asked: Arc::default(),
+            kinds: Arc::default(),
             first: Mutex::default(),
         }
     }
@@ -92,12 +100,22 @@ impl RecordingPrompt {
     pub fn asked(&self) -> Arc<Mutex<Vec<Vec<u8>>>> {
         Arc::clone(&self.asked)
     }
+
+    /// The kinds of the daemons of its asks, as [`Self::asked`] gives the accounts.
+    pub fn kinds(&self) -> Arc<Mutex<Vec<DaemonKind>>> {
+        Arc::clone(&self.kinds)
+    }
 }
 
 impl PasswordPrompt for RecordingPrompt {
     fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
         self.asked.lock().unwrap().push(request.sid.to_vec());
-        self.calls.lock().unwrap().push("ask");
+        self.kinds.lock().unwrap().push(request.kind);
+        let call = match install_lock::held_by_this_thread() {
+            true => Self::ASK_UNDER_LOCK,
+            false => Self::ASK,
+        };
+        self.calls.lock().unwrap().push(call);
         let mut first = self.first.lock().unwrap();
         let answer = if first.is_empty() {
             LocalUserGuard::PASSWORD
