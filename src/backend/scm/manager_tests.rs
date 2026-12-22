@@ -963,7 +963,7 @@ fn an_install_whose_account_needs_no_password_reads_nothing_ahead_and_asks_nobod
 
     for spec in &specs {
         let desired = mgr.render(spec).unwrap();
-        mgr.ask_ahead_of(spec, &desired, || panic!("read ahead for {desired:?}"))
+        mgr.ask_ahead(spec, &desired, || panic!("read ahead for {desired:?}"))
             .unwrap();
     }
 }
@@ -1791,8 +1791,8 @@ fn a_hosted_install_asks_outside_the_install_lock() {
     }
 }
 
-/// A manager with nobody to ask reads nothing ahead of an install, so it looks no account up either (the lookup
-/// follows the read), and its write is refused for want of the password, naming why nobody was asked.
+/// A manager with nobody to ask reads nothing ahead of an install, and its write is refused for want of the password,
+/// naming why nobody was asked.
 #[skuld::test]
 fn a_manager_with_nobody_to_ask_reads_nothing_ahead_and_its_write_requires_the_password() {
     assert!(
@@ -1800,6 +1800,10 @@ fn a_manager_with_nobody_to_ask_reads_nothing_ahead_and_its_write_requires_the_p
         "this test needs GOETIA_SERVICE_PASSWORD unset"
     );
     let id = Id::try_from("frpc").unwrap();
+    let task = crate::backend::scm::test_support::task_spec_as(User::Name("alice".to_owned()), None);
+    let desired = WindowsDefinition::Task(
+        crate::backend::scm::task_xml::TaskXml::new(&task, crate::backend::scm::test_support::task_host()).unwrap(),
+    );
     for absence in [
         PromptAbsence::NoPrompt,
         PromptAbsence::Declined,
@@ -1809,14 +1813,8 @@ fn a_manager_with_nobody_to_ask_reads_nothing_ahead_and_its_write_requires_the_p
         PromptAbsence::DeclinedWithoutConsole,
     ] {
         let mgr = Scm::new().without_password_prompt(absence);
-        mgr.ask_ahead(
-            &id,
-            DaemonKind::Task,
-            Some("alice"),
-            Some(identity::Written::Name("alice")),
-            || panic!("read ahead with nobody to ask"),
-        )
-        .unwrap();
+        mgr.ask_ahead(&task, &desired, || panic!("read ahead with nobody to ask"))
+            .unwrap();
 
         let refused = mgr
             .password(&id, DaemonKind::Task, "alice", || {

@@ -158,29 +158,30 @@ pub(in crate::backend::scm) fn password(
     password_from(std::env::var(PASSWORD_VARIABLE), prompt, account, id, kind, sid)
 }
 
-/// Asks `prompt` for the password of `account`, which daemon `id` of `kind` runs as, ahead of an install, as
-/// [`password`] would, so that the install's writes take the answer again without asking. Only when the variable is
-/// unset does `writes` say whether the install will write, and only then does `user` look the account up; it is
-/// asked for only when it is a user. An install that writes nothing needs no password. A password that is missing
-/// or not valid Unicode, and an account that the lookup refuses (none by that name, no user), are reported by the
-/// write. A `writes` that fails counts as a write: it reads without the lock, and the read under it reports. Fails
-/// when the lookup or the prompt does, with a failed `writes` first ([`Error::Both`]).
-pub fn ask_ahead(
+/// Asks `prompt` for the password of `name`, the account daemon `id` of `kind` runs as, ahead of an install, as
+/// [`password`] would, so that the install's writes take the answer again without asking.
+///
+/// Does nothing when the variable is set. Otherwise `account` looks the account up, and only for a user does `writes`
+/// say whether the install writes: the prompt is asked for a user when it does. An account the lookup refuses (none by
+/// that name, no user) is reported by the write, which refuses it too. A `writes` that fails counts as a write: it
+/// reads without the lock, and the read under it reports. Fails, for an install that writes, when the lookup failed
+/// otherwise or the prompt does, with a failed `writes` first ([`Error::Both`]).
+pub(crate) fn ask_ahead(
     prompt: &dyn PasswordPrompt,
-    account: &str,
+    name: &str,
     id: &Id,
     kind: DaemonKind,
+    account: impl FnOnce() -> Result<DaemonAccount>,
     writes: impl FnOnce() -> Result<bool>,
-    user: impl FnOnce() -> Result<UserSid>,
 ) -> Result<()> {
     ask_ahead_from(
         std::env::var(PASSWORD_VARIABLE),
         prompt,
-        account,
+        name,
         id,
         kind,
+        account,
         writes,
-        user,
     )
 }
 
@@ -224,16 +225,23 @@ fn password_from(
 fn ask_ahead_from(
     var: std::result::Result<String, std::env::VarError>,
     prompt: &dyn PasswordPrompt,
-    account: &str,
+    name: &str,
     id: &Id,
     kind: DaemonKind,
+    account: impl FnOnce() -> Result<DaemonAccount>,
     writes: impl FnOnce() -> Result<bool>,
-    user: impl FnOnce() -> Result<UserSid>,
 ) -> Result<()> {
     // Nothing would be asked, so nothing is read.
     if !matches!(var, Err(std::env::VarError::NotPresent)) {
         return Ok(());
     }
+    let user = match account() {
+        Ok(DaemonAccount::User(user)) => Ok(user),
+        Ok(DaemonAccount::Service(_)) | Err(Error::AccountLookup { .. }) => return Ok(()),
+        // The write would need the same lookup, so an install that writes fails here: that keeps the prompt out from
+        // under the lock.
+        Err(e) => Err(e),
+    };
     // Read without the lock, so another install may be mid-change: an error asks, and the read under the lock
     // decides and reports.
     let read = match writes() {
@@ -241,24 +249,19 @@ fn ask_ahead_from(
         Ok(true) => None,
         Err(e) => Some(e),
     };
-    let asked = match user() {
-        Ok(user) => ask(
+    let asked = user.and_then(|user| {
+        ask(
             prompt,
             &PasswordRequest {
-                account,
+                account: name,
                 sid: user.sid(),
                 id,
                 kind,
             },
         )
-        .map(drop),
-        // An account the lookup refuses: the write refuses it too, and needs no password to.
-        Err(Error::AccountLookup { .. }) => Ok(()),
-        // The write would need the same lookup: failing here keeps the prompt out from under the lock.
-        Err(e) => Err(e),
-    };
-    // The read's failure is why this looked up and asked, and may be why that failed too.
-    asked.map_err(|e| match read {
+    });
+    // The read's failure is why this asked, and may be why the lookup or the ask failed too.
+    asked.map(drop).map_err(|e| match read {
         Some(read) => Error::Both {
             first: Box::new(read),
             then: Box::new(e),

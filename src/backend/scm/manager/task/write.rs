@@ -210,9 +210,7 @@ impl Scm {
         snapshot: Option<&TaskSnapshot>,
     ) -> Result<WriteOutcome> {
         let runs = runs_for_write(&spec.common().id)?;
-        let password = |account: &str, sid: &[u8]| {
-            self.password(&spec.common().id, DaemonKind::Task, account, || Ok(sid.to_vec()))
-        };
+        let password = self.password_reader(&spec.common().id, DaemonKind::Task);
         self.task_write_with(spec, definition, snapshot, &runs, &mut System, |account| {
             prepare(account, written_user(&spec.common().user), Password::Read(&password))
         })
@@ -750,9 +748,7 @@ impl Scm {
         }
         let runs = Runs::of(&program_data()?, old.id());
         let written = written_user(&spec.common().user);
-        let password = |account: &str, sid: &[u8]| {
-            self.password(&spec.common().id, DaemonKind::Service, account, || Ok(sid.to_vec()))
-        };
+        let password = self.password_reader(&spec.common().id, DaemonKind::Service);
         let wrote = self.retype_to_service_with(
             old,
             &runs,
@@ -808,9 +804,7 @@ impl Scm {
     ) -> Result<WriteOutcome> {
         debug_assert!(scope.is_some(), "a task's install holds the install lock");
         let runs = runs_for_write(&spec.common().id)?;
-        let password = |account: &str, sid: &[u8]| {
-            self.password(&spec.common().id, DaemonKind::Task, account, || Ok(sid.to_vec()))
-        };
+        let password = self.password_reader(&spec.common().id, DaemonKind::Task);
         let wrote = self.retype_to_task_with(
             spec,
             definition,

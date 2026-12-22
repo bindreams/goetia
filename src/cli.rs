@@ -129,8 +129,7 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Whether this command asks on the console ([`InteractiveArgs::resolve`](interactive::InteractiveArgs::resolve)),
-    /// which `password::console` says it has. A command without the flags has nothing to ask.
+    /// [`Cli::interactive_on`] the console `password::console` finds.
     #[cfg(windows)]
     pub fn interactive(&self) -> interactive::Asking {
         self.interactive_on(password::console())

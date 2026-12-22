@@ -276,38 +276,47 @@ enum Plan {
 #[derive(Clone, Copy)]
 enum Lookup {
     User,
+    /// LocalSystem, a built-in or a virtual account.
+    Service,
     /// No account, or one that is no user: the write refuses it.
     NoUser,
     /// The lookup itself failed (a domain controller out of reach).
     Fails,
 }
 
-/// [`ask_ahead`]'s contract, case by case: what is planned, looked up and asked, and when the install fails.
+/// [`ask_ahead`]'s contract, case by case: what is looked up, planned and asked, and when the install fails.
 #[skuld::test]
-fn ahead_of_an_install_the_prompt_is_asked_only_for_a_write() {
+fn ahead_of_an_install_the_prompt_is_asked_only_for_a_users_write() {
     let unset = || Err(std::env::VarError::NotPresent);
+    let set = || Ok("hunter2".to_owned());
     let typed = Answer::Typed("typed");
     let (writes, user) = (Plan::Writes, Lookup::User);
-    // (variable, prompt, plan, lookup, planned, looked up, asked, fails)
-    for (var, answer, plan, lookup, planned, looked_up, asked, fails) in [
+    // (variable, prompt, lookup, plan, looked up, planned, asked, fails)
+    for (case, (var, answer, lookup, plan, looked_up, planned, asked, fails)) in [
+        (set(), typed, user, writes, false, false, false, false),
+        (Err(not_unicode()), typed, user, writes, false, false, false, false),
+        (unset(), typed, Lookup::Service, writes, true, false, false, false),
+        (unset(), typed, Lookup::NoUser, writes, true, false, false, false),
+        (unset(), typed, user, Plan::WritesNothing, true, true, false, false),
+        // An install that writes nothing needs no account, so it does not fail for one that cannot be looked up.
         (
-            Ok("hunter2".to_owned()),
+            unset(),
             typed,
-            writes,
-            user,
-            false,
-            false,
+            Lookup::Fails,
+            Plan::WritesNothing,
+            true,
+            true,
             false,
             false,
         ),
-        (Err(not_unicode()), typed, writes, user, false, false, false, false),
-        (unset(), typed, Plan::WritesNothing, user, true, false, false, false),
-        (unset(), typed, Plan::Fails, user, true, true, true, false),
-        (unset(), typed, writes, Lookup::NoUser, true, true, false, false),
-        (unset(), typed, writes, Lookup::Fails, true, true, false, true),
-        (unset(), typed, writes, user, true, true, true, false),
-        (unset(), Answer::Failed, writes, user, true, true, true, true),
-    ] {
+        (unset(), typed, Lookup::Fails, writes, true, true, false, true),
+        (unset(), typed, user, Plan::Fails, true, true, true, false),
+        (unset(), typed, user, writes, true, true, true, false),
+        (unset(), Answer::Failed, user, writes, true, true, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let prompt = Stated::new(answer);
         let (plans, lookups) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
         let plan = || {
@@ -321,7 +330,8 @@ fn ahead_of_an_install_the_prompt_is_asked_only_for_a_write() {
         let lookup = || {
             lookups.set(lookups.get() + 1);
             match lookup {
-                Lookup::User => Ok(alice()),
+                Lookup::User => Ok(DaemonAccount::User(alice())),
+                Lookup::Service => Ok(DaemonAccount::Service(system())),
                 Lookup::NoUser => Err(Error::AccountLookup {
                     detail: "no such account".to_owned(),
                     source: None,
@@ -329,26 +339,37 @@ fn ahead_of_an_install_the_prompt_is_asked_only_for_a_write() {
                 Lookup::Fails => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
             }
         };
-        let ahead = ask_ahead_from(var, &prompt, "alice", &nightly(), DaemonKind::Task, plan, lookup);
-        assert_eq!(ahead.is_err(), fails, "{ahead:?}");
-        assert_eq!(plans.get(), usize::from(planned));
-        assert_eq!(lookups.get(), usize::from(looked_up));
+        let ahead = ask_ahead_from(var, &prompt, "alice", &nightly(), DaemonKind::Task, lookup, plan);
+        assert_eq!(ahead.is_err(), fails, "case {case}: {ahead:?}");
+        assert_eq!(lookups.get(), usize::from(looked_up), "case {case}: looked up");
+        assert_eq!(plans.get(), usize::from(planned), "case {case}: planned");
         let expected = if asked { vec![asked_for_alice()] } else { vec![] };
-        assert_eq!(prompt.asked(), expected, "asked by the SID the lookup found");
+        assert_eq!(
+            prompt.asked(),
+            expected,
+            "case {case}: asked by the SID the lookup found"
+        );
     }
 }
 
-/// A read ahead that failed is what made the install look the account up and ask: when either then fails, the
-/// install fails with the read's failure first, which may be the cause, and the lookup's or the prompt's after it.
+/// A read ahead that failed counts as a write: when the lookup or the prompt fails too, the install fails with the
+/// read's failure first, which may be the cause, and the other's after it.
 #[skuld::test]
 fn a_failed_read_ahead_is_reported_with_the_lookup_or_ask_that_then_failed() {
     let typed = Answer::Typed("typed");
-    // (lookup fails, prompt, what failed after the read)
-    for (lookup_fails, answer, then_what) in [(false, Answer::Failed, "ask"), (true, typed, "resolve SID")] {
+    // (lookup fails, prompt, the other failure)
+    for (lookup_fails, answer, other) in [
+        (
+            false,
+            Answer::Failed,
+            "failed to ask for the password of task account `alice`",
+        ),
+        (true, typed, "failed to resolve SID"),
+    ] {
         let prompt = Stated::new(answer);
         let plan = || Err(Error::os("read the installed task", std::io::Error::other("refused")));
         let lookup = || match lookup_fails {
-            false => Ok(alice()),
+            false => Ok(DaemonAccount::User(alice())),
             true => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
         };
         let err = ask_ahead_from(
@@ -357,8 +378,8 @@ fn a_failed_read_ahead_is_reported_with_the_lookup_or_ask_that_then_failed() {
             "alice",
             &nightly(),
             DaemonKind::Task,
-            plan,
             lookup,
+            plan,
         )
         .unwrap_err();
         let Error::Both { first, then } = &err else {
@@ -368,10 +389,7 @@ fn a_failed_read_ahead_is_reported_with_the_lookup_or_ask_that_then_failed() {
             matches!(&**first, Error::Os { what, .. } if what == "read the installed task"),
             "{err:?}"
         );
-        assert!(
-            matches!(&**then, Error::Os { what, .. } if what == then_what),
-            "{err:?}"
-        );
+        assert!(then.to_string().starts_with(other), "{err:?}");
     }
 }
 

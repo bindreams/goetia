@@ -1532,8 +1532,7 @@ registers it again. It never reads a password from `goetia.yaml`. The password c
    not valid Unicode fails the command.
 2. A prompt on the console, when the command asks (below). It names the account and the daemon, and
    draws one `*` for each character typed; Backspace deletes one. An empty line is refused with "a
-   password is required" and the prompt stays open: the variable set to an empty value gives the empty
-   password. Esc or Ctrl+D cancels the prompt; Ctrl+C stops the command.
+   password is required" and asked again. Ctrl+D cancels the prompt; Ctrl+C stops the command.
 3. Neither: the command fails before it changes anything, naming the account.
 
 cmd and Windows PowerShell 5.1 cannot give a variable an empty value: `set GOETIA_SERVICE_PASSWORD=`
@@ -1552,17 +1551,16 @@ GOETIA_SERVICE_PASSWORD= goetia daemon install -f goetia.yaml   # Git Bash
 
 ```console
 $ goetia daemon install -f goetia.yaml
-? Password of task account `alice` for `nightly`: ***
+Password of task account `alice` for `nightly`: ***
 ```
 
 `install`, `enable` and `disable` take `--interactive` and `--no-interactive`. A command asks only when
 stdin is a console and stderr a terminal (the prompt reads the console's keys and is drawn on stderr), and
 then unless `--no-interactive`. mintty and other MSYS terminals give goetia a console unless their pseudo
-console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected or such a
-pipe, nothing can be asked: a command that needs a password fails, whatever the flags, and says to set the
-variable or, without `--no-interactive`, to run the command from a console. With stderr redirected, nobody would
-see the prompt: the command fails the same way and says, without `--no-interactive`, to run it without
-redirecting stderr. With both, it says to run it from a console without redirecting stderr.
+console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected (or such a
+pipe) or stderr redirected, nothing is asked, whatever the flags: a command that needs a password fails and
+says to set the variable or, without `--no-interactive`, what would let it ask (run from a console, without
+redirecting stderr, or both).
 On Linux and macOS nothing is asked and the flags change nothing.
 
 Each account is asked once per command, and its answer goes to every daemon and every write of the
@@ -1576,8 +1574,8 @@ needs the account's password asks for it again (`start` and `restart` ask for no
 which account refused, it forgets every account's answer, so each account is asked again. A password from `GOETIA_SERVICE_PASSWORD` is read from the variable again. A service keeps the
 password it was installed with, and an install that finds the service up to date writes none, so
 uninstall the service and install it again to give it the right one.
-`install` asks only when it will change the daemon, and while it holds nothing another goetia command on
-the machine waits for, so that nothing waits while you type. It reads what is installed first: a daemon
+`install` asks only when it will change the daemon, and before taking any lock, so no other goetia command
+waits while you type. It reads what is installed first: a daemon
 that is up to date, or a conflict without `--force`, asks nothing, and a read that fails asks. If
 something else changes the daemon between that read and the install's own, and the install then has to
 change it, it asks at that point, which may be while it holds the machine's install lock. Every goetia
