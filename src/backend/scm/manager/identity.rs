@@ -34,7 +34,7 @@ use crate::backend::scm::generate::virtual_service_name;
 use crate::backend::scm::sid::{Sid, copy_sid, is_whole_sid, sid_display};
 use crate::backend::scm::task_xml::builtin_sid;
 use crate::backend::scm::wide::wide_null;
-use crate::error::{BoxError, Error, PromptAbsence, Result};
+use crate::error::{BoxError, Error, PromptAbsence, PromptError, Result};
 use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
 mod remembered;
@@ -117,14 +117,27 @@ pub struct PasswordRequest<'a> {
 /// Asks a person for a real account's password when `GOETIA_SERVICE_PASSWORD` is unset; see
 /// [`Scm::with_password_prompt`](super::Scm::with_password_prompt), which asks it once per account.
 pub trait PasswordPrompt: Send + Sync {
-    /// The password of `request.account`, asked before anything of the daemon is written. A person who stops the
-    /// prompt is [`Error::PromptCancelled`] when that account goes without a password and the command goes on, and
-    /// [`Error::PromptInterrupted`] when the whole command stops.
-    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String>;
+    /// The password of `request.account`, asked before anything of the daemon is written. If the person stops the
+    /// prompt, returns [`PromptError::Cancelled`] to leave this account without a password and go on, or
+    /// [`PromptError::Interrupted`] to stop the whole command. An interrupt wins: a prompt that also fails reports the
+    /// failure itself and returns `Interrupted`.
+    fn ask(&self, request: &PasswordRequest<'_>) -> std::result::Result<String, PromptError>;
 }
 
 /// Who answers for a password the variable does not give: a prompt, or why there is none.
 pub(in crate::backend::scm) type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>;
+
+/// Asks `prompt` for `request`, with its error as this account's.
+fn ask(prompt: &dyn PasswordPrompt, request: &PasswordRequest<'_>) -> Result<String> {
+    prompt.ask(request).map_err(|e| {
+        let (account, kind) = (request.account.to_owned(), request.kind);
+        match e {
+            PromptError::Cancelled => Error::PromptCancelled { account, kind },
+            PromptError::Interrupted => Error::PromptInterrupted { account, kind },
+            PromptError::Failed(source) => Error::PromptFailed { account, kind, source },
+        }
+    })
+}
 
 /// The password of real user `account`, which daemon `id` of `kind` runs as: `GOETIA_SERVICE_PASSWORD`, read fresh
 /// at every write so a rotated password takes effect without a process restart, else `prompt`'s answer, asked with
@@ -185,12 +198,15 @@ fn password_from(
     match var {
         Ok(v) => Ok(v),
         Err(std::env::VarError::NotPresent) => match prompt {
-            Ok(prompt) => prompt.ask(&PasswordRequest {
-                account,
-                sid: &sid()?,
-                id,
-                kind,
-            }),
+            Ok(prompt) => ask(
+                prompt,
+                &PasswordRequest {
+                    account,
+                    sid: &sid()?,
+                    id,
+                    kind,
+                },
+            ),
             Err(absence) => Err(Error::PasswordRequired {
                 account: account.to_owned(),
                 kind,
@@ -226,14 +242,16 @@ fn ask_ahead_from(
         Err(e) => Some(e),
     };
     let asked = match user() {
-        Ok(user) => prompt
-            .ask(&PasswordRequest {
+        Ok(user) => ask(
+            prompt,
+            &PasswordRequest {
                 account,
                 sid: user.sid(),
                 id,
                 kind,
-            })
-            .map(drop),
+            },
+        )
+        .map(drop),
         // An account the lookup refuses: the write refuses it too, and needs no password to.
         Err(Error::AccountLookup { .. }) => Ok(()),
         // The write would need the same lookup: failing here keeps the prompt out from under the lock.

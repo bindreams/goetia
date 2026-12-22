@@ -1,8 +1,9 @@
 use std::sync::{Arc, Mutex};
 
+use super::super::password_from;
 use super::*;
 use crate::backend::scm::sid::{Sid, sid_from_parts};
-use crate::error::Error;
+use crate::error::{Error, Result};
 use crate::spec::{DaemonKind, Id};
 
 fn id(name: &str) -> Id {
@@ -21,12 +22,12 @@ fn bob() -> Sid {
 /// both, so a test keeps one after a manager takes another.
 #[derive(Clone)]
 pub(in crate::backend::scm) struct Stated {
-    answers: Arc<Mutex<Vec<Result<String>>>>,
+    answers: Arc<Mutex<Vec<std::result::Result<String, PromptError>>>>,
     pub(in crate::backend::scm) asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl Stated {
-    pub(in crate::backend::scm) fn answering(answers: Vec<Result<String>>) -> Self {
+    pub(in crate::backend::scm) fn answering(answers: Vec<std::result::Result<String, PromptError>>) -> Self {
         Self {
             answers: Arc::new(Mutex::new(answers)),
             asked: Arc::default(),
@@ -35,25 +36,21 @@ impl Stated {
 }
 
 impl PasswordPrompt for Stated {
-    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
+    fn ask(&self, request: &PasswordRequest<'_>) -> std::result::Result<String, PromptError> {
         self.asked.lock().unwrap().push(request.account.to_owned());
         self.answers.lock().unwrap().remove(0)
     }
 }
 
-/// Asks `prompt` for the password of `account`, whose SID is `sid`, for task `daemon`.
+/// Asks `prompt` for the password of `account`, whose SID is `sid`, for task `daemon`, as a write does.
 fn ask(prompt: &dyn PasswordPrompt, account: &str, sid: &Sid, daemon: &str) -> Result<String> {
     ask_for(prompt, account, sid, daemon, DaemonKind::Task)
 }
 
 /// [`ask`] for a daemon of `kind`.
 fn ask_for(prompt: &dyn PasswordPrompt, account: &str, sid: &Sid, daemon: &str, kind: DaemonKind) -> Result<String> {
-    prompt.ask(&PasswordRequest {
-        account,
-        sid,
-        id: &id(daemon),
-        kind,
-    })
+    let unset = Err(std::env::VarError::NotPresent);
+    password_from(unset, Ok(prompt), account, &id(daemon), kind, || Ok(sid.clone()))
 }
 
 /// Each account is asked for its own password, once: a later ask for it (another daemon, the install's write after
@@ -70,15 +67,11 @@ fn each_account_is_asked_once_for_its_own_password() {
     assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob"]);
 }
 
-/// Esc or Ctrl+D at the prompt fails the write that asked, and every later one for that account, as cancelled,
+/// Ctrl+D at the prompt fails the write that asked, and every later one for that account, as cancelled,
 /// asking nothing more; another account is still asked.
 #[skuld::test]
 fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
-    let cancelled = Error::PromptCancelled {
-        account: "alice".to_owned(),
-        kind: DaemonKind::Task,
-    };
-    let stated = Stated::answering(vec![Err(cancelled), Ok("bob's".to_owned())]);
+    let stated = Stated::answering(vec![Err(PromptError::Cancelled), Ok("bob's".to_owned())]);
     let prompt = Remembered::new(stated.clone());
 
     for daemon in ["nightly", "weekly"] {
@@ -96,11 +89,7 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
 /// A later ask for a cancelled account says so of its own request: the account as it spelled it, and its kind.
 #[skuld::test]
 fn a_replayed_cancel_names_the_later_request() {
-    let cancelled = Error::PromptCancelled {
-        account: "alice".to_owned(),
-        kind: DaemonKind::Task,
-    };
-    let stated = Stated::answering(vec![Err(cancelled)]);
+    let stated = Stated::answering(vec![Err(PromptError::Cancelled)]);
     let prompt = Remembered::new(stated.clone());
 
     ask(&prompt, "alice", &alice(), "nightly").unwrap_err();
@@ -116,11 +105,7 @@ fn a_replayed_cancel_names_the_later_request() {
 /// its own request, and names the variable as the way forward; another account is still asked.
 #[skuld::test]
 fn a_failed_prompt_is_reported_with_its_cause_every_time() {
-    let failed = Error::PromptFailed {
-        account: "alice".to_owned(),
-        kind: DaemonKind::Task,
-        source: Box::new(std::io::Error::other("the console went away")),
-    };
+    let failed = PromptError::Failed(Box::new(std::io::Error::other("the console went away")));
     let stated = Stated::answering(vec![Err(failed), Ok("bob's".to_owned())]);
     let prompt = Remembered::new(stated.clone());
 
@@ -145,11 +130,7 @@ fn a_failed_prompt_is_reported_with_its_cause_every_time() {
 /// nothing more is asked. Each error names its own request.
 #[skuld::test]
 fn an_interrupted_prompt_fails_every_later_ask_of_any_account() {
-    let interrupted = Error::PromptInterrupted {
-        account: "alice".to_owned(),
-        kind: DaemonKind::Task,
-    };
-    let stated = Stated::answering(vec![Err(interrupted)]);
+    let stated = Stated::answering(vec![Err(PromptError::Interrupted)]);
     let prompt = Remembered::new(stated.clone());
 
     for (account, sid, kind) in [
@@ -163,49 +144,6 @@ fn an_interrupted_prompt_fails_every_later_ask_of_any_account() {
             matches!(err.unkept(), Error::PromptInterrupted { account: a, kind: k } if a == account && *k == kind),
             "{account}: {err:?}"
         );
-    }
-    assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
-}
-
-/// An error of a library's prompt that is not one of a prompt's own (a cancel, a failure to ask, an interrupt) is
-/// reported as it is, at that ask and every later one for the account: its class, and so its exit code and remedy,
-/// survive. A later ask for another daemon names its own request around it, since the error was made for the first;
-/// a later ask for the same daemon (the install's write after its ask ahead) has nothing to add.
-#[skuld::test]
-fn an_error_of_another_class_is_reported_as_it_is() {
-    let other = || Error::StopActionUnreadable {
-        id: "nightly".to_owned(),
-        source: Box::new(Error::NotInstalled {
-            id: "nightly".to_owned(),
-        }),
-    };
-    let stated = Stated::answering(vec![Err(other())]);
-    let prompt = Remembered::new(stated.clone());
-
-    let first = ask(&prompt, "alice", &alice(), "nightly").unwrap_err();
-    let again = ask(&prompt, "alice", &alice(), "nightly").unwrap_err();
-    for err in [&first, &again] {
-        assert!(
-            matches!(err, Error::Kept(_))
-                && matches!(err.unkept(), Error::StopActionUnreadable { id, .. } if id == "nightly"),
-            "{err:?}"
-        );
-    }
-    let later = ask(&prompt, "alice", &alice(), "weekly").unwrap_err();
-    let Error::Step { what, source } = &later else {
-        panic!("{later:?}")
-    };
-    assert_eq!(
-        what,
-        "no password of task account `alice` for `weekly`: the account's ask failed earlier"
-    );
-    assert!(
-        matches!(source.unkept(), Error::StopActionUnreadable { id, .. } if id == "nightly"),
-        "{later:?}"
-    );
-    for err in [&first, &again, &later] {
-        assert_eq!(err.cause().remedy(), other().remedy(), "{err:?}");
-        assert_eq!(err.cause().is_indeterminate(), other().is_indeterminate(), "{err:?}");
     }
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
@@ -247,11 +185,7 @@ fn forgetting_every_answer_asks_each_account_again_but_an_interrupt_stays() {
     assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), "bob's again");
     assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob", "alice", "bob"]);
 
-    let interrupted = Error::PromptInterrupted {
-        account: "alice".to_owned(),
-        kind: DaemonKind::Task,
-    };
-    let stopped = Remembered::new(Stated::answering(vec![Err(interrupted)]));
+    let stopped = Remembered::new(Stated::answering(vec![Err(PromptError::Interrupted)]));
     assert!(ask(&stopped, "alice", &alice(), "nightly").unwrap_err().interrupted());
     stopped.forget_every();
     assert!(ask(&stopped, "bob", &bob(), "nightly").unwrap_err().interrupted());

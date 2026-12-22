@@ -2,15 +2,18 @@
 //!
 //! [`Scm::with_password_prompt`]: crate::backend::scm::manager::Scm::with_password_prompt
 
-use std::io::{self, IsTerminal as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle};
 
-use inquire::error::{InquireError, InquireResult};
-use windows_sys::Win32::System::Console::GetConsoleMode;
+use windows_sys::Win32::System::Console::{
+    CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
+    GetConsoleMode, ReadConsoleW, SetConsoleMode,
+};
 
 use super::interactive::Console;
+use super::password_line::read_password;
 use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest};
-use crate::error::{Error, Result, escape};
+use crate::error::{PromptError, escape};
 
 /// What the command has to ask on ([`Console::of`]).
 pub(crate) fn console() -> Console {
@@ -20,48 +23,22 @@ pub(crate) fn console() -> Console {
 /// Whether `handle` is a console. Not `is_terminal`, which also says yes for the pipe a mintty or MSYS terminal
 /// hands a program when its pseudo console is off: the prompt reads the console, which gets no keys there.
 fn is_console(handle: BorrowedHandle<'_>) -> bool {
-    let mut mode = 0;
-    // SAFETY: `handle` is open for the call; `mode` is a valid out-pointer.
-    unsafe { GetConsoleMode(handle.as_raw_handle(), &mut mode) != 0 }
+    mode(handle).is_ok()
 }
 
-/// Asks on the console. `type_in` shows the prompt and reads the line.
-pub(crate) struct Terminal<T> {
-    type_in: T,
-}
+/// Asks on the console: stdin, which [`console`] found to be one, and stderr, where the prompt is drawn.
+pub(crate) struct Terminal;
 
-impl Terminal<fn(&str) -> InquireResult<String>> {
-    /// The prompt of a command that asks on the console.
-    pub(crate) fn new() -> Self {
-        Self::with(type_in)
-    }
-}
-
-impl<T> Terminal<T> {
-    /// As [`Terminal::new`], with `type_in` in place of the console.
-    pub(crate) fn with(type_in: T) -> Self {
-        Self { type_in }
-    }
-}
-
-impl<T: Fn(&str) -> InquireResult<String> + Send + Sync> PasswordPrompt for Terminal<T> {
-    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
-        let (account, kind) = (request.account.to_owned(), request.kind);
-        match (self.type_in)(&message(request)) {
-            Ok(password) => Ok(password),
-            Err(InquireError::OperationInterrupted) => Err(Error::PromptInterrupted { account, kind }),
-            Err(InquireError::OperationCanceled) => Err(Error::PromptCancelled { account, kind }),
-            Err(InquireError::IO(e)) => Err(Error::PromptFailed {
-                account,
-                kind,
-                source: Box::new(e),
-            }),
-            Err(other) => Err(Error::PromptFailed {
-                account,
-                kind,
-                source: Box::new(other),
-            }),
-        }
+impl PasswordPrompt for Terminal {
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String, PromptError> {
+        let stdin = io::stdin();
+        let keys = stdin.as_handle();
+        let _raw = RawMode::enter(keys).map_err(|e| PromptError::Failed(Box::new(e)))?;
+        read_password(
+            &message(request),
+            || read_unit(keys),
+            |text| io::stderr().write_all(text.as_bytes()),
+        )
     }
 }
 
@@ -75,21 +52,79 @@ fn message(request: &PasswordRequest<'_>) -> String {
     )
 }
 
-/// Shows `message` on stderr and reads a line from the console.
-fn type_in(message: &str) -> InquireResult<String> {
-    prompt(message).prompt()
+// The console =========================================================================================================
+
+/// The console `keys` in a mode that hands every key to its reader at once, unechoed; dropping it puts the mode it had
+/// back. Ctrl+C comes as a character then, but Ctrl+Break still ends the process, which leaves the console in this
+/// mode.
+struct RawMode<'a> {
+    keys: BorrowedHandle<'a>,
+    was: CONSOLE_MODE,
 }
 
-/// The prompt [`type_in`] shows: one `*` per character typed, and an empty line refused, asking again: a stray
-/// Enter would register a daemon whose every logon fails. `GOETIA_SERVICE_PASSWORD` set to an empty value gives the
-/// empty password.
-fn prompt(message: &str) -> inquire::Password<'_> {
-    inquire::Password::new(message)
-        .with_display_mode(inquire::PasswordDisplayMode::Masked)
-        .with_validator(inquire::validator::ValueRequiredValidator::new(
-            "a password is required",
-        ))
-        .without_confirmation()
+impl<'a> RawMode<'a> {
+    /// What the console does with a key itself, all off here. With virtual terminal input on, an arrow key would type
+    /// the letters of its escape sequence.
+    const COOKED: CONSOLE_MODE =
+        ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT;
+
+    fn enter(keys: BorrowedHandle<'a>) -> io::Result<Self> {
+        let was = mode(keys)?;
+        set_mode(keys, was & !Self::COOKED)?;
+        Ok(Self { keys, was })
+    }
+}
+
+impl Drop for RawMode<'_> {
+    fn drop(&mut self) {
+        if let Err(e) = set_mode(self.keys, self.was) {
+            // The ask's outcome stands, and a drop has nobody else to tell.
+            let _ = writeln!(
+                io::stderr(),
+                "warning: the console's input mode could not be put back, so it may not echo what you type: {e}"
+            );
+        }
+    }
+}
+
+fn mode(console: BorrowedHandle<'_>) -> io::Result<CONSOLE_MODE> {
+    let mut mode = 0;
+    // SAFETY: `console` is open for the call; `mode` is a valid out-pointer.
+    done(unsafe { GetConsoleMode(console.as_raw_handle(), &mut mode) }).map(|()| mode)
+}
+
+fn set_mode(console: BorrowedHandle<'_>, mode: CONSOLE_MODE) -> io::Result<()> {
+    // SAFETY: `console` is open for the call.
+    done(unsafe { SetConsoleMode(console.as_raw_handle(), mode) })
+}
+
+/// The next UTF-16 unit typed on `keys`, waiting for one.
+fn read_unit(keys: BorrowedHandle<'_>) -> io::Result<u16> {
+    let mut unit = 0u16;
+    let mut read = 0;
+    // SAFETY: `keys` is open for the call; `unit` has room for the one unit asked for, and `read` is a valid
+    // out-pointer. No control structure is given.
+    done(unsafe {
+        ReadConsoleW(
+            keys.as_raw_handle(),
+            (&raw mut unit).cast(),
+            1,
+            &mut read,
+            std::ptr::null(),
+        )
+    })?;
+    match read {
+        0 => Err(io::Error::other("the console's input gave nothing")),
+        _ => Ok(unit),
+    }
+}
+
+/// The result of a console call, which returns `0` on failure, with the thread's last error.
+fn done(ok: i32) -> io::Result<()> {
+    match ok {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

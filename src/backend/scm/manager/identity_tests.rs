@@ -70,7 +70,8 @@ fn sid_rejects_a_malformed_sid_string() {
 #[derive(Clone, Copy)]
 enum Answer {
     Typed(&'static str),
-    /// Asking failed (a cancelled prompt).
+    Cancelled,
+    Interrupted,
     Failed,
 }
 
@@ -97,7 +98,7 @@ impl Stated {
 }
 
 impl PasswordPrompt for Stated {
-    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
+    fn ask(&self, request: &PasswordRequest<'_>) -> std::result::Result<String, PromptError> {
         let asked = (
             request.account.to_owned(),
             request.sid.to_vec(),
@@ -107,10 +108,9 @@ impl PasswordPrompt for Stated {
         self.asked.lock().unwrap().push(asked);
         match self.answer {
             Answer::Typed(password) => Ok(password.to_owned()),
-            Answer::Failed => Err(Error::os(
-                "ask",
-                std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"),
-            )),
+            Answer::Cancelled => Err(PromptError::Cancelled),
+            Answer::Interrupted => Err(PromptError::Interrupted),
+            Answer::Failed => Err(PromptError::Failed("the console went away".into())),
         }
     }
 }
@@ -172,6 +172,32 @@ fn without_the_variable_the_prompt_is_asked_for_the_account_and_its_answer_is_th
         "typed"
     );
     assert_eq!(prompt.asked(), [asked_for_alice()]);
+}
+
+/// How the prompt ended is this account's error, naming it and the daemon's kind: a cancel, an interrupt, or a failure
+/// with its cause.
+#[skuld::test]
+fn a_prompt_that_gives_no_password_is_the_accounts_error() {
+    let ended = |answer| {
+        let prompt = Stated::new(answer);
+        password_of_alice(Err(std::env::VarError::NotPresent), Ok(&prompt)).unwrap_err()
+    };
+
+    let cancelled = ended(Answer::Cancelled);
+    assert!(
+        matches!(&cancelled, Error::PromptCancelled { account, kind: DaemonKind::Task } if account == "alice"),
+        "{cancelled:?}"
+    );
+    let interrupted = ended(Answer::Interrupted);
+    assert!(
+        matches!(&interrupted, Error::PromptInterrupted { account, kind: DaemonKind::Task } if account == "alice"),
+        "{interrupted:?}"
+    );
+    assert_eq!(
+        ended(Answer::Failed).report().to_string(),
+        "failed to ask for the password of task account `alice`: the console went away. Set GOETIA_SERVICE_PASSWORD \
+         and run the command again."
+    );
 }
 
 /// The account's SID is found only to ask: with the variable set, or nobody to ask, it is not looked for, and a

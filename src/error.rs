@@ -215,7 +215,7 @@ pub enum Error {
         absence: PromptAbsence,
     },
 
-    /// The person asked for a real account's password cancelled the prompt (Esc or Ctrl+D): that account goes
+    /// The person asked for a real account's password cancelled the prompt (Ctrl+D): that account goes
     /// without one.
     #[error("the prompt for the password of {kind} account `{account}` was cancelled")]
     PromptCancelled {
@@ -1542,6 +1542,20 @@ impl fmt::Display for FolderRole {
             }
         }
     }
+}
+
+/// Why a person asked for a password gave none.
+#[derive(Debug, thiserror::Error)]
+pub enum PromptError {
+    /// They stopped the prompt: this account goes without a password, and the command goes on.
+    #[error("the prompt was cancelled")]
+    Cancelled,
+    /// They stopped the whole command.
+    #[error("the prompt was interrupted")]
+    Interrupted,
+    /// The prompt could not ask.
+    #[error("the prompt failed")]
+    Failed(#[source] BoxError),
 }
 
 /// Why nobody was asked for the password of [`Error::PasswordRequired`].

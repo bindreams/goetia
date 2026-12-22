@@ -1,176 +1,317 @@
-use std::io::IsTerminal as _;
-use std::os::windows::io::{AsHandle as _, FromRawHandle as _, OwnedHandle};
-use std::sync::Mutex;
+use std::fs::File;
+use std::io::{IsTerminal as _, PipeReader, PipeWriter, Read as _};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle as _, OwnedHandle};
+use std::os::windows::process::CommandExt as _;
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use inquire::validator::{ErrorMessage, Validation};
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Security::SidTypeUser;
 use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+use windows_sys::Win32::System::Console::{
+    CAPSLOCK_ON, ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer, GetStdHandle, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT,
+    KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE,
+    SetStdHandle, WriteConsoleInputW,
+};
 use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use super::{Terminal, is_console, message, prompt};
-use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest, account_name_of_sid};
-use crate::backend::scm::sid::sid_display;
+use super::*;
+use crate::backend::scm::manager::{account_name_of_sid, sid_for_account_name};
 use crate::backend::scm::wide::wide_null;
+use crate::cli::interactive::Asking;
 use crate::elevation::test_support::process_user_sid;
-use crate::error::Error;
-use crate::spec::{DaemonKind, Id};
+use crate::spec::{DaemonFields, DaemonKind, DaemonSpec, Id, ServiceFields, ServiceSpec, User};
+use crate::testing::groups::{Group, scm_group};
+use crate::testing::{FakeProvider, base_fields, command};
 
-fn id(name: &str) -> Id {
-    Id::try_from(name.to_string()).unwrap()
-}
-
-/// Asks `prompt` for the password of `account`, which daemon `daemon` runs as. The console is not told the SID.
-fn ask(prompt: &dyn PasswordPrompt, account: &str, daemon: &str) -> crate::Result<String> {
-    prompt.ask(&PasswordRequest {
-        account,
-        sid: &process_user_sid(),
-        id: &id(daemon),
-        kind: DaemonKind::Task,
-    })
-}
-
-/// The account this test runs as, named as its token's SID resolves (`DOMAIN\name`): no variable names it when it
-/// is SYSTEM, and its bare name need not resolve when it is an Azure AD account.
-fn me() -> String {
-    account_name_of_sid(&process_user_sid()).expect("the account this test runs as has a name")
-}
-
-/// What the console was asked, and the answers it gives in order.
-#[derive(Default)]
-struct Typed {
-    asked: Mutex<Vec<String>>,
-    answers: Mutex<Vec<inquire::error::InquireResult<String>>>,
-}
-
-impl Typed {
-    fn answering(answers: Vec<inquire::error::InquireResult<String>>) -> Self {
-        Self {
-            asked: Mutex::default(),
-            answers: Mutex::new(answers),
-        }
-    }
-
-    fn type_in(&self, message: &str) -> inquire::error::InquireResult<String> {
-        self.asked.lock().unwrap().push(message.to_owned());
-        self.answers.lock().unwrap().remove(0)
-    }
-
-    fn asked(&self) -> Vec<String> {
-        self.asked.lock().unwrap().clone()
-    }
-}
-
+/// The account and the daemon come from the manifest or the registered task: the line names both and the daemon's
+/// kind, escaped.
 #[skuld::test]
-fn on_a_console_the_answer_is_the_password_and_the_prompt_names_the_account_and_the_daemon() {
-    let name = me();
-    let typed = Typed::answering(vec![Ok("typed".to_owned())]);
-    let prompt = Terminal::with(|message: &str| typed.type_in(message));
-
-    assert_eq!(ask(&prompt, &name, "nightly").unwrap(), "typed");
-    assert_eq!(
-        typed.asked(),
-        [format!("Password of task account `{name}` for `nightly`:")]
-    );
-}
-
-/// What the console gives back is the ask's outcome, each time it is asked: Ctrl+C interrupts the command, Esc or
-/// Ctrl+D cancels the prompt of that account, and any other failure fails it with its cause and names the variable.
-/// That includes inquire finding no terminal: the command found a console before it made the prompt, so the console
-/// is not what is missing.
-#[skuld::test]
-fn what_the_console_gives_back_is_the_asks_outcome() {
-    let name = me();
-    let typed = Typed::answering(vec![
-        Err(inquire::InquireError::OperationInterrupted),
-        Err(inquire::InquireError::OperationCanceled),
-        Err(inquire::InquireError::IO(std::io::Error::other(
-            "the console went away",
-        ))),
-        Err(inquire::InquireError::NotTTY),
-    ]);
-    let prompt = Terminal::with(|message: &str| typed.type_in(message));
-
-    let err = ask(&prompt, &name, "nightly").unwrap_err();
-    assert!(
-        matches!(&err, Error::PromptInterrupted { account, kind: DaemonKind::Task } if *account == name),
-        "{err:?}"
-    );
-    let err = ask(&prompt, &name, "nightly").unwrap_err();
-    assert!(
-        matches!(&err, Error::PromptCancelled { account, kind: DaemonKind::Task } if *account == name),
-        "{err:?}"
-    );
-    for cause in [
-        "the console went away".to_owned(),
-        inquire::InquireError::NotTTY.to_string(),
+fn the_prompt_names_the_account_and_the_daemon_escaped() {
+    let id = Id::try_from("nightly".to_owned()).unwrap();
+    for (kind, account, shown) in [
+        (
+            DaemonKind::Task,
+            "alice",
+            "Password of task account `alice` for `nightly`:",
+        ),
+        (
+            DaemonKind::Service,
+            "ali\u{1b}[2Jce",
+            r"Password of service account `ali\u{1b}[2Jce` for `nightly`:",
+        ),
     ] {
-        let err = ask(&prompt, &name, "nightly").unwrap_err();
-        assert_eq!(
-            err.report().to_string(),
-            format!(
-                "failed to ask for the password of task account `{name}`: {cause}. Set GOETIA_SERVICE_PASSWORD and \
-                 run the command again."
-            )
-        );
+        let request = PasswordRequest {
+            account,
+            sid: &process_user_sid(),
+            id: &id,
+            kind,
+        };
+        assert_eq!(message(&request), shown);
     }
-    assert_eq!(typed.asked().len(), 4, "{:?}", typed.asked());
 }
 
-/// A task's `user.id` is registered as the SID string itself: the prompt asks for that account, named as written.
-#[skuld::test]
-fn an_account_given_as_a_sid_string_is_asked_for() {
-    let sid = sid_display(&process_user_sid());
-    let typed = Typed::answering(vec![Ok("typed".to_owned())]);
-    let prompt = Terminal::with(|message: &str| typed.type_in(message));
+// On a real console ===================================================================================================
 
-    assert_eq!(ask(&prompt, &sid, "nightly").unwrap(), "typed");
+/// Set in a child of [`on_its_own_console`].
+const CHILD: &str = "GOETIA_PASSWORD_TEST_CHILD";
+
+/// What a child whose check passed exits with. A harness that ran no test exits 0.
+const PASSED: i32 = 77;
+
+/// Runs `check` in a child of this test binary that runs `test`, the calling test, on a console of its own, which has
+/// no window and no keyboard. The child's stdin is no console; its stdout and stderr come back to the assertion.
+fn on_its_own_console(test: &str, check: impl FnOnce()) {
+    if std::env::var_os(CHILD).is_some() {
+        check();
+        std::process::exit(PASSED);
+    }
+    let child = Command::new(std::env::current_exe().expect("the test binary"))
+        .arg(test)
+        .env(CHILD, "1")
+        .env_remove("GOETIA_SERVICE_PASSWORD")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .expect("run the child");
     assert_eq!(
-        typed.asked(),
-        [format!("Password of task account `{sid}` for `nightly`:")]
+        child.status.code(),
+        Some(PASSED),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
     );
 }
 
-/// The account comes from the manifest or the registered task: what it holds is shown escaped, in the line that
-/// names it and the daemon.
-#[skuld::test]
-fn the_prompt_escapes_the_account() {
-    let id = id("nightly");
-    let shown = message(&PasswordRequest {
-        account: "ali\u{1b}[2Jce",
-        sid: &process_user_sid(),
-        id: &id,
-        kind: DaemonKind::Task,
-    });
-    assert_eq!(shown, r"Password of task account `ali\u{1b}[2Jce` for `nightly`:");
+/// The input (`CONIN$`) or the screen (`CONOUT$`) of this process's console.
+fn open(name: &str) -> File {
+    File::options()
+        .read(true)
+        .write(true)
+        .open(name)
+        .unwrap_or_else(|e| panic!("open {name}: {e}"))
 }
 
-/// An empty line is refused and asked again, saying a password is required; any other is the answer.
-#[skuld::test]
-fn the_prompt_refuses_an_empty_answer() {
-    let prompt = prompt("Password:");
-    let judge = |answer: &str| -> Vec<Validation> {
-        prompt
-            .validators
-            .iter()
-            .map(|validator| validator.validate(answer).unwrap())
-            .collect()
+/// A standard handle of this process set to another, until the drop puts it back.
+struct Redirected {
+    which: STD_HANDLE,
+    was: HANDLE,
+}
+
+impl Redirected {
+    fn new(which: STD_HANDLE, to: HANDLE) -> Self {
+        // SAFETY: takes no pointer.
+        let was = unsafe { GetStdHandle(which) };
+        // SAFETY: as above; `to` is open while the guard lives ([`redirected`]).
+        assert_ne!(unsafe { SetStdHandle(which, to) }, 0, "{}", io::Error::last_os_error());
+        Self { which, was }
+    }
+}
+
+impl Drop for Redirected {
+    fn drop(&mut self) {
+        // SAFETY: takes no pointer; `was` was this process's handle, which nothing closed.
+        unsafe { SetStdHandle(self.which, self.was) };
+    }
+}
+
+/// What `act` returns with this process's stdin and stderr set to these. Nothing asserts in `act`: a panic there would
+/// go to `stderr`.
+fn redirected<R>(stdin: &impl AsRawHandle, stderr: &impl AsRawHandle, act: impl FnOnce() -> R) -> R {
+    let _stdin = Redirected::new(STD_INPUT_HANDLE, stdin.as_raw_handle());
+    let _stderr = Redirected::new(STD_ERROR_HANDLE, stderr.as_raw_handle());
+    act()
+}
+
+fn pipe() -> (PipeReader, PipeWriter) {
+    io::pipe().expect("a pipe")
+}
+
+// The virtual keys the tests press, as `winuser.h` numbers them.
+const VK_BACK: u16 = 0x08;
+const VK_RETURN: u16 = 0x0D;
+const VK_MENU: u16 = 0x12;
+const VK_LEFT: u16 = 0x25;
+
+/// A press of the key `vk` that types `unit`.
+fn press(vk: u16, unit: u16) -> KEY_EVENT_RECORD {
+    KEY_EVENT_RECORD {
+        bKeyDown: 1,
+        wRepeatCount: 1,
+        wVirtualKeyCode: vk,
+        wVirtualScanCode: 0,
+        uChar: KEY_EVENT_RECORD_0 { UnicodeChar: unit },
+        dwControlKeyState: 0,
+    }
+}
+
+/// Ctrl+C as it comes with Caps Lock on.
+fn ctrl_c() -> KEY_EVENT_RECORD {
+    KEY_EVENT_RECORD {
+        dwControlKeyState: LEFT_CTRL_PRESSED | CAPSLOCK_ON,
+        ..press(u16::from(b'C'), 3)
+    }
+}
+
+/// Queues `events` in the console `keys`, as its keyboard would.
+fn queue(keys: &File, events: &[KEY_EVENT_RECORD]) {
+    let records: Vec<INPUT_RECORD> = events
+        .iter()
+        .map(|&event| INPUT_RECORD {
+            EventType: KEY_EVENT as u16,
+            Event: INPUT_RECORD_0 { KeyEvent: event },
+        })
+        .collect();
+    let mut written = 0;
+    // SAFETY: `keys` is open; `records` holds the count passed beside it; `written` is a valid out-pointer.
+    let ok = unsafe {
+        WriteConsoleInputW(
+            keys.as_raw_handle(),
+            records.as_ptr(),
+            records.len() as u32,
+            &mut written,
+        )
     };
-    assert_eq!(
-        judge(""),
-        [Validation::Invalid(ErrorMessage::Custom(
-            "a password is required".to_owned()
-        ))]
-    );
-    assert_eq!(judge("x"), [Validation::Valid]);
+    assert_ne!(ok, 0, "queue keys: {}", io::Error::last_os_error());
+    assert_eq!(written as usize, records.len());
 }
 
-/// The person typing sees a `*` for each character, so they can tell their keys arrive, and types it once.
+/// Asks [`Terminal`] on the console `keys` with `events` queued, and nothing else: the answer, and what it showed. The
+/// console's mode is as it was, before the first assertion can fail.
+fn asked_on(keys: &File, events: &[KEY_EVENT_RECORD]) -> (Result<String, PromptError>, String) {
+    // SAFETY: `keys` is open.
+    assert_ne!(unsafe { FlushConsoleInputBuffer(keys.as_raw_handle()) }, 0);
+    queue(keys, events);
+    let before = mode(keys.as_handle()).unwrap();
+    let (mut shown, screen) = pipe();
+
+    let answer = redirected(keys, &screen, || {
+        Terminal.ask(&PasswordRequest {
+            account: "alice",
+            sid: &process_user_sid(),
+            id: &Id::try_from("nightly".to_owned()).unwrap(),
+            kind: DaemonKind::Task,
+        })
+    });
+
+    drop(screen);
+    assert_eq!(mode(keys.as_handle()).unwrap(), before, "the mode is put back");
+    let mut text = String::new();
+    shown.read_to_string(&mut text).expect("the prompt's text");
+    (answer, text)
+}
+
+/// The command asks when its stdin is a console and its stderr a terminal, and says which of the two is missing.
 #[skuld::test]
-fn the_prompt_shows_a_star_per_character_and_asks_once() {
-    let prompt = prompt("Password:");
-    assert_eq!(prompt.display_mode, inquire::PasswordDisplayMode::Masked);
-    assert!(!prompt.enable_confirmation);
+fn a_command_has_a_console_when_its_stdin_and_stderr_are_one() {
+    on_its_own_console("a_command_has_a_console_when_its_stdin_and_stderr_are_one", || {
+        let (keys, screen) = (open("CONIN$"), open("CONOUT$"));
+        let (reader, writer) = pipe();
+
+        assert!(is_console(keys.as_handle()));
+        assert!(!is_console(reader.as_handle()));
+        assert_eq!(redirected(&keys, &screen, console), Console::Present);
+        assert_eq!(redirected(&keys, &writer, console), Console::StderrRedirected);
+        assert_eq!(redirected(&reader, &screen, console), Console::Absent);
+        assert_eq!(
+            redirected(&reader, &writer, console),
+            Console::AbsentAndStderrRedirected
+        );
+    });
+}
+
+/// On a real console, keys queued in it as a keyboard queues them: Enter gives what was typed, Ctrl+C interrupts, and
+/// the console's mode is changed only for the ask.
+#[skuld::test]
+fn the_prompt_reads_a_real_console_and_puts_its_mode_back() {
+    on_its_own_console("the_prompt_reads_a_real_console_and_puts_its_mode_back", || {
+        let keys = open("CONIN$");
+        let cooked = RawMode::COOKED | ENABLE_WINDOW_INPUT;
+        set_mode(keys.as_handle(), cooked).unwrap();
+        let before = mode(keys.as_handle()).unwrap();
+        assert_eq!(before & cooked, cooked, "precondition: every bit is on");
+        let raw = RawMode::enter(keys.as_handle()).unwrap();
+        assert_eq!(mode(keys.as_handle()).unwrap(), before & !RawMode::COOKED);
+        drop(raw);
+        assert_eq!(mode(keys.as_handle()).unwrap(), before);
+
+        // Off, as a shell has it: with it on, the console turns an arrow into its escape sequence as it is queued.
+        set_mode(keys.as_handle(), before & !ENABLE_VIRTUAL_TERMINAL_INPUT).unwrap();
+        let mut events: Vec<_> = "p\u{44F}\u{1F511}".encode_utf16().map(|unit| press(0, unit)).collect();
+        events.extend([
+            press(VK_LEFT, 0),
+            press(0, u16::from(b'x')),
+            press(VK_BACK, 8),
+            // Alt and a number on the keypad: the character comes with the release of Alt.
+            KEY_EVENT_RECORD {
+                bKeyDown: 0,
+                ..press(VK_MENU, 0xE4)
+            },
+            // A key held down.
+            KEY_EVENT_RECORD {
+                wRepeatCount: 2,
+                ..press(0, u16::from(b'k'))
+            },
+            press(VK_RETURN, 13),
+            // Not read. It ends the ask of a reader that missed Enter, which would wait for good.
+            ctrl_c(),
+        ]);
+        let (answer, shown) = asked_on(&keys, &events);
+        assert_eq!(answer.expect("an answer"), "p\u{44F}\u{1F511}\u{E4}kk");
+        assert_eq!(
+            shown,
+            "Password of task account `alice` for `nightly`: ****\u{8} \u{8}***\r\n"
+        );
+
+        let (answer, _) = asked_on(&keys, &[press(0, u16::from(b'a')), ctrl_c()]);
+        assert!(matches!(answer, Err(PromptError::Interrupted)), "{answer:?}");
+    });
+}
+
+/// The manager of a command that may ask asks on the console: Ctrl+C there stops the install of a real user's service
+/// before anything is written.
+#[skuld::test]
+fn the_manager_of_a_command_that_may_ask_asks_on_the_console(#[fixture(scm_group)] _group: &Group) {
+    on_its_own_console("the_manager_of_a_command_that_may_ask_asks_on_the_console", || {
+        let account = account_name_of_sid(&process_user_sid()).expect("the account this test runs as has a name");
+        // Any other account is asked for no password, and its install would write.
+        let (_, account_type) = sid_for_account_name(&account, None).expect("the account's name resolves");
+        assert_eq!(
+            account_type, SidTypeUser,
+            "precondition: this test runs as a user, not `{account}`"
+        );
+        let id = format!("goetia-test-console-{}", std::process::id());
+        let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let base = base_fields(&id, vec![program.clone()]);
+        let spec = ServiceSpec::new(ServiceFields {
+            common: DaemonFields {
+                user: User::Name(account),
+                ..base.common
+            },
+            ..base
+        })
+        .map(DaemonSpec::from)
+        .unwrap();
+        let (provider, _) = FakeProvider::new(command(&program), command(&program));
+        let manager = crate::cli::manager(provider, Asking::Yes).unwrap();
+        let keys = open("CONIN$");
+        let (mut shown, screen) = pipe();
+        queue(&keys, &[ctrl_c()]);
+
+        let stopped = redirected(&keys, &screen, || manager.install(&spec, false));
+
+        drop(screen);
+        let mut text = String::new();
+        shown.read_to_string(&mut text).expect("the prompt's text");
+        let stopped = stopped.expect_err("an interrupted install");
+        assert!(stopped.interrupted(), "{stopped:?}");
+        assert!(text.contains(&format!("for `{id}`:")), "asked on stderr: {text}");
+        let absent = manager.status(&spec.common().id).expect_err("nothing was installed");
+        assert!(
+            matches!(absent.cause(), crate::Error::NotInstalled { .. }),
+            "{absent:?}"
+        );
+    });
 }
 
 /// mintty and MSYS terminals with their pseudo console off hand a program a pipe named `\msys-...-pty...`, which

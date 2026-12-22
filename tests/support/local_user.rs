@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use goetia::backend::scm::manager::{PasswordPrompt, PasswordRequest};
+use goetia::error::PromptError;
 use goetia::spec::DaemonKind;
 
 use super::{cleanup, cmd, install_lock};
@@ -108,7 +109,7 @@ impl RecordingPrompt {
 }
 
 impl PasswordPrompt for RecordingPrompt {
-    fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String, PromptError> {
         self.asked.lock().unwrap().push(request.sid.to_vec());
         self.kinds.lock().unwrap().push(request.kind);
         let call = match install_lock::held_by_this_thread() {
@@ -130,7 +131,7 @@ impl PasswordPrompt for RecordingPrompt {
 pub struct NeverAsked;
 
 impl PasswordPrompt for NeverAsked {
-    fn ask(&self, request: &PasswordRequest<'_>) -> goetia::error::Result<String> {
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String, PromptError> {
         panic!("the password of `{}` was asked for", request.account)
     }
 }

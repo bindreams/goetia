@@ -26,6 +26,9 @@ pub mod kill;
 pub mod list;
 #[cfg(windows)]
 mod password;
+// Built off Windows for its tests alone: it asks nothing of the system.
+#[cfg(any(windows, test))]
+mod password_line;
 mod refusal;
 mod report;
 pub mod restart;
@@ -62,7 +65,7 @@ use crate::shim::{CheckPermissions, ShimProvider};
 pub fn manager(provider: impl ShimProvider + 'static, asking: interactive::Asking) -> Result<Box<dyn ServiceManager>> {
     let manager = crate::backend::scm::manager::Scm::with_shim(provider, CheckPermissions::Enable);
     Ok(Box::new(match asking {
-        interactive::Asking::Yes => manager.with_password_prompt(password::Terminal::new()),
+        interactive::Asking::Yes => manager.with_password_prompt(password::Terminal),
         interactive::Asking::No(absence) => manager.without_password_prompt(absence),
     }))
 }

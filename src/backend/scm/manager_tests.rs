@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::*;
 use crate::backend::scm::parameters::Stray;
 use crate::backend::scm::test_support::{SHIM_HEX, blob_of};
-use crate::error::PromptAbsence;
+use crate::error::{PromptAbsence, PromptError};
 use crate::manager::{RunInFlight, ServiceManager};
 use crate::shim::{CheckPermissions, HostCommand, SweepFailure};
 use crate::spec::{AccountId, DaemonFields, DaemonSpec, Restart, ServiceFields, ServiceSpec, User};
@@ -885,7 +885,7 @@ fn managed_begin_install_takes_no_lock_and_calls_no_provider() {
 struct NeverAsked;
 
 impl PasswordPrompt for NeverAsked {
-    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String> {
+    fn ask(&self, request: &PasswordRequest<'_>) -> std::result::Result<String, PromptError> {
         panic!("the password of `{}` was asked for", request.account)
     }
 }
