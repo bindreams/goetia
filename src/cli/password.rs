@@ -2,6 +2,7 @@
 //!
 //! [`Scm::with_password_prompt`]: crate::backend::scm::manager::Scm::with_password_prompt
 
+use std::fs::File;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle};
 
@@ -11,7 +12,7 @@ use windows_sys::Win32::System::Console::{
 };
 
 use super::interactive::Console;
-use super::password_line::read_password;
+use super::password_line::{failed, read_password};
 use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest};
 use crate::error::{PromptError, escape};
 
@@ -26,14 +27,15 @@ fn is_console(handle: BorrowedHandle<'_>) -> bool {
     mode(handle).is_ok()
 }
 
-/// Asks on the console: stdin, which [`console`] found to be one, and stderr, where the prompt is drawn.
+/// Asks on the console: its keys, and stderr, where the prompt is drawn.
 pub(crate) struct Terminal;
 
 impl PasswordPrompt for Terminal {
     fn ask(&self, request: &PasswordRequest<'_>) -> Result<String, PromptError> {
-        let stdin = io::stdin();
-        let keys = stdin.as_handle();
-        let _raw = RawMode::enter(keys).map_err(|e| PromptError::Failed(Box::new(e)))?;
+        // Not stdin: a console there may be open for reading only (`<con`), which cannot change the console's mode.
+        let input = File::options().read(true).write(true).open("CONIN$").map_err(failed)?;
+        let keys = input.as_handle();
+        let _raw = RawMode::enter(keys).map_err(failed)?;
         read_password(
             &message(request),
             || read_unit(keys),

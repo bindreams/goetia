@@ -1557,10 +1557,10 @@ Password of task account `alice` for `nightly`: ***
 `install`, `enable` and `disable` take `--interactive` and `--no-interactive`. A command asks only when
 stdin is a console and stderr a terminal (the prompt reads the console's keys and is drawn on stderr), and
 then unless `--no-interactive`. mintty and other MSYS terminals give goetia a console unless their pseudo
-console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected (or such a
-pipe) or stderr redirected, nothing is asked, whatever the flags: a command that needs a password fails and
-says to set the variable or, without `--no-interactive`, what would let it ask (run from a console, without
-redirecting stderr, or both).
+console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected away from
+the console (such a pipe included) or stderr redirected, nothing is asked, whatever the flags: a command
+that needs a password fails and says to set the variable or, without `--no-interactive`, what would let it
+ask (run from a console, without redirecting stderr, or both).
 On Linux and macOS nothing is asked and the flags change nothing.
 
 Each account is asked once per command, and its answer goes to every daemon and every write of the

@@ -79,7 +79,7 @@ fn show(write: &mut impl FnMut(&str) -> io::Result<()>, text: &str) -> Result<()
     write(text).map_err(failed)
 }
 
-fn failed(cause: io::Error) -> PromptError {
+pub(super) fn failed(cause: io::Error) -> PromptError {
     PromptError::Failed(Box::new(cause))
 }
 
