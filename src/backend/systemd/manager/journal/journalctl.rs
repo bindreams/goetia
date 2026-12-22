@@ -1,9 +1,10 @@
 //! The real journal: `journalctl`, run once per query, with the environment every `systemctl` of
 //! goetia's gets (no `SYSTEMD_*` of the caller's).
 
+use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, Read as _, Seek as _};
-use std::path::PathBuf;
+use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,22 +17,61 @@ use crate::error::{Error, Result};
 /// What every query passes: all of every field (`-a`), as JSON, with no pager.
 const COMMON: [&str; 4] = ["-a", "-o", "json", "--no-pager"];
 
+/// Where journald keeps its files: volatile and persistent storage.
+const DIRECTORIES: [&str; 2] = ["/run/log/journal", "/var/log/journal"];
+
 pub(in crate::backend::systemd::manager) struct Journalctl {
     program: Vec<String>,
+    /// Where the journal's files are, which `program` reads.
+    directories: Vec<PathBuf>,
     /// Runs `journalctl --sync` to completion.
     client: Real,
 }
 
 impl Journalctl {
     pub(in crate::backend::systemd::manager) fn native() -> Journalctl {
-        Journalctl::of(vec!["journalctl".to_string()], Vec::new())
+        Journalctl::of(
+            vec!["journalctl".to_string()],
+            DIRECTORIES.iter().map(PathBuf::from).collect(),
+        )
     }
 
-    /// The journal as `program` answers it, with the arguments of a query after `program`'s own.
-    pub(in crate::backend::systemd::manager) fn of(program: Vec<String>, _directories: Vec<PathBuf>) -> Journalctl {
+    /// The journal as `program` answers it, with the arguments of a query after `program`'s own, from
+    /// the files in `directories`.
+    pub(in crate::backend::systemd::manager) fn of(program: Vec<String>, directories: Vec<PathBuf>) -> Journalctl {
         debug_assert!(!program.is_empty(), "a program to run");
         let client = Real::new(program.clone(), environment);
-        Journalctl { program, client }
+        Journalctl {
+            program,
+            directories,
+            client,
+        }
+    }
+
+    /// [`Journalctl::query`] for a read that ends, asked until the names of the journal's files held
+    /// still while `journalctl` opened them. It lists the files and then opens each by name, so one
+    /// that journald renames in between is left out, which the exit status need not say. It writes
+    /// nothing before it has opened them all, so the names are compared before it and at its first
+    /// output or end. There is no cap: a read ends once the file names hold still while `journalctl`
+    /// opens them.
+    fn read(&self, arguments: Vec<String>, mut stderr: File) -> Result<Lines> {
+        loop {
+            let before = journal_files(&self.directories)?;
+            let diagnostics = stderr
+                .try_clone()
+                .map_err(|e| Error::os("make a file for `journalctl`'s diagnostics", e))?;
+            let mut lines = self.query(arguments.clone(), false, diagnostics)?;
+            lines.wait_for_output()?;
+            if journal_files(&self.directories)? == before {
+                return Ok(lines);
+            }
+            // Ends this `journalctl`, so the next one has the diagnostics file to itself.
+            drop(lines);
+            stderr
+                .set_len(0)
+                .and_then(|()| stderr.rewind())
+                .map_err(|e| Error::os("empty the file of `journalctl`'s diagnostics", e))?;
+        }
     }
 
     /// `journalctl` with `arguments`, its output piped and read by the caller and its diagnostics
@@ -63,6 +103,40 @@ impl Journalctl {
             stopped: Arc::default(),
             ended: false,
         })
+    }
+}
+
+/// The paths of the journal's files (`*.journal`, `*.journal~`) in `directories` and one directory
+/// below each. A directory that is not there holds none.
+fn journal_files(directories: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
+    let is_journal = |path: &PathBuf| {
+        let name = path.as_os_str().as_encoded_bytes();
+        name.ends_with(b".journal") || name.ends_with(b".journal~")
+    };
+    let failed = |directory: &Path, e| Error::os_at("list the journal's files", directory, e);
+    let mut files = BTreeSet::new();
+    for directory in directories {
+        for path in paths_in(directory).map_err(|e| failed(directory, e))? {
+            if is_journal(&path) {
+                files.insert(path);
+                continue;
+            }
+            match paths_in(&path) {
+                Ok(below) => files.extend(below.into_iter().filter(is_journal)),
+                Err(e) if e.kind() == io::ErrorKind::NotADirectory => {}
+                Err(e) => return Err(failed(&path, e)),
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The paths in `directory`; none where there is no such directory.
+fn paths_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    match std::fs::read_dir(directory) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
     }
 }
 
@@ -104,9 +178,8 @@ fn options(of: &[&str]) -> Vec<String> {
 impl Journal for Journalctl {
     fn newest_first(&self, matches: &[Match]) -> Result<Box<dyn Entries>> {
         // The newest-first read is `status`'s, which draws on no reservation.
-        Ok(Box::new(self.query(
+        Ok(Box::new(self.read(
             arguments(Scope::Manager, &options(&["-r"]), matches),
-            false,
             diagnostics()?,
         )?))
     }
@@ -148,7 +221,7 @@ impl Journal for Journalctl {
         if let Some(cursor) = cursor {
             chosen.push(format!("--after-cursor={}", cursor.as_str()));
         }
-        let mut lines = self.query(arguments(scope, &chosen, matches), false, drawn(draws)?)?;
+        let mut lines = self.read(arguments(scope, &chosen, matches), drawn(draws)?)?;
         let mut all = Vec::new();
         while let Some(entry) = lines.next()? {
             all.push(entry);
@@ -158,11 +231,7 @@ impl Journal for Journalctl {
 
     fn tail(&self) -> Result<Option<Cursor>> {
         // Before any request: a failure here sends nothing, so it draws on no reservation.
-        let mut lines = self.query(
-            arguments(Scope::Output, &options(&["-n", "1"]), &[]),
-            false,
-            diagnostics()?,
-        )?;
+        let mut lines = self.read(arguments(Scope::Output, &options(&["-n", "1"]), &[]), diagnostics()?)?;
         lines.next()?.map(|entry| entry.cursor()).transpose()
     }
 
@@ -233,6 +302,18 @@ impl Follower for Lines {
 }
 
 impl Lines {
+    /// Waits until the child has written something or its output is at its end. Takes nothing from the
+    /// entries.
+    fn wait_for_output(&mut self) -> Result<()> {
+        loop {
+            match self.lines.fill_buf() {
+                Ok(_) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(Error::os("read from `journalctl`", e)),
+            }
+        }
+    }
+
     /// The output is at its end: it was stopped, or `journalctl` ended `Ok`, or failed with what it
     /// said.
     fn finish(&mut self) -> Result<Option<Entry>> {

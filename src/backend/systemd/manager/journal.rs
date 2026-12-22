@@ -215,6 +215,10 @@ pub(super) trait Journal: Send + Sync {
     /// `JOB_ID`, and of the journal otherwise, with none), once the journal holds everything written
     /// before the call ([`Journal::sync`] is the caller's to have made). Draws a temp file as
     /// [`Journal::follow`] does.
+    ///
+    /// "Every" holds across a rotation: a `journalctl` that opens the files while journald renames one
+    /// can leave it out, so `Journalctl` asks again when the files' names changed while it opened them,
+    /// as it does for [`Journal::newest_first`] and [`Journal::tail`].
     fn read_after(
         &self,
         scope: Scope,
