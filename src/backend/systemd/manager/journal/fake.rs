@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::{Cursor, Entries, Entry, Follower, Journal, Match, Scope, Stop};
+use super::{Cursor, Entries, Entry, Follower, Journal, Match, RotationCheck, Scope, Stop};
 use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
 
@@ -18,14 +18,16 @@ pub(in crate::backend::systemd::manager) type Log = Arc<Mutex<Vec<String>>>;
 struct State {
     asked: Vec<Vec<String>>,
     read: usize,
-    /// One per `follow`, consumed in order.
-    follows: VecDeque<Script>,
+    /// One per `follow`, consumed in order: `Err` where it does not start.
+    follows: VecDeque<Result<Script>>,
     /// One per `read_after`, consumed in order.
-    after: VecDeque<Vec<Entry>>,
+    after: VecDeque<Script>,
     followed: Vec<(Vec<String>, Option<String>)>,
     read_after: Vec<(Vec<String>, Option<String>)>,
     /// The scope of every `follow` and `read_after`, in the order they were asked.
     scopes: Vec<(&'static str, Scope)>,
+    /// The check of every `follow`, in the order they were asked.
+    checks: Vec<RotationCheck>,
     syncs: usize,
     stops: usize,
     /// The cursor `tail` answers, and how many times it was asked.
@@ -42,11 +44,23 @@ struct Unindexed {
     met: bool,
 }
 
-/// What one follower delivers.
+/// What one query delivers.
+#[derive(Default)]
 struct Script {
     entries: Vec<Entry>,
-    /// The follower ends by itself once it has delivered them, instead of waiting to be stopped.
-    ends: bool,
+    then: Then,
+}
+
+/// What a follower or a read does once it has delivered its entries.
+#[derive(Clone, Copy, Default)]
+enum Then {
+    /// It waits to be stopped.
+    Waits,
+    /// It ends by itself.
+    #[default]
+    Ends,
+    /// It fails with this error.
+    Fails(fn() -> Error),
 }
 
 /// Clones share one record, so a test keeps a handle after giving one away.
@@ -57,7 +71,7 @@ pub(in crate::backend::systemd::manager) struct Fake {
     unreadable: bool,
     /// `tail` fails.
     tail_fails: bool,
-    /// A `newest_first` fails after the entries, and every `read_after` fails.
+    /// A `newest_first` fails after the entries, and every `read_after` before any.
     then_fails: bool,
     sync_fails: bool,
     state: Arc<Mutex<State>>,
@@ -91,8 +105,8 @@ impl Fake {
         self
     }
 
-    /// A journal whose `newest_first` fails once it has given every entry, and whose `read_after`, which
-    /// gives every entry or none, fails.
+    /// A journal whose `newest_first` fails once it has given every entry, and whose `read_after` fails
+    /// before any ([`Fake::then_reads_then_fails`] is one that fails after some).
     pub(in crate::backend::systemd::manager) fn then_fails(mut self) -> Fake {
         self.then_fails = true;
         self
@@ -113,12 +127,31 @@ impl Fake {
 
     /// The next `follow` delivers `entries` and then waits to be stopped.
     pub(in crate::backend::systemd::manager) fn follows(self, entries: Vec<Entry>) -> Fake {
-        self.script(Script { entries, ends: false })
+        self.script(Ok(Script {
+            entries,
+            then: Then::Waits,
+        }))
     }
 
     /// The next `follow` delivers `entries` and then ends by itself.
     pub(in crate::backend::systemd::manager) fn follows_then_ends(self, entries: Vec<Entry>) -> Fake {
-        self.script(Script { entries, ends: true })
+        self.script(Ok(Script {
+            entries,
+            then: Then::Ends,
+        }))
+    }
+
+    /// The next `follow` delivers `entries` and then fails.
+    pub(in crate::backend::systemd::manager) fn follows_then_fails(self, entries: Vec<Entry>) -> Fake {
+        self.script(Ok(Script {
+            entries,
+            then: Then::Fails(Fake::unfollowed),
+        }))
+    }
+
+    /// The next `follow` does not start.
+    pub(in crate::backend::systemd::manager) fn follow_fails(self) -> Fake {
+        self.script(Err(Fake::unfollowed()))
     }
 
     /// The entry at `cursor` is in no query that matches on `field`.
@@ -145,14 +178,29 @@ impl Fake {
         assert!(unmet.is_empty(), "unindexed cursors that met no entry: {unmet:?}");
     }
 
-    fn script(self, script: Script) -> Fake {
+    fn script(self, script: Result<Script>) -> Fake {
         self.state.lock().unwrap().follows.push_back(script);
         self
     }
 
     /// The next `read_after` answers `entries`.
     pub(in crate::backend::systemd::manager) fn then_reads(self, entries: Vec<Entry>) -> Fake {
-        self.state.lock().unwrap().after.push_back(entries);
+        self.read_script(Script {
+            entries,
+            then: Then::Ends,
+        })
+    }
+
+    /// The next `read_after` delivers `entries` and then fails.
+    pub(in crate::backend::systemd::manager) fn then_reads_then_fails(self, entries: Vec<Entry>) -> Fake {
+        self.read_script(Script {
+            entries,
+            then: Then::Fails(Fake::failed),
+        })
+    }
+
+    fn read_script(self, script: Script) -> Fake {
+        self.state.lock().unwrap().after.push_back(script);
         self
     }
 
@@ -161,7 +209,7 @@ impl Fake {
         self.state.lock().unwrap().asked.clone()
     }
 
-    /// How many entries the `newest_first` queries have been given.
+    /// How many entries the queries have given.
     pub(in crate::backend::systemd::manager) fn read(&self) -> usize {
         self.state.lock().unwrap().read
     }
@@ -179,6 +227,11 @@ impl Fake {
     /// The scope of every `follow` and `read_after` so far, in order, each with its name.
     pub(in crate::backend::systemd::manager) fn scopes(&self) -> Vec<(&'static str, Scope)> {
         self.state.lock().unwrap().scopes.clone()
+    }
+
+    /// The check of every `follow` so far.
+    pub(in crate::backend::systemd::manager) fn checks(&self) -> Vec<RotationCheck> {
+        self.state.lock().unwrap().checks.clone()
     }
 
     pub(in crate::backend::systemd::manager) fn syncs(&self) -> usize {
@@ -224,12 +277,28 @@ impl Fake {
             .collect()
     }
 
+    /// `script`, as a query that asked for `matches` is given it.
+    fn live(&self, script: Script, matches: &[Match]) -> Live {
+        Live {
+            queue: Arc::new(Queue {
+                state: Mutex::new((self.seen(script.entries, matches).into(), false)),
+                wake: Condvar::new(),
+                then: script.then,
+            }),
+            journal: Arc::clone(&self.state),
+        }
+    }
+
     fn failed() -> Error {
         Error::os("read the journal", std::io::Error::other("it failed"))
     }
 
     fn unread() -> Error {
         Error::os("read the journal", std::io::Error::other("no journal"))
+    }
+
+    fn unfollowed() -> Error {
+        Error::os("follow the journal", std::io::Error::other("no follower"))
     }
 
     /// What the real journal draws for each follower and read: a temp file, so that a caller that
@@ -252,11 +321,15 @@ impl Journal for Fake {
         if self.unreadable {
             return Err(Fake::unread());
         }
-        Ok(Box::new(Scripted {
-            entries: self.seen(self.entries.clone(), matches).into_iter(),
-            then_fails: self.then_fails,
-            state: Arc::clone(&self.state),
-        }))
+        let script = Script {
+            entries: self.entries.clone(),
+            then: if self.then_fails {
+                Then::Fails(Fake::failed)
+            } else {
+                Then::Ends
+            },
+        };
+        Ok(Box::new(self.live(script, matches)))
     }
 
     fn follow(
@@ -264,10 +337,15 @@ impl Journal for Fake {
         scope: Scope,
         matches: &[Match],
         after: Option<&Cursor>,
+        check: RotationCheck,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
         Fake::draw(draws)?;
-        self.state.lock().unwrap().scopes.push(("follow", scope));
+        {
+            let mut state = self.state.lock().unwrap();
+            state.scopes.push(("follow", scope));
+            state.checks.push(check);
+        }
         self.record(format!("follow {}", Fake::arguments(matches).join(" ")));
         let script = {
             let mut state = self.state.lock().unwrap();
@@ -280,15 +358,8 @@ impl Journal for Fake {
         if self.unreadable {
             return Err(Fake::unread());
         }
-        let script = script.expect("an unscripted `follow`");
-        Ok(Box::new(Live {
-            queue: Arc::new(Queue {
-                state: Mutex::new((self.seen(script.entries, matches).into(), false)),
-                wake: Condvar::new(),
-                ends: script.ends,
-            }),
-            journal: Arc::clone(&self.state),
-        }))
+        let script = script.expect("an unscripted `follow`")?;
+        Ok(Box::new(self.live(script, matches)))
     }
 
     fn read_after(
@@ -297,7 +368,7 @@ impl Journal for Fake {
         matches: &[Match],
         cursor: Option<&Cursor>,
         draws: &mut Reservation,
-    ) -> Result<Vec<Entry>> {
+    ) -> Result<Box<dyn Entries>> {
         Fake::draw(draws)?;
         self.state.lock().unwrap().scopes.push(("read_after", scope));
         self.record("read_after".to_string());
@@ -311,8 +382,8 @@ impl Journal for Fake {
         if self.then_fails {
             return Err(Fake::failed());
         }
-        let entries = self.state.lock().unwrap().after.pop_front().unwrap_or_default();
-        Ok(self.seen(entries, matches))
+        let script = self.state.lock().unwrap().after.pop_front().unwrap_or_default();
+        Ok(Box::new(self.live(script, matches)))
     }
 
     fn tail(&self) -> Result<Option<Cursor>> {
@@ -335,30 +406,11 @@ impl Journal for Fake {
     }
 }
 
-struct Scripted {
-    entries: std::vec::IntoIter<Entry>,
-    then_fails: bool,
-    state: Arc<Mutex<State>>,
-}
-
-impl Entries for Scripted {
-    fn next(&mut self) -> Result<Option<Entry>> {
-        match self.entries.next() {
-            Some(entry) => {
-                self.state.lock().unwrap().read += 1;
-                Ok(Some(entry))
-            }
-            None if self.then_fails => Err(Fake::failed()),
-            None => Ok(None),
-        }
-    }
-}
-
-/// The entries a follower has yet to deliver, and whether it was stopped.
+/// The entries a follower or a read has yet to deliver, and whether it was stopped.
 struct Queue {
     state: Mutex<(VecDeque<Entry>, bool)>,
     wake: Condvar,
-    ends: bool,
+    then: Then,
 }
 
 struct Live {
@@ -371,12 +423,15 @@ impl Entries for Live {
         let mut state = self.queue.state.lock().unwrap();
         loop {
             if let Some(entry) = state.0.pop_front() {
+                self.journal.lock().unwrap().read += 1;
                 return Ok(Some(entry));
             }
-            if self.queue.ends || state.1 {
-                return Ok(None);
+            match self.queue.then {
+                Then::Fails(error) => return Err(error()),
+                Then::Ends => return Ok(None),
+                Then::Waits if state.1 => return Ok(None),
+                Then::Waits => state = self.queue.wake.wait(state).unwrap(),
             }
-            state = self.queue.wake.wait(state).unwrap();
         }
     }
 }
