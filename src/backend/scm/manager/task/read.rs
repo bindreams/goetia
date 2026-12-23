@@ -14,9 +14,7 @@ use super::status::{run_state, task_status};
 use super::{TaskApi, TaskPath};
 use crate::backend::scm::generate::{self, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
-use crate::backend::scm::manager::identity::{
-    AccountMatch, Written, compared, known_account, unchecked_warning, unmapped,
-};
+use crate::backend::scm::manager::identity::{AccountMatch, Written, compared, known_account, unmapped};
 use crate::backend::scm::manager::{Scm, ScmSnapshot, WindowsSnapshot, identity, open_refused, written_user};
 use crate::backend::scm::sid::{Sid, sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token, account_of, extract_from_data};
@@ -25,7 +23,7 @@ use crate::blob::Blob;
 use crate::decide::ExternalConfig;
 use crate::error::{Error, Reason, Result};
 use crate::manager::{Installed, State, Status};
-use crate::spec::{DaemonKind, DaemonSpec, Id};
+use crate::spec::{DaemonSpec, Id};
 
 /// What `read` saw of a task goetia marked: its stored definition, as Task Scheduler gave it.
 pub(crate) struct TaskSnapshot {
@@ -157,6 +155,15 @@ fn classify(registered: Registered) -> ReadOutcome<Unnamed<Registered>> {
     ReadOutcome::Marked(Unnamed { blob, body: registered })
 }
 
+/// The line that says the account the task `id` is registered for could not be checked, `failed` being why.
+fn unchecked_warning(id: &Id, failed: &Error) -> String {
+    format!(
+        "warning: the account the task `{id}` is registered for could not be checked, so it is taken to be the one \
+         its user names: {}",
+        failed.report()
+    )
+}
+
 /// What [`TaskSnapshot::other_account`] says of a registration with no principal.
 pub(super) const NO_PRINCIPAL: &str = "<none>";
 
@@ -224,7 +231,7 @@ impl Scm {
         })?;
         let (registered, warning) = match compared {
             Ok(registered) => (registered, None),
-            Err(e) => (None, Some(unchecked_warning(DaemonKind::Task, &snapshot.id, &e))),
+            Err(e) => (None, Some(unchecked_warning(&snapshot.id, &e))),
         };
         if let Some(shown) = registered {
             definition = definition.shown_for(shown);

@@ -1522,8 +1522,10 @@ A daemon that runs as a real Windows user logs on with the user's password; one 
 LocalService, NetworkService or a virtual account (`NT SERVICE\...`) needs none and is never given one.
 `user: alice`, `user: .\alice`, `user: HOST\alice` (`HOST` is the computer's name) and `user: {id: <alice's SID>}`
 name the same local account, for a service and for a task, and changing one for another is an update.
-While an account cannot be looked up (an unreachable domain), a service whose account Windows spells
-differently from `goetia.yaml` shows as a conflict, with a warning.
+While an account cannot be looked up (an unreachable domain), goetia cannot compare a service whose account
+Windows names differently from the `user:` it was installed with: `diff` says so and exits `4`, and `install`
+is refused, with `--force` too. Try again when the account can be looked up. To move the service to another
+account before that, `uninstall` it and install it again.
 goetia needs the password to install such a daemon, and to `enable` and `disable` such a task, which
 registers it again. It never reads a password from `goetia.yaml`. The password comes from the first of:
 

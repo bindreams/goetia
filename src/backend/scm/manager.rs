@@ -1302,13 +1302,13 @@ fn read_live_registration(
     })
 }
 
-/// The account the installed definition of service `id` shows for `live`, the one SCM names, and the warning of a check
-/// that could not be made. SCM stores `HOST\name` as `.\name`, so another text need not be another account: `live`
-/// and `user`, the blob's, are compared by SID ([`compared`](identity::compared), by `lookup`) when their texts differ.
+/// The account the installed definition of service `id` shows for `live`, the one SCM names. SCM stores `HOST\name` as
+/// `.\name`, so another text need not be another account: `live` and `user`, the blob's, are compared by SID
+/// ([`compared`](identity::compared), by `lookup`) when their texts differ in more than ASCII case, which Windows
+/// ignores in a name.
 /// - The same account shows as the blob spells it, as a definition regenerated from the blob does.
 /// - Another account shows by SCM's name, and one that no longer exists by that name marked so.
-/// - An account whose lookup failed otherwise shows by SCM's name, with the warning: whether it is the blob's is not
-///   known.
+/// - An account whose lookup failed otherwise is an error: whether it is the blob's is not known.
 ///
 /// A blob's `user.id` that names no account has no spelling, so `live` stays; regenerating the definition reports it.
 fn shown_account(
@@ -1321,15 +1321,18 @@ fn shown_account(
         return Ok(live);
     };
     let spelled = generate::spelled_account(user, &identity);
-    if live == spelled {
-        return Ok(live);
-    }
     let (registered, named) = (account_text(&live), account_text(&spelled));
+    if registered.eq_ignore_ascii_case(named) {
+        return Ok(spelled);
+    }
     match identity::compared(registered, named, written_user(user), lookup) {
         Ok(identity::AccountMatch::Same) => Ok(spelled),
         Ok(identity::AccountMatch::Other(_)) => Ok(live),
         Ok(identity::AccountMatch::Missing) => Ok(Some(identity::unmapped(registered))),
-        Err(e) => Ok(Some(identity::unchecked_warning(DaemonKind::Service, id, &e))),
+        Err(e) => Err(Error::Step {
+            what: format!("check the account the service `{id}` is registered for"),
+            source: Box::new(e),
+        }),
     }
 }
 
