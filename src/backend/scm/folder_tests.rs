@@ -300,8 +300,8 @@ const MAY_NOT_BE_READ: &str = "goetia may not read its owner and permissions (ac
 /// What a refusal says of a link or a file, whose way out is no command.
 const NO_FOLDER: &str = "it is a link or not a folder";
 
-/// What a refusal says to do once a link or a file that hid the tasks' run records is deleted.
-const REINSTALL_TASKS: &str = "reinstall every task";
+/// What a refusal says to do once a link or a file that hid what goetia keeps for the daemons is deleted.
+const REINSTALL: &str = "reinstall every daemon";
 
 /// Goetia's own permissions and an entry for one property of a directory service's object: type 5.
 const WITH_AN_UNKNOWN_ENTRY: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;WD)\
@@ -899,11 +899,7 @@ fn a_link_or_a_file_with_goetias_owner_and_permissions_is_refused_with_no_comman
         assert_eq!(through, 0, "{own:?}: nothing is made through the link");
         let said = made.expect_err("a link is refused").report().to_string();
         assert_refused_as_no_folder(&said, &folder, &format!("a link at {own:?}"));
-        assert_eq!(
-            said.contains(REINSTALL_TASKS),
-            own != OwnFolder::Logs,
-            "{own:?}: {said}"
-        );
+        assert!(said.contains(REINSTALL), "{own:?}: {said}");
 
         fs::remove_dir(&folder).unwrap();
         fs::write(&folder, "").unwrap();
@@ -911,11 +907,7 @@ fn a_link_or_a_file_with_goetias_owner_and_permissions_is_refused_with_no_comman
         set_dacl(&descriptor, &folder).unwrap();
         let said = refusal(dir.path());
         assert_refused_as_no_folder(&said, &folder, &format!("a file at {own:?}"));
-        assert_eq!(
-            said.contains(REINSTALL_TASKS),
-            own != OwnFolder::Logs,
-            "{own:?}: {said}"
-        );
+        assert!(said.contains(REINSTALL), "{own:?}: {said}");
     }
 }
 
@@ -1054,7 +1046,7 @@ fn logs_and_runs_are_not_made_where_goetia_leads_since_it_was_found_as_made(#[fi
             "{own:?}: {refused:?}"
         );
         let said = refused.report().to_string();
-        assert!(said.contains(REINSTALL_TASKS), "{own:?}: {said}");
+        assert!(said.contains(REINSTALL), "{own:?}: {said}");
     }
 }
 

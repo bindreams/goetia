@@ -269,12 +269,7 @@ fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
     };
     // A folder whose reparse tag is no link's (`link::is_name_surrogate`) is a directory to `is_dir`.
     let found = if !metadata.is_dir() {
-        OwnFolderFound::NotAFolder {
-            holds_records: match own {
-                OwnFolder::Goetia | OwnFolder::Runs => true,
-                OwnFolder::Logs => false,
-            },
-        }
+        OwnFolderFound::NotAFolder
     } else {
         if let Some((actual, unknown)) = &read
             && unknown.is_empty()
