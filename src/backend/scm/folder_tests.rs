@@ -3,10 +3,13 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
+use crate::backend::scm::default_log::{self, Naming};
 use crate::backend::scm::runs::Runs;
-use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, Judged, account_name, is_as_wanted, read_path};
+use crate::backend::scm::shim::acl::{
+    CheckPermissions, DEFAULT_LOG_ACCESS, FolderCheck, Judged, account_name, is_as_wanted, read_path,
+};
 use crate::backend::scm::sid::{administrators, sid_from_parts};
-use crate::backend::scm::test_support::{NarrowedDacl, set_owner};
+use crate::backend::scm::test_support::{NarrowedDacl, effective_rights, set_dacl, set_owner};
 use crate::spec::Id;
 use crate::testing::groups::{Group, scm_group};
 use crate::testing::{printed_statements, run_printed_commands};
@@ -644,6 +647,85 @@ fn the_printed_command_makes_logs_and_runs_pass(#[fixture(scm_group)] _group: &G
     }
 }
 
+/// What the refusal of `logs` says of the daemons whose logs are in it.
+const INSTALL_DAEMONS_AGAIN: &str = "cannot open its log in this folder after the command until you run \
+     `goetia daemon install` for it again";
+
+/// The logs goetia 0.3 made inherit what their account may do from the folders above. The command for `Goetia` takes
+/// that away, as does the one for `logs`, whose refusal says so; the daemon's next install lets the account append.
+#[skuld::test]
+fn a_log_an_older_goetia_made_is_its_accounts_again_after_an_install(#[fixture(scm_group)] _group: &Group) {
+    let id = Id::try_from("frpc").unwrap();
+    let account = sid_from_parts(5, &[19]);
+    for shell in SHELLS {
+        let dir = tempfile::tempdir().unwrap();
+        // The entry `CREATOR OWNER` becomes on what LocalService makes, which this test cannot run as.
+        let inherited = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LS)(A;OICI;FRFX;;;BU)";
+        set_dacl(&Descriptor::from_sddl(inherited).unwrap(), dir.path()).unwrap();
+        let logs = logs_folder(dir.path());
+        fs::create_dir_all(&logs).unwrap();
+        write_kept(&logs);
+        let log = default_log::path_in(&logs, id.as_str());
+        fs::write(&log, "a line").unwrap();
+        let may = || effective_rights(&log, &mut account.clone());
+        assert_eq!(may() & DEFAULT_LOG_ACCESS, DEFAULT_LOG_ACCESS, "{}: before", shell.0);
+
+        // The refusal of `Goetia`, then of `logs`.
+        (shell.1)(&refusal(dir.path()));
+        assert_ne!(
+            may() & DEFAULT_LOG_ACCESS,
+            DEFAULT_LOG_ACCESS,
+            "{}: after Goetia's",
+            shell.0
+        );
+        let said = refusal(dir.path());
+        assert!(said.contains(INSTALL_DAEMONS_AGAIN), "{said}");
+        assert_the_printed_command_mends(dir.path(), &logs, shell, "logs of an older goetia");
+        assert_eq!(may() & DEFAULT_LOG_ACCESS, 0, "{}: after the one for logs", shell.0);
+
+        default_log::ensure(dir.path(), &id, &Naming::alike(std::slice::from_ref(&account))).unwrap();
+        assert_eq!(may(), DEFAULT_LOG_ACCESS, "{}: after the install", shell.0);
+        assert_eq!(fs::read_to_string(&log).unwrap(), "a line");
+    }
+}
+
+/// Only `logs` holds daemons' logs, and only the inherited permissions of a log change with the folder's: another owner
+/// alone takes nothing from them. Where goetia may not read the permissions it cannot tell, and says it.
+#[skuld::test]
+fn only_a_refusal_of_logs_whose_logs_inherit_otherwise_says_to_install_again(#[fixture(scm_group)] _group: &Group) {
+    type Change = fn(&Path) -> Option<NarrowedDacl>;
+    let owner: Change = |folder| {
+        set_owner(folder, USERS);
+        None
+    };
+    let entry: Change = |folder| {
+        grant_users_modify(folder);
+        None
+    };
+    let unreadable: Change = |folder| Some(NarrowedDacl::new(folder, NOT_READABLE));
+    for (folder, change, says_it) in [
+        ("logs", owner, false),
+        ("logs", entry, true),
+        ("logs", unreadable, true),
+        ("runs", entry, false),
+        ("runs", unreadable, false),
+        ("", entry, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        runs_under(dir.path())
+            .ensure_roots(&FolderCheck::new(CheckPermissions::Disable))
+            .unwrap();
+        // `components` drops the separator that joining an empty name leaves.
+        let changed: std::path::PathBuf = goetia_folder(dir.path()).join(folder).components().collect();
+        let _access = change(&changed);
+
+        let said = refusal(dir.path());
+
+        assert!(said.contains(&format!("refusing {}:", changed.display())), "{said}");
+        assert_eq!(said.contains(INSTALL_DAEMONS_AGAIN), says_it, "{said}");
+    }
+}
+
 /// A path with what either shell expands, or ends a string at, is given to the command as it is: cmd's `%NAME%`,
 /// PowerShell's `$name` and backtick, its quotes, and a letter that is not ASCII.
 #[skuld::test]
@@ -660,7 +742,7 @@ fn the_printed_command_names_a_path_a_shell_would_change_as_it_is(#[fixture(scm_
     }
 }
 
-/// The command would act on what a link leads to, and gives a file no folder: neither refusal prints it.
+/// The command would give the link its permissions, or the file, and make no folder: neither refusal prints it.
 #[skuld::test]
 fn a_link_or_a_file_in_the_folders_place_is_refused_with_no_command() {
     let dir = tempfile::tempdir().unwrap();

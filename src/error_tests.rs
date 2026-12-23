@@ -1365,7 +1365,7 @@ fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_th
     );
 }
 
-/// A command would act on what a link leads to.
+/// No command: it would give the link its permissions and make no folder.
 #[skuld::test]
 fn report_of_a_link_in_the_place_of_goetias_folder_names_the_path_and_the_way_out() {
     let e = Error::FolderNotAsMade {

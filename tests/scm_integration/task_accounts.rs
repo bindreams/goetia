@@ -813,6 +813,53 @@ fn a_task_installed_as_another_account_over_the_first_ones_records_still_records
     });
 }
 
+/// The SID that owns the folder `path`.
+fn owner_of(path: &std::path::Path) -> String {
+    let script = format!(
+        "[System.IO.Directory]::GetAccessControl('{}').GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+        path.display()
+    );
+    let read = support::cmd::run("powershell", &["-NoProfile", "-Command", &script]).expect_ok();
+    read.stdout.trim().to_owned()
+}
+
+/// The records directory of a task is Administrators' after an install, whoever owned it, and the task's account still
+/// writes its records in it: that takes no more than the directory's entries give.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_task_whose_account_owned_its_records_directory_still_records_after_an_install(
+    #[fixture(scm_group)] _group: &Group,
+) {
+    // The copies of this binary and the shim before the guard, so they go after the task is removed.
+    let id = &test_id();
+    let host = ServiceAccountHost::new(id);
+    let _guard = ServiceGuard::new(id.as_str());
+    let mgr = host.manager();
+    let command = vec![
+        host.exe.path_str(),
+        PRINT_AND_EXIT.to_owned(),
+        "0".to_owned(),
+        "run".to_owned(),
+    ];
+    let spec = task_spec(id, command, None, User::Name("LocalService".to_owned()), None);
+    mgr.install(&spec, false)
+        .unwrap_or_else(|e| panic!("install as LocalService: {}", e.report()));
+    let records = records_of(id);
+    support::cmd::run("icacls", &[&records.to_string_lossy(), "/setowner", "*S-1-5-19"]).expect_ok();
+    assert_eq!(owner_of(&records), "S-1-5-19");
+
+    let again = mgr
+        .install(&spec, false)
+        .unwrap_or_else(|e| panic!("install again: {}", e.report()));
+
+    assert!(matches!(again, Outcome::UpToDate), "{again:?}");
+    assert_eq!(owner_of(&records), "S-1-5-32-544");
+    let exit = mgr
+        .run(id, &mut Vec::new())
+        .unwrap_or_else(|e| panic!("run as LocalService: {}", e.report()));
+    assert_eq!(exit, Exit::Code(0), "a recorded run");
+    assert_eq!(record_files(id).len(), 1);
+}
+
 /// A program that does not exist, which the shim cannot spawn and says so in its log: the default log, since
 /// the task has no `logs`. Absolute, as a command must be.
 fn missing_program(host: &ServiceAccountHost) -> Vec<String> {
