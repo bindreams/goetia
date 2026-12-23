@@ -1,8 +1,13 @@
 //! The journal seam: what an entry is made of, how a task's last run is read out of the entries
 //! newest first, and the real `journalctl` driven through `sh`.
 
+use std::io::Write as _;
+use std::path::Path;
+
 use super::fake::Fake;
+use super::journalctl::unlisted_kind;
 use super::*;
+use crate::backend::systemd::manager::discover::discover_tests::mkfifo;
 
 // Entries =============================================================================================================
 
@@ -323,7 +328,15 @@ fn a_line_that_is_not_an_entry_is_the_error() {
 /// The journal as a shell script answers it: `script` is `journalctl`, and sees the query's
 /// arguments as its own.
 fn sh(script: &str) -> Journalctl {
-    Journalctl::of(["/bin/sh", "-c", script, "journalctl"].map(String::from).to_vec())
+    sh_over(script, &[])
+}
+
+/// [`sh`], for a journal whose files are in `directories`.
+fn sh_over(script: &str, directories: &[&Path]) -> Journalctl {
+    Journalctl::of(
+        ["/bin/sh", "-c", script, "journalctl"].map(String::from).to_vec(),
+        directories.iter().map(|directory| directory.to_path_buf()).collect(),
+    )
 }
 
 fn entries_of(journal: &Journalctl) -> Result<Vec<Entry>> {
@@ -393,7 +406,7 @@ fn a_partial_trailing_line_is_discarded() {
 
 #[skuld::test]
 fn a_journalctl_that_cannot_be_spawned_is_the_error() {
-    let journal = Journalctl::of(vec!["/nonexistent/goetia-journalctl".to_string()]);
+    let journal = Journalctl::of(vec!["/nonexistent/goetia-journalctl".to_string()], Vec::new());
 
     let e = journal
         .newest_first(&[Match::new("UNIT", "x.service")])
@@ -656,7 +669,7 @@ fn sync_runs_journalctl_dash_dash_sync() {
 
 #[skuld::test]
 fn a_journalctl_that_cannot_be_spawned_cannot_sync() {
-    let journal = Journalctl::of(vec!["/nonexistent/goetia-journalctl".to_string()]);
+    let journal = Journalctl::of(vec!["/nonexistent/goetia-journalctl".to_string()], Vec::new());
 
     assert!(matches!(
         journal.sync().expect_err("no such program"),
@@ -714,4 +727,354 @@ fn a_follower_that_ends_on_its_own_is_the_error() {
     let e = follower.next().expect_err("it ended");
 
     assert!(e.report().to_string().contains("ended on its own"), "{e}");
+}
+
+// A rotation during a read ============================================================================================
+
+/// One of the reads, as the cursors of what it gave.
+type Read = fn(&Journalctl) -> Result<Vec<String>>;
+
+fn cursors(entries: Vec<Entry>) -> Result<Vec<String>> {
+    entries
+        .iter()
+        .map(|entry| Ok(entry.cursor()?.as_str().to_string()))
+        .collect()
+}
+
+/// Every read: `status`'s walk, the read after a run's follower, where the journal ends, and a follower,
+/// of which it is the first entry.
+const READS: [(&str, Read); 4] = [
+    ("newest_first", |journal| cursors(entries_of(journal)?)),
+    ("read_after", |journal| {
+        cursors(journal.read_after(Scope::Output, &[], None, &mut one())?)
+    }),
+    ("tail", |journal| {
+        Ok(journal
+            .tail()?
+            .map(|cursor| cursor.as_str().to_string())
+            .into_iter()
+            .collect())
+    }),
+    ("follow", |journal| {
+        cursors(first_of(journal.follow(Scope::Output, &[], None, &mut one())?))
+    }),
+];
+
+/// A script whose first call runs `first` and every later one `later`, in the directory `dir`, which
+/// is to hold no file named `asked`.
+fn first_then(dir: &Path, first: &str, later: &str) -> String {
+    format!(
+        "cd '{}' || exit 9\nif [ -e asked ]; then\n{later}\nelse\n: > asked\n{first}\nfi",
+        dir.display()
+    )
+}
+
+const SECOND: &str = r#"printf '{"__CURSOR":"second"}\n'"#;
+
+/// A read during which the names changed is not the answer, however it ended.
+#[skuld::test]
+fn a_read_during_which_a_journal_file_appears_is_asked_again() {
+    let answered = r#": > journal/system@1.journal; printf '{"__CURSOR":"first"}\n'"#;
+    let empty = ": > journal/system@1.journal";
+    let failed = r#": > journal/system@1.journal; echo "Bad message" >&2; exit 1"#;
+
+    for (first_ends, first) in [("answered", answered), ("empty", empty), ("failed", failed)] {
+        for (what, read) in READS {
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            let journal_dir = dir.path().join("journal");
+            std::fs::create_dir(&journal_dir).expect("the journal's directory");
+            let journal = sh_over(&first_then(dir.path(), first, SECOND), &[&journal_dir]);
+
+            let read = read(&journal).unwrap_or_else(|e| panic!("{what}, first {first_ends}: {e}"));
+
+            assert_eq!(read, ["second"], "{what}, first {first_ends}");
+        }
+    }
+}
+
+/// A rename that journald has not yet followed with a new file leaves as many names as there were.
+#[skuld::test]
+fn a_read_during_which_a_journal_file_is_renamed_is_asked_again() {
+    for (what, read) in READS {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let journal_dir = dir.path().join("journal");
+        std::fs::create_dir(&journal_dir).expect("the journal's directory");
+        std::fs::write(journal_dir.join("system.journal"), "").expect("a journal file");
+        let first = r#"mv journal/system.journal journal/system@1.journal; printf '{"__CURSOR":"first"}\n'"#;
+        let journal = sh_over(&first_then(dir.path(), first, SECOND), &[&journal_dir]);
+
+        let read = read(&journal).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read, ["second"], "{what}");
+    }
+}
+
+/// journald rewrites an archived file into another of the same name.
+#[skuld::test]
+fn a_read_during_which_a_journal_file_is_replaced_under_its_name_is_asked_again() {
+    for (what, read) in READS {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let journal_dir = dir.path().join("journal");
+        std::fs::create_dir(&journal_dir).expect("the journal's directory");
+        std::fs::write(journal_dir.join("system@1.journal"), "").expect("a journal file");
+        let first = r#": > replacement; mv replacement journal/system@1.journal; printf '{"__CURSOR":"first"}\n'"#;
+        let journal = sh_over(&first_then(dir.path(), first, SECOND), &[&journal_dir]);
+
+        let read = read(&journal).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read, ["second"], "{what}");
+    }
+}
+
+#[skuld::test]
+fn a_read_is_asked_again_until_the_names_hold_still() {
+    for (what, read) in READS {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let journal_dir = dir.path().join("journal");
+        std::fs::create_dir(&journal_dir).expect("the journal's directory");
+        let script = counted(
+            dir.path(),
+            r#"n=$(wc -l < calls)
+[ "$n" -ge 4 ] || : > "journal/system@$n.journal"
+printf '{"__CURSOR":"%s"}\n' "$n""#,
+        );
+        let journal = sh_over(&script, &[&journal_dir]);
+
+        let read = read(&journal).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read, ["4"], "{what}");
+        assert_eq!(calls(dir.path()), 4, "{what}");
+    }
+}
+
+/// Where journald keeps its files: every `*.journal` and `*.journal~` in each directory and one below.
+#[skuld::test]
+fn a_new_name_anywhere_journald_keeps_its_files_is_seen() {
+    for (new, repeated) in [
+        ("volatile/system@1.journal", true),
+        ("persistent/machine/system@1.journal", true),
+        ("persistent/machine/user-1000@1.journal~", true),
+        ("persistent/another.namespace/system.journal", true),
+        ("persistent/machine/system.journal.tmp", false),
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let (volatile, persistent) = (dir.path().join("volatile"), dir.path().join("persistent"));
+        std::fs::create_dir(&volatile).expect("a directory");
+        std::fs::create_dir_all(persistent.join("machine")).expect("a directory");
+        let first = format!(r#"mkdir -p "$(dirname {new})"; : > {new}; printf '{{"__CURSOR":"first"}}\n'"#);
+        let journal = sh_over(&first_then(dir.path(), &first, SECOND), &[&volatile, &persistent]);
+
+        let tail = journal.tail().expect(new);
+
+        let expected = if repeated { "second" } else { "first" };
+        assert_eq!(tail.as_ref().map(Cursor::as_str), Some(expected), "{new}");
+    }
+}
+
+/// journald writes to its files all the time. A directory that is not there holds no file.
+#[skuld::test]
+fn a_read_over_journal_files_that_only_grow_is_asked_once() {
+    for (what, read) in READS {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let persistent = dir.path().join("persistent");
+        std::fs::create_dir_all(persistent.join("machine")).expect("a directory");
+        std::fs::write(persistent.join("machine/system.journal"), "").expect("a journal file");
+        let script = counted(
+            dir.path(),
+            r#"echo grown >> persistent/machine/system.journal
+printf '{"__CURSOR":"only"}\n'"#,
+        );
+        let journal = sh_over(&script, &[&dir.path().join("absent"), &persistent]);
+
+        let read = read(&journal).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read, ["only"], "{what}");
+        assert_eq!(calls(dir.path()), 1, "{what}");
+    }
+}
+
+/// The repeat writes its diagnostics to the same file, emptied: an error says what its own
+/// `journalctl` said.
+#[skuld::test]
+fn a_repeated_reads_error_has_none_of_the_dropped_reads_words() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let first = r#"echo "the dropped read said this, and at greater length" >&2
+: > system@1.journal; printf '{"__CURSOR":"first"}\n'"#;
+    let later = r#"echo "the kept read said this" >&2; exit 1"#;
+    let journal = sh_over(&first_then(dir.path(), first, later), &[dir.path()]);
+
+    let e = journal
+        .read_after(Scope::Output, &[], None, &mut one())
+        .expect_err("the second read failed");
+
+    assert!(
+        matches!(&e, Error::Command { stderr, .. } if stderr == "the kept read said this"),
+        "{e:?}"
+    );
+}
+
+/// A script that runs `answer` in the directory `dir` and adds a line to `calls` there each time.
+fn counted(dir: &Path, answer: &str) -> String {
+    format!("cd '{}' || exit 9\necho call >> calls\n{answer}", dir.display())
+}
+
+/// How many times the script of [`counted`] was run.
+fn calls(dir: &Path) -> usize {
+    let calls = std::fs::read_to_string(dir.join("calls")).expect("the calls");
+    calls.lines().count()
+}
+
+/// A path that goetia cannot list fails no read; listings that fail alike ask once.
+#[skuld::test]
+fn a_journal_directory_that_cannot_be_listed_does_not_fail_a_read() {
+    for (what, read) in READS {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let not_a_directory = dir.path().join("journal");
+        std::fs::write(&not_a_directory, "").expect("a file");
+        let journal = sh_over(&counted(dir.path(), SECOND), &[&not_a_directory]);
+
+        let read = read(&journal).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read, ["second"], "{what}");
+        assert_eq!(calls(dir.path()), 1, "{what}");
+    }
+}
+
+/// What could not be listed is compared too: here no listing finds a journal file, and only that tells
+/// them apart.
+#[skuld::test]
+fn a_read_during_which_a_path_becomes_listable_is_asked_again() {
+    for (what, read) in READS {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let not_yet_a_directory = dir.path().join("journal");
+        std::fs::write(&not_yet_a_directory, "").expect("a file");
+        let first = r#"rm journal; mkdir journal; printf '{"__CURSOR":"first"}\n'"#;
+        let journal = sh_over(&first_then(dir.path(), first, SECOND), &[&not_yet_a_directory]);
+
+        let read = read(&journal).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read, ["second"], "{what}");
+    }
+}
+
+#[skuld::test]
+fn only_running_out_of_files_or_memory_fails_a_listing() {
+    for (errno, fails) in [
+        (libc::EMFILE, true),
+        (libc::ENFILE, true),
+        (libc::ENOMEM, true),
+        (libc::ELOOP, false),
+        (libc::EIO, false),
+    ] {
+        let kind = unlisted_kind(std::io::Error::from_raw_os_error(errno));
+
+        match kind {
+            Err(e) => assert!(fails && e.raw_os_error() == Some(errno), "errno {errno}: {e}"),
+            Ok(kind) => assert!(
+                !fails && kind == std::io::Error::from_raw_os_error(errno).kind(),
+                "errno {errno}: {kind:?}"
+            ),
+        }
+    }
+}
+
+/// The next entry's cursor, `None` at the end.
+fn next_cursor(follower: &mut dyn Follower) -> Option<String> {
+    let entry = follower.next().expect("no error")?;
+    Some(entry.cursor().expect("a cursor").as_str().to_string())
+}
+
+/// What a stopped follower had read is given only where the names held still, and it is not asked again.
+#[skuld::test]
+fn a_follower_stopped_before_its_first_entry_is_read_gives_only_what_the_names_vouch_for() {
+    let new_name = ": > journal/system@1.journal";
+    let first = r#"printf '{"__CURSOR":"first"}\n'"#;
+    for (what, script, given) in [
+        ("no output, a new name", new_name.to_string(), None),
+        ("output, a new name", format!("{new_name}; {first}"), None),
+        ("output, the same names", first.to_string(), Some("first".to_string())),
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let journal_dir = dir.path().join("journal");
+        std::fs::create_dir(&journal_dir).expect("the journal's directory");
+        let ready = dir.path().join("ready");
+        mkfifo(&ready);
+        let script = counted(dir.path(), &format!("{script}\necho > ready\nexec sleep 100000"));
+        let journal = sh_over(&script, &[&journal_dir]);
+        let mut follower = journal
+            .follow(Scope::Output, &[], None, &mut one())
+            .expect("the follower");
+        std::fs::read(&ready).expect("the script's word that it is done");
+
+        follower.stop()();
+
+        let mut read = Vec::new();
+        while let Some(cursor) = next_cursor(follower.as_mut()) {
+            read.push(cursor);
+        }
+        assert_eq!(read, given.into_iter().collect::<Vec<_>>(), "{what}");
+        assert_eq!(calls(dir.path()), 1, "{what}");
+    }
+}
+
+/// A FIFO named `gate` in `dir` that a script can wait on, open at both ends so that neither side's open
+/// blocks.
+fn gate(dir: &Path) -> std::fs::File {
+    let path = dir.join("gate");
+    mkfifo(&path);
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .expect("the gate")
+}
+
+/// A [`Stop`] made before the follower was asked again ends the `journalctl` that runs now: one still
+/// alive would go on through the gate.
+#[skuld::test]
+fn a_follower_stopped_after_it_was_asked_again_ends() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let journal_dir = dir.path().join("journal");
+    std::fs::create_dir(&journal_dir).expect("the journal's directory");
+    let mut gate = gate(dir.path());
+    let first = r#": > journal/system@1.journal; printf '{"__CURSOR":"first"}\n'; exec sleep 100000"#;
+    let later = r#"printf '{"__CURSOR":"second"}\n'; read -r line < gate; printf '{"__CURSOR":"third"}\n'"#;
+    let journal = sh_over(&first_then(dir.path(), first, later), &[&journal_dir]);
+    let mut follower = journal
+        .follow(Scope::Output, &[], None, &mut one())
+        .expect("the follower");
+    let stop = follower.stop();
+    assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("second"));
+
+    stop();
+    writeln!(gate).expect("open the gate");
+
+    assert_eq!(next_cursor(follower.as_mut()), None);
+}
+
+/// A follower whose first entry came with the names still sees each later rotation itself.
+#[skuld::test]
+fn a_name_that_appears_after_a_followers_first_entry_does_not_ask_again() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let journal_dir = dir.path().join("journal");
+    std::fs::create_dir(&journal_dir).expect("the journal's directory");
+    let mut gate = gate(dir.path());
+    let script = counted(
+        dir.path(),
+        r#"printf '{"__CURSOR":"first"}\n'
+read -r line < gate
+: > journal/system@1.journal
+printf '{"__CURSOR":"second"}\n'
+exec sleep 100000"#,
+    );
+    let journal = sh_over(&script, &[&journal_dir]);
+    let mut follower = journal
+        .follow(Scope::Output, &[], None, &mut one())
+        .expect("the follower");
+    assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("first"));
+
+    writeln!(gate).expect("open the gate");
+
+    assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("second"));
+    assert_eq!(calls(dir.path()), 1);
 }

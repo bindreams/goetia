@@ -186,7 +186,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             absence: PromptAbsence::NoPrompt,
         },
         Error::UnsupportedManager {
-            client: VersionReading::Major(241),
+            client: VersionReading::Major(254),
             manager: VersionReading::Unreadable(String::new()),
         },
         Error::NotEnqueued {

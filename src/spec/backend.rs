@@ -310,7 +310,7 @@ fn stop_action_refusal(backend: BackendKind, spec: &ShapedSpec, only: Option<&Su
 //
 // What no encoding can carry, so the manifest's value is refused: at resolve ([`BackendKind::refuse`]) and
 // by the generator, which a `DaemonSpec` from a blob reaches without resolve. One predicate per rule,
-// measured on 242 and 255.
+// measured on 255.
 
 /// The first value of `common` that systemd cannot carry, the generator's check.
 ///
@@ -407,11 +407,10 @@ enum PathDefect {
     /// quoted. Later arguments take all three.
     SpecialChars,
     /// A service's `command[0]` ends in a space: systemd 255 keeps the path but the service exits with
-    /// 203/EXEC (242 runs it; both are refused). Interior spaces, other trailing whitespace and later
-    /// arguments are fine.
+    /// 203/EXEC. Interior spaces, other trailing whitespace and later arguments are fine.
     TrailingSpace,
-    /// `cwd` or `logs` holds a `..` component: systemd 242 refuses a non-normalized path in both
-    /// `WorkingDirectory=` and the `append:` path; 255 silently ignores the `append:` one.
+    /// `cwd` or `logs` holds a `..` component: systemd 255 will not load a unit whose `WorkingDirectory=`
+    /// is not normalized, and ignores such an `append:` path.
     ParentDir,
     /// `cwd` or `logs` starts or ends with whitespace: see [`systemd_raw_value_defect`].
     EdgeWhitespace,
