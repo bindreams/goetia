@@ -16,8 +16,6 @@
 //! registered to run: it is called only by `install --dry-run` of such a daemon,
 //! which has no manager to ask. Linux and macOS never call it.
 
-// Written before what calls it.
-#[allow(dead_code)]
 mod color;
 #[cfg(windows)]
 mod console_mode;
@@ -58,7 +56,7 @@ pub use cosca::elevation::is_elevated;
 pub use exit::ExitCode;
 
 use self::support::{Label, print_labeled};
-use crate::error::{EscapedStream, Result};
+use crate::error::{EscapedStream, Result, is_escaped};
 use crate::manager::ServiceManager;
 use crate::shim::HostCommand;
 #[cfg(windows)]
@@ -89,18 +87,28 @@ pub fn sibling_stock_shim() -> impl ShimProvider {
 // Cli =================================================================================================================
 
 /// Parses `args` as clap does, except that what clap would print goes through the escaping streams
-/// like all other output: a usage error quotes the argument as typed. `Err` is the exit code, with
+/// like all other output: a usage error quotes the argument as typed. It has clap's own styles on a
+/// styled stream, unless an argument holds a character that is escaped. `Err` is the exit code, with
 /// the text already written, to `out` for help and version and to `err` otherwise, as clap does.
-pub fn parse<I, T>(args: I, out: Stream<'_>, err: Stream<'_>) -> std::result::Result<Cli, i32>
+pub fn parse<'a, I, T>(args: I, out: Stream<'a>, err: Stream<'a>) -> std::result::Result<Cli, i32>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    Cli::try_parse_from(args).map_err(|e| {
-        // `StyledStr`'s `Display` drops clap's colour, whose ESC bytes the stream would escape.
-        let mut stream = EscapedStream::new(if e.use_stderr() { err.writer } else { out.writer }, Styling::Plain);
-        let _ = write!(stream, "{}", e.render());
-        let _ = stream.flush();
+    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    Cli::try_parse_from(&args).map_err(|e| {
+        let Stream { writer, styling } = if e.use_stderr() { err } else { out };
+        let text = e.render();
+        // Among clap's styles, a code that was typed cannot be told from clap's own.
+        let typed_codes = || args.iter().any(|arg| arg.to_string_lossy().contains(is_escaped));
+        if styling == Styling::Styled && !typed_codes() {
+            let _ = write!(writer, "{}", text.ansi());
+            let _ = writer.flush();
+        } else {
+            let mut stream = EscapedStream::new(writer, Styling::Plain);
+            let _ = write!(stream, "{text}");
+            let _ = stream.flush();
+        }
         e.exit_code()
     })
 }
@@ -293,12 +301,12 @@ pub fn dispatch(
 ) -> i32 {
     // `out` is left alone under `--json`, which carries the exact text: U+2028 and the direction
     // controls are valid JSON as they are, where the wrapper's `\u{2028}` is not.
-    let mut err = EscapedStream::new(err.writer, Styling::Plain);
+    let mut err = EscapedStream::new(err.writer, err.styling);
     let mut escaped_out;
     let out: &mut dyn Write = if cli.json {
         out.writer
     } else {
-        escaped_out = EscapedStream::new(out.writer, Styling::Plain);
+        escaped_out = EscapedStream::new(out.writer, out.styling);
         &mut escaped_out
     };
     run(cli, get_manager, is_elevated, host, out, &mut err).code()

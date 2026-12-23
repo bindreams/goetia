@@ -172,8 +172,7 @@ impl StdStreams {
 }
 
 fn styling_of(stream: &(impl IsTerminal + platform::AsStream), when: ColorWhen, env: &ColorEnv) -> Styling {
-    let _ = (stream, when, env);
-    Styling::Plain
+    styling(decide(when, env, stream.is_terminal()), || platform::take_ansi(stream))
 }
 
 #[cfg(test)]

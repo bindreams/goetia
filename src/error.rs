@@ -20,7 +20,7 @@ pub(crate) use debug_privilege::debug_privilege_also_failed;
 pub(crate) use escape::EscapedStream;
 #[cfg(any(feature = "cli", unix))]
 pub(crate) use escape::escape;
-#[cfg(windows)]
+#[cfg(any(feature = "cli", windows))]
 pub(crate) use escape::is_escaped;
 pub use reason::Reason;
 #[cfg(feature = "cli")]
