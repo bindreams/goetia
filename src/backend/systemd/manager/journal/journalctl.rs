@@ -1,7 +1,7 @@
 //! The real journal: `journalctl`, run once per query, with the environment every `systemctl` of
 //! goetia's gets (no `SYSTEMD_*` of the caller's).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
@@ -48,12 +48,11 @@ impl Journalctl {
         }
     }
 
-    /// [`Journalctl::query`] for a read that ends, asked until the names of the journal's files held
-    /// still while `journalctl` opened them. It lists the files and then opens each by name, so one
-    /// that journald renames in between is left out, which the exit status need not say. It writes
-    /// nothing before it has opened them all, so the names are compared before it and at its first
-    /// output or end. There is no cap: a read ends once the file names hold still while `journalctl`
-    /// opens them.
+    /// [`Journalctl::query`] for a read that ends, asked until the journal's [`Listing`] held still
+    /// while `journalctl` opened the files, with no cap. It lists the files and then opens each by
+    /// name, so one that journald renames in between is left out, which the exit status need not say.
+    /// It writes nothing before it has opened them all, so the listings compared are one before it and
+    /// one at its first output or end.
     fn read(&self, arguments: Vec<String>, mut stderr: File) -> Result<Lines> {
         loop {
             let before = journal_files(&self.directories)?;
@@ -106,47 +105,64 @@ impl Journalctl {
     }
 }
 
-/// The paths of the journal's files (`*.journal`, `*.journal~`) in `directories` and one directory
-/// below each.
-fn journal_files(directories: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
+/// What [`journal_files`] found, compared whole.
+#[derive(Default, PartialEq)]
+struct Listing {
+    /// The paths of the journal's files (`*.journal`, `*.journal~`).
+    files: BTreeSet<PathBuf>,
+    /// The paths that could not be listed, each with why.
+    unlisted: BTreeMap<PathBuf, io::ErrorKind>,
+}
+
+impl Listing {
+    /// The paths in `directory`; none where it cannot be listed, which is kept in `unlisted`.
+    fn paths_in(&mut self, directory: &Path) -> Result<Vec<PathBuf>> {
+        let listed: io::Result<Vec<PathBuf>> = std::fs::read_dir(directory)
+            .and_then(|entries| entries.map(|entry| entry.map(|entry| entry.path())).collect());
+        match listed {
+            Ok(paths) => Ok(paths),
+            Err(e) => {
+                let kind = unlisted_kind(e).map_err(|e| Error::os_at("list the journal's files", directory, e))?;
+                self.unlisted.insert(directory.to_path_buf(), kind);
+                Ok(Vec::new())
+            }
+        }
+    }
+}
+
+/// The journal's files in `directories` and one directory below each. That is more than `journalctl`
+/// opens, on purpose: an extra name costs a repeat and a missing one costs lines.
+///
+/// A path that cannot be listed is not an error, since `journalctl` reads what it can and says so
+/// itself when that leaves it nothing. One hole is accepted: a directory that fails alike at both
+/// listings, with `EIO` say, hides its names even if `journalctl` listed it in between. On such a disk
+/// `journalctl` leaves out what it cannot read and still exits 0, so no read there is promised whole.
+fn journal_files(directories: &[PathBuf]) -> Result<Listing> {
     let is_journal = |path: &PathBuf| {
         let name = path.as_os_str().as_encoded_bytes();
         name.ends_with(b".journal") || name.ends_with(b".journal~")
     };
-    let failed = |directory: &Path, e| Error::os_at("list the journal's files", directory, e);
-    let mut files = BTreeSet::new();
+    let mut listing = Listing::default();
     for directory in directories {
-        for path in paths_in(directory).map_err(|e| failed(directory, e))? {
+        for path in listing.paths_in(directory)? {
             if is_journal(&path) {
-                files.insert(path);
+                listing.files.insert(path);
                 continue;
             }
-            match paths_in(&path) {
-                Ok(below) => files.extend(below.into_iter().filter(is_journal)),
-                Err(e) if e.kind() == io::ErrorKind::NotADirectory => {}
-                Err(e) => return Err(failed(&path, e)),
-            }
+            let below = listing.paths_in(&path)?;
+            listing.files.extend(below.into_iter().filter(is_journal));
         }
     }
-    Ok(files)
+    Ok(listing)
 }
 
-/// The paths in `directory`; none where there is no such directory, or where this account may not
-/// list it: `journalctl` runs as the same account, so it takes no file from such a directory either,
-/// and says so itself when that leaves it none.
-fn paths_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
-    match std::fs::read_dir(directory) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => Ok(Vec::new()),
-        Err(e) => Err(e),
-    }
-}
-
-/// The kind a path that could not be listed is kept with, or the error back where it is the answer.
+/// The kind a path that could not be listed is kept with. A process or system out of files or memory
+/// is instead the error, given back: it says nothing about the path. Kept, it would have a read asked
+/// for ever where only the listing after `journalctl`'s start ran out, and unchecked where both did.
 pub(super) fn unlisted_kind(error: io::Error) -> io::Result<io::ErrorKind> {
-    match error.kind() {
-        kind @ (io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => Ok(kind),
-        _ => Err(error),
+    match error.raw_os_error() {
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM) => Err(error),
+        _ => Ok(error.kind()),
     }
 }
 
