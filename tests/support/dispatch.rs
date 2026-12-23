@@ -1,7 +1,7 @@
 //! `goetia::cli::dispatch` run in the test process, with a manager the test hands it.
 
 use clap::Parser as _;
-use goetia::cli::{self, Cli};
+use goetia::cli::{self, Cli, Stream};
 use goetia::manager::ServiceManager;
 use goetia::shim::HostCommand;
 
@@ -21,7 +21,14 @@ pub fn dispatch_get_manager(
     let cli = Cli::try_parse_from(args).unwrap_or_else(|e| panic!("parse {args:?}: {e}"));
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let code = cli::dispatch(&cli, get_manager, is_elevated, host, &mut out, &mut err);
+    let code = cli::dispatch(
+        &cli,
+        get_manager,
+        is_elevated,
+        host,
+        Stream::plain(&mut out),
+        Stream::plain(&mut err),
+    );
     (
         code,
         String::from_utf8(out).expect("stdout is UTF-8"),

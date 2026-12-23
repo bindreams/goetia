@@ -174,7 +174,7 @@ winreg = "0.56"
 # `src/backend/scm/shim/run/os/eventlog.rs`. Process-tree containment (the Windows Job
 # Object a supervised daemon's whole descendant tree is killed through) is
 # `cosca`'s own dependency, not a windows-sys feature this crate needs to
-# request itself.
+# request itself. `Win32_System_Pipes` is for `testing::terminal` alone.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -188,6 +188,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Environment",
     "Win32_System_EventLog",
     "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Services",
     "Win32_System_Threading",
@@ -225,10 +226,6 @@ libsearch-guard.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
-
-# The CLI's tests make a named pipe as a mintty terminal hands one (`cli::password`).
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Pipes"] }
 
 [[test]]
 name = "binary_hardening"

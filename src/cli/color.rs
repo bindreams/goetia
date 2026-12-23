@@ -1,6 +1,16 @@
 //! Whether goetia writes in colour: decided once, before anything is written, for stdout and stderr apart.
 
 use std::ffi::{OsStr, OsString};
+use std::io::{self, IsTerminal, Write};
+
+#[cfg(not(windows))]
+mod unix;
+#[cfg(not(windows))]
+use self::unix as platform;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows as platform;
 
 /// The flag's name, `--color`.
 pub(crate) const COLOR_FLAG: &str = "color";
@@ -96,18 +106,74 @@ pub(crate) fn decide(when: ColorWhen, env: &ColorEnv, is_terminal: bool) -> Choi
     }
 }
 
-/// Whether a stream shows ANSI codes as colour, or hands them on to a reader that may.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ansi {
-    Taken,
-    Refused,
+/// `take_ansi` has the stream take ANSI codes if it can and says whether it does. It is called only when they may be
+/// written.
+pub(crate) fn styling(choice: Choice, take_ansi: impl FnOnce() -> bool) -> Styling {
+    match choice {
+        Choice::Plain => Styling::Plain,
+        Choice::IfAnsi => {
+            if take_ansi() {
+                Styling::Styled
+            } else {
+                Styling::Plain
+            }
+        }
+        Choice::Forced => {
+            take_ansi();
+            Styling::Styled
+        }
+    }
 }
 
-pub(crate) fn styling(choice: Choice, ansi: Ansi) -> Styling {
-    match (choice, ansi) {
-        (Choice::Plain, _) | (Choice::IfAnsi, Ansi::Refused) => Styling::Plain,
-        (Choice::IfAnsi, Ansi::Taken) | (Choice::Forced, _) => Styling::Styled,
+// The streams =========================================================================================================
+
+/// Where goetia writes, and whether in colour.
+pub struct Stream<'a> {
+    pub(super) writer: &'a mut dyn Write,
+    pub(super) styling: Styling,
+}
+
+impl<'a> Stream<'a> {
+    pub fn new(writer: &'a mut dyn Write, styling: Styling) -> Self {
+        Self { writer, styling }
     }
+
+    pub fn plain(writer: &'a mut dyn Write) -> Self {
+        Self::new(writer, Styling::Plain)
+    }
+}
+
+/// This process's stdout and stderr.
+pub struct StdStreams {
+    out: (io::Stdout, Styling),
+    err: (io::Stderr, Styling),
+}
+
+impl StdStreams {
+    /// Decides for each of the two whether it is written in colour. On Windows, a console that is to show colour is
+    /// made to handle ANSI codes, and stays so after goetia exits.
+    pub fn open(when: ColorWhen, env: &ColorEnv) -> StdStreams {
+        let (out, err) = (io::stdout(), io::stderr());
+        let out_styling = styling_of(&out, when, env);
+        let err_styling = styling_of(&err, when, env);
+        StdStreams {
+            out: (out, out_styling),
+            err: (err, err_styling),
+        }
+    }
+
+    /// stdout and stderr, for [`parse`](super::parse) and then for [`dispatch`](super::dispatch).
+    pub fn split(&mut self) -> (Stream<'_>, Stream<'_>) {
+        (
+            Stream::new(&mut self.out.0, self.out.1),
+            Stream::new(&mut self.err.0, self.err.1),
+        )
+    }
+}
+
+fn styling_of(stream: &(impl IsTerminal + platform::AsStream), when: ColorWhen, env: &ColorEnv) -> Styling {
+    let _ = (stream, when, env);
+    Styling::Plain
 }
 
 #[cfg(test)]

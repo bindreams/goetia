@@ -8,8 +8,9 @@ use std::os::windows::process::CommandExt as _;
 use std::process::Command;
 
 use windows_sys::Win32::System::Console::{
-    CAPSLOCK_ON, COORD, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
-    LEFT_CTRL_PRESSED, ReadConsoleOutputCharacterW, WriteConsoleInputW,
+    CAPSLOCK_ON, COORD, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT,
+    KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED, ReadConsoleOutputAttribute, ReadConsoleOutputCharacterW,
+    SetConsoleMode, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -87,6 +88,35 @@ pub fn queue(keys: &File, records: &[INPUT_RECORD]) {
     };
     assert_ne!(ok, 0, "queue keys: {}", io::Error::last_os_error());
     assert_eq!(written as usize, records.len());
+}
+
+/// Turns the console `screen`'s handling of ANSI codes off, as a console window starts with it.
+pub fn turn_ansi_off(screen: &File) {
+    let mut mode = 0;
+    // SAFETY: `screen` is open; `mode` is a valid out-pointer.
+    let ok = unsafe {
+        GetConsoleMode(screen.as_raw_handle(), &mut mode) != 0
+            && SetConsoleMode(screen.as_raw_handle(), mode & !ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+    };
+    assert!(ok, "turn ANSI codes off: {}", io::Error::last_os_error());
+}
+
+/// The colours of the first cell of the console `screen`, as `FOREGROUND_RED` and its like.
+pub fn first_colour(screen: &File) -> u16 {
+    let (mut attribute, mut read) = (0, 0);
+    // SAFETY: `screen` is open; `attribute` has room for the one cell asked for; `read` is a valid out-pointer.
+    let ok = unsafe {
+        ReadConsoleOutputAttribute(
+            screen.as_raw_handle(),
+            &mut attribute,
+            1,
+            COORD { X: 0, Y: 0 },
+            &mut read,
+        )
+    };
+    assert_ne!(ok, 0, "read the screen's colours: {}", io::Error::last_os_error());
+    assert_eq!(read, 1);
+    attribute
 }
 
 /// What the console `screen` shows in its first 8192 cells, row after row with nothing between them, so that a line which

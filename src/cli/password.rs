@@ -10,11 +10,11 @@ use windows_sys::Win32::Foundation::{ERROR_INVALID_FLAGS, ERROR_NO_UNICODE_TRANS
 use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MB_USEGLYPHCHARS, MultiByteToWideChar};
 use windows_sys::Win32::System::Console::{
     ALTNUMPAD_BIT, CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
-    ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetConsoleOutputCP, GetConsoleWindow, INPUT_RECORD, KEY_EVENT,
-    ReadConsoleInputW, SetConsoleMode,
+    ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleOutputCP, GetConsoleWindow, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
 };
 use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 
+use super::console_mode::{mode, set_mode};
 use super::interactive::Console;
 use super::password_line::{failed, read_password};
 use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest};
@@ -101,17 +101,6 @@ impl Drop for RawMode<'_> {
             );
         }
     }
-}
-
-fn mode(console: BorrowedHandle<'_>) -> io::Result<CONSOLE_MODE> {
-    let mut mode = 0;
-    // SAFETY: `console` is open for the call; `mode` is a valid out-pointer.
-    win32_status(unsafe { GetConsoleMode(console.as_raw_handle(), &mut mode) }).map(|()| mode)
-}
-
-fn set_mode(console: BorrowedHandle<'_>, mode: CONSOLE_MODE) -> io::Result<()> {
-    // SAFETY: `console` is open for the call.
-    win32_status(unsafe { SetConsoleMode(console.as_raw_handle(), mode) })
 }
 
 /// The Alt key, as `winuser.h` numbers it.

@@ -16,9 +16,11 @@
 //! registered to run: it is called only by `install --dry-run` of such a daemon,
 //! which has no manager to ask. Linux and macOS never call it.
 
-// The streams that call the decision come next.
-#[cfg_attr(not(test), expect(dead_code))]
+// Written before what calls it.
+#[allow(dead_code)]
 mod color;
+#[cfg(windows)]
+mod console_mode;
 pub mod diff;
 pub mod disable;
 pub mod enable;
@@ -49,9 +51,9 @@ use std::io::Write;
 
 use clap::{Parser, Subcommand};
 
+pub use color::{ColorEnv, ColorWhen, StdStreams, Stream, Styling, color_when};
 /// What `dispatch`'s `is_elevated` should be for a real run, so a crate embedding the CLI needs no
 /// dependency of its own to supply it.
-pub use color::{ColorEnv, ColorWhen, Styling, color_when};
 pub use cosca::elevation::is_elevated;
 pub use exit::ExitCode;
 
@@ -89,14 +91,14 @@ pub fn sibling_stock_shim() -> impl ShimProvider {
 /// Parses `args` as clap does, except that what clap would print goes through the escaping streams
 /// like all other output: a usage error quotes the argument as typed. `Err` is the exit code, with
 /// the text already written, to `out` for help and version and to `err` otherwise, as clap does.
-pub fn parse<I, T>(args: I, out: &mut dyn Write, err: &mut dyn Write) -> std::result::Result<Cli, i32>
+pub fn parse<I, T>(args: I, out: Stream<'_>, err: Stream<'_>) -> std::result::Result<Cli, i32>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
     Cli::try_parse_from(args).map_err(|e| {
         // `StyledStr`'s `Display` drops clap's colour, whose ESC bytes the stream would escape.
-        let mut stream = EscapedStream::new(if e.use_stderr() { err } else { out }, Styling::Plain);
+        let mut stream = EscapedStream::new(if e.use_stderr() { err.writer } else { out.writer }, Styling::Plain);
         let _ = write!(stream, "{}", e.render());
         let _ = stream.flush();
         e.exit_code()
@@ -286,17 +288,17 @@ pub fn dispatch(
     get_manager: &dyn Fn() -> Result<Box<dyn ServiceManager>>,
     is_elevated: &dyn Fn() -> bool,
     host: &dyn Fn() -> Result<HostCommand>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    out: Stream<'_>,
+    err: Stream<'_>,
 ) -> i32 {
     // `out` is left alone under `--json`, which carries the exact text: U+2028 and the direction
     // controls are valid JSON as they are, where the wrapper's `\u{2028}` is not.
-    let mut err = EscapedStream::new(err, Styling::Plain);
+    let mut err = EscapedStream::new(err.writer, Styling::Plain);
     let mut escaped_out;
     let out: &mut dyn Write = if cli.json {
-        out
+        out.writer
     } else {
-        escaped_out = EscapedStream::new(out, Styling::Plain);
+        escaped_out = EscapedStream::new(out.writer, Styling::Plain);
         &mut escaped_out
     };
     run(cli, get_manager, is_elevated, host, out, &mut err).code()

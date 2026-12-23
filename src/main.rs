@@ -17,11 +17,12 @@ fn stock_shim() -> impl goetia::shim::ShimProvider {
 
 #[cfg(not(test))]
 fn main() {
-    use std::io;
+    use goetia::cli::{ColorEnv, StdStreams, color_when};
 
-    let mut stdout = io::stdout();
-    let mut stderr = io::stderr();
-    let cli = match goetia::cli::parse(std::env::args_os(), &mut stdout, &mut stderr) {
+    let args: Vec<_> = std::env::args_os().collect();
+    let mut streams = StdStreams::open(color_when(&args), &ColorEnv::from_process());
+    let (out, err) = streams.split();
+    let cli = match goetia::cli::parse(args, out, err) {
         Ok(cli) => cli,
         Err(code) => std::process::exit(code),
     };
@@ -47,7 +48,8 @@ fn main() {
         unreachable!("only a Windows `install --dry-run` asks for the host command")
     };
 
-    let code = goetia::cli::dispatch(&cli, &get_manager, &is_elevated, &host, &mut stdout, &mut stderr);
+    let (out, err) = streams.split();
+    let code = goetia::cli::dispatch(&cli, &get_manager, &is_elevated, &host, out, err);
     std::process::exit(code);
 }
 

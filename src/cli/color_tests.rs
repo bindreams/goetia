@@ -57,16 +57,16 @@ fn the_flag_the_variables_and_the_terminal_decide() {
 
 #[skuld::test]
 fn a_forced_stream_is_styled_even_where_ansi_is_refused() {
-    for (choice, ansi, styled) in [
-        (Choice::Plain, Ansi::Taken, Styling::Plain),
-        (Choice::Plain, Ansi::Refused, Styling::Plain),
-        (Choice::IfAnsi, Ansi::Taken, Styling::Styled),
-        (Choice::IfAnsi, Ansi::Refused, Styling::Plain),
-        (Choice::Forced, Ansi::Taken, Styling::Styled),
-        (Choice::Forced, Ansi::Refused, Styling::Styled),
+    for (choice, takes_ansi, styled) in [
+        (Choice::IfAnsi, true, Styling::Styled),
+        (Choice::IfAnsi, false, Styling::Plain),
+        (Choice::Forced, true, Styling::Styled),
+        (Choice::Forced, false, Styling::Styled),
     ] {
-        assert_eq!(styling(choice, ansi), styled, "{choice:?}, {ansi:?}");
+        assert_eq!(styling(choice, || takes_ansi), styled, "{choice:?}, {takes_ansi}");
     }
+    // Asking a console turns its handling of the codes on, which a plain stream has no use for.
+    assert_eq!(styling(Choice::Plain, || panic!("asked")), Styling::Plain);
 }
 
 #[skuld::test]
