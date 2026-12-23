@@ -21,18 +21,13 @@ On macOS goetia requires **15+**: nothing older can be tested, since GitHub
 offers no runner for it. On Linux it requires **kernel 5.6+**,
 with `pidfd_open` and `openat2` not blocked by a seccomp profile or an LSM: the
 process library goetia runs `systemctl` with, and holds a daemon's process with
-for `kill`, needs both. It also requires **systemd 243+**
-(2019), and refuses to install, uninstall, start, stop, restart, enable or
-disable anything on an older one, before writing or running anything. It checks both the running systemd and the
-`systemctl` client, which is what parses `--show-transaction`. A running
-systemd it cannot ask is refused. Generated units use
-`Type=exec` (240+), which is what lets a start report a missing executable or
-user as a failure. An older systemd does not reject the directive: it logs that it
-cannot parse it and runs the unit as `Type=simple`, silently losing exactly
-that. Every `start` and `stop` runs `systemctl --show-transaction` (242+), and
-arming a task's timer runs `systemctl clean` on it (243+) to clear its stamp,
-which is how arming a task again makes up no run missed while goetia's
-`disable` had disarmed it.
+for `kill`, needs both. It also requires **systemd 255.1+**
+(2023), and refuses to install, uninstall, start, stop, restart, enable or
+disable anything on an older one, before writing or running anything. It checks
+both the running systemd and the `systemctl` client. A running systemd it cannot
+ask is refused. Only the major version is checked, so 255.0 is accepted too:
+there, `goetia daemon run` of a task without `logs` can miss a line of the run's
+output, or show none of it.
 
 On Linux goetia finds `systemctl`, `journalctl` and `busctl`, and on macOS
 `launchctl`, by searching the caller's `PATH`. Every `PATH` entry before the
@@ -1535,7 +1530,9 @@ registers it again. It never reads a password from `goetia.yaml`. The password c
    of the window, Backspace still deletes, but the stars on the row above stay: hold it until everything
    is deleted and type the password again, or cancel and rerun the command. An empty line is refused with
    "a password is required" and asked again. Ctrl+D or Esc cancels the prompt; Ctrl+C stops the command.
-3. Neither: the command fails before it changes anything, naming the account.
+   Ctrl+Break ends goetia at once and leaves the console in the prompt's mode, so what you type next may
+   not show: open a new console.
+3. Neither: the command fails before it changes that daemon, naming the account.
 
 cmd and Windows PowerShell 5.1 cannot give a variable an empty value: `set GOETIA_SERVICE_PASSWORD=`
 and `$env:GOETIA_SERVICE_PASSWORD = ''` remove it. PowerShell 7.6 and Git Bash can. In PowerShell the value
@@ -1558,11 +1555,15 @@ Password of task account `alice` for `nightly`: ***
 
 `install`, `enable` and `disable` take `--interactive` and `--no-interactive`. A command asks only when
 stdin is a console and stderr a terminal (the prompt reads the console's keys and is drawn on stderr), and
-then unless `--no-interactive`. mintty and other MSYS terminals give goetia a console unless their pseudo
-console is off (`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected away from
-the console (such a pipe included) or stderr redirected, nothing is asked, whatever the flags: a command
-that needs a password fails and says to set the variable or, without `--no-interactive`, what would let it
-ask (run from a console, without redirecting stderr, or both).
+then unless `--no-interactive`. On a console with no window, which some programs give the commands they start,
+it asks only with `--interactive`. A scheduled task, a service or a hidden window can have a console that
+nobody sees, and goetia waits there for an answer. Set `GOETIA_SERVICE_PASSWORD` or pass `--no-interactive`.
+mintty and other MSYS terminals give goetia a console unless their pseudo console is off
+(`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected away from the console (such a
+pipe included) or stderr redirected, nothing is asked, whatever the flags. A command that needs a password and
+does not ask fails and says to set the variable or, without `--no-interactive`, what would let it ask (run from
+a console, without redirecting stderr, or both; on a console with no window, run in a console window or with
+`--interactive`).
 On Linux and macOS nothing is asked and the flags change nothing.
 
 Each account is asked once per command, and its answer goes to every daemon and every write of the
@@ -1573,16 +1574,17 @@ service is installed: a wrong one fails every start of the service, `install --s
 time Task Scheduler refuses a task's password, or a service cannot start because its account could not log
 on, goetia forgets the password typed at the prompt for that account, and the next daemon of the command that
 needs the account's password asks for it again (`start` and `restart` ask for none). When goetia cannot tell
-which account refused, it forgets every account's answer, so each account is asked again. A password from `GOETIA_SERVICE_PASSWORD` is read from the variable again. A service keeps the
-password it was installed with, and an install that finds the service up to date writes none, so
-uninstall the service and install it again to give it the right one.
-`install` asks only when it will change the daemon, and before taking any lock, so no other goetia command
+which account refused, it forgets every account's answer. A service keeps the password it was installed
+with, and an install that finds the service up to date writes none, so uninstall the service and install it
+again to give it the right one.
+`install` asks only when it will change the daemon, and while holding no lock, so no other goetia command
 waits while you type. It reads what is installed first: a daemon
-that is up to date, or a conflict without `--force`, asks nothing, and a read that fails asks. If
+that is up to date, or a conflict without `--force`, asks nothing. When it cannot tell, it may ask. If
 something else changes the daemon between that read and the install's own, and the install then has to
 change it, it asks at that point, which may be while it holds the machine's install lock. Every goetia
 command that takes that lock waits until you answer: installs of tasks and `protocol: plain` services, a
-`protocol: native` service that replaces a task, and uninstalls. After a cancelled prompt, every daemon
+`protocol: native` service that replaces a task, and uninstalls. Once you have answered, `install`, `enable`
+and `disable` read what is installed again before they change it. After a cancelled prompt, every daemon
 of the command that runs as that account fails with nothing of it changed. After Ctrl+C, the daemon that asked
 fails with nothing of it changed and the command stops: the daemons after it are not tried, `install --enable
 --start` does not start, and the command exits `0xC000013A`, as a console process ended by Ctrl+C does.
@@ -2279,8 +2281,8 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   `install` or `uninstall` of the id or a reboot. A run past its start phase needs none and is left as it is. A
   task whose job is gone and whose timer alone is installed gets none either: the unit under its name may be
   somebody else's.
-- A service that is waiting to be restarted, for its delay or as a job systemd has queued (`auto-restart-queued`,
-  systemd 254 and later), is not restarted, and nothing is sent to it before the reload. After the reload, with no
+- A service that is waiting to be restarted, for its delay or as a job systemd has queued
+  (`auto-restart-queued`), is not restarted, and nothing is sent to it before the reload. After the reload, with no
   file and no process, `uninstall` sends it `systemctl stop`, which unlists it and reaches no process: systemd cannot
   start a unit without its file. One whose restart failed on the missing unit first is cleared as a failed unit is
   (below). One that shows a process is left listed `not-found activating`, as a run in flight is, until it exits or
@@ -2425,7 +2427,7 @@ Two rules come before the numbers:
 | `3`          | drift         | A determinate "installed state differs from the manifest" answer. Only `diff` returns it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Nothing; app-specific.                                                                                    |
 | `4`          | indeterminate | A question goetia could not answer about an id: its state, whether it is occupied at all, or the outcome of a request goetia did not wait out — it stopped waiting, never waited, or lost track of it — or whether a request reached the manager at all, when goetia lost the tool carrying it after it may have started; or whether a start the manager accepted took effect, when its state then read back as not established; or, on launchd, which definition a job loaded during `install` holds, or what took a plist's place after `install` booted out a job. | The LSB init-script convention's "service status unknown".                                                |
 | `5`          | conflict      | An installed artifact was modified outside goetia and `--force` was not given. See below: `--force` is not always the remedy.                                                                                                                                                                                                                                                                                                                                                                                                                                         | Nothing; app-specific — which is why `5` is the code that moved rather than usage errors.                 |
-| `0xC000013A` | interrupted   | Windows only: a person pressed Ctrl+C at a password prompt, and the command stopped. It is the code Windows gives a console process ended by Ctrl+C; cmd shows it as `-1073741510`.                                                                                                                                                                                                                                                                                                                                                                                   | `STATUS_CONTROL_C_EXIT`, the exit code of a console process ended by Ctrl+C.                              |
+| `0xC000013A` | interrupted   | Windows only: a person pressed Ctrl+C at a password prompt, and the command stopped. cmd shows it as `-1073741510`.                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `STATUS_CONTROL_C_EXIT`, the exit code of a console process ended by Ctrl+C.                              |
 | `run`        | the run's own | `daemon run` of a task, once the run has ended: the program's exit code, or `128` plus the signal that ended it. A program's `1` and `4` and goetia's own are indistinguishable. When goetia could not run the task, or could not tell how the run ended, it exits `1` or `4` as above. Outside the precedence below.                                                                                                                                                                                                                                                 | The program's own status.                                                                                 |
 
 `2` and `4` are the two that must not be renumbered for tidiness: both are
@@ -2771,9 +2773,8 @@ sources are not interchangeable, and the remedies do not transfer:
   are not reading the same directory — goetia's own mount namespace, say —
   which no goetia verb changes. A unit the manager does hold a record of (it
   is running or failed, or an armed timer holds it) whose file was written
-  again does not start until a reload, and the reload fixes it. On systemd
-  243 it reads `not-found` and is reported `unusable`; on 249 and 255 it
-  reads `error`, and is reported by its `ActiveState`, not as `unusable`.
+  again does not start until a reload. Until then it reads `error`, and is
+  reported by its `ActiveState`, not as `unusable`.
   Run `install` again: it reads each
   installed unit's `LoadState` and `NeedDaemonReload` and runs
   `systemctl daemon-reload` when one reads `NeedDaemonReload=yes`,
@@ -2821,10 +2822,6 @@ and give files to other uids), and on Windows the tests of the statements `insta
 folder need an elevated token (they make folders Administrators own). They change nothing outside their own
 temporary directory, so they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and
 they **fail** when the process is not elevated; `0` ignores them.
-
-On Linux, a test of a restart systemd has queued needs systemd 254 or later, which first queues one as
-`auto-restart-queued`: `GOETIA_TEST_QUEUED_RESTART` unset or `1` runs it, and it **fails** on an older systemd; `0`
-ignores it. It is in the `SYSTEMD` group too: `GOETIA_TEST_SYSTEMD=0` ignores it, and it needs that group's consent.
 
 ## License
 

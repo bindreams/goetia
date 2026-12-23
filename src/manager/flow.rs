@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::backend::{
-    Backend, InstalledService, ReadOutcome, RunHandle, ScanEntry, Settle as _, Standing, WriteOutcome,
+    Backend, EnableOutcome, InstalledService, ReadOutcome, RunHandle, ScanEntry, Settle as _, Standing, WriteOutcome,
 };
 use crate::decide::{self, ExternalConfig, Outcome, Ownership};
 use crate::error::{Error, Reason, Result};
@@ -149,8 +149,8 @@ pub(crate) fn require_marked<S>(id: &Id, read: ReadOutcome<S>) -> Result<S> {
 
 /// The ownership gate of every verb but `install`: the id's snapshot if goetia's marker is on it,
 /// otherwise the error that says why not. A blob that will not decode still passes: the marker
-/// alone is proof of ownership, and `uninstall` is the way out of an unusable one. The blanket
-/// [`ServiceManager`](crate::manager::ServiceManager) impl is the only caller, so a verb that
+/// alone is proof of ownership, and `uninstall` is the way out of an unusable one. Only the blanket
+/// [`ServiceManager`](crate::manager::ServiceManager) impl and the flows it calls use it, so a verb that
 /// takes a snapshot has been gated.
 pub(crate) fn owned<B: Backend>(b: &B, id: &Id) -> Result<B::Snapshot> {
     require_marked(id, b.read(id)?)
@@ -213,14 +213,34 @@ fn install_with<B: Backend>(
     // lock and its provider's file) is never taken for an install that cannot be rendered.
     let desired = b.render_for_install(spec)?;
     let desired_text = desired.to_string();
-    // Read ahead of the scope only if `begin_install` calls it; the read under the scope decides, and alone warns.
-    let planned =
-        || plan(b, spec, &desired_text, force).map(|planned| disposition(&planned.outcome) == Disposition::Write);
-    let mut scope = b.begin_install(spec, &desired, planned, reservation)?;
+    // Read ahead of the scope only if `begin_install` calls it. The read under the scope decides and warns; where the
+    // install fails before that one has succeeded, the read ahead warns.
+    // Only its warning is kept: a snapshot may hold what it read open, and the scope can take long to get.
+    let mut ahead = None;
+    let writes = || {
+        let planned = plan(b, spec, &desired_text, force)?;
+        ahead = planned.warning;
+        Ok(disposition(&planned.outcome) == Disposition::Write)
+    };
+    let mut scope = match b.begin_install(spec, &desired, writes, reservation) {
+        Ok(scope) => scope,
+        Err(e) => {
+            warn(ahead, err);
+            return Err(e);
+        }
+    };
 
-    // No cap: `Raced` is a state change the backend detected, not a wait for time to pass.
+    // No cap: `Raced` is a state change the backend detected or a wait that has ended, not a wait for time to pass.
     loop {
-        let (outcome, snapshot) = plan(b, spec, &desired_text, force)?.warned(err);
+        let planned = match plan(b, spec, &desired_text, force) {
+            Ok(planned) => planned,
+            Err(e) => {
+                warn(ahead, err);
+                return Err(e);
+            }
+        };
+        ahead = None;
+        let (outcome, snapshot) = planned.warned(err);
         match disposition(&outcome) {
             Disposition::Write => {
                 let written = b.write(spec, &desired, &outcome, snapshot.as_ref(), &mut scope, reservation);
@@ -290,13 +310,17 @@ struct Plan<S> {
 }
 
 impl<S> Plan<S> {
-    /// The outcome and the snapshot, once the warning, if any, is written to `err`. A failed write is ignored: it
-    /// fails nothing the install does.
+    /// The outcome and the snapshot, once the warning, if any, is written to `err`.
     fn warned(self, err: &mut dyn Write) -> (Outcome, Option<S>) {
-        if let Some(warning) = self.warning {
-            let _ = writeln!(err, "{warning}");
-        }
+        warn(self.warning, err);
         (self.outcome, self.snapshot)
+    }
+}
+
+/// Writes `warning`, if any, to `err`. A failed write is ignored: it fails nothing the install does.
+fn warn(warning: Option<String>, err: &mut dyn Write) {
+    if let Some(warning) = warning {
+        let _ = writeln!(err, "{warning}");
     }
 }
 
@@ -321,8 +345,40 @@ fn plan<B: Backend>(b: &B, spec: &DaemonSpec, desired: &str, force: bool) -> Res
 /// Always as if `force` were `false`: the forced outcome would hide the conflict `--force` exists
 /// to let a user decide about.
 pub(crate) fn preview<B: Backend>(b: &B, spec: &DaemonSpec) -> Result<Outcome> {
+    preview_with(b, spec, &mut io::stderr())
+}
+
+/// [`preview`], with its warnings written to `err`.
+fn preview_with<B: Backend>(b: &B, spec: &DaemonSpec, err: &mut dyn Write) -> Result<Outcome> {
     let desired = b.render_for_install(spec)?.to_string();
-    Ok(plan(b, spec, &desired, false)?.warned(&mut io::stderr()).0)
+    Ok(plan(b, spec, &desired, false)?.warned(err).0)
+}
+
+// enable and disable ==================================================================================================
+
+/// See [`ServiceManager::enable`](crate::manager::ServiceManager::enable). The id is read and judged again whenever the
+/// backend finds that what was read may be old.
+pub(crate) fn enable<B: Backend>(b: &B, id: &Id, reservation: &mut B::Reservation) -> Result<()> {
+    // No cap: as in `install_with`.
+    loop {
+        let snapshot = owned(b, id)?;
+        require_armable(&snapshot)?;
+        match b.enable(snapshot, reservation)? {
+            EnableOutcome::Done => return Ok(()),
+            EnableOutcome::Raced => {}
+        }
+    }
+}
+
+/// See [`ServiceManager::disable`](crate::manager::ServiceManager::disable). Reads again as [`enable`] does.
+pub(crate) fn disable<B: Backend>(b: &B, id: &Id) -> Result<()> {
+    // No cap: as in `install_with`.
+    loop {
+        match b.disable(owned(b, id)?)? {
+            EnableOutcome::Done => return Ok(()),
+            EnableOutcome::Raced => {}
+        }
+    }
 }
 
 // status and list =====================================================================================================

@@ -777,4 +777,4 @@ fn residue_recovery(id: &str, residue: &Residue) -> String {
 
 #[cfg(test)]
 #[path = "discover_tests.rs"]
-mod discover_tests;
+pub(super) mod discover_tests;

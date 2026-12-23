@@ -24,7 +24,7 @@ fn unreadable_dir(tmp: &Path) -> PathBuf {
     file.join("x.service.d")
 }
 
-fn mkfifo(path: &Path) {
+pub(in crate::backend::systemd::manager) fn mkfifo(path: &Path) {
     let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a temp path with no NUL");
     // SAFETY: `c_path` is a NUL-terminated pointer valid for the call.
     let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };

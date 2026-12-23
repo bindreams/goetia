@@ -215,22 +215,21 @@ pub enum Error {
         absence: PromptAbsence,
     },
 
-    /// The person asked for a real account's password cancelled the prompt (Ctrl+D or Esc): that account goes
-    /// without one.
+    /// The prompt for a real account's password was cancelled: that account goes without one.
     #[error("the prompt for the password of {kind} account `{account}` was cancelled")]
     PromptCancelled {
         account: String,
         kind: crate::spec::DaemonKind,
     },
 
-    /// The person asked for a real account's password interrupted the prompt (Ctrl+C): the whole command stops.
+    /// The prompt for a real account's password was interrupted: the whole command stops.
     #[error("the prompt for the password of {kind} account `{account}` was interrupted, so the command stopped")]
     PromptInterrupted {
         account: String,
         kind: crate::spec::DaemonKind,
     },
 
-    /// The prompt for a real account's password failed. Its [`remedy`](Error::remedy) is the variable.
+    /// The prompt for a real account's password failed.
     #[error("failed to ask for the password of {kind} account `{account}`")]
     PromptFailed {
         account: String,
@@ -240,7 +239,7 @@ pub enum Error {
     },
 
     /// goetia cannot confirm the manager or its client is at least its floor; nothing was sent.
-    /// The sentences are written from what each source reported.
+    /// The message is written from what each source reported.
     #[error("{}", unsupported_manager(client, manager))]
     UnsupportedManager {
         client: VersionReading,
@@ -314,6 +313,12 @@ pub enum Error {
         #[source]
         source: BoxError,
     },
+
+    /// Task Scheduler refused a registration of `task` for whether it exists, and its next read of the task says the
+    /// opposite: to an `update`, it shows unchanged the task it calls missing; to a create, it shows none where it says
+    /// there is one. Nothing was registered.
+    #[error("{}", task_contradiction(task, *update))]
+    TaskContradiction { task: String, update: bool },
 
     /// A directory that is a daemon's `cwd`, the directory of its log, or one of their ancestors is
     /// refused: `why` says what is wrong with it and what to do. No OS call failed.
@@ -1025,6 +1030,7 @@ impl Error {
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
             | Error::TaskPasswordRejected { .. }
+            | Error::TaskContradiction { .. }
             | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
@@ -1277,6 +1283,7 @@ impl Error {
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
             | Error::TaskPasswordRejected { .. }
+            | Error::TaskContradiction { .. }
             | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsJudged { .. }
@@ -1566,13 +1573,13 @@ impl fmt::Display for FolderRole {
     }
 }
 
-/// Why a person asked for a password gave none.
+/// Why a `PasswordPrompt` gave no password.
 #[derive(Debug, thiserror::Error)]
 pub enum PromptError {
-    /// They stopped the prompt: this account goes without a password, and the command goes on.
+    /// The person cancelled: this account goes without a password, and the command goes on.
     #[error("the prompt was cancelled")]
     Cancelled,
-    /// They stopped the whole command.
+    /// The person interrupted: the whole command stops.
     #[error("the prompt was interrupted")]
     Interrupted,
     /// The prompt could not ask.
@@ -1593,7 +1600,10 @@ pub enum PromptAbsence {
     StderrRedirected,
     /// stdin is not a console, and stderr is not a terminal.
     NoConsoleAndStderrRedirected,
-    /// `--no-interactive`, and no console or a console whose stderr is not a terminal.
+    /// stdin is a console and stderr a terminal, but the console has no window, so likely nobody sees a prompt there;
+    /// `--interactive` was not given.
+    NoConsoleWindow,
+    /// `--no-interactive`, and no console, one with no window, or one whose stderr is not a terminal.
     DeclinedWithoutConsole,
 }
 
@@ -1606,6 +1616,9 @@ fn how_to_be_asked(absence: PromptAbsence) -> &'static str {
         PromptAbsence::StderrRedirected => ", or run it without redirecting stderr to be asked for it",
         PromptAbsence::NoConsoleAndStderrRedirected => {
             ", or run it from a console without redirecting stderr to be asked for it"
+        }
+        PromptAbsence::NoConsoleWindow => {
+            ", or run it in a console window, or with `--interactive`, to be asked for it"
         }
     }
 }
@@ -1683,49 +1696,29 @@ pub enum VersionReading {
     Unreadable(String),
 }
 
-/// [`Error::UnsupportedManager`]'s message: one sentence for each of the manager and its client
-/// that is below the floor or unreadable.
+/// [`Error::UnsupportedManager`]'s message: one sentence, with a clause for each of the manager and its
+/// client that is below the floor or unreadable.
 fn unsupported_manager(client: &VersionReading, manager: &VersionReading) -> String {
-    use crate::backend::systemd::{SHOW_TRANSACTION, SYSTEMD_FLOOR, TYPE_EXEC};
-    const ANSWER: &str = "cannot answer the `systemctl --show-transaction` every start and stop runs";
-    const CLEAN: &str = "cannot clean a timer's stamp, which arming a task's timer does";
-    const TYPE_SIMPLE: &str = "runs goetia's `Type=exec` units as `Type=simple`, which cannot report a failed exec";
-    let manager = match manager {
+    use crate::backend::systemd::SYSTEMD_FLOOR;
+    let clause = |reading: &VersionReading, whose: &str, asked: &str| match reading {
         VersionReading::Major(n) if *n >= SYSTEMD_FLOOR => None,
-        VersionReading::Major(n) if *n >= SHOW_TRANSACTION => {
-            Some(format!("The running systemd is {n}, which {CLEAN}."))
-        }
-        VersionReading::Major(n) if *n >= TYPE_EXEC => {
-            Some(format!("The running systemd is {n}, which {ANSWER}, and {CLEAN}."))
-        }
-        VersionReading::Major(n) => Some(format!(
-            "The running systemd is {n}, which {ANSWER}, {CLEAN}, and {TYPE_SIMPLE}."
-        )),
-        VersionReading::Unreadable(text) => Some(format!(
-            "goetia cannot read the version the running systemd reports ({text:?}), so cannot tell whether it is."
-        )),
+        VersionReading::Major(n) => Some(format!("{whose} is {n}")),
+        VersionReading::Unreadable(text) => Some(format!("goetia cannot read the version {asked} reports ({text:?})")),
     };
-    let client = match client {
-        VersionReading::Major(n) if *n >= SYSTEMD_FLOOR => None,
-        VersionReading::Major(n) if *n >= SHOW_TRANSACTION => Some(format!(
-            "The `systemctl` client is {n}, which has no `clean` for a timer's stamp, which arming a task's timer runs."
-        )),
-        VersionReading::Major(n) => Some(format!(
-            "The `systemctl` client is {n}, which does not accept the `--show-transaction` option every start and \
-             stop passes it, and has no `clean` for a timer's stamp, which arming a task's timer runs."
-        )),
-        VersionReading::Unreadable(text) => Some(format!(
-            "goetia cannot read the version `systemctl --version` reports ({text:?}), so cannot tell whether it is."
-        )),
-    };
-    let sentences: Vec<String> = [manager, client].into_iter().flatten().collect();
+    let found: Vec<String> = [
+        clause(manager, "the running systemd", "the running systemd"),
+        clause(client, "the `systemctl` client", "`systemctl --version`"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     debug_assert!(
-        !sentences.is_empty(),
+        !found.is_empty(),
         "UnsupportedManager is raised only for a reading below the floor"
     );
     format!(
-        "goetia requires systemd {SYSTEMD_FLOOR} or newer. {}",
-        sentences.join(" ")
+        "goetia requires systemd {SYSTEMD_FLOOR} or newer, but {}.",
+        found.join(" and ")
     )
 }
 
@@ -2067,6 +2060,16 @@ fn retype_running(id: &str, old: crate::spec::DaemonKind) -> String {
         "`{id}` is running as a {old}, and changing it to a {new} removes it first: run `goetia daemon stop {id}`, \
          then re-run install"
     )
+}
+
+/// The message of [`Error::TaskContradiction`].
+fn task_contradiction(task: &str, update: bool) -> String {
+    let answers = if update {
+        format!("shows the task `{task}`, but says it does not exist when asked to update it")
+    } else {
+        format!("says there is no task `{task}`, but says there is one when asked to create it")
+    };
+    format!("Task Scheduler {answers}: re-run the command")
 }
 
 /// The message of [`Error::AccountChangeRunning`].

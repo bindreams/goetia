@@ -93,15 +93,51 @@ fn ctrl_c_interrupts_and_ctrl_d_or_esc_cancels() {
     }
 }
 
-/// A console that cannot be read fails the ask with the read's error.
+/// A console that cannot be read, or a star that cannot be shown, fails the ask with that error and leaves the cursor on
+/// a new line, where the command's own error goes.
 #[skuld::test]
-fn a_failed_read_fails_the_ask() {
-    let (answer, _) = typed(&keys("a"));
-
+fn a_failed_read_or_star_fails_the_ask_and_ends_its_line() {
+    let (answer, shown) = typed(&keys("a"));
     let Err(PromptError::Failed(cause)) = answer else {
         panic!("{answer:?}")
     };
     assert_eq!(cause.to_string(), "nothing more is typed");
+    assert_eq!(shown, "Password: *\r\n");
+
+    let mut shown = String::new();
+    let answer = read_password(
+        MESSAGE,
+        || Ok(u16::from(b'a')),
+        |text| match text {
+            "*" => Err(io::Error::other("no star can be shown")),
+            text => {
+                shown.push_str(text);
+                Ok(())
+            }
+        },
+    );
+    let Err(PromptError::Failed(cause)) = answer else {
+        panic!("{answer:?}")
+    };
+    assert_eq!(cause.to_string(), "no star can be shown");
+    assert_eq!(shown, "Password: \r\n");
+}
+
+/// When the line cannot be ended after a failed read either, the read's error is the one reported.
+#[skuld::test]
+fn a_failed_read_is_reported_over_a_failed_end_of_its_line() {
+    let answer = read_password(
+        MESSAGE,
+        || Err(io::Error::other("nothing is typed")),
+        |text| match text {
+            "\r\n" => Err(io::Error::other("nothing can be shown")),
+            _ => Ok(()),
+        },
+    );
+    let Err(PromptError::Failed(cause)) = answer else {
+        panic!("{answer:?}")
+    };
+    assert_eq!(cause.to_string(), "nothing is typed");
 }
 
 /// A prompt that cannot be shown fails the ask, unless the person interrupted it: that stops the command whatever

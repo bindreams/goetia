@@ -27,7 +27,7 @@ pub use crate::backend::launchd::next::system_zone;
 
 /// Runs every skuld test in the calling binary and exits; the `main` of every skuld test binary.
 /// Exits with an error first if a `GOETIA_TEST_<GROUP>` or `GOETIA_TEST_<GROUP>_CONSENT` variable, or
-/// `GOETIA_TEST_DEBUG_PRIVILEGE`, `GOETIA_TEST_ROOT_DIRS` or `GOETIA_TEST_QUEUED_RESTART`, is invalid.
+/// `GOETIA_TEST_DEBUG_PRIVILEGE` or `GOETIA_TEST_ROOT_DIRS`, is invalid.
 ///
 /// A test is named `module::fn` (a crate-root test keeps its bare name), so two modules may each hold
 /// a `fn x`; under skuld's default bare names the binary panics at startup on the second.
@@ -263,7 +263,7 @@ pub fn task_run_times(id: &Id, from: SystemTime, to: SystemTime) -> Result<Vec<S
     }
     // Registered again as it stands, under whichever account the registration is for.
     let stored = stored_account(&registered)?;
-    let password = registration_password(id, &stored, &blob.spec)?;
+    let password = registration_password(&stored)?;
     let (StoredAccount::Blob(account) | StoredAccount::Principal(account)) = stored;
     let held = TaskXml::with_own_flag(&TaskXml::with_triggers(&registered.xml, &blob.spec)?, false)?;
     Com.register(&path, &held, &account, password.as_deref(), true)?;
@@ -365,6 +365,8 @@ pub const EVENT_TYPES_SUPPORTED: u32 = crate::backend::scm::manager::EVENT_TYPES
 pub use crate::backend::scm::wide::{units_until_nul, wide_null};
 
 pub mod cleanup;
+#[cfg(windows)]
+pub mod console;
 pub mod elevation;
 pub mod groups;
 #[cfg(windows)]

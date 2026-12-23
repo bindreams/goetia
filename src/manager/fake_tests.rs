@@ -851,8 +851,10 @@ fn a_verb_on_a_snapshot_that_went_stale_refuses_and_performs_nothing() {
         ("uninstall", |fake, snapshot| {
             Backend::uninstall(fake, snapshot, RunInFlight::Stop, &mut ())
         }),
-        ("enable", |fake, snapshot| Backend::enable(fake, snapshot, &mut ())),
-        ("disable", |fake, snapshot| Backend::disable(fake, snapshot)),
+        ("enable", |fake, snapshot| {
+            Backend::enable(fake, snapshot, &mut ()).map(drop)
+        }),
+        ("disable", |fake, snapshot| Backend::disable(fake, snapshot).map(drop)),
         ("start", |fake, snapshot| {
             Backend::start(fake, snapshot, Budget::DEFAULT, &mut ())
         }),

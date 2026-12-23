@@ -30,8 +30,8 @@ mod unreaped;
 #[cfg(windows)]
 pub(crate) use contract::leave_not_built;
 pub(crate) use contract::{
-    Backend, Decoded, InstalledDefinition, InstalledService, Marker, NativeRestart, OutputSource, ReadOutcome,
-    RunHandle, Scan, ScanEntry, Settle, Standing, Unnamed, WriteOutcome,
+    Backend, Decoded, EnableOutcome, InstalledDefinition, InstalledService, Marker, NativeRestart, OutputSource,
+    ReadOutcome, RunHandle, Scan, ScanEntry, Settle, Standing, Unnamed, WriteOutcome,
 };
 
 /// A platform account, already resolved from [`crate::spec::User`] by the

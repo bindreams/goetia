@@ -77,7 +77,7 @@ mod journal;
 mod kill;
 mod run;
 mod standin;
-pub(crate) mod systemctl;
+mod systemctl;
 mod task;
 mod write;
 
@@ -98,8 +98,8 @@ use crate::backend::created_dirs::{self, CreatedDirs};
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{
-    Backend, Identity, InstalledDefinition, InstalledService, NativeRestart, ReadOutcome, Scan, ScanEntry, Standing,
-    WriteOutcome,
+    Backend, EnableOutcome, Identity, InstalledDefinition, InstalledService, NativeRestart, ReadOutcome, Scan,
+    ScanEntry, Standing, WriteOutcome,
 };
 use crate::decide::Outcome;
 use crate::error::{Error, Reason, Result};
@@ -337,12 +337,12 @@ impl Backend for Systemd {
     }
 
     // `disable` is handed none and asks the gate for itself.
-    fn enable(&self, snapshot: Fragment, reservation: &mut Held) -> Result<()> {
-        self.enable_units(&snapshot, reservation)
+    fn enable(&self, snapshot: Fragment, reservation: &mut Held) -> Result<EnableOutcome> {
+        self.enable_units(&snapshot, reservation).map(|()| EnableOutcome::Done)
     }
 
-    fn disable(&self, snapshot: Fragment) -> Result<()> {
-        self.disable_units(&snapshot)
+    fn disable(&self, snapshot: Fragment) -> Result<EnableOutcome> {
+        self.disable_units(&snapshot).map(|()| EnableOutcome::Done)
     }
 
     fn start(&self, snapshot: Fragment, budget: Budget, reservation: &mut Held) -> Result<()> {

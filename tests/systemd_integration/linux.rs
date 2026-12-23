@@ -1063,7 +1063,7 @@ fn this_hosts_systemd_is_supported(#[fixture(systemd_group)] _group: &Group) {
 
     let outcome = Systemd::new()
         .install(&mk(guard.id()), false)
-        .expect("the host running the tests runs systemd 243+");
+        .expect("the host running the tests runs systemd 255+");
     assert!(matches!(outcome, Outcome::Create), "{outcome:?}");
 }
 
@@ -1106,10 +1106,8 @@ fn goetia_on_systemd(manager: u32, client: u32, args: &[&str]) -> std::process::
         .expect("spawn goetia")
 }
 
-/// Below systemd 243 goetia refuses before it writes a unit or runs a start or stop — rather than
-/// install a `Type=exec` unit an older systemd silently runs as `Type=simple`, fail every start
-/// and stop on an unrecognized option, or fail a task's `disable` for want of `clean` on a timer. The
-/// running systemd and the client each count: an old one is refused next to a new other, and named.
+/// Below systemd 255 goetia refuses before it writes a unit or runs a start or stop. The running systemd and
+/// the client each count: an old one is refused next to a new other, and named.
 #[cfg(feature = "cli")]
 #[skuld::test]
 fn an_older_systemd_is_refused_before_anything_is_written_or_run(#[fixture(systemd_group)] _group: &Group) {
@@ -1118,17 +1116,15 @@ fn an_older_systemd_is_refused_before_anything_is_written_or_run(#[fixture(syste
     let (_dir, manifest) = world_readable_manifest(guard.id());
     let manifest = manifest.to_str().expect("utf-8 temp path");
     let versions = [
-        (241, 257, "The running systemd is 241"),
-        (257, 241, "The `systemctl` client is 241"),
-        (242, 257, "The running systemd is 242"),
-        (257, 242, "The `systemctl` client is 242"),
+        (254, 257, "the running systemd is 254"),
+        (257, 254, "the `systemctl` client is 254"),
     ];
     let refused = |args: &[&str]| {
         for (manager, client, named) in versions {
             let output = goetia_on_systemd(manager, client, args);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
-            assert!(stderr.contains("requires systemd 243 or newer"), "{args:?}: {stderr}");
+            assert!(stderr.contains("requires systemd 255 or newer"), "{args:?}: {stderr}");
             assert!(stderr.contains(named), "{args:?}: {stderr}");
         }
     };
@@ -1182,7 +1178,7 @@ fn a_running_systemd_that_cannot_be_asked_is_refused(#[fixture(systemd_group)] _
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("cannot tell whether the running systemd is 243+"),
+        stderr.contains("cannot tell whether the running systemd is 255+"),
         "{stderr}"
     );
     // systemctl's own words, up to where versions and hosts differ: 257 says "Failed to connect to
@@ -1192,22 +1188,22 @@ fn a_running_systemd_that_cannot_be_asked_is_refused(#[fixture(systemd_group)] _
     assert!(!unit_path(guard.id()).exists(), "a refused install wrote the unit");
 }
 
-/// `goetia <args>` with a `systemctl` first on its `PATH` that appends every argv it is run with to
-/// `log`, one per line, and then runs the real one. Written by a child `sh`, as
+/// `goetia <args>` with a `program` first on its `PATH` that runs the shell code `before`, appends the argv
+/// it is run with to `log` in `dir`, one per line, and then runs the real one. Written by a child `sh`, as
 /// [`goetia_on_systemd`]'s stand-in is, and for the same reason.
 #[cfg(feature = "cli")]
-fn goetia_logging_systemctl(dir: &Path, args: &[&str]) -> std::process::Output {
+pub(crate) fn goetia_logging(dir: &Path, program: &str, before: &str, args: &[&str]) -> std::process::Output {
     let path = std::env::var("PATH").expect("PATH is set");
     let real = std::env::split_paths(&path)
-        .map(|dir| dir.join("systemctl"))
+        .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
-        .expect("systemctl on PATH");
+        .unwrap_or_else(|| panic!("no {program} on PATH"));
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\n{before}\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
         dir.join("log").display(),
         real.display()
     );
-    let stand_in = dir.join("systemctl");
+    let stand_in = dir.join(program);
     cmd::run(
         "/bin/sh",
         &[
@@ -1238,7 +1234,7 @@ fn the_version_gate_probes_once_per_daemon_per_verb(#[fixture(systemd_group)] _g
     let manifest = manifest.to_str().expect("utf-8 temp path");
     let probes = |args: &[&str]| {
         let dir = tempfile::tempdir().expect("tempdir");
-        let output = goetia_logging_systemctl(dir.path(), args);
+        let output = goetia_logging(dir.path(), "systemctl", "", args);
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -2136,8 +2132,8 @@ fn an_up_to_date_install_reloads_a_manager_that_holds_the_old_unit(#[fixture(sys
 }
 
 /// A manager that holds a record of a running unit whose file was removed and reloaded, and whose file is
-/// then written again with no reload, cannot start the unit (`LoadState` is `not-found` on systemd 243 and
-/// `error` on 249 and 255; `show` may already print the new `ExecStart`). The install that follows finds
+/// then written again with no reload, cannot start the unit (`LoadState` is `error`; `show` may already print
+/// the new `ExecStart`). The install that follows finds
 /// the files up to date, and reloads: a restart runs the unit as its file says.
 #[skuld::test]
 fn an_up_to_date_install_reloads_a_manager_that_holds_a_record_of_the_unit_without_a_file(

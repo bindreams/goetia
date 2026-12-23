@@ -1,20 +1,21 @@
 //! The prompt the manager asks: the one it was given, asked once per account.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use super::{PasswordPrompt, PasswordRequest};
+use super::{Answer, PasswordPrompt, PasswordRequest};
 use crate::backend::scm::sid::Sid;
 use crate::error::{PromptError, SharedError};
 
-/// A prompt asked at most once per account, by the SID [`PasswordRequest::sid`] carries: a later ask for the account
-/// (another daemon, another spelling, the install's write after its ask before the lock) takes the first one's
-/// outcome without asking, and a cancel or a failure to ask is reported with the later request's account and kind. An
+/// A prompt asked at most once per account, by the SID [`PasswordRequest::sid`] carries. The ask a person answers is
+/// [`Answer::Asked`], without the password; a later ask for the account (the write once it has read again, another
+/// daemon, another spelling) is [`Answer::Known`] with it, and asks nobody. A cancel or a failure to ask is an error, of
+/// that ask and of every later one for the account, reported with the later request's account and kind. An
 /// interrupt is the command's: every later ask, for any account, is one too and nothing more is asked. An account that
 /// refuses its answer is [forgotten](Remembered::forget), and asked again.
 ///
 /// Asks wait for one another: the lock is held across the given prompt's ask, so an account is never asked twice at
-/// once.
+/// once. An ask that waited for another is [`Answer::Asked`] too: a person may have been typing meanwhile.
 pub(in crate::backend::scm) struct Remembered {
     inner: Box<dyn PasswordPrompt>,
     memo: Mutex<Memo>,
@@ -37,7 +38,7 @@ enum Outcome {
 }
 
 impl Outcome {
-    fn answer(&self) -> Result<String, PromptError> {
+    fn password(&self) -> Result<String, PromptError> {
         match self {
             Outcome::Answered(password) => Ok(password.clone()),
             Outcome::Cancelled => Err(PromptError::Cancelled),
@@ -65,19 +66,38 @@ impl Remembered {
         self.memo().asked.clear();
     }
 
-    fn memo(&self) -> std::sync::MutexGuard<'_, Memo> {
+    fn memo(&self) -> MutexGuard<'_, Memo> {
         self.memo.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
 
-impl PasswordPrompt for Remembered {
-    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String, PromptError> {
-        let mut memo = self.memo();
+    /// The password of `request`'s account, or that a person was waited for.
+    pub(in crate::backend::scm) fn ask(&self, request: &PasswordRequest<'_>) -> Result<Answer<String>, PromptError> {
+        self.ask_holding(self.free_memo(), request)
+    }
+
+    /// The lock, or `None` while another ask holds it.
+    fn free_memo(&self) -> Option<MutexGuard<'_, Memo>> {
+        match self.memo.try_lock() {
+            Ok(memo) => Some(memo),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// [`Self::ask`] with the lock if it was `free`; `None` waits for whoever holds it.
+    fn ask_holding(
+        &self,
+        free: Option<MutexGuard<'_, Memo>>,
+        request: &PasswordRequest<'_>,
+    ) -> Result<Answer<String>, PromptError> {
+        let waited = free.is_none();
+        let mut memo = free.unwrap_or_else(|| self.memo());
         if memo.interrupted {
             return Err(PromptError::Interrupted);
         }
         if let Some(outcome) = memo.asked.get(request.sid) {
-            return outcome.answer();
+            let password = outcome.password()?;
+            return Ok(if waited { Answer::Asked } else { Answer::Known(password) });
         }
         let outcome = match self.inner.ask(request) {
             Ok(password) => Outcome::Answered(password),
@@ -88,7 +108,7 @@ impl PasswordPrompt for Remembered {
                 return Err(PromptError::Interrupted);
             }
         };
-        let answer = outcome.answer();
+        let answer = outcome.password().map(|_| Answer::Asked);
         memo.asked.insert(request.sid.to_vec(), outcome);
         answer
     }

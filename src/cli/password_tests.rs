@@ -1,29 +1,21 @@
 use std::fs::File;
 use std::io::{IsTerminal as _, PipeReader, PipeWriter, Read as _};
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle as _, OwnedHandle};
-use std::os::windows::process::CommandExt as _;
-use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Security::SidTypeUser;
 use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows_sys::Win32::System::Console::{
-    CAPSLOCK_ON, ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer, GetStdHandle, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT,
-    KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED, MOUSE_EVENT, STD_ERROR_HANDLE, STD_HANDLE,
-    STD_INPUT_HANDLE, SetConsoleCP, SetConsoleOutputCP, SetStdHandle, WriteConsoleInputW,
+    ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer, GetStdHandle, INPUT_RECORD, MOUSE_EVENT, STD_ERROR_HANDLE,
+    STD_HANDLE, STD_INPUT_HANDLE, SetConsoleCP, SetConsoleOutputCP, SetStdHandle,
 };
 use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use super::*;
-use crate::backend::scm::manager::{account_name_of_sid, sid_for_account_name};
 use crate::backend::scm::wide::wide_null;
-use crate::cli::interactive::Asking;
 use crate::elevation::test_support::process_user_sid;
-use crate::spec::{DaemonFields, DaemonKind, DaemonSpec, Id, ServiceFields, ServiceSpec, User};
-use crate::testing::groups::{Group, scm_group};
-use crate::testing::{FakeProvider, base_fields, command};
+use crate::spec::{DaemonKind, Id};
+use crate::testing::console::{ctrl_c, key, on_its_own_console, open, queue};
 
 /// The account and the daemon come from the manifest or the registered task: the line names both and the daemon's
 /// kind, escaped.
@@ -53,44 +45,6 @@ fn the_prompt_names_the_account_and_the_daemon_escaped() {
 }
 
 // On a real console ===================================================================================================
-
-/// Set in a child of [`on_its_own_console`].
-const CHILD: &str = "GOETIA_PASSWORD_TEST_CHILD";
-
-/// What a child whose check passed exits with. A harness that ran no test exits 0.
-const PASSED: i32 = 77;
-
-/// Runs `check` in a child of this test binary that runs `test`, the calling test, on a console of its own, which has
-/// no window and no keyboard. The child's stdin is no console; its stdout and stderr come back to the assertion.
-fn on_its_own_console(test: &str, check: impl FnOnce()) {
-    if std::env::var_os(CHILD).is_some() {
-        check();
-        std::process::exit(PASSED);
-    }
-    let child = Command::new(std::env::current_exe().expect("the test binary"))
-        .arg(test)
-        .env(CHILD, "1")
-        .env_remove("GOETIA_SERVICE_PASSWORD")
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .expect("run the child");
-    assert_eq!(
-        child.status.code(),
-        Some(PASSED),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&child.stdout),
-        String::from_utf8_lossy(&child.stderr)
-    );
-}
-
-/// The input (`CONIN$`) or the screen (`CONOUT$`) of this process's console.
-fn open(name: &str) -> File {
-    File::options()
-        .read(true)
-        .write(true)
-        .open(name)
-        .unwrap_or_else(|e| panic!("open {name}: {e}"))
-}
 
 /// A standard handle of this process set to another, until the drop puts it back.
 struct Redirected {
@@ -133,23 +87,6 @@ const VK_RETURN: u16 = 0x0D;
 const VK_ESCAPE: u16 = 0x1B;
 const VK_LEFT: u16 = 0x25;
 
-/// The key `vk` going down (`times` over, when it is held) or up. The event carries `unit`.
-fn key(down: bool, times: u16, vk: u16, unit: u16, state: u32) -> INPUT_RECORD {
-    INPUT_RECORD {
-        EventType: KEY_EVENT as u16,
-        Event: INPUT_RECORD_0 {
-            KeyEvent: KEY_EVENT_RECORD {
-                bKeyDown: down.into(),
-                wRepeatCount: times,
-                wVirtualKeyCode: vk,
-                wVirtualScanCode: 0,
-                uChar: KEY_EVENT_RECORD_0 { UnicodeChar: unit },
-                dwControlKeyState: state,
-            },
-        },
-    }
-}
-
 fn press(vk: u16, unit: u16) -> INPUT_RECORD {
     key(true, 1, vk, unit, 0)
 }
@@ -158,31 +95,11 @@ fn release(vk: u16, unit: u16) -> INPUT_RECORD {
     key(false, 1, vk, unit, 0)
 }
 
-/// Ctrl+C as it comes with Caps Lock on.
-fn ctrl_c() -> INPUT_RECORD {
-    key(true, 1, u16::from(b'C'), 3, LEFT_CTRL_PRESSED | CAPSLOCK_ON)
-}
-
 /// A press with a repeat count of 0 is still a press.
 #[skuld::test]
 fn a_press_repeated_no_times_types_once() {
-    assert_eq!(typed(&key(true, 0, 0, u16::from(b'a'), 0)), Some((u16::from(b'a'), 1)));
-}
-
-/// Queues `records` in the console `keys`, as its keyboard would.
-fn queue(keys: &File, records: &[INPUT_RECORD]) {
-    let mut written = 0;
-    // SAFETY: `keys` is open; `records` holds the count passed beside it; `written` is a valid out-pointer.
-    let ok = unsafe {
-        WriteConsoleInputW(
-            keys.as_raw_handle(),
-            records.as_ptr(),
-            records.len() as u32,
-            &mut written,
-        )
-    };
-    assert_ne!(ok, 0, "queue keys: {}", io::Error::last_os_error());
-    assert_eq!(written as usize, records.len());
+    let press = key(true, 0, 0, u16::from(b'a'), 0);
+    assert_eq!(typed(&press).unwrap(), Some((u16::from(b'a'), 1)));
 }
 
 /// Asks [`Terminal`], with `stdin` as its standard input, on the console `keys` with `events` queued, and nothing else:
@@ -210,7 +127,8 @@ fn asked_on(keys: &File, stdin: &File, events: &[INPUT_RECORD]) -> (Result<Strin
     (answer, text)
 }
 
-/// The command asks when its stdin is a console and its stderr a terminal, and says which of the two is missing.
+/// The command finds a console when its stdin is one and its stderr a terminal, and says which of the two is missing. This
+/// console has no window, which it says too.
 #[skuld::test]
 fn a_command_has_a_console_when_its_stdin_and_stderr_are_one() {
     on_its_own_console("a_command_has_a_console_when_its_stdin_and_stderr_are_one", || {
@@ -219,7 +137,7 @@ fn a_command_has_a_console_when_its_stdin_and_stderr_are_one() {
 
         assert!(is_console(keys.as_handle()));
         assert!(!is_console(reader.as_handle()));
-        assert_eq!(redirected(&keys, &screen, console), Console::Present);
+        assert_eq!(redirected(&keys, &screen, console), Console::NoWindow);
         assert_eq!(redirected(&keys, &writer, console), Console::StderrRedirected);
         assert_eq!(redirected(&reader, &screen, console), Console::Absent);
         assert_eq!(
@@ -235,12 +153,15 @@ fn a_command_has_a_console_when_its_stdin_and_stderr_are_one() {
 fn the_prompt_reads_a_real_console_and_puts_its_mode_back() {
     on_its_own_console("the_prompt_reads_a_real_console_and_puts_its_mode_back", || {
         let keys = open("CONIN$");
-        let cooked = RawMode::COOKED | ENABLE_WINDOW_INPUT;
+        // What the console would do with a key itself, and a bit that is none of the prompt's business.
+        let keys_handled =
+            ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT;
+        let cooked = keys_handled | ENABLE_WINDOW_INPUT;
         set_mode(keys.as_handle(), cooked).unwrap();
         let before = mode(keys.as_handle()).unwrap();
         assert_eq!(before & cooked, cooked, "precondition: every bit is on");
         let raw = RawMode::enter(keys.as_handle()).unwrap();
-        assert_eq!(mode(keys.as_handle()).unwrap(), before & !RawMode::COOKED);
+        assert_eq!(mode(keys.as_handle()).unwrap(), before & !keys_handled);
         drop(raw);
         assert_eq!(mode(keys.as_handle()).unwrap(), before);
 
@@ -335,19 +256,28 @@ fn a_raw_character_is_converted_from_the_output_code_page() {
 }
 
 /// A raw character of two bytes has the first in its high byte. A pair that is no character of the code page types
-/// nothing, not a substitute.
+/// nothing, not a substitute, and so do two characters.
 #[skuld::test]
 fn a_raw_character_of_two_bytes_is_converted_as_a_pair() {
-    assert_eq!(unit_of_raw(0x82A0, 932), Some(0x3042));
-    assert_eq!(unit_of_raw(0x8120, 932), None);
+    assert_eq!(unit_of_raw(0x82A0, 932).unwrap(), Some(0x3042));
+    assert_eq!(unit_of_raw(0x8120, 932).unwrap(), None);
+    assert_eq!(unit_of_raw(0x4142, 437).unwrap(), None);
 }
 
 /// UTF-8 and GB18030 refuse a flag that the other code pages take.
 #[skuld::test]
 fn a_raw_character_is_converted_from_utf_8_and_gb18030() {
-    assert_eq!(unit_of_raw(0x41, 65001), Some(0x41));
-    assert_eq!(unit_of_raw(0xE1, 65001), None);
-    assert_eq!(unit_of_raw(0xB0A1, 54936), Some(0x554A));
+    assert_eq!(unit_of_raw(0x41, 65001).unwrap(), Some(0x41));
+    assert_eq!(unit_of_raw(0xE1, 65001).unwrap(), None);
+    assert_eq!(unit_of_raw(0xB0A1, 54936).unwrap(), Some(0x554A));
+}
+
+/// UTF-7 takes no flag, so a wrong character could not be told from a right one: the ask fails, naming the code page,
+/// rather than leave a typed character out of the password.
+#[skuld::test]
+fn a_raw_character_of_a_code_page_that_takes_no_flag_is_an_error() {
+    let e = unit_of_raw(0x41, 65000).unwrap_err();
+    assert!(e.to_string().contains("code page, 65000: "), "{e}");
 }
 
 /// `<con` gives a program a console for its standard input, open for reading only, which cannot change the console's
@@ -372,52 +302,6 @@ fn the_prompt_reads_with_a_read_only_stdin() {
         ];
         let (answer, _) = asked_on(&keys, &read_only, &events);
         assert_eq!(answer.expect("an answer"), "a");
-    });
-}
-
-/// The manager of a command that may ask asks on the console: Ctrl+C there stops the install of a real user's service
-/// before anything is written.
-#[skuld::test]
-fn the_manager_of_a_command_that_may_ask_asks_on_the_console(#[fixture(scm_group)] _group: &Group) {
-    on_its_own_console("the_manager_of_a_command_that_may_ask_asks_on_the_console", || {
-        let account = account_name_of_sid(&process_user_sid()).expect("the account this test runs as has a name");
-        // Any other account is asked for no password, and its install would write.
-        let (_, account_type) = sid_for_account_name(&account, None).expect("the account's name resolves");
-        assert_eq!(
-            account_type, SidTypeUser,
-            "precondition: this test runs as a user, not `{account}`"
-        );
-        let id = format!("goetia-test-console-{}", std::process::id());
-        let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-        let base = base_fields(&id, vec![program.clone()]);
-        let spec = ServiceSpec::new(ServiceFields {
-            common: DaemonFields {
-                user: User::Name(account),
-                ..base.common
-            },
-            ..base
-        })
-        .map(DaemonSpec::from)
-        .unwrap();
-        let (provider, _) = FakeProvider::new(command(&program), command(&program));
-        let manager = crate::cli::manager(provider, Asking::Yes).unwrap();
-        let keys = open("CONIN$");
-        let (mut shown, screen) = pipe();
-        queue(&keys, &[ctrl_c()]);
-
-        let stopped = redirected(&keys, &screen, || manager.install(&spec, false));
-
-        drop(screen);
-        let mut text = String::new();
-        shown.read_to_string(&mut text).expect("the prompt's text");
-        let stopped = stopped.expect_err("an interrupted install");
-        assert!(stopped.interrupted(), "{stopped:?}");
-        assert!(text.contains(&format!("for `{id}`:")), "asked on stderr: {text}");
-        let absent = manager.status(&spec.common().id).expect_err("nothing was installed");
-        assert!(
-            matches!(absent.cause(), crate::Error::NotInstalled { .. }),
-            "{absent:?}"
-        );
     });
 }
 

@@ -84,8 +84,8 @@ use crate::backend::launchd::state::Evidence;
 use crate::backend::launchd::task::enabled_in;
 use crate::backend::launchd::{generate, refuse, state};
 use crate::backend::{
-    self, Decoded, Identity, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry, Standing,
-    WriteOutcome,
+    self, Decoded, EnableOutcome, Identity, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry,
+    Standing, WriteOutcome,
 };
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
@@ -1675,18 +1675,18 @@ impl backend::Backend for Launchd {
 
     /// A task is enabled as two plists, loaded (see `write`); a service's is the move of its plist.
     /// A task's `enable` makes its own reservation, since the one it is handed counts nothing.
-    fn enable(&self, snapshot: Plist, _reservation: &mut Reservation) -> Result<()> {
+    fn enable(&self, snapshot: Plist, _reservation: &mut Reservation) -> Result<EnableOutcome> {
         if snapshot.kind() == DaemonKind::Task {
             let mut own = own_reservation(&snapshot.id, TASK_ENABLE_REQUESTS, TASK_ENABLE_CALLS)?;
-            return self.enable_task(DIRS, snapshot, &mut own);
+            return self.enable_task(DIRS, snapshot, &mut own).map(|()| EnableOutcome::Done);
         }
         let location = &snapshot.job()?.location;
 
         if location.enabled {
-            return Ok(());
+            return Ok(EnableOutcome::Done);
         }
         let dest = enabled_path(snapshot.id.as_str());
-        move_no_clobber(&location.path, &dest)
+        move_no_clobber(&location.path, &dest).map(|()| EnableOutcome::Done)
     }
 
     /// Does not stop the job if it is loaded, as [`ServiceManager::disable`] requires: launchd
@@ -1696,19 +1696,21 @@ impl backend::Backend for Launchd {
     /// loaded (see `write`); it makes its own reservation, being handed none.
     ///
     /// [`ServiceManager::disable`]: crate::manager::ServiceManager::disable
-    fn disable(&self, snapshot: Plist) -> Result<()> {
+    fn disable(&self, snapshot: Plist) -> Result<EnableOutcome> {
         if snapshot.kind() == DaemonKind::Task {
             let mut own = own_reservation(&snapshot.id, TASK_DISABLE_REQUESTS, TASK_DISABLE_CALLS)?;
-            return self.disable_task(DIRS, snapshot, &mut own);
+            return self
+                .disable_task(DIRS, snapshot, &mut own)
+                .map(|()| EnableOutcome::Done);
         }
         let location = &snapshot.job()?.location;
 
         if !location.enabled {
-            return Ok(());
+            return Ok(EnableOutcome::Done);
         }
         let dest = staging_path(snapshot.id.as_str());
         ensure_dir(Path::new(STAGING_DIR))?;
-        move_no_clobber(&location.path, &dest)
+        move_no_clobber(&location.path, &dest).map(|()| EnableOutcome::Done)
     }
 
     fn start(&self, snapshot: Plist, budget: Budget, reservation: &mut Reservation) -> Result<()> {
