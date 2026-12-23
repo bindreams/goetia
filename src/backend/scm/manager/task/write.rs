@@ -373,8 +373,8 @@ impl Scm {
 
     /// [`TaskApi::register`](super::api::TaskApi::register) over `seen`, the task as it was read: an update of it, or
     /// with `None` a create. [`Registration::Raced`] is returned only if the task then reads otherwise than `seen`, for
-    /// the caller to go by. A read of `seen` once more is [`Error::TaskContradiction`]: a caller that read again would
-    /// be answered the same.
+    /// the caller to go by. A read of `seen` once more is [`Error::TaskContradiction`]: Task Scheduler answers as it did
+    /// before the refusal, which gives no reason to expect that another try ends differently.
     fn register_over(
         &self,
         path: &TaskPath,
