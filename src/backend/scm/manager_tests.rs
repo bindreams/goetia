@@ -10,12 +10,13 @@ use std::sync::Arc;
 use super::*;
 use crate::backend::scm::parameters::Stray;
 use crate::backend::scm::test_support::{SHIM_HEX, blob_of};
+use crate::error::{PromptAbsence, PromptError};
 use crate::manager::{RunInFlight, ServiceManager};
 use crate::shim::{CheckPermissions, HostCommand, SweepFailure};
 use crate::spec::{AccountId, DaemonFields, DaemonSpec, Restart, ServiceFields, ServiceSpec, User};
+use crate::testing::groups::{Group, scm_group};
 use crate::testing::{FakeProvider, command};
 use crate::testing::{base_fields, service_fields};
-use skuld::{EnvGuard, env};
 use windows_sys::Win32::System::Registry::REG_DWORD;
 
 fn dummy_reg(account: Option<&str>) -> ScmRegistration {
@@ -875,10 +876,103 @@ fn managed_begin_install_takes_no_lock_and_calls_no_provider() {
     let spec = daemon_spec(Restart::Never);
     let desired = mgr.render(&spec).unwrap();
 
-    let scope = mgr.begin_install(&spec, &desired, &mut ()).unwrap();
+    let scope = mgr.begin_install(&spec, &desired, || Ok(true), &mut ()).unwrap();
 
     assert!(scope.is_none(), "a managed install holds no lock");
     assert_eq!(*calls.lock().unwrap(), Vec::<&str>::new());
+}
+
+/// A prompt no test expects to be asked.
+struct NeverAsked;
+
+impl PasswordPrompt for NeverAsked {
+    fn ask(&self, request: &PasswordRequest<'_>) -> std::result::Result<String, PromptError> {
+        panic!("the password of `{}` was asked for", request.account)
+    }
+}
+
+/// `spec` with its daemon run as `user`.
+fn as_user(spec: DaemonSpec, user: User) -> DaemonSpec {
+    match spec {
+        DaemonSpec::Service(service) => {
+            let mut fields = service.into_fields();
+            fields.common.user = user;
+            ServiceSpec::new(fields).map(DaemonSpec::from).unwrap()
+        }
+        DaemonSpec::Task(task) => {
+            let mut fields = task.into_fields();
+            fields.common.user = user;
+            crate::spec::TaskSpec::new(fields).map(DaemonSpec::from).unwrap()
+        }
+    }
+}
+
+/// A refusal forgets the answer of the account it names, which is asked again, and no other's. One that names no
+/// account forgets every answer: the account that refused cannot be told.
+#[skuld::test]
+fn a_refusal_forgets_the_answer_of_its_account_or_every_answer_when_it_names_none() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let host = command(r"C:\app\app.exe");
+    let (provider, _) = FakeProvider::new(host.clone(), host);
+    let prompt = identity::Stated::answering(
+        ["alice's", "bob's", "alice's again", "alice's third", "bob's again"]
+            .into_iter()
+            .map(|answer| Ok(answer.to_owned()))
+            .collect(),
+    );
+    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());
+    let id = Id::try_from("frpc").unwrap();
+    let sid = |rid: u32| crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, rid]);
+    let password = |account: &str, rid: u32| {
+        mgr.password(&id, DaemonKind::Service, account, || Ok(sid(rid)))
+            .unwrap()
+    };
+    let known = |password: &str| Answer::Known(password.to_owned());
+    assert_eq!(password("alice", 1001), Answer::Asked);
+    assert_eq!(password("bob", 1002), Answer::Asked);
+
+    mgr.forget_refused(|| Ok(Some(sid(1001))));
+
+    assert_eq!(password("alice", 1001), Answer::Asked);
+    assert_eq!(password("alice", 1001), known("alice's again"));
+    assert_eq!(password("bob", 1002), known("bob's"));
+
+    mgr.forget_refused(|| Ok(None));
+
+    assert_eq!(password("alice", 1001), Answer::Asked);
+    assert_eq!(password("bob", 1002), Answer::Asked);
+    assert_eq!(*prompt.asked.lock().unwrap(), ["alice", "bob", "alice", "alice", "bob"]);
+}
+
+/// With a prompt there to ask, an install of a daemon whose account needs no password reads nothing ahead and asks
+/// nobody: LocalSystem, a built-in or a virtual account, as a `protocol: native` or a `protocol: plain` service, and a
+/// task of a built-in.
+#[skuld::test]
+fn an_install_whose_account_needs_no_password_reads_nothing_ahead_and_asks_nobody() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let host = command(r"C:\app\app.exe");
+    let (provider, _) = FakeProvider::new(host.clone(), host);
+    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(NeverAsked);
+    let native = daemon_spec(Restart::Never);
+    let task = crate::backend::scm::test_support::task_spec(Some("30 3 * * *"));
+    let mut specs = vec![native.clone(), simple_daemon(), task.clone()];
+    for user in ["LocalService", r"NT AUTHORITY\NetworkService", r"NT SERVICE\frpc"] {
+        specs.push(as_user(native.clone(), User::Name(user.to_owned())));
+        specs.push(as_user(simple_daemon(), User::Name(user.to_owned())));
+    }
+    specs.push(as_user(task, User::Name("LocalService".to_owned())));
+
+    for spec in &specs {
+        let desired = mgr.render(spec).unwrap();
+        mgr.ask_ahead(spec, &desired, || panic!("read ahead for {desired:?}"))
+            .unwrap();
+    }
 }
 
 /// A provided host that is the rendered one is accepted.
@@ -1628,6 +1722,147 @@ fn an_uninstall_takes_the_install_lock_before_it_reads_the_image() {
     );
 }
 
+/// A lock that records its taking as `"lock"` and its release as `"unlock"`.
+struct Held<'a>(&'a std::cell::RefCell<Vec<&'static str>>);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push("unlock");
+    }
+}
+
+/// A hosted install's steps up to its scope, in the order [`hosted_scope`] takes them, with the step named by
+/// `fails` failing the nth time it is taken. Returns what was done, in order, including the release of the lock it
+/// returns.
+fn hosted_steps(fails: Option<(&'static str, usize)>) -> (Vec<&'static str>, bool) {
+    let done = std::cell::RefCell::new(vec![]);
+    let step = |name: &'static str| {
+        done.borrow_mut().push(name);
+        let nth = done.borrow().iter().filter(|done| **done == name).count();
+        match fails == Some((name, nth)) {
+            true => Err(Error::os(name, std::io::Error::other("failed"))),
+            false => Ok(()),
+        }
+    };
+    let scope = hosted_scope(
+        || {
+            step("lock")?;
+            Ok(Held(&done))
+        },
+        || step("folders"),
+        || step("refuse"),
+        || step("ask"),
+        || step("provide"),
+    );
+    let ok = scope.is_ok();
+    drop(scope);
+    (done.into_inner(), ok)
+}
+
+/// A hosted install never asks for the password under the install lock: goetia's folders are made under it and it
+/// is let go before the refusals and the ask, then taken again for the rest of the install, which makes the folders
+/// again, refuses again (what the refusals judge may have changed while a person typed) and provides the host under
+/// it. A failed step ends the install with every lock let go.
+#[skuld::test]
+fn a_hosted_install_asks_outside_the_install_lock() {
+    for (fails, done) in [
+        (
+            None,
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "refuse", "provide", "unlock",
+            ][..],
+        ),
+        (Some(("folders", 1)), &["lock", "folders", "unlock"]),
+        (Some(("refuse", 1)), &["lock", "folders", "unlock", "refuse"]),
+        (Some(("ask", 1)), &["lock", "folders", "unlock", "refuse", "ask"]),
+        (
+            Some(("folders", 2)),
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "unlock",
+            ],
+        ),
+        (
+            Some(("refuse", 2)),
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "refuse", "unlock",
+            ],
+        ),
+        (
+            Some(("provide", 1)),
+            &[
+                "lock", "folders", "unlock", "refuse", "ask", "lock", "folders", "refuse", "provide", "unlock",
+            ],
+        ),
+    ] {
+        assert_eq!(hosted_steps(fails), (done.to_vec(), fails.is_none()), "{fails:?} fails");
+    }
+}
+
+/// With nobody to ask, an install that would write a real user's daemon is refused ahead of its lock, naming why nobody
+/// was asked; one that would write nothing needs no password.
+#[skuld::test]
+fn a_manager_with_nobody_to_ask_refuses_an_install_that_writes_ahead_of_its_lock() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let name = own_account();
+    identity::require_user_account(&name, None).expect("precondition: this test runs as a user");
+    let task = crate::backend::scm::test_support::task_spec_as(User::Name(name.clone()), None);
+    let desired = WindowsDefinition::Task(
+        crate::backend::scm::task_xml::TaskXml::new(&task, crate::backend::scm::test_support::task_host()).unwrap(),
+    );
+    for absence in [
+        PromptAbsence::NoPrompt,
+        PromptAbsence::Declined,
+        PromptAbsence::NoConsole,
+        PromptAbsence::StderrRedirected,
+        PromptAbsence::NoConsoleAndStderrRedirected,
+        PromptAbsence::NoConsoleWindow,
+        PromptAbsence::DeclinedWithoutConsole,
+    ] {
+        let mgr = Scm::new().without_password_prompt(absence);
+
+        mgr.ask_ahead(&task, &desired, || Ok(false)).unwrap();
+        let refused = mgr.ask_ahead(&task, &desired, || Ok(true)).expect_err("no password");
+
+        assert!(
+            matches!(&refused, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: a } if *account == name && *a == absence),
+            "{refused:?}"
+        );
+    }
+}
+
+/// An install that takes no lock (a `protocol: native` service's) neither reads nor asks ahead of itself: its write asks,
+/// with no lock held.
+#[skuld::test]
+fn an_install_that_takes_no_lock_leaves_the_ask_to_its_write() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let prompt = identity::Stated::answering(vec![Ok("secret".to_owned())]);
+    let mgr = Scm::new().with_password_prompt(prompt.clone());
+    let mut reads = 0;
+    let writes = || {
+        reads += 1;
+        Ok(true)
+    };
+
+    let scope = mgr
+        .begin_install(
+            &daemon_spec(Restart::Never),
+            &service_of(Some(&own_account())),
+            writes,
+            &mut (),
+        )
+        .unwrap();
+
+    assert!(scope.is_none(), "no lock is taken");
+    assert_eq!(reads, 0);
+    assert_eq!(*prompt.asked.lock().unwrap(), Vec::<String>::new());
+}
+
 /// A host that could not be read is not "no shim": it is reported, and no process is held for it. A
 /// host that is not a shim file by name is neither held nor reported, and nothing of it is swept.
 #[skuld::test]
@@ -1861,29 +2096,177 @@ fn a_service_is_known_to_have_had_its_preshutdown_time_set_only_by_a_blob_that_s
     assert!(!preshutdown_was_set(None), "a create");
 }
 
-// apply refuses an account that is no user ============================================================================
+// logon ===============================================================================================================
 
-/// `apply` looks the account up, and refuses one that is no user, before it asks for the password: asking
-/// first would answer `PasswordRequired` here, where `GOETIA_SERVICE_PASSWORD` is unset. The variable is not
-/// set, so a regression cannot reach a real grant or service. The names that need no password (`NT SERVICE\`,
-/// `""`, `NT AUTHORITY\SYSTEM`) skip the check and are refused by `identity::require_user_account` alone;
-/// see `identity_tests.rs`.
+/// The service definition registered for `account`.
+fn service_of(account: Option<&str>) -> WindowsDefinition {
+    WindowsDefinition::Service(dummy_reg(account))
+}
+
+/// A service account is never asked a password for, nor given the variable's: LocalSystem, a built-in, a virtual
+/// account.
 #[skuld::test]
-fn apply_refuses_an_account_that_is_no_user_before_the_password(#[fixture(env)] env: &EnvGuard) {
-    env.remove("GOETIA_SERVICE_PASSWORD");
+fn a_service_account_logs_on_without_a_password() {
+    let mgr = Scm::new().with_password_prompt(NeverAsked);
+    for account in [
+        None,
+        Some(r"NT AUTHORITY\LocalService"),
+        Some(r"NT SERVICE\goetia-test"),
+    ] {
+        let logon = mgr.logon(&daemon_spec(Restart::Never), &service_of(account)).unwrap();
+        let Answer::Known(Logon {
+            account: DaemonAccount::Service(_),
+            password: None,
+        }) = logon
+        else {
+            panic!("{account:?} logs on with no password");
+        };
+    }
+}
+
+/// An account that is no user is refused before its password is asked for or required.
+#[skuld::test]
+fn an_account_that_is_no_user_is_refused_before_the_password() {
     for name in [r"\", r".\", "Administrators", "Users", "goetia-no-such-account-7f3a"] {
         assert!(
             generate::account_needs_password(Some(name)),
             "`{name}` needs a password"
         );
-        let err = apply(
-            &simple_daemon(),
-            &dummy_reg(Some(name)),
-            Some(identity::Written::Name(name)),
-            None,
+        for mgr in [Scm::new(), Scm::new().with_password_prompt(NeverAsked)] {
+            let spec = as_user(daemon_spec(Restart::Never), User::Name(name.to_owned()));
+            let Err(err) = mgr.logon(&spec, &service_of(Some(name))) else {
+                panic!("`{name}` is no user");
+            };
+            assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");
+            if name.contains("no-such-account") {
+                let text = err.to_string();
+                assert!(
+                    text.contains("user.name") && text.contains(name),
+                    "quotes the manifest's field: {text}"
+                );
+            }
+        }
+    }
+}
+
+/// The name of the account this test runs as.
+fn own_account() -> String {
+    identity::account_name_of_sid(&crate::elevation::test_support::process_user_sid())
+        .expect("the account this test runs as has a name")
+}
+
+/// A user's password is asked for once, and the logon has it at the next try; with nobody to ask it is required.
+#[skuld::test]
+fn a_user_logs_on_with_the_password_a_person_gave_before() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let name = own_account();
+    let desired = service_of(Some(&name));
+    let prompt = identity::Stated::answering(vec![Ok("secret".to_owned())]);
+    let mgr = Scm::new().with_password_prompt(prompt.clone());
+    let spec = daemon_spec(Restart::Never);
+
+    assert!(matches!(mgr.logon(&spec, &desired).unwrap(), Answer::Asked));
+    let Answer::Known(logon) = mgr.logon(&spec, &desired).unwrap() else {
+        panic!("the password is known by now");
+    };
+
+    assert!(matches!(logon.account, DaemonAccount::User(_)));
+    assert_eq!(logon.password.as_deref(), Some("secret"));
+    assert_eq!(*prompt.asked.lock().unwrap(), [name.as_str()]);
+    assert!(matches!(
+        Scm::new().logon(&spec, &desired),
+        Err(Error::PasswordRequired { .. })
+    ));
+}
+
+/// Every write that asks a person writes nothing and wants the id read again: a create, an update and a change of
+/// kind, of a service and of a task.
+#[skuld::test]
+fn a_write_that_asked_a_person_writes_nothing(#[fixture(scm_group)] _group: &Group) {
+    use crate::backend::scm::test_support::{registered_task, task_host};
+
+    /// Removes the daemon a broken write would leave.
+    struct Removed(Id);
+    impl Drop for Removed {
+        fn drop(&mut self) {
+            match ServiceManager::uninstall(&Scm::new(), &self.0, RunInFlight::Stop) {
+                Ok(()) | Err(Error::NotInstalled { .. }) => {}
+                Err(e) => eprintln!("warning: `{}` was not removed: {e}", self.0),
+            }
+        }
+    }
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    const ID: &str = "goetia-test-asked-write";
+    let id = Id::try_from(ID).unwrap();
+    let _removed = Removed(id.clone());
+    let name = own_account();
+    let own = |spec| as_user(spec, User::Name(name.clone()));
+    let service = own(ServiceSpec::new(base_fields(ID, vec![r"C:\bin\frpc.exe".to_string()]))
+        .map(DaemonSpec::from)
+        .unwrap());
+    let task = own(crate::testing::task(
+        ID,
+        vec![r"C:\bin\job.exe".to_string()],
+        Some("30 3 * * *"),
+    ));
+    let blob = |spec: &DaemonSpec| crate::blob::Blob {
+        schema: crate::blob::SCHEMA,
+        version: crate::version().to_string(),
+        spec: spec.clone(),
+    };
+    let installed_service = || {
+        WindowsSnapshot::Service(ScmSnapshot::new(
+            id.clone(),
+            Ok(blob(&service)),
+            (Parameters::default(), None),
+        ))
+    };
+    let installed_task = || {
+        WindowsSnapshot::Task(TaskSnapshot::new(
+            id.clone(),
+            Ok(blob(&task)),
+            registered_task(&task, true),
+        ))
+    };
+    for (case, spec, snapshot) in [
+        ("a service is created", &service, None),
+        ("a service is updated", &service, Some(installed_service())),
+        ("a task becomes a service", &service, Some(installed_task())),
+        ("a task is created", &task, None),
+        ("a task is updated", &task, Some(installed_task())),
+        ("a service becomes a task", &task, Some(installed_service())),
+    ] {
+        let fake = crate::backend::scm::manager::task::fake::Fake::new();
+        let prompt = identity::Stated::answering(vec![Ok("wrong".to_owned())]);
+        let (provider, _) = FakeProvider::new(task_host(), task_host());
+        let mgr = Scm::with_shim(provider, CheckPermissions::Disable)
+            .with_tasks(Box::new(fake.clone()))
+            .with_password_prompt(prompt.clone());
+        let desired = mgr.render(spec).unwrap();
+        let mut scope = None;
+
+        let wrote = Backend::write(
+            &mgr,
+            spec,
+            &desired,
+            &Outcome::Create,
+            snapshot.as_ref(),
+            &mut scope,
+            &mut (),
         )
-        .expect_err(name);
-        assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");
+        .unwrap();
+
+        assert!(matches!(wrote, WriteOutcome::Raced), "{case}: {wrote:?}");
+        assert_eq!(*prompt.asked.lock().unwrap(), [name.as_str()], "{case}");
+        assert!(scope.is_none(), "{case}: the install lock is not taken");
+        assert_eq!(fake.calls(), [], "{case}");
+        assert!(matches!(mgr.service_read(&id).unwrap(), ReadOutcome::Absent), "{case}");
     }
 }
 

@@ -7,23 +7,29 @@
 //!
 //! The platform-neutral half (the manifest, the binary, the document) is `support::demonstration`.
 
+use std::os::windows::process::CommandExt as _;
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use goetia::manager::{Exit, State};
-use goetia::testing::task_run_times;
+use goetia::testing::{shown_sid, task_run_times};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+use crate::install_helper::TYPED;
 use crate::managed::UNIT_DIR_EXCLUSIVE;
+use crate::support::cmd::run_command;
 use crate::support::demonstration::{
     Cli, DISARMED, Expect, LastResult, Manifest, Time, ZONE, assert_task_fields, daily_in_half_a_day, instant,
     read_in_the_zone,
 };
 use crate::support::sentinel::RUN_UNTIL_RELEASED;
 use crate::support::windows_tasks::{status_once_ended, task_status};
-use crate::support::{self, ConnectBack, Group, ServiceGuard, scm_group, wait};
+use crate::support::{self, ConnectBack, Group, LocalUserGuard, ServiceGuard, scm_group, wait};
+use crate::task_accounts::assert_principal;
 use crate::tasks::{prints_and_exits, records_of, runs_until_ended, task_exists, test_id};
 
 const EVERY_MINUTE: &str = "* * * * *";
@@ -274,4 +280,43 @@ fn the_demonstration_runs_through_the_binary(#[fixture(scm_group)] _group: &Grou
         "{} is left behind",
         records_of(&task_id).display()
     );
+}
+
+/// A password typed at the binary's prompt is the one a real user's task is registered with: Task Scheduler checks it, so
+/// `install --enable` exits 0 only if the typed text arrived whole. It is asked once for both verbs; a second ask would
+/// meet the Ctrl+C typed after the password. The binary starts on a console with no window, so `--interactive` is
+/// what makes it ask.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_password_typed_at_the_prompt_installs_and_enables_a_task(#[fixture(scm_group)] _group: &Group) {
+    // Declared first, so the account goes after the task, whose logon it is.
+    let user = LocalUserGuard::create_random();
+    let task_id = test_id();
+    let id = task_id.as_str();
+    let mut manifest = Manifest::new(id, prints_and_exits(0, "typed"), &daily_in_half_a_day());
+    manifest.user = Some(user.name().to_owned());
+    let _guard = ServiceGuard::new(id);
+    let cli = Cli::new();
+
+    run_command(
+        Command::new(support::current_exe_str())
+            .args([TYPED, LocalUserGuard::PASSWORD, env!("CARGO_BIN_EXE_goetia")])
+            .args(["daemon", "install", "--interactive", "--enable", "-f"])
+            .arg(manifest.write())
+            .env_remove("GOETIA_SERVICE_PASSWORD")
+            .creation_flags(CREATE_NO_WINDOW),
+    )
+    .expect_ok();
+
+    assert_principal(&task_id, &shown_sid(&user.sid()));
+    assert_task_fields(
+        &cli.status_json(id),
+        id,
+        Expect {
+            enabled: true,
+            next_run: Time::Present,
+            ..DISARMED
+        },
+    );
+    cli.daemon(&["uninstall", id]);
+    cli.assert_not_installed(id);
 }

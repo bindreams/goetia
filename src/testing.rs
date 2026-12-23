@@ -262,8 +262,9 @@ pub fn task_run_times(id: &Id, from: SystemTime, to: SystemTime) -> Result<Vec<S
         return Ok(Vec::new());
     }
     // Registered again as it stands, under whichever account the registration is for.
-    let (StoredAccount::Blob(account) | StoredAccount::Principal(account)) = stored_account(&registered)?;
-    let password = registration_password(&account)?;
+    let stored = stored_account(&registered)?;
+    let password = registration_password(&stored)?;
+    let (StoredAccount::Blob(account) | StoredAccount::Principal(account)) = stored;
     let held = TaskXml::with_own_flag(&TaskXml::with_triggers(&registered.xml, &blob.spec)?, false)?;
     Com.register(&path, &held, &account, password.as_deref(), true)?;
     let times = Com.run_times(&path, from, to);
@@ -364,6 +365,8 @@ pub const EVENT_TYPES_SUPPORTED: u32 = crate::backend::scm::manager::EVENT_TYPES
 pub use crate::backend::scm::wide::{units_until_nul, wide_null};
 
 pub mod cleanup;
+#[cfg(windows)]
+pub mod console;
 pub mod elevation;
 pub mod groups;
 #[cfg(windows)]

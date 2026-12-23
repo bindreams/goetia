@@ -231,6 +231,8 @@ struct FlakyManager {
     /// `enable` fails with `Error::Undetermined` — the `--enable` twin of
     /// `undetermined_start_for`, exercising `install`'s enable step.
     undetermined_enable_for: Option<String>,
+    /// `enable` fails as a password prompt that Ctrl+C interrupted, under the step that asked.
+    interrupted_enable_for: Option<String>,
     /// `start` fails with `Error::WaitTimeout`, a different *condition* from the two above: the
     /// request was issued and accepted, and goetia stopped waiting for its
     /// outcome. `Fake` reaches this only for an entry seeded stalled, which
@@ -412,6 +414,15 @@ impl ServiceManager for FlakyManager {
         }
         if self.undetermined_enable_for.as_deref() == Some(id.as_str()) {
             return Err(injected_indeterminacy(id));
+        }
+        if self.interrupted_enable_for.as_deref() == Some(id.as_str()) {
+            return Err(goetia::Error::Step {
+                what: "enable".to_string(),
+                source: Box::new(goetia::Error::PromptInterrupted {
+                    account: "alice".to_string(),
+                    kind: goetia::spec::DaemonKind::Task,
+                }),
+            });
         }
         self.inner.enable(id)
     }
@@ -2034,6 +2045,90 @@ fn install_reports_enable_and_start_failures_and_exits_nonzero() {
     assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
     assert!(err.contains("enable"), "{err}");
     assert!(err.contains("start"), "{err}");
+}
+
+/// What a command a person stopped at a password prompt exits with: what a console's Ctrl+C gives,
+/// STATUS_CONTROL_C_EXIT on Windows and 128 plus SIGINT elsewhere, so a script tells it from a failure.
+const INTERRUPTED: i32 = if cfg!(windows) { 0xC000_013A_u32 as i32 } else { 130 };
+
+/// Ctrl+C at a password prompt stops the command: the id that asked fails, saying so, the ids after it are not tried,
+/// and the command exits as an interrupted one.
+#[skuld::test]
+fn an_interrupted_prompt_stops_the_command_at_the_next_id() {
+    let mgr = FlakyManager {
+        interrupted_enable_for: Some("frpc".to_string()),
+        ..Default::default()
+    };
+    for id in ["frpc", "later"] {
+        mgr.inner.install(&mk(id), false).unwrap();
+    }
+
+    let (code, out, err) = dispatch_with(&["goetia", "daemon", "enable", "frpc", "later"], &mgr, &|| true);
+
+    assert_eq!(
+        code, INTERRUPTED,
+        "stdout:
+{out}
+stderr:
+{err}"
+    );
+    assert!(err.contains("frpc") && err.contains("interrupted"), "{err}");
+    assert!(
+        !out.contains("later") && !err.contains("later"),
+        "stdout:
+{out}
+stderr:
+{err}"
+    );
+    assert!(
+        !mgr.inner
+            .status(&Id::try_from("later").unwrap())
+            .unwrap()
+            .common()
+            .enabled,
+        "the id after the interrupted one was not enabled"
+    );
+}
+
+/// An install whose `--enable` was interrupted at the prompt does not go on to `--start`.
+#[skuld::test]
+fn an_install_interrupted_at_its_enable_does_not_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(
+        dir.path(),
+        "id: frpc
+command: [frpc]
+",
+    );
+    let mgr = FlakyManager {
+        interrupted_enable_for: Some("frpc".to_string()),
+        fail_start_for: Some("frpc".to_string()),
+        ..Default::default()
+    };
+
+    let (code, out, err) = dispatch_with(
+        &[
+            "goetia",
+            "daemon",
+            "install",
+            "-f",
+            manifest.to_str().unwrap(),
+            "--enable",
+            "--start",
+        ],
+        &mgr,
+        &|| true,
+    );
+
+    assert_eq!(
+        code, INTERRUPTED,
+        "stdout:
+{out}
+stderr:
+{err}"
+    );
+    assert!(err.contains("enable: ") && err.contains("interrupted"), "{err}");
+    assert!(!err.contains("start: "), "the start was not tried: {err}");
 }
 
 /// `install` combines its own steps by the greatest `ExitCode`, not by the integers: a hard failure

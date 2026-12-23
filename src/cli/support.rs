@@ -272,7 +272,8 @@ pub(crate) fn run_id_verb(call: IdVerbCall<'_>, out: &mut dyn Write, err: &mut d
 /// the manager once, then call `verb` per id, printing one result line per
 /// id and returning the greatest [`ExitCode`] any id contributed, except that
 /// when `call.absent_is_success` and `verb` returns `Error::NotInstalled`, the
-/// id counts as succeeded; see [`IdVerbCall::absent_is_success`].
+/// id counts as succeeded; see [`IdVerbCall::absent_is_success`]. An id whose
+/// password prompt was interrupted ([`Error::interrupted`]) is the last one tried.
 ///
 /// Every id is parsed *before* `verb` is called for any of them, so a bad id
 /// at position N cannot surface after ids `1..N-1` were already mutated.
@@ -314,6 +315,9 @@ pub(crate) fn run_worded_verb(call: WordedVerbCall<'_>, out: &mut dyn Write, err
             Err(e) => {
                 print_error(err, Some(id.as_str()), "", &e);
                 codes.push(ExitCode::of(&e));
+                if e.interrupted() {
+                    break;
+                }
             }
         }
     }

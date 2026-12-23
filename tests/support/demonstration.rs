@@ -34,6 +34,8 @@ pub struct Manifest {
     pub id: String,
     pub command: Vec<String>,
     pub schedule: String,
+    /// The account the task runs as; the platform's default when `None`.
+    pub user: Option<String>,
     pub logs: Option<PathBuf>,
     dir: tempfile::TempDir,
 }
@@ -45,6 +47,8 @@ struct Document {
     kind: &'static str,
     command: Vec<String>,
     schedule: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     logs: Option<String>,
 }
@@ -60,6 +64,7 @@ impl Manifest {
             id: id.to_string(),
             command,
             schedule: schedule.to_string(),
+            user: None,
             logs: None,
             dir: tempfile::tempdir().expect("a manifest directory"),
         }
@@ -77,6 +82,7 @@ impl Manifest {
             kind: "task",
             command: self.command.iter().map(|arg| literal(arg)).collect(),
             schedule: literal(&self.schedule),
+            user: self.user.as_deref().map(literal),
             logs: self.logs.as_ref().map(|path| literal(&path.display().to_string())),
         };
         let yaml = yaml_serde::to_string(&document).expect("a manifest serializes");

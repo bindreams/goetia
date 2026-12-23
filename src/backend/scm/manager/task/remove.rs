@@ -169,6 +169,7 @@ impl Scm {
     /// ([`Self::task_remove`]), and the shim file nothing references is swept as a service's uninstall
     /// sweeps it.
     pub(in crate::backend::scm) fn task_uninstall(&self, snapshot: TaskSnapshot, in_flight: RunInFlight) -> Result<()> {
+        // An install of the id that this waits for stands if it changed the daemon's kind, as if it had run after.
         let _lock = InstallLock::acquire()?;
         let host = task_shim_host(snapshot.registered());
         self.task_remove(&snapshot, in_flight)?;

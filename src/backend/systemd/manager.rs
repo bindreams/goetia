@@ -98,8 +98,8 @@ use crate::backend::created_dirs::{self, CreatedDirs};
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{
-    Backend, Identity, InstalledDefinition, InstalledService, NativeRestart, ReadOutcome, Scan, ScanEntry, Standing,
-    WriteOutcome,
+    Backend, EnableOutcome, Identity, InstalledDefinition, InstalledService, NativeRestart, ReadOutcome, Scan,
+    ScanEntry, Standing, WriteOutcome,
 };
 use crate::decide::Outcome;
 use crate::error::{Error, Reason, Result};
@@ -171,7 +171,13 @@ impl Backend for Systemd {
 
     /// Before anything is read or written: the gate is where no manager to ask refuses too. Its
     /// answer holds for the `daemon-reload` after the write, which draws on the same reservation.
-    fn begin_install(&self, _spec: &DaemonSpec, _desired: &Units, reservation: &mut Held) -> Result<CreatedDirs> {
+    fn begin_install(
+        &self,
+        _spec: &DaemonSpec,
+        _desired: &Units,
+        _writes: impl FnOnce() -> Result<bool>,
+        reservation: &mut Held,
+    ) -> Result<CreatedDirs> {
         self.systemctl.require_supported(reservation)?;
         Ok(CreatedDirs::default())
     }
@@ -331,12 +337,12 @@ impl Backend for Systemd {
     }
 
     // `disable` is handed none and asks the gate for itself.
-    fn enable(&self, snapshot: Fragment, reservation: &mut Held) -> Result<()> {
-        self.enable_units(&snapshot, reservation)
+    fn enable(&self, snapshot: Fragment, reservation: &mut Held) -> Result<EnableOutcome> {
+        self.enable_units(&snapshot, reservation).map(|()| EnableOutcome::Done)
     }
 
-    fn disable(&self, snapshot: Fragment) -> Result<()> {
-        self.disable_units(&snapshot)
+    fn disable(&self, snapshot: Fragment) -> Result<EnableOutcome> {
+        self.disable_units(&snapshot).map(|()| EnableOutcome::Done)
     }
 
     fn start(&self, snapshot: Fragment, budget: Budget, reservation: &mut Held) -> Result<()> {
