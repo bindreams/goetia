@@ -206,17 +206,18 @@ impl Scm {
     /// This manager, asking `prompt` for a real account's password when `GOETIA_SERVICE_PASSWORD` is
     /// unset: to install a daemon that runs as one, and to `enable` and `disable` such a task, which
     /// register it again. An install asks while it holds no install lock, and only when a read of what is
-    /// installed, made then, finds it will write or fails: an up-to-date install asks nothing. A change that
-    /// races the install can make it write after all, and it then asks at the write, which may hold the install
-    /// lock. Every goetia command that takes that lock (an install of a task or a `protocol: plain` service, a
-    /// `protocol: native` service that replaces a task, an uninstall) waits while a prompt is open under it.
+    /// installed, made then, finds it will write, or fails in an install that will take that lock: an up-to-date
+    /// install asks nothing. A change that races the install can make it write after all, and it then asks at the
+    /// write, which may hold the install lock. Every goetia command that takes that lock (an install of a task or a
+    /// `protocol: plain` service, a `protocol: native` service that replaces a task, an uninstall) waits while a
+    /// prompt is open under it.
     /// Once a person has answered, a write reads what is installed again before it changes anything.
     /// A manager with no prompt refuses an install that will write, or an `enable` or `disable`, with
     /// [`Error::PasswordRequired`]. `prompt` is asked once per
     /// account, and again after Task Scheduler rejects the account's password ([`Error::TaskPasswordRejected`]) or SCM
     /// refuses a start of a service that runs as it ([`Error::ServiceLogonFailed`]); after a
-    /// [`Error::PromptInterrupted`], never again. The answers stay in memory for the manager's life, so a manager with
-    /// a prompt is made for one command.
+    /// [`Error::PromptInterrupted`], never again. The answers stay in memory for the manager's life,
+    /// so a manager with a prompt is made for one command.
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
             prompt: Ok(identity::Remembered::new(prompt)),
@@ -289,9 +290,9 @@ impl Scm {
         }
     }
 
-    /// Asks the prompt for the password of the account an install of `spec` as `desired` registers, before the install
-    /// lock, when [`identity::ask_ahead`] says to, so that no install waits while a person types; the writes ask again
-    /// and get the same answer. An install that writes and has no way to get the password fails here.
+    /// Asks the prompt for the password of the account a hosted install of `spec` as `desired` registers, before the
+    /// install lock, when [`identity::ask_ahead`] says to, so that no install waits while a person types; the writes ask
+    /// again and get the same answer. An install that writes and has no way to get the password fails here.
     fn ask_ahead(
         &self,
         spec: &DaemonSpec,
@@ -789,17 +790,18 @@ impl Backend for Scm {
         writes: impl FnOnce() -> Result<bool>,
         _reservation: &mut (),
     ) -> Result<Option<InstallLock>> {
-        let registered = registered_name(desired);
-        let account = || daemon_account(desired, written_user(&spec.common().user));
-        let ask = || self.ask_ahead(spec, desired, writes);
         let host = match desired {
-            WindowsDefinition::Service(_) if !generate::hosted(spec) => return ask().map(|()| None),
+            // Takes no lock, so its write asks.
+            WindowsDefinition::Service(_) if !generate::hosted(spec) => return Ok(None),
             WindowsDefinition::Service(desired) => HostCommand {
                 exe: desired.executable.clone(),
                 args: desired.arguments.clone(),
             },
             WindowsDefinition::Task(desired) => desired.host(),
         };
+        let registered = registered_name(desired);
+        let account = || daemon_account(desired, written_user(&spec.common().user));
+        let ask = || self.ask_ahead(spec, desired, writes);
         self.begin_hosted_install(spec, &registered, account, ask, host)
             .map(Some)
     }
