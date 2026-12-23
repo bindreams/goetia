@@ -809,6 +809,23 @@ fn a_read_during_which_a_journal_file_is_renamed_is_asked_again() {
     }
 }
 
+/// journald rewrites an archived file into another of the same name.
+#[skuld::test]
+fn a_read_during_which_a_journal_file_is_replaced_under_its_name_is_asked_again() {
+    for (what, read) in READS {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let journal_dir = dir.path().join("journal");
+        std::fs::create_dir(&journal_dir).expect("the journal's directory");
+        std::fs::write(journal_dir.join("system@1.journal"), "").expect("a journal file");
+        let first = r#": > replacement; mv replacement journal/system@1.journal; printf '{"__CURSOR":"first"}\n'"#;
+        let journal = sh_over(&first_then(dir.path(), first, SECOND), &[&journal_dir]);
+
+        let read = read(&journal).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read, ["second"], "{what}");
+    }
+}
+
 #[skuld::test]
 fn a_read_is_asked_again_until_the_names_hold_still() {
     for (what, read) in READS {
@@ -854,9 +871,9 @@ fn a_new_name_anywhere_journald_keeps_its_files_is_seen() {
     }
 }
 
-/// Only names are compared, since journald writes to its files all the time. A directory that is not there holds no file.
+/// journald writes to its files all the time. A directory that is not there holds no file.
 #[skuld::test]
-fn a_read_over_journal_files_that_keep_their_names_is_asked_once() {
+fn a_read_over_journal_files_that_only_grow_is_asked_once() {
     for (what, read) in READS {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let persistent = dir.path().join("persistent");
@@ -865,7 +882,6 @@ fn a_read_over_journal_files_that_keep_their_names_is_asked_once() {
         let script = counted(
             dir.path(),
             r#"echo grown >> persistent/machine/system.journal
-: > replacement; mv replacement persistent/machine/system.journal
 printf '{"__CURSOR":"only"}\n'"#,
         );
         let journal = sh_over(&script, &[&dir.path().join("absent"), &persistent]);
