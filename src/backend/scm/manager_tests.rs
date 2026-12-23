@@ -2293,7 +2293,7 @@ fn begin_run_of_a_service_is_not_a_task() {
 }
 
 /// What the installed definition of a service shows as its account, for what SCM names (`live`) and the blob's user: the
-/// blob's spelling while both name one account, by SID, and otherwise what SCM names.
+/// blob's spelling while both are known to name one account, by SID, and otherwise what SCM names.
 #[skuld::test]
 fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
     use crate::backend::scm::sid::{sid_from_parts, system};
@@ -2336,15 +2336,21 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
         assert_eq!(warning, None, "{live:?} for {user:?}");
     }
 
-    // Whether the two differ is not known: the blob's is shown, with a warning.
-    let (account, warning) = shown_account(&id, Some(r".\bob".to_owned()), &named("alice"), lookup);
-    assert_eq!(account.as_deref(), Some("alice"));
-    let warning = warning.expect("a check that could not be made is warned of");
-    assert!(
-        warning.starts_with("warning: the account the service `frpc` is registered for could not be checked")
-            && warning.contains("no domain controller"),
-        "{warning}"
-    );
+    // Whether the two differ is not known: SCM's name is shown, with a warning.
+    for (live, user) in [
+        (r".\bob", named("alice")),
+        (r".\bob", User::Root),
+        (r".\alice", named(r".\bob")),
+    ] {
+        let (account, warning) = shown_account(&id, Some(live.to_owned()), &user, lookup);
+        assert_eq!(account.as_deref(), Some(live), "{user:?}");
+        let warning = warning.expect("a check that could not be made is warned of");
+        assert!(
+            warning.starts_with("warning: the account the service `frpc` is registered for could not be checked")
+                && warning.contains("no domain controller"),
+            "{warning}"
+        );
+    }
 }
 
 /// An update names the registered account in the default log beside the new one only when it is another, by SID (SCM
