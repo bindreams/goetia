@@ -314,6 +314,12 @@ pub enum Error {
         source: BoxError,
     },
 
+    /// Task Scheduler refused a registration of `task` for whether it exists, and its next read of the task says the
+    /// opposite: to an `update`, it shows unchanged the task it calls missing; to a create, it shows none where it says
+    /// there is one. Nothing was registered.
+    #[error("{}", task_contradiction(task, *update))]
+    TaskContradiction { task: String, update: bool },
+
     /// A directory that is a daemon's `cwd`, the directory of its log, or one of their ancestors is
     /// refused: `why` says what is wrong with it and what to do. No OS call failed.
     #[error("refusing {} for a daemon's cwd or log directory: {why}", path.display())]
@@ -1025,6 +1031,7 @@ impl Error {
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
             | Error::TaskPasswordRejected { .. }
+            | Error::TaskContradiction { .. }
             | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
@@ -1276,6 +1283,7 @@ impl Error {
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
             | Error::TaskPasswordRejected { .. }
+            | Error::TaskContradiction { .. }
             | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
             | Error::FolderNotAsMade { .. }
@@ -1974,6 +1982,16 @@ fn retype_running(id: &str, old: crate::spec::DaemonKind) -> String {
         "`{id}` is running as a {old}, and changing it to a {new} removes it first: run `goetia daemon stop {id}`, \
          then re-run install"
     )
+}
+
+/// The message of [`Error::TaskContradiction`].
+fn task_contradiction(task: &str, update: bool) -> String {
+    let answers = if update {
+        format!("shows the task `{task}`, but says it does not exist when asked to update it")
+    } else {
+        format!("says there is no task `{task}`, but says there is one when asked to create it")
+    };
+    format!("Task Scheduler {answers}: re-run the command")
 }
 
 /// The message of [`Error::AccountChangeRunning`].

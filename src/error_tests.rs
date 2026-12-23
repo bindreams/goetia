@@ -232,6 +232,10 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             folder: String::new(),
             source: Box::new(std::io::Error::other("x")),
         },
+        Error::TaskContradiction {
+            task: String::new(),
+            update: true,
+        },
         Error::ShimMarkerMissing { path: PathBuf::new() },
         Error::ShimNotEmbedded,
         Error::ShimHostMismatch {
@@ -892,6 +896,26 @@ fn report_of_a_command_that_could_not_run_prints_its_cause_once() {
     assert_eq!(
         e.report().to_string(),
         "failed to run `systemctl start x`: no such file"
+    );
+}
+
+#[skuld::test]
+fn report_of_a_task_contradiction_states_both_answers() {
+    let report = |update| {
+        Error::TaskContradiction {
+            task: "t".to_string(),
+            update,
+        }
+        .report()
+        .to_string()
+    };
+    assert_eq!(
+        report(true),
+        "Task Scheduler shows the task `t`, but says it does not exist when asked to update it: re-run the command"
+    );
+    assert_eq!(
+        report(false),
+        "Task Scheduler says there is no task `t`, but says there is one when asked to create it: re-run the command"
     );
 }
 

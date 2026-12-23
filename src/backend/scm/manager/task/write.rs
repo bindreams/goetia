@@ -172,8 +172,7 @@ impl Scm {
 
     /// [`Self::task_write`] with the record directory `runs`, `processes` (which judge the old task's
     /// run) and `prepare`, which sees to what the machine must hold for the account ([`prepare`]). `prepare` comes
-    /// before the first request to Task Scheduler. [`WriteOutcome::Raced`] when the task existed for a
-    /// create or was gone for an update.
+    /// before the first request to Task Scheduler. [`WriteOutcome::Raced`] as [`Self::register_over`] answers it.
     ///
     /// An account is the same when the stored principal's SID is the new account's, and then the task is
     /// updated in place under the registration's own token (see [`Self::task_register`]). When the account
@@ -211,7 +210,8 @@ impl Scm {
             Some((old, stored)) if stored.principal.as_ref() != Some(logon.account.sid()) => {
                 return self.task_register_again(old, &stored, definition, runs, processes, logon);
             }
-            Some((_, stored)) => Registering::Update {
+            Some((old, stored)) => Registering::Update {
+                seen: old.registered(),
                 armed: stored.has_triggers,
                 token: stored.token,
             },
@@ -350,20 +350,19 @@ impl Scm {
         id: &Id,
         definition: &TaskXml,
         logon: &Logon,
-        registering: Registering,
+        registering: Registering<'_>,
     ) -> Result<WriteOutcome> {
-        let (armed, token, update) = match registering {
-            Registering::Create { armed } => (armed, Token::fresh(), false),
-            Registering::Update { armed, token } => (armed, token.unwrap_or_else(Token::fresh), true),
+        let (armed, token, seen) = match registering {
+            Registering::Create { armed } => (armed, Token::fresh(), None),
+            Registering::Update { seen, armed, token } => (armed, token.unwrap_or_else(Token::fresh), Some(seen)),
         };
         let registered = self
-            .tasks
-            .register(
+            .register_over(
                 &TaskPath::of(id),
                 &definition.to_xml(armed, &token),
                 &definition.account(),
                 logon.password.as_deref(),
-                update,
+                seen,
             )
             .map_err(|e| self.forgetting_rejected(e, || Ok(logon.account.sid().clone())))?;
         Ok(match registered {
@@ -371,15 +370,42 @@ impl Scm {
             Registration::Raced => WriteOutcome::Raced,
         })
     }
+
+    /// [`TaskApi::register`] over `seen`, the task as it was read: an update of it, or with `None` a create.
+    /// [`Registration::Raced`] is returned only if the task then reads otherwise than `seen`, for the caller to go
+    /// by. A read of `seen` once more is [`Error::TaskContradiction`]: a caller that read again would be answered the
+    /// same.
+    fn register_over(
+        &self,
+        path: &TaskPath,
+        xml: &str,
+        who: &TaskAccount,
+        password: Option<&str>,
+        seen: Option<&Registered>,
+    ) -> Result<Registration> {
+        let update = seen.is_some();
+        let registered = self.tasks.register(path, xml, who, password, update)?;
+        if registered == Registration::Raced && self.tasks.get(path)?.as_ref() == seen {
+            return Err(Error::TaskContradiction {
+                task: path.as_str().to_owned(),
+                update,
+            });
+        }
+        Ok(registered)
+    }
 }
 
 /// What [`Scm::task_register`] registers.
-enum Registering {
+enum Registering<'a> {
     /// A new registration of the task, armed or not, under a fresh token.
     Create { armed: bool },
-    /// The stored task written again in place: armed when it has triggers (`armed`), under its own `token`; or,
-    /// where it has none (a hand edit), a fresh one.
-    Update { armed: bool, token: Option<Token> },
+    /// The stored task, `seen`, written again in place: armed when it has triggers (`armed`), under its own `token`;
+    /// or, where it has none (a hand edit), a fresh one.
+    Update {
+        seen: &'a Registered,
+        armed: bool,
+        token: Option<Token>,
+    },
 }
 
 /// The record directory of `id` with permissions that name `accounts`. Nothing is read back.
@@ -565,7 +591,7 @@ impl Scm {
     /// marker ([`unfinished_change`]), before the password is asked for.
     ///
     /// [`EnableOutcome::Raced`], with nothing changed, when a person had to be waited for ([`Answer::Asked`]: the
-    /// marker and the task are old by now) or the task is gone.
+    /// marker and the task are old by now), or as [`Self::register_over`] answers it.
     pub(super) fn task_set_armed_with(
         &self,
         snapshot: &TaskSnapshot,
@@ -586,8 +612,13 @@ impl Scm {
             },
         };
         let registered = self
-            .tasks
-            .register(&TaskPath::of(id), &xml, &account, password.as_deref(), true)
+            .register_over(
+                &TaskPath::of(id),
+                &xml,
+                &account,
+                password.as_deref(),
+                Some(snapshot.registered()),
+            )
             .map_err(|e| {
                 self.forgetting_rejected(e, || {
                     let (TaskAccount::User(name) | TaskAccount::Service(name)) = &account;
