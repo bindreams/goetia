@@ -735,3 +735,38 @@ fn a_console_window_shows_the_colour_and_no_codes() {
         assert_eq!(colour, FOREGROUND_RED);
     });
 }
+
+/// The console's mode belongs to every program on it: a command that writes no colour leaves it as it was, and one that
+/// writes a label turns the handling of ANSI codes on and changes nothing else.
+#[cfg(windows)]
+#[skuld::test]
+fn only_a_command_that_writes_colour_changes_the_consoles_mode() {
+    use goetia::testing::console::{on_its_own_console, open, screen_mode, turn_ansi_off};
+    use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+
+    on_its_own_console("only_a_command_that_writes_colour_changes_the_consoles_mode", || {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+        let missing = dir.path().join("missing.yaml");
+        let screen = open("CONOUT$");
+        turn_ansi_off(&screen);
+        let before = screen_mode(&screen);
+
+        let show = |file: &Path| {
+            with_color_vars(&["daemon", "show", "-f", file.to_str().unwrap()], &[])
+                .stdout(screen.try_clone().expect("the console's screen"))
+                .stderr(screen.try_clone().expect("the console's screen"))
+                .status()
+                .expect("spawn goetia")
+        };
+
+        assert!(show(dir.path()).success());
+        assert_eq!(screen_mode(&screen), before, "no colour was written");
+
+        assert!(
+            !show(&missing).success(),
+            "goetia's own `error:`: there is no such file"
+        );
+        assert_eq!(screen_mode(&screen), before | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    });
+}
