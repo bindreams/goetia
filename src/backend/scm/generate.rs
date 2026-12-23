@@ -113,8 +113,8 @@ pub struct ScmRegistration {
     pub executable: PathBuf,
     /// Unquoted, one element per argv entry — see the module doc comment.
     pub arguments: Vec<String>,
-    /// `None` => `LocalSystem`. A real user is spelled as the definition's `user` has it, which need not be the
-    /// name SCM is given or stores: accounts are compared by SID.
+    /// `None` => `LocalSystem`. A real user is spelled as `user` names it (a `user.id` by the name it resolves to),
+    /// which need not be the name SCM is given or stores: accounts are compared by SID.
     pub account: Option<String>,
     pub failure_actions: Option<FailureActions>,
     /// How long Windows waits for the service to stop at a system shutdown (`SERVICE_CONFIG_PRESHUTDOWN_INFO`): the
@@ -435,21 +435,11 @@ pub fn format_environment_lines(env: &BTreeMap<String, String>) -> Vec<String> {
 /// How a service's definition spells the account of `user`, whose identity is `id`
 /// ([`ScmRegistration::account`]).
 ///
-/// `User::Root` is a universal token every backend maps for itself
-/// (`User=0` on systemd, `root` on launchd); SCM's mapping is
-/// `LocalSystem`, expressed here as `None` rather than the literal
-/// string, so `Display` controls its own spelling. Every other variant
-/// was already resolved to a platform account name upstream (a
-/// `LookupAccountSid` call for `User::Id(Sid)` is I/O, which this
-/// function must not do) — `id.user` carries that resolved name, which
-/// `canonical_account` then canonicalises. `User::Root` must never
-/// reach `canonical_account`: `identity::resolve(&User::Root)` returns
-/// an empty `Identity::user`, and `canonical_account("")` is
-/// deliberately `Some(LocalSystem)` (`None`) too — see its doc comment
-/// — so this arm keeps that row unreachable from an authored spec
-/// rather than merely coincidentally correct.
+/// `User::Root` is `None` (LocalSystem). Any other account is `id.user`, resolved upstream because a SID lookup is I/O
+/// this function must not do, canonicalised by [`canonical_account`].
 pub(crate) fn spelled_account(user: &User, id: &Identity) -> Option<String> {
     match user {
+        // `id.user` is empty here, which is no name to canonicalise.
         User::Root => None,
         _ => canonical_account(&id.user),
     }

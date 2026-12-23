@@ -841,11 +841,10 @@ impl Scm {
     /// neither a failed retirement nor a failed or raced registration leaves the log unusable by what is
     /// registered, and the next install corrects what a failure left. `retire` returns once the service is
     /// stopped, a start in progress waited out first (the service is disabled, so none follows), so no shim of it
-    /// can still be before opening its log when the log is narrowed. A service that runs as the task's account has no
-    /// other account to name. The order is the contract: the service is refused while it runs and its account is
-    /// looked up (`inspect`), then `prepare` and the record directory, then the log for both accounts, then
-    /// `retire`, then the registration, then the log for the task's account alone. A refusal, a failed lookup, a
-    /// failed preparation or a failed log leaves the service as it was.
+    /// can still be before opening its log when the log is narrowed. The order is the contract: the service is
+    /// refused while it runs and its account is looked up (`inspect`), then `prepare` and the record directory, then
+    /// the log for both accounts, then `retire`, then the registration, then the log for the task's account alone. A
+    /// refusal, a failed lookup, a failed preparation or a failed log leaves the service as it was.
     pub(super) fn retype_to_task_with(
         &self,
         definition: &TaskXml,

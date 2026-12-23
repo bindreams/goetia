@@ -1310,7 +1310,7 @@ fn read_live_registration(
 /// `.\name`, so another text need not be another account: `live` and `user`, the blob's, are compared by SID
 /// ([`compared`](identity::compared), by `lookup`) when their texts differ in more than ASCII case, which Windows
 /// ignores in a name. `resolve` gives the name of the blob's account ([`identity::resolve`]).
-/// - The same account shows as the blob spells it, as a definition regenerated from the blob does.
+/// - The same account shows as the blob spells it.
 /// - Another account shows by SCM's name, and one that no longer exists by that name marked so.
 /// - An account whose lookup failed otherwise is an error: whether it is the blob's is not known.
 ///
@@ -1347,7 +1347,7 @@ fn account_text(account: &Option<String>) -> &str {
     account.as_deref().unwrap_or("LocalSystem")
 }
 
-/// The account `cfg` says a service runs as, as the registration spells it: `None` is LocalSystem.
+/// The account `cfg` says a service runs as, by the name SCM stores, a built-in's canonicalised: `None` is LocalSystem.
 fn registered_account(cfg: &ServiceConfig) -> Option<String> {
     cfg.account_name
         .as_ref()

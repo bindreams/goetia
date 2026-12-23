@@ -248,8 +248,8 @@ fn asking_manager(host: &ServiceAccountHost) -> (Scm, Arc<Mutex<Vec<Vec<u8>>>>) 
 }
 
 /// With the variable unset, a real user's task, named by `user.name` (as `.\name`, and by a name that starts as a SID
-/// string does) or by `user.id` (the SID string, which the task is registered with as it is), installs through the prompt, and
-/// `enable` and `disable` register it again through it: each asks for that account and registers the task as it.
+/// string does) or by `user.id`, installs through the prompt, and `enable` and `disable` register it again through it:
+/// each asks for that account and registers the task for its SID.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(scm_group)] _group: &Group) {
     assert!(
@@ -1168,8 +1168,7 @@ fn an_account_change_during_a_pending_start_leaves_both_accounts_in_the_log_unti
         .unwrap_or_else(|e| panic!("install as LocalService: {}", e.report()));
     assert_eq!(accounts_of_default_log(id), std::slice::from_ref(&local_service));
 
-    // On a thread, so that the test reaches the parked process whenever `StartService` returns, which may be before the
-    // service reports `RUNNING`.
+    // On a thread, so that the test does not rely on when `StartService` returns.
     let name = id.to_string();
     let start = std::thread::spawn(move || {
         let scm = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).expect("open SCM");

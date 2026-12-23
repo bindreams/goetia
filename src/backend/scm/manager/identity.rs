@@ -528,8 +528,7 @@ fn name_use_kind(use_: i32) -> &'static str {
 /// `SID_NAME_USE` of what the name names. It refuses nothing by kind: a group
 /// or a domain resolves too.
 ///
-/// A leading `.\` is SCM's shorthand for "an account on this machine", which it stores for one; [`named_account`] says
-/// what is looked up for it.
+/// `.\name` is an account of this machine only ([`named_account`]).
 ///
 /// `field` is the spec field `account_name` came from, if any.
 pub(crate) fn sid_for_account_name(account_name: &str, field: Option<&str>) -> Result<(Sid, i32)> {
@@ -624,8 +623,8 @@ impl DaemonAccount {
         }
     }
 
-    /// The name SCM is given for this account, the one of a service whose definition spells it `spelled`: a user's own
-    /// name, and any other account as it is spelled.
+    /// The name SCM is given for this account, which the service's definition spells `spelled`: a user's own name, any
+    /// other account as spelled.
     pub(crate) fn service_name<'a>(&'a self, spelled: Option<&'a str>) -> Option<&'a str> {
         match self {
             DaemonAccount::User(user) => Some(&user.name),
