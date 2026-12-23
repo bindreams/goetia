@@ -19,15 +19,15 @@ specific commit if working ahead of one.
 
 On macOS goetia requires **15+**: nothing older can be tested, since GitHub
 offers no runner for it. On Linux it requires **kernel 5.6+**,
-with `pidfd_open` and `openat2` not blocked by a seccomp profile or an LSM: the
-process library goetia runs `systemctl` with, and holds a daemon's process with
-for `kill`, needs both. It also requires **systemd 255.1+**
-(2023), and refuses to install, uninstall, start, stop, restart, enable or
-disable anything on an older one, before writing or running anything. It checks
-both the running systemd and the `systemctl` client. A running systemd it cannot
-ask is refused. Only the major version is checked, so 255.0 is accepted too:
-there, `goetia daemon run` of a task without `logs` can miss a line of the run's
-output, or show none of it.
+with `pidfd_open`, `pidfd_send_signal` and `openat2` not blocked by a seccomp
+profile or an LSM: the process library goetia runs `systemctl` with, and holds a
+daemon's process with for `kill`, needs all three. It also requires
+**systemd 255.1+** (2023), and refuses to install, uninstall, start, stop,
+restart, enable or disable anything on an older one, before writing or running
+anything. It checks both the running systemd and the `systemctl` client. A
+running systemd it cannot ask is refused. Only the major version is checked, so
+255.0 is accepted too: there, `goetia daemon run` of a task without `logs` can
+miss a line of the run's output, or show none of it.
 
 On Linux goetia finds `systemctl`, `journalctl` and `busctl`, and on macOS
 `launchctl`, by searching the caller's `PATH`. Every `PATH` entry before the
@@ -963,6 +963,10 @@ Where a task's output goes:
   and a run started shortly after such a run may show none (`run` prints a
   note and the exact exit). Lifting the limit is host-wide: `RateLimitBurst=0`
   under `[Journal]` in a `journald.conf.d` drop-in, and a restart of journald.
+  If `run` cannot go on reading the journal while the task runs, it prints a note
+  with the reason and, when the run ends, shows what the journal still holds of
+  the rest. While you pause its output (`| less`), `run` stops reading too, and
+  misses what journald deletes in the meantime.
 - **launchd and Windows without `logs`**: nowhere goetia reads, and a Windows
   task writes its output to `NUL`. `run` waits, reports the exit, and says why
   it shows no output. This is deliberate: a task with no `logs` may have none
