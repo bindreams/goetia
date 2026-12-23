@@ -171,11 +171,10 @@ pub(crate) fn make(program_data: &Path, id: &Id, step: Step, run: Run, kept: &[S
 /// Makes the default log of `id` under `program_data` empty, or, as `naming` says, sets the owner and the
 /// permissions of the one there, to those of [`Descriptor::for_default_log`]: for the accounts the daemon's shim
 /// runs as, or may run as until a change lands. The permissions are computed from the accounts and
-/// never read back from the file. The file is opened by its path once, without following a link, and again only
-/// from that handle, to set its owner ([`Descriptor::apply_to`]; a file the first open made has the owner and
-/// permissions already); a link is refused and nothing is set on it. What is in the file is kept. The folder is
-/// [`make_goetia_folders`](super::folder::make_goetia_folders)'s, made before: where it is not there this
-/// is an error.
+/// never read back from the file. The file is opened by its path once, without following a link
+/// ([`Descriptor::apply_to`] works from that handle); a link is refused and nothing is set on it. What is in the file
+/// is kept. The folder is [`make_goetia_folders`](super::folder::make_goetia_folders)'s, made before: where it is not
+/// there this is an error.
 pub(crate) fn ensure(program_data: &Path, id: &Id, naming: &Naming) -> Result<EnsureOutcome> {
     let path = path_in(&logs_folder(program_data), id.as_str());
     let made_for = Descriptor::for_default_log(&distinct(&naming.made))?;

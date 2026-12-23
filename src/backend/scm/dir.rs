@@ -437,8 +437,7 @@ pub(in crate::backend::scm) fn open_to_read_permissions(path: &Path) -> io::Resu
     )
 }
 
-/// `path` as a verbatim one (`\\?\C:\..`), which is not held to `MAX_PATH`, as `std` opens a long one. A device's path
-/// (`\\.\..`) is kept.
+/// `path` as a verbatim one (`\\?\C:\..`), which is not held to `MAX_PATH`. A device's path (`\\.\..`) is kept.
 fn verbatim(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let Some(Component::Prefix(prefix)) = absolute.components().next() else {

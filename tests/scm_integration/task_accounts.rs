@@ -828,7 +828,7 @@ fn owner_of(path: &std::path::Path) -> String {
 }
 
 /// The records directory of a task is Administrators' after an install, whoever owned it, and the task's account still
-/// writes its records in it: that takes no more than the directory's entries give.
+/// writes its records in it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_task_whose_account_owned_its_records_directory_still_records_after_an_install(
     #[fixture(scm_group)] _group: &Group,

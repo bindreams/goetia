@@ -7,8 +7,8 @@
 /// - `takeown` first: an administrator may always take ownership, and an owner may always change the permissions.
 /// - The permissions are set by one call, never reset and then narrowed, so nobody gains a right in between.
 /// - PowerShell would expand a `$` in the double quotes before the command runs, so what a variable would hold is kept
-///   in the application domain. No cmdlet is used: started from a cmd that PowerShell 7 started, Windows PowerShell
-///   loads PowerShell 7's.
+///   in the application domain. No cmdlet is used: Windows PowerShell started from a cmd that PowerShell 7 started
+///   loads PowerShell 7's modules.
 ///
 /// Measured on Windows Server 2025: where a junction has taken the folder's place, or is in the folder, the command
 /// changes the junction and leaves what it leads to as it was. A file in the folder that inherits its permissions gets

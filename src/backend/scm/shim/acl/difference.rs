@@ -36,7 +36,7 @@ const RIGHTS: [(u32, &str); 14] = [
 
 /// What of `actual` is not as `wanted`, one line each: the owner, inheritance, each entry that should not be there and
 /// each that is missing. `unknown` is the types of the entries that `actual` leaves out, as goetia does not know them.
-/// Empty exactly when there is none of those and [`is_as_wanted`](super::protected::is_as_wanted) accepts `actual`.
+/// Empty exactly when `unknown` is empty and [`is_as_wanted`](super::protected::is_as_wanted) accepts `actual`.
 /// `wanted` is protected and its entries are its own, as those of everything goetia makes are. `name` names an account.
 ///
 /// An inherited entry is compared as if it were the folder's own: the line on inheritance says that it is not.
