@@ -576,8 +576,9 @@ impl JournalOutput {
         );
         if let LiveOutcome::ReadFailed(e) = live(&mut selection, follower, watcher, out, ended)? {
             let note = format!(
-                "note: the run's output can no longer be shown as it is written ({}); what the journal still \
+                "{}note: the run's output can no longer be shown as it is written ({}); what the journal still \
                  holds of the rest is shown when the run ends\n",
+                if selection.mid_line { "\n" } else { "" },
                 e.report()
             );
             output::show(out, note.as_bytes())?;
@@ -610,6 +611,8 @@ struct Selection {
     marker: Vec<u8>,
     /// Once the marker is found: its stream, and the cursor of the last entry of that stream seen.
     found: Option<(String, Cursor)>,
+    /// What was shown last did not end with a newline.
+    mid_line: bool,
 }
 
 impl Selection {
@@ -617,6 +620,7 @@ impl Selection {
         Selection {
             marker: run_marker(invocation).line.into_bytes(),
             found: None,
+            mid_line: false,
         }
     }
 
@@ -637,6 +641,7 @@ impl Selection {
                 let line = line_of(entry);
                 if !line.is_empty() {
                     output::show(out, &line)?;
+                    self.mid_line = !line.ends_with(b"\n");
                 }
             }
             _ => {}
