@@ -339,8 +339,8 @@ pub enum Error {
     },
 
     /// A folder goetia makes for itself exists and is not as goetia makes it (its owner, whether its
-    /// permissions are inherited, and its entries), or goetia may not read whether it is. It is refused, never
-    /// repaired: goetia cannot tell who made it or what is in it.
+    /// permissions are inherited, and its entries), or goetia may not read whether it is, or a link or a file is in
+    /// its place. It is refused, never repaired: goetia cannot tell who made it or what is in it.
     #[error("{}", Written(self))]
     FolderNotAsMade {
         path: PathBuf,
@@ -1481,7 +1481,7 @@ pub struct MissingLogFolder {
 /// What [`Error::FolderNotAsMade`] found where a folder of goetia's own is to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnFolderFound {
-    /// A link, or something that is no folder: no command mends it.
+    /// A link, or something that is no folder, whatever its owner and permissions: no command mends it.
     NotAFolder,
     /// A folder whose owner or permissions are not those goetia gives it.
     Folder {
@@ -1875,18 +1875,17 @@ const LISTED_ITEM: &str = "  - ";
 
 /// [`Error::FolderNotAsMade`]'s message.
 fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pieces<'a> {
-    const NOT_GOETIAS: &str = "its owner or permissions are not those goetia gives the folder";
     let refusal = |why: &str| {
         Pieces::new().text(format!(
             "refusing {}: {why}, so goetia cannot vouch for it",
             path.display()
         ))
     };
-    let (listed, command, takes_log_access) = match found {
+    let (refused, command, takes_log_access) = match found {
         OwnFolderFound::NotAFolder => {
-            return refusal(NOT_GOETIAS).text(
-                "; delete the folder (goetia makes it again; it holds the records of finished runs and the daemons' \
-                 default logs, so keep any you want first) and run the command again",
+            return refusal("it is a link or not a folder").text(
+                "; delete the link or file itself, not what a link leads to, and run the command again: goetia makes \
+                 the folder",
             );
         }
         OwnFolderFound::Folder {
@@ -1896,9 +1895,12 @@ fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pie
         } => (
             differences
                 .iter()
-                .fold(refusal(NOT_GOETIAS).text(". What differs:"), |lines, difference| {
-                    lines.line_break().text(LISTED_ITEM).text(difference.as_str())
-                }),
+                .fold(
+                    refusal("its owner or permissions are not those goetia gives the folder").text(". What differs:"),
+                    |lines, difference| lines.line_break().text(LISTED_ITEM).text(difference.as_str()),
+                )
+                .line_break()
+                .text("An older goetia may have made the folder this way, or somebody changed it. First make sure"),
             command,
             *takes_log_access,
         ),
@@ -1907,32 +1909,29 @@ fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pie
             takes_log_access,
         } => (
             refusal("goetia may not read its owner and permissions (access denied)")
-                .text(". What differs:")
-                .line_break()
-                .text(LISTED_ITEM)
                 .text(
-                    "its permissions do not let goetia read them or the owner, so goetia cannot say what else \
-                     differs. A folder goetia made lets every administrator read them: if you did not run goetia as an \
-                     administrator, do that first",
-                ),
+                    ". A folder goetia made lets every administrator read them: if you did not run goetia as an \
+                     administrator, do that first.",
+                )
+                .line_break()
+                .text("Otherwise, make sure"),
             command,
             *takes_log_access,
         ),
     };
     let install_again = if takes_log_access {
         "A daemon that goetia 0.3 or older installed, and that runs as an account other than SYSTEM or an \
-         administrator, cannot open its log in this folder after the command until you run `goetia daemon install` for \
+         administrator, cannot open its log in Goetia\\logs after the command until you run `goetia daemon install` for \
          it again. "
     } else {
         ""
     };
-    listed
-        .line_break()
+    refused
         .text(
-            "An older goetia may have made the folder this way, or somebody changed it. First make sure the folder has \
-             not been tampered with: that it is still a folder and not a link, and that nothing is in it that you do \
-             not expect. Then run this command in an elevated Command Prompt or PowerShell, and after it the \
-             goetia command again. ",
+            " the folder has not been tampered with: that it is still a folder and not a link, and that nothing is in \
+             it that you do not expect. Then run this command in an elevated Command Prompt or PowerShell. Until it is \
+             done, other accounts may still be able to change the folder, so look again after it, and only then run \
+             the goetia command again. ",
         )
         .text(install_again)
         .text("The command gives the folder goetia's owner and permissions, and keeps the logs and records in it:")

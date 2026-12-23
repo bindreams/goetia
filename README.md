@@ -1666,7 +1666,8 @@ check does not judge it, and it is held only to how `install` makes it.
 ### Refusal of goetia's own folders on Windows
 
 `install` refuses `%ProgramData%\Goetia`, `Goetia\logs` or `Goetia\runs` when it is there with
-another owner or other permissions than `install` gives it, and changes nothing. A
+another owner or other permissions than `install` gives it, and leaves that folder as it
+is (it may already have made a missing `Goetia\logs`). A
 `Goetia` made by goetia 0.4.0 or earlier is refused this way, because it inherits the
 permissions of `%ProgramData%`, which let every user add to it. The error names the
 folder, lists what differs (or says that goetia may not read the permissions), and ends
@@ -1688,14 +1689,17 @@ refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gi
 2. Paste the command into an elevated Command Prompt or PowerShell. It makes
    Administrators the owner and replaces all of the folder's permissions. The logs and
    run records in the folder stay.
-3. Run `install` again. It checks each folder in turn, so it may refuse the next one.
-   Run it for every daemon that goetia 0.3 or older installed and that runs as an account
+3. Look at the folder again, as in step 1: until the command was done, other accounts may
+   still have been able to change it.
+4. Run `install` again. It checks each folder in turn, so it may refuse the next one.
+   Run `install` for every daemon that goetia 0.3 or older installed and that runs as an account
    other than SYSTEM or an administrator: the log of such a daemon in `Goetia\logs` inherited
    its account's access, which the command for `Goetia` or `logs` removes, and the daemon
    cannot open the log until `install` grants the access again.
 
-A link or a file in the place of one of these folders is refused without a command:
-delete it, and `install` makes the folder.
+A link or a file in the place of one of these folders is refused without a command,
+whatever its owner and permissions: delete the link or file itself, not what a link leads
+to, and `install` makes the folder.
 
 ### Shipping the shim from a library
 
