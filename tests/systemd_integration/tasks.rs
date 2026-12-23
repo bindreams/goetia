@@ -8,6 +8,8 @@
 //! them overlap where tests run in parallel.
 
 use std::fs;
+#[cfg(feature = "cli")]
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,6 +31,8 @@ use crate::linux::{
     main_pid, output_entries, show_properties, started_at, started_invocations, status_in_steady_timer, timer_path,
     timer_read, timer_wants_symlink, unit_of,
 };
+#[cfg(feature = "cli")]
+use crate::support::cleanup::DirGuard;
 use crate::support::cleanup::{remove_or_warn, warn_left_behind};
 use crate::support::cron_oracle::assert_next_run;
 use crate::support::tasks::{
@@ -1419,6 +1423,69 @@ stderr:
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// A directory in journald's that an account may not list holds no file its `journalctl`, run as that
+/// account, would read: a task's status is still read from the files it may.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn status_of_a_task_is_read_past_a_journal_directory_the_account_may_not_list(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let mgr = Systemd::new();
+    mgr.install(&exiting(&id, 3), false).expect("install");
+    mgr.start(&id_of(&id), Budget::DEFAULT).expect("start");
+    status_with_result(&mgr, &id_of(&id));
+    let name = support::random_test_id();
+    let _account = AccountGuard(name.clone());
+    cmd::run(
+        "useradd",
+        &[
+            "--no-create-home",
+            "--no-user-group",
+            "--groups",
+            "systemd-journal",
+            "--shell",
+            "/usr/sbin/nologin",
+            &name,
+        ],
+    )
+    .expect_ok();
+
+    // Volatile storage's directory, which journald removes once it keeps its files in persistent storage.
+    let volatile = Path::new("/run/log/journal");
+    let _volatile = create_root(volatile);
+    let unlistable = volatile.join(format!("{:032x}", rand::random::<u128>()));
+    let _unlistable = DirGuard::new(unlistable.clone());
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&unlistable)
+        .expect("a directory in the journal's");
+    let listing = cmd::run(
+        "runuser",
+        &["-u", &name, "--", "ls", unlistable.to_str().expect("utf-8")],
+    );
+    assert!(!listing.ok(), "the account may list the directory: {listing}");
+
+    let status = |account: &str| {
+        let output = crate::linux::run_as(account, &["daemon", "status", "--json", &id]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "status as {account}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the report is JSON");
+        let daemon = &report["daemons"][0];
+        (daemon["last-result"].clone(), daemon["last-run"].clone())
+    };
+    let (last_result, last_run) = status(&name);
+    assert_eq!(last_result, serde_json::json!({"code": 3}));
+    assert!(last_run.is_string(), "no last run: {last_run}");
+    assert_eq!((last_result, last_run), status("root"));
 }
 
 // An uninstall leaves no failed unit listed ===========================================================================
