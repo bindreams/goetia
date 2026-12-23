@@ -459,7 +459,11 @@ impl Scm {
     /// `rendered`, the host the definition registers (the flow's render, from the provider's `preview`: a sibling shim
     /// upgraded while the install waited on the lock would otherwise register a file that was never placed), an
     /// absolute path that passes the folder check (which walks it and its ancestors), to a file carrying this
-    /// library's marker. A sweep that cannot read what is referenced or cannot delete a file does not fail the
+    /// library's marker. Both verdicts, on `logs:` and on the host, are of the moment they are made: a write that asks
+    /// for a password under the lock does not repeat them, since only an account they trust could change what they
+    /// judged, as it could after the install.
+    ///
+    /// A sweep that cannot read what is referenced or cannot delete a file does not fail the
     /// install: the file is not what the install needs, and the next sweep finds it. The install flow has rendered the
     /// definition already, so every refusal `render_for_install` can make (the previewed host's path, an account,
     /// `restart: always`) has come before the lock is taken or the provider writes. `protocol: native` has no host, so

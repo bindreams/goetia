@@ -432,8 +432,8 @@ pub(crate) struct InstalledDefinition<D> {
 #[derive(Debug)]
 pub(crate) enum WriteOutcome {
     Done,
-    /// Something changed at the id between `read` and the write, or the write had to wait, so what was read may be
-    /// old. It wrote nothing.
+    /// Something changed at the id between `read` and the write, or the write waited for a person or for the install
+    /// lock, so what was read may be old. It wrote nothing.
     Raced,
     /// The write found, before changing anything, that something at the id is not the daemon's to
     /// replace, which `read` could not see: `install` ends with this refusal, and re-reads nothing.
