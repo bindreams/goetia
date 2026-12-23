@@ -163,7 +163,6 @@ fn begin_run_parses_the_job_and_follows_its_starting_entry() {
         "the job the request announced, from the start of the boot"
     );
     assert_eq!(run.invocation, "inv-1");
-    assert_eq!(run.start, Cursor::of("c1"));
     let OutputSource::Journal(output) = run.output() else {
         panic!("a task with no `logs` shows its output from the journal");
     };
@@ -197,7 +196,6 @@ fn a_start_that_joined_an_in_flight_job_follows_that_runs_invocation() {
     let run = begin(&journal, &gate_then([start()])).expect("begin_run");
 
     assert_eq!(run.invocation, "inv-in-flight");
-    assert_eq!(run.start, Cursor::of("c0"));
 }
 
 #[skuld::test]
@@ -248,14 +246,6 @@ fn a_journal_failure_after_the_request_is_in_doubt_and_reached() {
                 ("MESSAGE_ID", STARTING),
                 ("JOB_ID", "7"),
                 ("__CURSOR", "c1"),
-            ])]),
-        ),
-        (
-            "the start has no cursor",
-            JournalFake::new(Vec::new()).follows(vec![Entry::of(&[
-                ("MESSAGE_ID", STARTING),
-                ("JOB_ID", "7"),
-                ("INVOCATION_ID", "inv"),
             ])]),
         ),
     ] {
@@ -441,15 +431,6 @@ fn wait_decodes_each_exit() {
             Ok(Exit::Signal(11)),
         ),
         (
-            "an entry of another invocation is ignored",
-            vec![
-                main_exited("another", "exited", "9"),
-                deactivated("yet-another"),
-                main_exited("inv", "exited", "3"),
-            ],
-            Ok(Exit::Code(3)),
-        ),
-        (
             "entries that are neither are passed",
             vec![
                 Entry::of(&[("MESSAGE", "something"), ("INVOCATION_ID", "inv")]),
@@ -537,11 +518,6 @@ fn the_first_terminal_entry_ends_the_wait_and_a_failure_before_any_exit_is_an_un
             vec![main_exited("inv", "exited", "217"), failed_with("inv", "exit-code")],
             Ok(Exit::Code(217)),
         ),
-        (
-            "another invocation's Failed with result is ignored",
-            vec![failed_with("another", "resources"), deactivated("inv")],
-            Ok(Exit::Code(0)),
-        ),
     ] {
         let journal = running(entries);
 
@@ -564,7 +540,7 @@ fn the_first_terminal_entry_ends_the_wait_and_a_failure_before_any_exit_is_an_un
 }
 
 #[skuld::test]
-fn wait_follows_the_unit_after_the_starting_entry() {
+fn wait_follows_the_units_entries_of_the_runs_invocation() {
     let journal = running(vec![deactivated("inv")]);
     let run = begun(&journal);
 
@@ -572,8 +548,8 @@ fn wait_follows_the_unit_after_the_starting_entry() {
 
     assert_eq!(
         journal.followed()[1],
-        (call(&["UNIT=x.service"]), Some("c1".to_string())),
-        "the manager's entries about the unit, after the run's Starting entry"
+        (call(&["UNIT=x.service", "INVOCATION_ID=inv"]), None),
+        "the manager's entries about the unit in this run, from the start of the boot"
     );
 }
 
@@ -591,7 +567,7 @@ fn assert_lost_track(e: &Error) {
 fn a_wait_whose_journal_ends_first_lost_track_of_the_run() {
     let journal = JournalFake::new(Vec::new())
         .follows(vec![starting(7, "inv", "c1")])
-        .follows_then_ends(vec![main_exited("another", "exited", "1")]);
+        .follows_then_ends(vec![starting(7, "inv", "c1")]);
 
     let e = begun(&journal).wait().expect_err("no exit was found");
 
@@ -672,7 +648,6 @@ fn a_starting_entry_that_was_not_stored_yet_when_the_job_ended_is_found_after_th
     let run = begin(&journal, &gate_then([start(), no_jobs()])).expect("the run began");
 
     assert_eq!(run.invocation, "inv");
-    assert_eq!(run.start, Cursor::of("c1"));
 }
 
 /// The same for the end of a job that never began a run, whose entry was not stored yet: the journal

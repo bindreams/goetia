@@ -1519,7 +1519,7 @@ fn a_journal_file_that_appears_during_a_read_has_it_asked_again(#[fixture(system
             ("where the journal ends", asked(&|query| query.ends_with(" -n 1"))),
             (
                 "the run's exit",
-                asked(&|query| follows(query) && query.contains("--system") && query.contains("--after-cursor")),
+                asked(&|query| follows(query) && query.contains(" INVOCATION_ID=")),
             ),
             (
                 "the rest of the output",
