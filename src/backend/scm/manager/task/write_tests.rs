@@ -1237,6 +1237,7 @@ fn a_raced_create_and_a_failed_delete_after_an_account_change() {
         .on_instances(Ok(Vec::new()))
         .on_delete(Ok(true))
         .on_register(Ok(Registration::Raced))
+        .on_get(Ok(Some(registered_task(&new, false))))
         .on_set_enabled(Ok(()))
         .on_instances(Ok(Vec::new()))
         .on_delete(Err(Error::os("delete", std::io::Error::other("denied"))))
@@ -2359,7 +2360,9 @@ fn an_account_change_narrows_the_log_and_the_records_at_the_delete_and_not_befor
         fake.on_set_enabled(Ok(())).on_instances(Ok(Vec::new()));
         match ending {
             "raced" => {
-                fake.on_delete(Ok(true)).on_register(Ok(Registration::Raced));
+                fake.on_delete(Ok(true))
+                    .on_register(Ok(Registration::Raced))
+                    .on_get(Ok(Some(registered_task(&new, false))));
             }
             "register fails" => {
                 fake.on_delete(Ok(true))
@@ -2380,6 +2383,7 @@ fn an_account_change_narrows_the_log_and_the_records_at_the_delete_and_not_befor
             granted,
         );
 
+        fake.finish();
         let (log, records) = (trustees_of(&default_log(&dir)), trustees_of(&records_dir(&dir)));
         if ending == "delete fails" {
             assert_eq!(log, log_before, "{ending}: the log is as it was");
@@ -2739,7 +2743,9 @@ fn a_raced_create_and_a_raced_update_are_raced() {
     let (_dir, runs) = made_records();
     let fake = Fake::new();
     fake.on_register(Ok(Registration::Raced))
-        .on_register(Ok(Registration::Raced));
+        .on_get(Ok(Some(registered_task(&spec, false))))
+        .on_register(Ok(Registration::Raced))
+        .on_get(Ok(None));
     let scm = scm(&fake);
 
     // The test's own account, which a second write names again: the directory's permissions are set by
@@ -2772,6 +2778,71 @@ fn a_raced_create_and_a_raced_update_are_raced() {
 
     assert!(matches!(created, WriteOutcome::Raced), "{created:?}");
     assert!(matches!(updated, WriteOutcome::Raced), "{updated:?}");
+    fake.finish();
+}
+
+/// What a write says when Task Scheduler answers an update of a task it still shows, unchanged, that there is none.
+const LISTED_BUT_MISSING: &str = "Task Scheduler shows the task `\\Goetia\\nightly`, but says it does not exist when asked \
+                                  to update it: re-run the command";
+
+/// Task Scheduler refuses a registration because a task is there to a create, or gone to an update. The next read
+/// is to show that change: if it shows what goetia read before, the write fails, for another turn would get the same
+/// two answers.
+#[skuld::test]
+fn a_refused_registration_is_raced_only_if_the_next_read_differs() {
+    let me = User::Id(AccountId::Sid(crate::testing::shown_sid(&process_user_sid())));
+    let spec = task_spec_as(me, Some("30 3 * * *"));
+    let snapshot = snapshot_of(&spec, false);
+    let read = snapshot.registered().clone();
+    let changed = edited(&snapshot, |registered| {
+        registered.xml = registered
+            .xml
+            .replace("<Priority>5</Priority>", "<Priority>6</Priority>");
+    })
+    .registered()
+    .clone();
+    assert_ne!(changed, read, "the change is made");
+    let missing_but_there = "Task Scheduler says there is no task `\\Goetia\\nightly`, but says there is one when asked \
+                             to create it: re-run the command";
+    // (case, the snapshot written over, what the next read finds, the error; `None` for `Raced`)
+    let cases = [
+        ("a create, still no task", None, None, Some(missing_but_there)),
+        ("a create, a task now", None, Some(read.clone()), None),
+        (
+            "an update, the task as it was",
+            Some(&snapshot),
+            Some(read),
+            Some(LISTED_BUT_MISSING),
+        ),
+        ("an update, the task gone", Some(&snapshot), None, None),
+        ("an update, the task changed", Some(&snapshot), Some(changed), None),
+    ];
+    for (case, over, next, error) in cases {
+        let (_dir, runs) = made_records();
+        let fake = Fake::new();
+        fake.on_register(Ok(Registration::Raced)).on_get(Ok(next));
+
+        let wrote = scm(&fake).task_write_with(
+            &definition(&spec),
+            over,
+            &runs,
+            &mut Running(vec![]),
+            &logon(process_user_sid(), None),
+            granted,
+        );
+
+        match error {
+            Some(error) => assert_eq!(wrote.expect_err(case).report().to_string(), error, "{case}"),
+            None => assert!(matches!(wrote, Ok(WriteOutcome::Raced)), "{case}: {wrote:?}"),
+        }
+        let calls = fake.calls();
+        assert!(
+            matches!(&calls[..], [Call::Register { update, .. }, Call::Get(path)]
+                if *update == over.is_some() && path == PATH),
+            "{case}: one registration, then one read: {calls:?}"
+        );
+        fake.finish();
+    }
 }
 
 #[skuld::test]
@@ -3584,7 +3655,7 @@ fn arming_fails_when_the_account_cannot_be_looked_up() {
 fn enable_of_a_task_that_went_meanwhile_asks_for_another_read() {
     let spec = task_spec(Some("30 3 * * *"));
     let fake = Fake::new();
-    fake.on_register(Ok(Registration::Raced));
+    fake.on_register(Ok(Registration::Raced)).on_get(Ok(None));
     let (_dir, runs) = records();
 
     let gone = scm(&fake)
@@ -3594,6 +3665,26 @@ fn enable_of_a_task_that_went_meanwhile_asks_for_another_read() {
         .unwrap();
 
     assert!(matches!(gone, EnableOutcome::Raced), "{gone:?}");
+    fake.finish();
+}
+
+#[skuld::test]
+fn enable_of_a_task_still_shown_that_task_scheduler_calls_missing_fails() {
+    let spec = task_spec(Some("30 3 * * *"));
+    let snapshot = snapshot_of(&spec, false);
+    let fake = Fake::new();
+    fake.on_register(Ok(Registration::Raced))
+        .on_get(Ok(Some(snapshot.registered().clone())));
+    let (_dir, runs) = records();
+
+    let failed = scm(&fake)
+        .task_set_armed_with(&snapshot, true, &runs, sid_of_account, |account, _| {
+            no_password(account)
+        })
+        .unwrap_err();
+
+    assert_eq!(failed.report().to_string(), LISTED_BUT_MISSING);
+    fake.finish();
 }
 
 /// Under the marker ([`unfinished_change`]) `enable` and `disable` refuse before the password is asked for, send
@@ -4046,7 +4137,8 @@ fn a_service_changed_into_a_task_that_does_not_land_leaves_both_accounts_their_l
                 fake.on_register(Err(Error::os("register", std::io::Error::other("denied"))));
             }
             "raced" => {
-                fake.on_register(Ok(Registration::Raced));
+                fake.on_register(Ok(Registration::Raced))
+                    .on_get(Ok(Some(registered_task(&spec, false))));
             }
             _ => {}
         }
@@ -4066,6 +4158,7 @@ fn a_service_changed_into_a_task_that_does_not_land_leaves_both_accounts_their_l
             },
         );
 
+        fake.finish();
         let trustees = trustees_of(&default_log(&dir));
         assert!(
             trustees.contains(&local_service()),
