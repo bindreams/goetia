@@ -858,7 +858,8 @@ fn a_repeated_reads_error_has_none_of_the_dropped_reads_words() {
     );
 }
 
-/// Whether the names held still cannot be known.
+/// A listing that fails, other than for a directory that is absent or that this account may not list:
+/// whether the names held still cannot be known.
 #[skuld::test]
 fn a_journal_directory_that_cannot_be_listed_is_the_error() {
     let dir = tempfile::tempdir().expect("a temporary directory");

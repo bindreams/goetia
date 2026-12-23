@@ -107,7 +107,7 @@ impl Journalctl {
 }
 
 /// The paths of the journal's files (`*.journal`, `*.journal~`) in `directories` and one directory
-/// below each. A directory that is not there holds none.
+/// below each.
 fn journal_files(directories: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
     let is_journal = |path: &PathBuf| {
         let name = path.as_os_str().as_encoded_bytes();
@@ -131,11 +131,13 @@ fn journal_files(directories: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
     Ok(files)
 }
 
-/// The paths in `directory`; none where there is no such directory.
+/// The paths in `directory`; none where there is no such directory, or where this account may not
+/// list it: `journalctl` runs as the same account, so it takes no file from such a directory either,
+/// and says so itself when that leaves it none.
 fn paths_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
     match std::fs::read_dir(directory) {
         Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => Ok(Vec::new()),
         Err(e) => Err(e),
     }
 }
