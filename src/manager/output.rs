@@ -26,7 +26,8 @@ pub(crate) const TAIL_INTERVAL: Duration = Duration::from_millis(100);
 /// failed is reported as that error.
 ///
 /// A failure to read the output or to write it ends the stream and is returned; the caller still
-/// has the run to wait for.
+/// has the run to wait for. A failure to follow the journal is no such failure: the rest is read once
+/// the run has ended.
 pub(crate) fn stream(
     source: OutputSource,
     id: &Id,

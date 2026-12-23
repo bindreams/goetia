@@ -55,13 +55,21 @@ impl Streaming {
         }
     }
 
-    /// Blocks until the stream has shown everything of `expected` and no more.
+    /// Blocks until the stream has shown `expected`; panics if it shows anything else.
     pub(crate) fn shows(&mut self, expected: &str) {
-        while self.seen.len() < expected.len() {
+        while self.seen.len() < expected.len() && expected.starts_with(&self.seen) {
             let chunk = self.shown.recv().expect("the stream ended before showing it all");
             self.seen.push_str(std::str::from_utf8(&chunk).unwrap());
         }
         assert_eq!(self.seen, expected);
+    }
+
+    /// Blocks until the stream itself waits for the run's end, which goes on. Only for a stream whose
+    /// live read is over: before that, a thread of its own can be what waits.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn waits_for_the_end(&self) {
+        // The channel holds nothing, so a send returns only once it is received, or nobody can receive it.
+        self.end.send(()).expect("the stream ended before the run did");
     }
 
     /// The run ends; the stream's result.
