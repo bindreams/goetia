@@ -8,7 +8,7 @@ use std::os::unix::fs::DirEntryExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::{Cursor, Entries, Entry, Follower, Journal, Match, Scope, Stop};
+use super::{Cursor, Entries, Entry, Follower, Journal, Match, RotationCheck, Scope, Stop};
 use crate::backend::bounded::{self, Finished, Reservation};
 use crate::backend::client::{Client as _, ClientError, Real, Wait};
 use crate::backend::systemd::manager::systemctl::environment;
@@ -234,6 +234,7 @@ impl Journal for Journalctl {
         scope: Scope,
         matches: &[Match],
         after: Option<&Cursor>,
+        _check: RotationCheck,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
         let mut chosen = options(&["-f", "-n", "all"]);

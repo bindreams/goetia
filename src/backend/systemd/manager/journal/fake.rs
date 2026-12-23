@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::{Cursor, Entries, Entry, Follower, Journal, Match, Scope, Stop};
+use super::{Cursor, Entries, Entry, Follower, Journal, Match, RotationCheck, Scope, Stop};
 use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
 
@@ -26,6 +26,8 @@ struct State {
     read_after: Vec<(Vec<String>, Option<String>)>,
     /// The scope of every `follow` and `read_after`, in the order they were asked.
     scopes: Vec<(&'static str, Scope)>,
+    /// The check of every `follow`, in the order they were asked.
+    checks: Vec<RotationCheck>,
     syncs: usize,
     stops: usize,
     /// The cursor `tail` answers, and how many times it was asked.
@@ -181,6 +183,11 @@ impl Fake {
         self.state.lock().unwrap().scopes.clone()
     }
 
+    /// The check of every `follow` so far.
+    pub(in crate::backend::systemd::manager) fn checks(&self) -> Vec<RotationCheck> {
+        self.state.lock().unwrap().checks.clone()
+    }
+
     pub(in crate::backend::systemd::manager) fn syncs(&self) -> usize {
         self.state.lock().unwrap().syncs
     }
@@ -264,10 +271,15 @@ impl Journal for Fake {
         scope: Scope,
         matches: &[Match],
         after: Option<&Cursor>,
+        check: RotationCheck,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
         Fake::draw(draws)?;
-        self.state.lock().unwrap().scopes.push(("follow", scope));
+        {
+            let mut state = self.state.lock().unwrap();
+            state.scopes.push(("follow", scope));
+            state.checks.push(check);
+        }
         self.record(format!("follow {}", Fake::arguments(matches).join(" ")));
         let script = {
             let mut state = self.state.lock().unwrap();

@@ -191,6 +191,15 @@ pub(super) enum Scope {
     Output,
 }
 
+/// When a follower checks what it has read against the journal's files, a rotation having replaced some.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RotationCheck {
+    /// At its first entry.
+    AtStart,
+    /// At every entry.
+    Throughout,
+}
+
 /// The system journal, as the systemd backend reads it. `newest_first` is the manager's entries
 /// ([`Scope::Manager`]); `follow` and `read_after` take the [`Scope`] of what they read.
 pub(super) trait Journal: Send + Sync {
@@ -215,6 +224,7 @@ pub(super) trait Journal: Send + Sync {
         scope: Scope,
         matches: &[Match],
         after: Option<&Cursor>,
+        check: RotationCheck,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>>;
 

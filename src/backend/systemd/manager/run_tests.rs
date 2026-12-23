@@ -940,6 +940,27 @@ fn the_output_is_read_in_the_output_scope() {
     );
 }
 
+/// Every line of the output is shown, so each is checked for a rotation before it. The two others end at
+/// an entry that no later one can hide.
+#[skuld::test]
+fn only_the_output_is_checked_for_rotations_throughout() {
+    let journal = running(vec![deactivated("inv")]).follows(vec![marker("c2", "s1", "inv")]);
+
+    begun(&journal).wait().expect("the exit");
+    let (result, _) = shown_after_the_end(&journal);
+
+    result.expect("the stream");
+    assert_eq!(
+        journal.checks(),
+        [
+            RotationCheck::AtStart,
+            RotationCheck::AtStart,
+            RotationCheck::Throughout
+        ],
+        "the Starting entry, the exit, the output"
+    );
+}
+
 /// A line is written with the newline the program wrote and no other: a last line with none (`eof`),
 /// the pieces of a line cut at `LineMax` (`line-max`) and a line left unterminated when another
 /// process wrote next (`pid-change`) end where the program's text did, and a line ended by a NUL

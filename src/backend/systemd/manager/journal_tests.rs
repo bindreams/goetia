@@ -466,14 +466,16 @@ fn every_query_passes_dash_a() {
         (
             "follow a job",
             args_of(first_of(
-                journal.follow(Scope::Manager, &job, None, &mut one()).expect("follow"),
+                journal
+                    .follow(Scope::Manager, &job, None, RotationCheck::AtStart, &mut one())
+                    .expect("follow"),
             )),
         ),
         (
             "follow after a cursor",
             args_of(first_of(
                 journal
-                    .follow(Scope::Manager, &unit, Some(&cursor), &mut one())
+                    .follow(Scope::Manager, &unit, Some(&cursor), RotationCheck::AtStart, &mut one())
                     .expect("follow"),
             )),
         ),
@@ -497,11 +499,13 @@ fn a_follow_starts_from_the_beginning_or_after_its_cursor_and_job_numbers_are_bo
     let unit = [Match::new("UNIT", "x.service")];
 
     let from_the_start = args_of(first_of(
-        journal.follow(Scope::Manager, &unit, None, &mut one()).expect("follow"),
+        journal
+            .follow(Scope::Manager, &unit, None, RotationCheck::AtStart, &mut one())
+            .expect("follow"),
     ));
     let after = args_of(first_of(
         journal
-            .follow(Scope::Manager, &unit, Some(&cursor), &mut one())
+            .follow(Scope::Manager, &unit, Some(&cursor), RotationCheck::AtStart, &mut one())
             .expect("follow"),
     ));
     let job = args_of(first_of(
@@ -510,6 +514,7 @@ fn a_follow_starts_from_the_beginning_or_after_its_cursor_and_job_numbers_are_bo
                 Scope::Manager,
                 &[unit[0].clone(), Match::new("JOB_ID", "7")],
                 None,
+                RotationCheck::AtStart,
                 &mut one(),
             )
             .expect("follow"),
@@ -548,7 +553,9 @@ fn only_the_managers_queries_read_the_system_journal_alone_and_from_pid_1() {
     );
     for (scope, manager) in [(Scope::Manager, true), (Scope::Output, false)] {
         let follow = args_of(first_of(
-            journal.follow(scope, &unit, Some(&cursor), &mut one()).expect("follow"),
+            journal
+                .follow(scope, &unit, Some(&cursor), RotationCheck::AtStart, &mut one())
+                .expect("follow"),
         ));
         assert_eq!(has(&follow, "--system"), manager, "follow {scope:?}: {follow}");
         assert_eq!(has(&follow, "_PID=1"), manager, "follow {scope:?}: {follow}");
@@ -693,7 +700,13 @@ fn journalctl_runs_with_the_environment_of_every_systemctl() {
 fn a_stopped_follower_ends_with_no_error_and_leaves_no_child() {
     let journal = sh(r#"printf '{"PID":"%s"}\n' "$$"; exec sleep 100000"#);
     let mut follower = journal
-        .follow(Scope::Manager, &[Match::new("UNIT", "x.service")], None, &mut one())
+        .follow(
+            Scope::Manager,
+            &[Match::new("UNIT", "x.service")],
+            None,
+            RotationCheck::AtStart,
+            &mut one(),
+        )
         .expect("spawn");
     let pid = follower
         .next()
@@ -720,7 +733,13 @@ fn a_stopped_follower_ends_with_no_error_and_leaves_no_child() {
 fn a_follower_that_ends_on_its_own_is_the_error() {
     let journal = sh(r#"printf '{"N":"1"}\n'"#);
     let mut follower = journal
-        .follow(Scope::Manager, &[Match::new("UNIT", "x.service")], None, &mut one())
+        .follow(
+            Scope::Manager,
+            &[Match::new("UNIT", "x.service")],
+            None,
+            RotationCheck::AtStart,
+            &mut one(),
+        )
         .expect("spawn");
 
     assert!(follower.next().expect("the entry").is_some());
@@ -743,7 +762,7 @@ fn cursors(entries: Vec<Entry>) -> Result<Vec<String>> {
 
 /// Every read: `status`'s walk, the read after a run's follower, where the journal ends, and a follower,
 /// of which it is the first entry.
-const READS: [(&str, Read); 4] = [
+const READS: [(&str, Read); 5] = [
     ("newest_first", |journal| cursors(entries_of(journal)?)),
     ("read_after", |journal| {
         cursors(journal.read_after(Scope::Output, &[], None, &mut one())?)
@@ -756,7 +775,22 @@ const READS: [(&str, Read); 4] = [
             .collect())
     }),
     ("follow", |journal| {
-        cursors(first_of(journal.follow(Scope::Output, &[], None, &mut one())?))
+        cursors(first_of(journal.follow(
+            Scope::Output,
+            &[],
+            None,
+            RotationCheck::AtStart,
+            &mut one(),
+        )?))
+    }),
+    ("follow throughout", |journal| {
+        cursors(first_of(journal.follow(
+            Scope::Output,
+            &[],
+            None,
+            RotationCheck::Throughout,
+            &mut one(),
+        )?))
     }),
 ];
 
@@ -1002,7 +1036,7 @@ fn a_follower_stopped_before_its_first_entry_is_read_gives_only_what_the_names_v
         let script = counted(dir.path(), &format!("{script}\necho > ready\nexec sleep 100000"));
         let journal = sh_over(&script, &[&journal_dir]);
         let mut follower = journal
-            .follow(Scope::Output, &[], None, &mut one())
+            .follow(Scope::Output, &[], None, RotationCheck::AtStart, &mut one())
             .expect("the follower");
         std::fs::read(&ready).expect("the script's word that it is done");
 
@@ -1041,7 +1075,7 @@ fn a_follower_stopped_after_it_was_asked_again_ends() {
     let later = r#"printf '{"__CURSOR":"second"}\n'; read -r line < gate; printf '{"__CURSOR":"third"}\n'"#;
     let journal = sh_over(&first_then(dir.path(), first, later), &[&journal_dir]);
     let mut follower = journal
-        .follow(Scope::Output, &[], None, &mut one())
+        .follow(Scope::Output, &[], None, RotationCheck::AtStart, &mut one())
         .expect("the follower");
     let stop = follower.stop();
     assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("second"));
@@ -1069,7 +1103,7 @@ exec sleep 100000"#,
     );
     let journal = sh_over(&script, &[&journal_dir]);
     let mut follower = journal
-        .follow(Scope::Output, &[], None, &mut one())
+        .follow(Scope::Output, &[], None, RotationCheck::AtStart, &mut one())
         .expect("the follower");
     assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("first"));
 
@@ -1077,4 +1111,156 @@ exec sleep 100000"#,
 
     assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("second"));
     assert_eq!(calls(dir.path()), 1);
+}
+
+/// A follower over `script`, which may wait on the gate, checked throughout. Its journal's one file is
+/// `journal/system.journal`, and it follows from the cursor `origin`.
+fn followed_throughout(dir: &Path, script: &str) -> (Box<dyn Follower>, std::fs::File) {
+    let journal_dir = dir.join("journal");
+    std::fs::create_dir(&journal_dir).expect("the journal's directory");
+    std::fs::write(journal_dir.join("system.journal"), "").expect("a journal file");
+    let gate = gate(dir);
+    let follower = sh_over(script, &[&journal_dir])
+        .follow(
+            Scope::Output,
+            &[],
+            Some(&Cursor::of("origin")),
+            RotationCheck::Throughout,
+            &mut one(),
+        )
+        .expect("the follower");
+    (follower, gate)
+}
+
+/// What a rotation does to the journal's files.
+const ROTATIONS: [(&str, &str); 2] = [
+    (
+        "a file is replaced under its name",
+        ": > replacement; mv replacement journal/system.journal",
+    ),
+    ("a new name", ": > journal/system@1.journal"),
+];
+
+/// An answer that says after which cursor it was asked.
+const ASKED_AGAIN: &str = r#"printf '{"__CURSOR":"again","ARGS":"%s"}\n' "$*"; exec sleep 100000"#;
+
+/// An entry read after a rotation may have others missing before it: it is dropped, and the journal is
+/// asked for what comes after the last entry given.
+#[skuld::test]
+fn an_entry_that_follows_a_rotation_is_asked_for_again_after_the_last_one_given() {
+    for (what, rotation) in ROTATIONS {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let first = format!(
+            r#"printf '{{"__CURSOR":"first"}}\n{{"__CURSOR":"second"}}\n'
+read -r line < gate
+{rotation}
+printf '{{"__CURSOR":"newer"}}\n'
+exec sleep 100000"#
+        );
+        let (mut follower, mut gate) = followed_throughout(dir.path(), &first_then(dir.path(), &first, ASKED_AGAIN));
+        assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("first"), "{what}");
+        assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("second"), "{what}");
+
+        writeln!(gate).expect("open the gate");
+
+        let next = follower.next().expect("no error").expect("an entry");
+        assert_eq!(next.get("__CURSOR"), Some("again"), "{what}");
+        assert_eq!(
+            next.get("ARGS"),
+            Some("-a -o json --no-pager -f -n all --after-cursor=second"),
+            "{what}"
+        );
+    }
+}
+
+/// With no entry given yet, the journal is asked again for what it was asked first.
+#[skuld::test]
+fn a_rotation_before_the_first_entry_is_given_has_the_same_query_asked_again() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let first = r#": > journal/system@1.journal; printf '{"__CURSOR":"first"}\n'; exec sleep 100000"#;
+    let (mut follower, _gate) = followed_throughout(dir.path(), &first_then(dir.path(), first, ASKED_AGAIN));
+
+    let next = follower.next().expect("no error").expect("an entry");
+
+    assert_eq!(
+        next.get("ARGS"),
+        Some("-a -o json --no-pager -f -n all --after-cursor=origin")
+    );
+}
+
+#[skuld::test]
+fn a_follower_checked_throughout_over_files_that_only_grow_is_asked_once() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let script = counted(
+        dir.path(),
+        r#"printf '{"__CURSOR":"first"}\n'
+read -r line < gate
+echo grown >> journal/system.journal
+printf '{"__CURSOR":"second"}\n'
+exec sleep 100000"#,
+    );
+    let (mut follower, mut gate) = followed_throughout(dir.path(), &script);
+    assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("first"));
+
+    writeln!(gate).expect("open the gate");
+
+    assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("second"));
+    assert_eq!(calls(dir.path()), 1);
+}
+
+/// A line whose beginning was read before the rotation is judged by its end.
+#[skuld::test]
+fn a_line_that_a_rotation_cuts_in_two_is_not_given() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let first = r#"printf '{"__CURSOR":"first"}\n{"__CUR'
+read -r line < gate
+: > journal/system@1.journal
+printf 'SOR":"spanning"}\n'
+exec sleep 100000"#;
+    let (mut follower, mut gate) = followed_throughout(dir.path(), &first_then(dir.path(), first, ASKED_AGAIN));
+    assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("first"));
+
+    writeln!(gate).expect("open the gate");
+
+    assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("again"));
+}
+
+/// The entry is left to the read its caller makes after the last one given.
+#[skuld::test]
+fn a_follower_stopped_with_an_entry_waiting_behind_a_rotation_does_not_give_it() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let ready = dir.path().join("ready");
+    mkfifo(&ready);
+    let script = counted(
+        dir.path(),
+        r#"printf '{"__CURSOR":"first"}\n'
+read -r line < gate
+: > journal/system@1.journal
+printf '{"__CURSOR":"waiting"}\n'
+echo > ready
+exec sleep 100000"#,
+    );
+    let (mut follower, mut gate) = followed_throughout(dir.path(), &script);
+    assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("first"));
+    writeln!(gate).expect("open the gate");
+    std::fs::read(&ready).expect("the script's word that it is done");
+
+    follower.stop()();
+
+    assert_eq!(next_cursor(follower.as_mut()), None);
+    assert_eq!(calls(dir.path()), 1);
+}
+
+/// Without a cursor there would be no place to ask again from.
+#[skuld::test]
+fn an_entry_with_no_cursor_is_an_error_where_the_check_goes_on() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (mut follower, _gate) = followed_throughout(dir.path(), r#"printf '{"N":"1"}\n'; exec sleep 100000"#);
+
+    let e = follower.next().expect_err("no cursor");
+
+    assert!(
+        matches!(&e, Error::IncompleteAnswer { missing, .. } if missing == &["a cursor"]),
+        "{e:?}"
+    );
 }

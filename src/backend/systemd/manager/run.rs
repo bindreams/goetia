@@ -56,7 +56,8 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use super::journal::{
-    Cursor, Ending, Entry, Follower, Journal, Match, STARTING, Scope, Stop, ending_of, lacks, terminal_matches,
+    Cursor, Ending, Entry, Follower, Journal, Match, RotationCheck, STARTING, Scope, Stop, ending_of, lacks,
+    terminal_matches,
 };
 use super::systemctl::{Held, Systemctl};
 use super::task::Fragment;
@@ -297,7 +298,7 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobE
         systemctl,
     } = ending;
     let query = [Match::new("UNIT", unit), Match::new("JOB_ID", job.to_string())];
-    let mut follower = journal.follow(Scope::Manager, &query, None, draws)?;
+    let mut follower = journal.follow(Scope::Manager, &query, None, RotationCheck::AtStart, draws)?;
     let (found, searching) = crossbeam_channel::bounded::<()>(0);
     let (ended, job_ended) = crossbeam_channel::bounded::<Result<()>>(1);
     let (done, watcher_done) = crossbeam_channel::bounded::<()>(0);
@@ -474,7 +475,7 @@ impl Run {
         let lost = |e| after_the_request(&self.unit, e);
         let mut follower = self
             .journal
-            .follow(Scope::Manager, query, None, &mut self.draws)
+            .follow(Scope::Manager, query, None, RotationCheck::AtStart, &mut self.draws)
             .map_err(lost)?;
         loop {
             let Some(entry) = follower.next().map_err(lost)? else {
@@ -559,7 +560,13 @@ impl JournalOutput {
             watcher,
         } = self;
         let query = stdout_query(&unit);
-        let mut follower = journal.follow(Scope::Output, &query, cursor.as_ref(), &mut draws)?;
+        let mut follower = journal.follow(
+            Scope::Output,
+            &query,
+            cursor.as_ref(),
+            RotationCheck::AtStart,
+            &mut draws,
+        )?;
         // Closed when the live read is over, which releases the thread that waits for the run's end.
         let (finished, watching) = crossbeam_channel::bounded::<()>(0);
         let (done, watcher_done) = crossbeam_channel::bounded::<()>(0);
