@@ -365,6 +365,8 @@ pub const EVENT_TYPES_SUPPORTED: u32 = crate::backend::scm::manager::EVENT_TYPES
 pub use crate::backend::scm::wide::{units_until_nul, wide_null};
 
 pub mod cleanup;
+#[cfg(windows)]
+pub mod console;
 pub mod elevation;
 pub mod groups;
 #[cfg(windows)]

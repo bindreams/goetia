@@ -97,8 +97,6 @@
 pub(in crate::backend::scm) mod identity;
 pub(in crate::backend::scm) mod registry;
 pub(crate) mod task;
-#[cfg(all(test, feature = "cli"))]
-pub(crate) use identity::account_name_of_sid;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use identity::service_account_sid;
 #[cfg(any(test, feature = "testing"))]

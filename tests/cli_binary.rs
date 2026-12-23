@@ -495,3 +495,41 @@ fn a_real_users_install_without_the_password_or_a_console_names_the_remedies_tha
         assert!(status.contains("not installed"), "{flags:?}: {status}");
     }
 }
+
+/// Ctrl+C at the password prompt stops the shipped command: `goetia daemon install`, on a console, of a service that
+/// runs as the user of this test exits as a console process ended by Ctrl+C does, and nothing is installed.
+#[cfg(windows)]
+#[skuld::test]
+fn ctrl_c_at_the_password_prompt_stops_the_install(#[fixture(scm_group)] _group: &Group) {
+    use goetia::testing::console::{ctrl_c, on_its_own_console, open, queue};
+
+    on_its_own_console("ctrl_c_at_the_password_prompt_stops_the_install", || {
+        let account = support::cmd::run("whoami.exe", &[]).expect_ok().stdout;
+        let id = support::random_test_id();
+        let _guard = support::ServiceGuard::new(&id);
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            &format!(
+                "id: {id}\ncommand: ['{}']\nprotocol: native\nuser: '{}'\n",
+                support::current_exe_str(),
+                account.trim()
+            ),
+        );
+        let keys = open("CONIN$");
+        queue(&keys, &[ctrl_c()]);
+
+        let status = Command::new(goetia_bin())
+            .args(["daemon", "install"])
+            .current_dir(dir.path())
+            .stdin(keys)
+            .stderr(open("CONOUT$"))
+            .status()
+            .expect("spawn goetia daemon install");
+
+        assert_eq!(status.code(), Some(0xC000_013A_u32 as i32), "{status:?}");
+        let (code, _, text) = run_cli(&["daemon", "status", &id], dir.path());
+        assert_ne!(code, 0, "nothing was installed: {text}");
+        assert!(text.contains("not installed"), "{text}");
+    });
+}
