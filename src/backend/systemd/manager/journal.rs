@@ -191,6 +191,16 @@ pub(super) enum Scope {
     Output,
 }
 
+/// When a follower checks that its `journalctl` did not pass over a file a rotation renamed or replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RotationCheck {
+    /// Before its first entry only. For a query whose answer no newer entry can overtake: later entries
+    /// can be missing.
+    AtStart,
+    /// Before every entry, each of which must have a cursor. None is missing before one that is given.
+    Throughout,
+}
+
 /// The system journal, as the systemd backend reads it. `newest_first` is the manager's entries
 /// ([`Scope::Manager`]); `follow` and `read_after` take the [`Scope`] of what they read.
 pub(super) trait Journal: Send + Sync {
@@ -200,12 +210,13 @@ pub(super) trait Journal: Send + Sync {
 
     /// The entries `matches` select, oldest first, as they are written: every one there is from the
     /// start of the boot (or, with `after`, from the entry after it), then each new one as it
-    /// arrives. A journal rotation while the `journalctl` starts loses none. A rotation after the
-    /// follower's first entry can lose some: `journalctl` passes over an archived file that journald
-    /// replaces while it opens it, and may by then have read past that file's entries.
+    /// arrives. A journal rotation while the `journalctl` starts loses none. With
+    /// [`RotationCheck::Throughout`] no later rotation does either. With [`RotationCheck::AtStart`] a
+    /// later one can.
     ///
     /// On systemd 255.0, rotation or not, the first entry after `after` is skipped when `matches` do not
-    /// select the entry `after` names.
+    /// select the entry `after` names. So is one after a rotation under [`RotationCheck::Throughout`],
+    /// when journald has already deleted the last entry given.
     ///
     /// It ends only when stopped ([`Follower::stop`]) or dropped; a query on `JOB_ID` is bound to the
     /// current boot, since job numbers restart with it. The `journalctl` writes its diagnostics to a temp
@@ -215,13 +226,14 @@ pub(super) trait Journal: Send + Sync {
         scope: Scope,
         matches: &[Match],
         after: Option<&Cursor>,
+        check: RotationCheck,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>>;
 
     /// Every entry `matches` select after `cursor` (from the start of the boot for a query on
     /// `JOB_ID`, and of the journal otherwise, with none), once the journal holds everything written
-    /// before the call ([`Journal::sync`] is the caller's to have made). Draws a temp file as
-    /// [`Journal::follow`] does.
+    /// before the call ([`Journal::sync`] is the caller's to have made). They are given as they are read,
+    /// so an `Err` can come after some of them. Draws a temp file as [`Journal::follow`] does.
     ///
     /// "Every" holds across a journal rotation. With a `cursor`, systemd 255.0 can skip the first, as
     /// [`Journal::follow`] says.
@@ -231,7 +243,7 @@ pub(super) trait Journal: Send + Sync {
         matches: &[Match],
         cursor: Option<&Cursor>,
         draws: &mut Reservation,
-    ) -> Result<Vec<Entry>>;
+    ) -> Result<Box<dyn Entries>>;
 
     /// Where the journal ends now: the cursor of its newest entry, in every journal the reader may
     /// open ([`Scope::Output`]); `None` for a journal with no entry. What is written after the call is
@@ -252,8 +264,9 @@ pub(super) trait Entries: Send {
 /// The entries of a query that does not end on its own.
 pub(super) trait Follower: Entries {
     /// What ends this follower from any thread: after it, `next` gives what was already read and
-    /// then `None`. Where nothing was given yet and a rotation may have cut short what was read, it gives
-    /// `None` at once: a [`Journal::read_after`] from where the follower started has it all. Idempotent.
+    /// then `None`. Where a rotation may have cut short what was read, it gives `None` at once: a
+    /// [`Journal::read_after`] after the last entry given (from where the follower started, with none)
+    /// has it all. Idempotent.
     fn stop(&self) -> Stop;
 }
 

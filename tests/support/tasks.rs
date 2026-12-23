@@ -4,6 +4,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead as _, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -170,6 +171,16 @@ impl SelfUninstalling {
             .expect("the run wrote its pid before it announced itself")
             .trim()
             .to_string()
+    }
+}
+
+/// Kills and reaps a child process on drop.
+pub struct ChildGuard(pub Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        drop(self.0.kill());
+        drop(self.0.wait());
     }
 }
 

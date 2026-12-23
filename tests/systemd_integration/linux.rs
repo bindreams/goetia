@@ -1188,11 +1188,11 @@ fn a_running_systemd_that_cannot_be_asked_is_refused(#[fixture(systemd_group)] _
     assert!(!unit_path(guard.id()).exists(), "a refused install wrote the unit");
 }
 
-/// `goetia <args>` with a `program` first on its `PATH` that runs the shell code `before`, appends the argv
+/// The command `goetia <args>`, with a `program` first on its `PATH` that runs the shell code `before`, appends the argv
 /// it is run with to `log` in `dir`, one per line, and then runs the real one. Written by a child `sh`, as
 /// [`goetia_on_systemd`]'s stand-in is, and for the same reason.
 #[cfg(feature = "cli")]
-pub(crate) fn goetia_logging(dir: &Path, program: &str, before: &str, args: &[&str]) -> std::process::Output {
+pub(crate) fn goetia_logging(dir: &Path, program: &str, before: &str, args: &[&str]) -> Command {
     let path = std::env::var("PATH").expect("PATH is set");
     let real = std::env::split_paths(&path)
         .map(|dir| dir.join(program))
@@ -1214,11 +1214,9 @@ pub(crate) fn goetia_logging(dir: &Path, program: &str, before: &str, args: &[&s
         ],
     )
     .expect_ok();
-    Command::new(env!("CARGO_BIN_EXE_goetia"))
-        .args(args)
-        .env("PATH", format!("{}:{path}", dir.display()))
-        .output()
-        .expect("spawn goetia")
+    let mut goetia = Command::new(env!("CARGO_BIN_EXE_goetia"));
+    goetia.args(args).env("PATH", format!("{}:{path}", dir.display()));
+    goetia
 }
 
 /// The version gate probes `systemctl` once per daemon per verb, however many steps the verb takes:
@@ -1234,7 +1232,9 @@ fn the_version_gate_probes_once_per_daemon_per_verb(#[fixture(systemd_group)] _g
     let manifest = manifest.to_str().expect("utf-8 temp path");
     let probes = |args: &[&str]| {
         let dir = tempfile::tempdir().expect("tempdir");
-        let output = goetia_logging(dir.path(), "systemctl", "", args);
+        let output = goetia_logging(dir.path(), "systemctl", "", args)
+            .output()
+            .expect("spawn goetia");
         assert_eq!(
             output.status.code(),
             Some(0),
