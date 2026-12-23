@@ -500,9 +500,7 @@ impl Systemctl {
 // The version gate ====================================================================================================
 
 /// Refuse a systemd older than [`SYSTEMD_FLOOR`]. Asked before goetia writes a unit, and by
-/// [`Systemctl::door`] before every request: an older systemd does not reject `Type=exec` but logs that it
-/// cannot parse it and runs the unit as `Type=simple`, silently losing the failed-exec detection
-/// the directive is there for.
+/// [`Systemctl::door`] before every request.
 impl Systemctl {
     pub(super) fn require_supported(&self, held: &mut Held) -> Result<()> {
         if held.gate_passed {
@@ -517,11 +515,10 @@ impl Systemctl {
 /// Whose version [`Systemctl::supported`] judges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// The running manager's `Version` property. PID 1 is what parses `Type=exec` and answers
-    /// `--show-transaction`'s `EnqueueUnitJob`.
+    /// The running manager's `Version` property.
     Manager,
-    /// `systemctl --version`: the client is what parses the `--show-transaction` option, and a
-    /// newer manager does not rescue an older client.
+    /// `systemctl --version`: the client is installed apart from the running manager, and a newer
+    /// manager does not rescue an older client.
     Client,
 }
 

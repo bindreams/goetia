@@ -21,18 +21,13 @@ On macOS goetia requires **15+**: nothing older can be tested, since GitHub
 offers no runner for it. On Linux it requires **kernel 5.6+**,
 with `pidfd_open` and `openat2` not blocked by a seccomp profile or an LSM: the
 process library goetia runs `systemctl` with, and holds a daemon's process with
-for `kill`, needs both. It also requires **systemd 243+**
-(2019), and refuses to install, uninstall, start, stop, restart, enable or
-disable anything on an older one, before writing or running anything. It checks both the running systemd and the
-`systemctl` client, which is what parses `--show-transaction`. A running
-systemd it cannot ask is refused. Generated units use
-`Type=exec` (240+), which is what lets a start report a missing executable or
-user as a failure. An older systemd does not reject the directive: it logs that it
-cannot parse it and runs the unit as `Type=simple`, silently losing exactly
-that. Every `start` and `stop` runs `systemctl --show-transaction` (242+), and
-arming a task's timer runs `systemctl clean` on it (243+) to clear its stamp,
-which is how arming a task again makes up no run missed while goetia's
-`disable` had disarmed it.
+for `kill`, needs both. It also requires **systemd 255.1+**
+(2023), and refuses to install, uninstall, start, stop, restart, enable or
+disable anything on an older one, before writing or running anything. It checks
+both the running systemd and the `systemctl` client. A running systemd it cannot
+ask is refused. Only the major version is checked, so plain 255 is accepted too:
+there, `goetia daemon run` of a task without `logs` can show none of the run's
+output and name journald's rate limit as the cause.
 
 On Linux goetia finds `systemctl`, `journalctl` and `busctl`, and on macOS
 `launchctl`, by searching the caller's `PATH`. Every `PATH` entry before the
