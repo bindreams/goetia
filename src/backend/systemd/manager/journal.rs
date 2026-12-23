@@ -191,8 +191,7 @@ pub(super) enum Scope {
     Output,
 }
 
-/// When a follower makes sure that no rotation had its `journalctl` pass over entries: a rotation renames
-/// or replaces a file, and the `journalctl` can go on to newer entries without having read all of it.
+/// When a follower checks that its `journalctl` did not pass over a file a rotation renamed or replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RotationCheck {
     /// Before its first entry only. For a query whose answer no newer entry can overtake: later entries
@@ -213,9 +212,7 @@ pub(super) trait Journal: Send + Sync {
     /// start of the boot (or, with `after`, from the entry after it), then each new one as it
     /// arrives. A journal rotation while the `journalctl` starts loses none. With
     /// [`RotationCheck::Throughout`] no later rotation does either. With [`RotationCheck::AtStart`] a
-    /// later one can: `journalctl` passes over an archived file that journald replaces while it opens it,
-    /// and may by then have read past that file's entries. `matches` must then be a query whose answer no
-    /// newer entry can overtake.
+    /// later one can.
     ///
     /// On systemd 255.0, rotation or not, the first entry after `after` is skipped when `matches` do not
     /// select the entry `after` names. So is one after a rotation under [`RotationCheck::Throughout`],

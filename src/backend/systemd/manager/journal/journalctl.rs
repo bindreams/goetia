@@ -79,7 +79,6 @@ enum QueryKind {
     Follow(RotationCheck),
 }
 
-/// The arguments of one query.
 struct Arguments {
     options: Vec<String>,
     /// The entry it reads after (`--after-cursor`).
@@ -244,9 +243,7 @@ fn drawn(draws: &mut Reservation) -> Result<File> {
 /// an entry with any `MESSAGE_ID` and `UNIT`.
 const FROM_PID_1: &str = "_PID=1";
 
-/// `COMMON`, then `--system` for the [`Scope::Manager`] (the one place the scope is spelled), then
-/// `options` and what binds a job number to its boot, then `after`, then `matches`, then [`FROM_PID_1`]
-/// for the [`Scope::Manager`].
+/// The arguments of a query; the one place the scope is spelled.
 fn arguments(scope: Scope, options: &[&str], after: Option<&Cursor>, matches: &[Match]) -> Arguments {
     let manager = scope == Scope::Manager;
     Arguments {
@@ -345,8 +342,7 @@ struct Running {
     stopped: bool,
 }
 
-/// How much of what was read from the `journalctl` that runs now is known to have no entry missing before
-/// it.
+/// How much of what was read from the `journalctl` that runs now needs no further listing of the files.
 #[derive(Clone, Copy)]
 enum Checked {
     Nothing,
@@ -406,7 +402,8 @@ impl Follower for Lines {
         Arc::new(move || {
             let mut running = running.lock().unwrap();
             running.stopped = true;
-            // A child that cannot be signalled has exited: it is ours, held by its pidfd.
+            // It fails only where `pidfd_send_signal` is refused, a call goetia requires, and not for a child
+            // that has exited.
             _ = running.child.kill();
         })
     }

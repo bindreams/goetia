@@ -751,8 +751,8 @@ fn cursors(entries: Vec<Entry>) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Every read: `status`'s walk, the read after a run's follower, where the journal ends, and a follower,
-/// of which it is the first entry.
+/// Every read: `status`'s walk, the read after a run's follower, where the journal ends, and the first
+/// entry of a follower under each [`RotationCheck`].
 const READS: [(&str, Read); 5] = [
     ("newest_first", |journal| cursors(entries_of(journal)?)),
     ("read_after", |journal| {
@@ -1075,7 +1075,7 @@ fn a_follower_stopped_after_it_was_asked_again_ends() {
     assert_eq!(next_cursor(follower.as_mut()), None);
 }
 
-/// A follower whose first entry came with the names still sees each later rotation itself.
+/// Checked at its start only, a follower is not asked again for a name that appears after its first entry.
 #[skuld::test]
 fn a_name_that_appears_after_a_followers_first_entry_does_not_ask_again() {
     let dir = tempfile::tempdir().expect("a temporary directory");

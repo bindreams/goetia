@@ -552,10 +552,13 @@ impl JournalOutput {
     /// synced, the stream's lines it had not yet delivered, as they are read. The marker line is not shown.
     ///
     /// A live read that fails is no failure of the stream: a note says so at once, and what the journal
-    /// still holds of the rest is shown when the run has ended. Nor is a run whose marker is not in the
-    /// journal after all that (journald's rate limit dropped it, or systemd 255.0 skipped it), which shows
-    /// a note instead of lines ([`NO_MARKER`]). Any other failure ends the stream and is returned: of the
-    /// read at the end, of a write to `out`, or an entry that does not say what goetia needs of it.
+    /// still holds of the rest is shown when the run has ended. An answer the follower cannot read counts as
+    /// a failed live read, and the read at the end decides; only a marker line with no stream ends the output
+    /// at once.
+    ///
+    /// A marker that neither read finds is no failure either (journald's rate limit dropped it, or systemd
+    /// 255.0 skipped it): a note is shown instead of lines ([`NO_MARKER`]). Any other failure ends the stream and is
+    /// returned: of the read at the end, or of a write to `out`.
     pub(crate) fn stream(self, out: &mut dyn Write, ended: &Receiver<()>, exit_recorded: &AtomicBool) -> Result<()> {
         let JournalOutput {
             unit,
@@ -659,8 +662,9 @@ enum LiveOutcome {
 }
 
 /// Writes each line of the run that `follower`, as [`Journal::follow`] answered, delivers, until `ended`
-/// is closed or the follower fails. `Err` is a failure of `out`, or an entry that does not say what goetia
-/// needs of it. The follower's `journalctl` is gone when this returns.
+/// is closed or the follower fails. An answer the follower cannot read is such a failure: a failed live read,
+/// after which the read at the end decides. `Err` is a failure of `out`, or a marker line with no stream. The
+/// follower's `journalctl` is gone when this returns.
 fn live(
     selection: &mut Selection,
     follower: Result<Box<dyn Follower>>,
@@ -700,7 +704,6 @@ fn live(
     shown
 }
 
-/// Writes each line of the run the follower delivers, until it ends (it was stopped) or fails.
 fn show_followed(selection: &mut Selection, follower: &mut dyn Follower, out: &mut dyn Write) -> Result<LiveOutcome> {
     loop {
         let entry = match follower.next() {
@@ -714,7 +717,7 @@ fn show_followed(selection: &mut Selection, follower: &mut dyn Follower, out: &m
 
 /// Writes what the run wrote that the follower had not delivered, after the journal is synced: `query`'s
 /// lines after the stream's last line shown or, when the follower never met the marker, after `from`,
-/// searched for the marker once more. With none in all of them, the note ([`NO_MARKER`]).
+/// searched for the marker once more. Where neither read met the marker, the note ([`NO_MARKER`]).
 fn rest(
     journal: &dyn Journal,
     query: &[Match],
