@@ -576,10 +576,11 @@ fn an_exit_the_follower_passed_over_is_read_once_the_unit_is_seen_to_have_failed
     let failed = || failed_with("inv", "exit-code");
     let no_exit = "systemd failed the unit as `exit-code` and recorded no exit for the run";
     let unread = "systemd failed the unit as `exit-code`, and the journal could not be read again for the run's exit";
-    for (what, read, expected) in [
+    let followed = || running(vec![starting(7, "inv", "c1"), failed()]);
+    for (what, journal, expected) in [
         (
             "the exit, then the failure",
-            Some(vec![
+            followed().then_reads(vec![
                 starting(7, "inv", "c1"),
                 main_exited("inv", "exited", "3"),
                 failed(),
@@ -588,23 +589,27 @@ fn an_exit_the_follower_passed_over_is_read_once_the_unit_is_seen_to_have_failed
         ),
         (
             "a success, then the failure",
-            Some(vec![starting(7, "inv", "c1"), deactivated("inv"), failed()]),
+            followed().then_reads(vec![starting(7, "inv", "c1"), deactivated("inv"), failed()]),
             Ok(Exit::Code(0)),
         ),
         (
             "the failure alone",
-            Some(vec![starting(7, "inv", "c1"), failed()]),
+            followed().then_reads(vec![starting(7, "inv", "c1"), failed()]),
             Err((no_exit, None)),
         ),
-        ("nothing", Some(Vec::new()), Err((no_exit, None))),
-        ("an error", None, Err((unread, Some("it failed")))),
+        ("nothing", followed().then_reads(Vec::new()), Err((no_exit, None))),
+        ("an error", followed().then_fails(), Err((unread, Some("it failed")))),
+        (
+            "an error after the Starting entry",
+            followed().then_reads_then_fails(vec![starting(7, "inv", "c1")]),
+            Err((unread, Some("it failed"))),
+        ),
+        (
+            "the exit, with an error after it",
+            followed().then_reads_then_fails(vec![starting(7, "inv", "c1"), main_exited("inv", "exited", "3")]),
+            Ok(Exit::Code(3)),
+        ),
     ] {
-        let journal = running(vec![starting(7, "inv", "c1"), failed()]);
-        let journal = match read {
-            Some(entries) => journal.then_reads(entries),
-            None => journal.then_fails(),
-        };
-
         let exit = begun(&journal).wait();
 
         match (exit, expected) {
@@ -736,6 +741,18 @@ fn a_job_result_that_was_not_stored_yet_when_the_job_ended_is_the_reason() {
         matches!(&e, Error::RunNotStarted { reason, .. } if reason.contains("dependency")),
         "{e:?}"
     );
+}
+
+/// The Starting entry answers, so what the read would give after it does not matter.
+#[skuld::test]
+fn a_starting_entry_found_after_the_sync_is_the_run_though_the_read_would_then_fail() {
+    let journal = JournalFake::new(Vec::new())
+        .follows(Vec::new())
+        .then_reads_then_fails(vec![starting(7, "inv", "c1")]);
+
+    let run = begin(&journal, &gate_then([start(), no_jobs()])).expect("the run began");
+
+    assert_eq!(run.invocation, "inv");
 }
 
 /// A job the manager still holds is looked for again, until it is gone.
@@ -1274,7 +1291,8 @@ fn a_line_is_written_as_the_bytes_the_journal_holds() {
 /// The note for a live read that failed with `cause`.
 fn not_live(cause: &str) -> String {
     format!(
-        "note: the run's output can no longer be shown as it is written ({cause}); the rest is shown when the run ends\n"
+        "note: the run's output can no longer be shown as it is written ({cause}); what the journal still holds of the \
+         rest is shown when the run ends\n"
     )
 }
 
@@ -1344,6 +1362,33 @@ fn a_last_read_that_fails_after_a_failed_live_read_is_the_streams_error() {
     let e = result.expect_err("nothing could be read");
     assert_eq!(e.report().to_string(), "failed to read the journal: it failed");
     assert_eq!(String::from_utf8(out).unwrap(), not_live(NO_FOLLOWER));
+}
+
+#[skuld::test]
+fn a_last_read_that_fails_midway_is_the_streams_error_after_the_lines_it_gave() {
+    let journal = JournalFake::new(Vec::new())
+        .follows(vec![marker("c2", "s1", "inv"), line("c3", "s1", "a")])
+        .then_reads_then_fails(vec![line("c4", "s1", "b")]);
+
+    let (result, out) = shown_after_the_end(&journal);
+
+    let e = result.expect_err("the last read failed");
+    assert_eq!(e.report().to_string(), "failed to read the journal: it failed");
+    assert_eq!(String::from_utf8(out).unwrap(), "a\nb\n");
+}
+
+/// The marker may be in what was not read, so nothing says that it is missing.
+#[skuld::test]
+fn a_last_read_that_fails_before_the_marker_is_the_streams_error_with_no_note() {
+    let journal = JournalFake::new(Vec::new())
+        .follows(Vec::new())
+        .then_reads_then_fails(vec![line("c2", "s9", "another run's")]);
+
+    let (result, out) = shown_after_the_end(&journal);
+
+    let e = result.expect_err("the last read failed");
+    assert_eq!(e.report().to_string(), "failed to read the journal: it failed");
+    assert_eq!(String::from_utf8(out).unwrap(), "");
 }
 
 /// Nothing can be shown any more, so nothing more is read, whether a line or the note was refused.

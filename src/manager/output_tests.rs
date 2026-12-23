@@ -55,9 +55,9 @@ impl Streaming {
         }
     }
 
-    /// Blocks until the stream has shown everything of `expected` and no more.
+    /// Blocks until the stream has shown everything of `expected` and no more, or something else.
     pub(crate) fn shows(&mut self, expected: &str) {
-        while self.seen.len() < expected.len() {
+        while self.seen.len() < expected.len() && expected.starts_with(&self.seen) {
             let chunk = self.shown.recv().expect("the stream ended before showing it all");
             self.seen.push_str(std::str::from_utf8(&chunk).unwrap());
         }
