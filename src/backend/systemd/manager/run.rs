@@ -26,9 +26,9 @@
 //!   after the last line of the stream shown. Follower and rest share [`stdout_query`] and must stay
 //!   identical: journald can store a line twice across a rotation, indexed under some fields only
 //!   (knowledge base: "journald can store a stdout line twice across a journal file rotation"), so a
-//!   `_STREAM_ID=` rest would show a copy or not by where the follower stopped. The rest is a one-shot
-//!   read, which a rotation can cut short with exit status 0; the journal asks it again until the
-//!   names of its files held still while they were opened ([`Journal::read_after`]).
+//!   `_STREAM_ID=` rest would show a copy or not by where the follower stopped. Both are whole even
+//!   across a rotation ([`Journal::follow`], [`Journal::read_after`]), so the last line shown has none
+//!   missing before it.
 //! - journald's rate limit can drop the marker. Then, and only after the terminal entry, the sync
 //!   and one more read of the unit's lines, the run shows a note, and its exit is still the run's.
 //! - A task with a `logs` file writes the marker there too, as the first line of each run. The file

@@ -200,9 +200,11 @@ pub(super) trait Journal: Send + Sync {
 
     /// The entries holding `matches`, oldest first, as they are written: every one there is from the
     /// start of the boot (or, with `after`, from the entry after it), then each new one as it
-    /// arrives. It ends only when stopped ([`Follower::stop`]) or dropped; a query on `JOB_ID` is
-    /// bound to the current boot, since job numbers restart with it. The `journalctl` writes its
-    /// diagnostics to a temp file drawn from `draws`, which the caller made before it sent anything.
+    /// arrives. "Every" holds across a journal rotation, from systemd 254.8 and 255.1 on: before them,
+    /// `--after-cursor` can skip one entry. It ends only when stopped ([`Follower::stop`]) or dropped; a
+    /// query on `JOB_ID` is bound to the current boot, since job numbers restart with it. The
+    /// `journalctl` writes its diagnostics to a temp file drawn from `draws`, which the caller made
+    /// before it sent anything.
     fn follow(
         &self,
         scope: Scope,
@@ -216,9 +218,7 @@ pub(super) trait Journal: Send + Sync {
     /// before the call ([`Journal::sync`] is the caller's to have made). Draws a temp file as
     /// [`Journal::follow`] does.
     ///
-    /// "Every" holds across a rotation: a `journalctl` that opens the files while journald renames one
-    /// can leave it out, so `Journalctl` asks again when the files' names changed while it opened them,
-    /// as it does for [`Journal::newest_first`] and [`Journal::tail`].
+    /// "Every" holds across a journal rotation.
     fn read_after(
         &self,
         scope: Scope,
@@ -246,7 +246,8 @@ pub(super) trait Entries: Send {
 /// The entries of a query that does not end on its own.
 pub(super) trait Follower: Entries {
     /// What ends this follower from any thread: after it, `next` gives what was already read and
-    /// then `None`. Idempotent.
+    /// then `None`. Where nothing was given yet and a rotation may have cut short what was read, it gives
+    /// `None` at once: a [`Journal::read_after`] from where the follower started has it all. Idempotent.
     fn stop(&self) -> Stop;
 }
 
