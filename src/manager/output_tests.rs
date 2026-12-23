@@ -64,6 +64,14 @@ impl Streaming {
         assert_eq!(self.seen, expected);
     }
 
+    /// Blocks until the stream itself waits for the run's end, which goes on. Only for a stream whose
+    /// live read is over: before that, a thread of its own can be what waits.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn waits_for_the_end(&self) {
+        // The channel holds nothing, so a send returns only once it is received, or nobody can receive it.
+        self.end.send(()).expect("the stream ended before the run did");
+    }
+
     /// The run ends; the stream's result.
     pub(crate) fn ends(self) -> Result<()> {
         self.ends_with_output().0

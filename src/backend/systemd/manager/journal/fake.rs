@@ -18,8 +18,8 @@ pub(in crate::backend::systemd::manager) type Log = Arc<Mutex<Vec<String>>>;
 struct State {
     asked: Vec<Vec<String>>,
     read: usize,
-    /// One per `follow`, consumed in order.
-    follows: VecDeque<Script>,
+    /// One per `follow`, consumed in order: `Err` where it does not start.
+    follows: VecDeque<Result<Script>>,
     /// One per `read_after`, consumed in order.
     after: VecDeque<Vec<Entry>>,
     followed: Vec<(Vec<String>, Option<String>)>,
@@ -47,8 +47,18 @@ struct Unindexed {
 /// What one follower delivers.
 struct Script {
     entries: Vec<Entry>,
-    /// The follower ends by itself once it has delivered them, instead of waiting to be stopped.
-    ends: bool,
+    then: Then,
+}
+
+/// What a follower does once it has delivered its entries.
+#[derive(Clone, Copy)]
+enum Then {
+    /// It waits to be stopped.
+    Waits,
+    /// It ends by itself.
+    Ends,
+    /// Its read fails.
+    Fails,
 }
 
 /// Clones share one record, so a test keeps a handle after giving one away.
@@ -115,12 +125,31 @@ impl Fake {
 
     /// The next `follow` delivers `entries` and then waits to be stopped.
     pub(in crate::backend::systemd::manager) fn follows(self, entries: Vec<Entry>) -> Fake {
-        self.script(Script { entries, ends: false })
+        self.script(Ok(Script {
+            entries,
+            then: Then::Waits,
+        }))
     }
 
     /// The next `follow` delivers `entries` and then ends by itself.
     pub(in crate::backend::systemd::manager) fn follows_then_ends(self, entries: Vec<Entry>) -> Fake {
-        self.script(Script { entries, ends: true })
+        self.script(Ok(Script {
+            entries,
+            then: Then::Ends,
+        }))
+    }
+
+    /// The next `follow` delivers `entries` and then fails.
+    pub(in crate::backend::systemd::manager) fn follows_then_fails(self, entries: Vec<Entry>) -> Fake {
+        self.script(Ok(Script {
+            entries,
+            then: Then::Fails,
+        }))
+    }
+
+    /// The next `follow` does not start.
+    pub(in crate::backend::systemd::manager) fn follow_fails(self) -> Fake {
+        self.script(Err(Fake::unfollowed()))
     }
 
     /// The entry at `cursor` is in no query that matches on `field`.
@@ -147,7 +176,7 @@ impl Fake {
         assert!(unmet.is_empty(), "unindexed cursors that met no entry: {unmet:?}");
     }
 
-    fn script(self, script: Script) -> Fake {
+    fn script(self, script: Result<Script>) -> Fake {
         self.state.lock().unwrap().follows.push_back(script);
         self
     }
@@ -239,6 +268,10 @@ impl Fake {
         Error::os("read the journal", std::io::Error::other("no journal"))
     }
 
+    fn unfollowed() -> Error {
+        Error::os("follow the journal", std::io::Error::other("no follower"))
+    }
+
     /// What the real journal draws for each follower and read: a temp file, so that a caller that
     /// counted too few trips the reservation's assertion in every test that drives it.
     fn draw(draws: &mut Reservation) -> Result<()> {
@@ -292,12 +325,12 @@ impl Journal for Fake {
         if self.unreadable {
             return Err(Fake::unread());
         }
-        let script = script.expect("an unscripted `follow`");
+        let script = script.expect("an unscripted `follow`")?;
         Ok(Box::new(Live {
             queue: Arc::new(Queue {
                 state: Mutex::new((self.seen(script.entries, matches).into(), false)),
                 wake: Condvar::new(),
-                ends: script.ends,
+                then: script.then,
             }),
             journal: Arc::clone(&self.state),
         }))
@@ -370,7 +403,7 @@ impl Entries for Scripted {
 struct Queue {
     state: Mutex<(VecDeque<Entry>, bool)>,
     wake: Condvar,
-    ends: bool,
+    then: Then,
 }
 
 struct Live {
@@ -385,10 +418,12 @@ impl Entries for Live {
             if let Some(entry) = state.0.pop_front() {
                 return Ok(Some(entry));
             }
-            if self.queue.ends || state.1 {
-                return Ok(None);
+            match self.queue.then {
+                Then::Fails => return Err(Fake::unfollowed()),
+                Then::Ends => return Ok(None),
+                Then::Waits if state.1 => return Ok(None),
+                Then::Waits => state = self.queue.wake.wait(state).unwrap(),
             }
-            state = self.queue.wake.wait(state).unwrap();
         }
     }
 }
