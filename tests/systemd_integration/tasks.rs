@@ -8,6 +8,8 @@
 //! them overlap where tests run in parallel.
 
 use std::fs;
+#[cfg(feature = "cli")]
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,6 +31,8 @@ use crate::linux::{
     main_pid, output_entries, show_properties, started_at, started_invocations, status_in_steady_timer, timer_path,
     timer_read, timer_wants_symlink, unit_of,
 };
+#[cfg(feature = "cli")]
+use crate::support::cleanup::DirGuard;
 use crate::support::cleanup::{remove_or_warn, warn_left_behind};
 use crate::support::cron_oracle::assert_next_run;
 use crate::support::tasks::{
@@ -1177,31 +1181,19 @@ fn run_of_a_task_as_a_regular_uid_shows_its_output_on_persistent_storage(#[fixtu
     let _journald = JournaldConf::set("Storage=persistent\n");
     let id = support::random_test_id();
     let _guard = ServiceGuard::new(&id);
-    let account = support::random_test_id();
-    let _account = AccountGuard(account.clone());
-    cmd::run(
-        "useradd",
-        &[
-            "--no-create-home",
-            "--no-user-group",
-            "--shell",
-            "/usr/sbin/nologin",
-            &account,
-        ],
-    )
-    .expect_ok();
-    let uid: u32 = cmd::run("id", &["-u", &account])
+    let account = AccountGuard::new(&[]);
+    let uid: u32 = cmd::run("id", &["-u", &account.name])
         .expect_ok()
         .stdout
         .trim()
         .parse()
         .expect("a uid");
-    assert!(uid >= 1000, "{account} has uid {uid}, which is a system uid");
+    assert!(uid >= 1000, "{} has uid {uid}, which is a system uid", account.name);
     let DaemonSpec::Task(spec) = task(&id, sh("echo one; echo two >&2; exit 2"), None) else {
         unreachable!("`task` builds a task");
     };
     let mut fields = spec.into_fields();
-    fields.common.user = User::Name(account);
+    fields.common.user = User::Name(account.name.clone());
     let mgr = Systemd::new();
     mgr.install(&TaskSpec::new(fields).expect("a task as an account").into(), false)
         .expect("install");
@@ -1329,14 +1321,34 @@ fn a_runs_marker_follows_its_starting_entry_and_no_journalctl_is_left(#[fixture(
     assert_eq!(lines, ["one", "two"]);
 }
 
-/// Removes the local account `name` on drop.
+/// A local account with no home and no login, removed on drop.
 #[cfg(feature = "cli")]
-struct AccountGuard(String);
+struct AccountGuard {
+    name: String,
+}
+
+#[cfg(feature = "cli")]
+impl AccountGuard {
+    /// Creates an account that is in `groups` besides the default one.
+    fn new(groups: &[&str]) -> AccountGuard {
+        let guard = AccountGuard {
+            name: support::random_test_id(),
+        };
+        let groups = groups.join(",");
+        let mut args = vec!["--no-create-home", "--no-user-group", "--shell", "/usr/sbin/nologin"];
+        if !groups.is_empty() {
+            args.extend(["--groups", &groups]);
+        }
+        args.push(&guard.name);
+        cmd::run("useradd", &args).expect_ok();
+        guard
+    }
+}
 
 #[cfg(feature = "cli")]
 impl Drop for AccountGuard {
     fn drop(&mut self) {
-        warn_left_behind(cmd::run_cleanup("userdel", &[&[&self.0]], &[6]));
+        warn_left_behind(cmd::run_cleanup("userdel", &[&[&self.name]], &[6]));
     }
 }
 
@@ -1361,24 +1373,12 @@ fn status_of_a_task_for_an_account_that_cannot_read_the_system_journal_is_the_er
     mgr.install(&crate::linux::mk(&service), false)
         .expect("install a service");
 
-    let name = support::random_test_id();
-    let _account = AccountGuard(name.clone());
-    cmd::run(
-        "useradd",
-        &[
-            "--no-create-home",
-            "--no-user-group",
-            "--shell",
-            "/usr/sbin/nologin",
-            &name,
-        ],
-    )
-    .expect_ok();
+    let account = AccountGuard::new(&[]);
     cmd::run(
         "runuser",
         &[
             "-u",
-            &name,
+            &account.name,
             "--",
             "systemd-cat",
             "-t",
@@ -1390,7 +1390,7 @@ fn status_of_a_task_for_an_account_that_cannot_read_the_system_journal_is_the_er
     .expect_ok();
     cmd::run("journalctl", &["--sync"]).expect_ok();
 
-    let output = crate::linux::run_as(&name, &["daemon", "status", &id]);
+    let output = crate::linux::run_as(&account.name, &["daemon", "status", &id]);
     let (stdout, stderr) = (
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
@@ -1412,13 +1412,124 @@ stderr:
     );
     assert!(!stdout.contains("idle"), "a status was printed: {context}");
 
-    let output = crate::linux::run_as(&name, &["daemon", "status", &service]);
+    let output = crate::linux::run_as(&account.name, &["daemon", "status", &service]);
     assert_eq!(
         output.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// A journal directory the account may not list does not stop `status`: its `journalctl` would read no
+/// file there either.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn status_of_a_task_is_read_past_a_journal_directory_the_account_may_not_list(
+    #[fixture(systemd_group)] _group: &Group,
+) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let mgr = Systemd::new();
+    mgr.install(&exiting(&id, 3), false).expect("install");
+    mgr.start(&id_of(&id), Budget::DEFAULT).expect("start");
+    status_with_result(&mgr, &id_of(&id));
+    let account = AccountGuard::new(&["systemd-journal"]);
+
+    // Volatile storage's directory, which journald removes once it keeps its files in persistent storage.
+    let volatile = Path::new("/run/log/journal");
+    let _volatile = create_root(volatile);
+    let unlistable = volatile.join(format!("{:032x}", rand::random::<u128>()));
+    let _unlistable = DirGuard::new(unlistable.clone());
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&unlistable)
+        .expect("a directory in the journal's");
+    let listing = cmd::run(
+        "runuser",
+        &["-u", &account.name, "--", "ls", unlistable.to_str().expect("utf-8")],
+    );
+    assert!(!listing.ok(), "the account may list the directory: {listing}");
+
+    let status = |account: &str| {
+        let output = crate::linux::run_as(account, &["daemon", "status", "--json", &id]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "status as {account}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the report is JSON");
+        let daemon = &report["daemons"][0];
+        (daemon["last-result"].clone(), daemon["last-run"].clone())
+    };
+    let (last_result, last_run) = status(&account.name);
+    assert_eq!(last_result, serde_json::json!({"code": 3}));
+    assert!(last_run.is_string(), "no last run: {last_run}");
+    assert_eq!((last_result, last_run), status("root"));
+}
+
+/// A name that appears in either of journald's directories while the real `journalctl` opens its files has
+/// goetia ask again, for a follower as for a read that ends, and the answers are still right. Not every
+/// query is counted: one whose follower is stopped first is asked once.
+#[cfg(feature = "cli")]
+#[skuld::test(labels = [JOURNALD_CONFIG], serial = JOURNALD_CONFIG)]
+fn a_journal_file_that_appears_during_a_read_has_it_asked_again(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    Systemd::new()
+        .install(&task(&id, sh("echo one; echo two; exit 3"), None), false)
+        .expect("install");
+
+    for root in ["/run/log/journal", "/var/log/journal"] {
+        let root = Path::new(root);
+        let _root = create_root(root);
+        // No machine id, so `journalctl` itself passes it by.
+        let below = root.join(support::random_test_id());
+        let _below = DirGuard::new(below.clone());
+        fs::create_dir(&below).expect("a directory in the journal's");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("log");
+        // A new name for the first call of each query.
+        let before = format!(
+            "grep -Fxq -e \"$*\" '{}' 2>/dev/null || : > '{}'/$$.journal",
+            log.display(),
+            below.display()
+        );
+        let goetia = |args: &[&str]| crate::linux::goetia_logging(dir.path(), "journalctl", &before, args);
+
+        let run = goetia(&["daemon", "run", &id]);
+        let status = goetia(&["daemon", "status", "--json", &id]);
+
+        let context = format!("{}: {}", root.display(), String::from_utf8_lossy(&run.stderr));
+        assert_eq!(run.status.code(), Some(3), "{context}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "one\ntwo\n", "{context}");
+        let report: serde_json::Value = serde_json::from_slice(&status.stdout).expect("the report is JSON");
+        assert_eq!(
+            report["daemons"][0]["last-result"],
+            serde_json::json!({"code": 3}),
+            "{}",
+            root.display()
+        );
+        let log = fs::read_to_string(&log).expect("read the log");
+        let follows = |query: &str| query.contains(" -f ");
+        let asked = |of: &dyn Fn(&str) -> bool| log.lines().filter(|query| of(query)).count();
+        for (what, times) in [
+            ("where the journal ends", asked(&|query| query.ends_with(" -n 1"))),
+            (
+                "the run's exit",
+                asked(&|query| follows(query) && query.contains(" INVOCATION_ID=")),
+            ),
+            (
+                "the rest of the output",
+                asked(&|query| !follows(query) && query.ends_with(" _TRANSPORT=stdout")),
+            ),
+            ("status", asked(&|query| query.contains(" -r "))),
+        ] {
+            assert!(times >= 2, "{}: {what}: asked {times} times:\n{log}", root.display());
+        }
+    }
 }
 
 // An uninstall leaves no failed unit listed ===========================================================================
