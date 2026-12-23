@@ -517,8 +517,7 @@ impl Systemctl {
 enum Source {
     /// The running manager's `Version` property.
     Manager,
-    /// `systemctl --version`: the client is installed apart from the running manager, and a newer
-    /// manager does not rescue an older client.
+    /// `systemctl --version`: a newer running manager does not make an older client newer.
     Client,
 }
 

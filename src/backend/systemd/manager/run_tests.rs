@@ -1129,7 +1129,7 @@ fn a_marker_the_follower_did_not_deliver_is_found_by_the_final_read() {
 }
 
 /// No marker after the terminal entry, the sync and a final read: the run's lines cannot be told from
-/// another's, so none is shown, and the note says what to do about the limit that dropped it.
+/// another's, so none is shown, and the note names what can lose the marker, and the remedy for each.
 #[skuld::test]
 fn no_marker_after_the_end_is_a_note_and_nothing_else() {
     let journal = JournalFake::new(Vec::new())
@@ -1146,6 +1146,8 @@ fn no_marker_after_the_end_is_a_note_and_nothing_else() {
     assert!(out.starts_with("note: "), "{out}");
     assert!(out.ends_with('\n') && out.lines().count() == 1, "{out:?}");
     for named in [
+        "systemd 255.0",
+        "255.1",
         "rate limit",
         "RateLimitBurst=0",
         "[Journal]",

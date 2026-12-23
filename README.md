@@ -25,9 +25,9 @@ for `kill`, needs both. It also requires **systemd 255.1+**
 (2023), and refuses to install, uninstall, start, stop, restart, enable or
 disable anything on an older one, before writing or running anything. It checks
 both the running systemd and the `systemctl` client. A running systemd it cannot
-ask is refused. Only the major version is checked, so plain 255 is accepted too:
-there, `goetia daemon run` of a task without `logs` can show none of the run's
-output and name journald's rate limit as the cause.
+ask is refused. Only the major version is checked, so 255.0 is accepted too:
+there, `goetia daemon run` of a task without `logs` can miss a line of the run's
+output, or show none of it.
 
 On Linux goetia finds `systemctl`, `journalctl` and `busctl`, and on macOS
 `launchctl`, by searching the caller's `PATH`. Every `PATH` entry before the
@@ -2182,7 +2182,8 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   `install` or `uninstall` of the id or a reboot. A run past its start phase needs none and is left as it is. A
   task whose job is gone and whose timer alone is installed gets none either: the unit under its name may be
   somebody else's.
-- A service that is waiting to be restarted, for its delay or as a job systemd has queued (`auto-restart-queued`), is not restarted, and nothing is sent to it before the reload. After the reload, with no
+- A service that is waiting to be restarted, for its delay or as a job systemd has queued
+  (`auto-restart-queued`), is not restarted, and nothing is sent to it before the reload. After the reload, with no
   file and no process, `uninstall` sends it `systemctl stop`, which unlists it and reaches no process: systemd cannot
   start a unit without its file. One whose restart failed on the missing unit first is cleared as a failed unit is
   (below). One that shows a process is left listed `not-found activating`, as a run in flight is, until it exits or
@@ -2672,8 +2673,8 @@ sources are not interchangeable, and the remedies do not transfer:
   are not reading the same directory — goetia's own mount namespace, say —
   which no goetia verb changes. A unit the manager does hold a record of (it
   is running or failed, or an armed timer holds it) whose file was written
-  again does not start until a reload, which fixes it. Until then it reads
-  `error`, and is reported by its `ActiveState`, not as `unusable`.
+  again does not start until a reload. Until then it reads `error`, and is
+  reported by its `ActiveState`, not as `unusable`.
   Run `install` again: it reads each
   installed unit's `LoadState` and `NeedDaemonReload` and runs
   `systemctl daemon-reload` when one reads `NeedDaemonReload=yes`,
