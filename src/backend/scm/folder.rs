@@ -2,19 +2,21 @@
 //! are asked for, never built from an environment variable a process may have changed.
 
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::Metadata;
 use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
+use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
-use super::link::reparse_tag;
 use super::shim::acl::{
-    Descriptor, Judged, account_name, differences, display_path, file_owner, is_as_wanted, is_trusted,
-    missing_components, open_unfollowed, read_path, require_acls_under, restoring_command,
+    Descriptor, Judged, account_name, differences, display_path, file_owner, is_as_wanted, is_trusted, is_unreadable,
+    missing_components, open_unfollowed, read_permissions, require_acls_under, restoring_command,
 };
 use super::sid::administrators;
 use super::wide::units_until_nul;
@@ -110,7 +112,10 @@ pub(crate) fn ownership(folder: &Path) -> Result<FolderOwnership> {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(FolderOwnership::Foreign),
         Err(e) => return Err(Error::os_at("read the owner of", folder, e)),
     };
-    if !is_plain_directory(&file, folder)? || !is_trusted(&file_owner(&file, folder)?) {
+    let metadata = file
+        .metadata()
+        .map_err(|e| Error::os_at("read the type of", folder, e))?;
+    if !is_plain_directory(&metadata) || !is_trusted(&file_owner(&file, folder)?) {
         return Ok(FolderOwnership::Foreign);
     }
     Ok(FolderOwnership::Goetias)
@@ -176,12 +181,19 @@ pub(crate) fn ensure_as_made(
 }
 
 /// `judge`'s judgement of `path`, which is one of goetia's own folders under `program_data`. One of those folders that
-/// it finds unsafe was changed since it was held to how goetia makes it, and is refused as one that is not as made.
+/// it finds unsafe, or whose permissions it may not or cannot read, was changed since it was held to how goetia makes
+/// it, and is refused as one that is not as made. An access denied at a folder may come from the one it is in, so
+/// that one is held first.
 pub(crate) fn judge_own(program_data: &Path, path: &Path, judge: &impl Fn(&Path) -> Result<Judged>) -> Result<Judged> {
     judge(path).or_else(|e| {
-        if let Error::FolderUnsafe { path: refused, .. } = &e {
+        let refused = match &e {
+            Error::FolderUnsafe { path, .. } => Some(path),
+            Error::Os { path: Some(path), .. } if is_denied(&e) || is_unreadable(&e) => Some(path),
+            _ => None,
+        };
+        if let Some(refused) = refused.map(|path| display_path(path)) {
             for (folder, wanted) in own_folders(program_data)? {
-                if *refused == display_path(&folder) {
+                if refused.starts_with(display_path(&folder)) {
                     held_as_made(&folder, &wanted)?;
                 }
             }
@@ -190,7 +202,12 @@ pub(crate) fn judge_own(program_data: &Path, path: &Path, judge: &impl Fn(&Path)
     })
 }
 
-/// Goetia's own folders under `program_data`, with what makes each.
+/// Whether `error` is a failure of an OS call that was denied access.
+fn is_denied(error: &Error) -> bool {
+    matches!(error, Error::Os { .. }) && error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
+}
+
+/// Goetia's own folders under `program_data`, with what makes each, a folder before those in it.
 fn own_folders(program_data: &Path) -> Result<[(PathBuf, Descriptor); 3]> {
     Ok([
         (goetia_folder(program_data), Descriptor::for_folder()?),
@@ -200,14 +217,21 @@ fn own_folders(program_data: &Path) -> Result<[(PathBuf, Descriptor); 3]> {
 }
 
 /// `Present` when `folder`, which is there, is as `wanted` makes it (owner, protection and entries), and
-/// [`Error::FolderNotAsMade`] when it is not. Reads only.
+/// [`Error::FolderNotAsMade`] when it is not, or when its owner and permissions may not be read (access denied). Reads
+/// only.
 fn held_as_made(folder: &Path, wanted: &Descriptor) -> Result<FolderOutcome> {
-    let (actual, expected) = (read_path(folder)?, wanted.wanted()?);
-    if is_as_wanted(&actual, &expected) {
-        return Ok(FolderOutcome::Present);
-    }
-    let file = open_unfollowed(folder).map_err(|e| Error::os_at("read the type of", folder, e))?;
-    let found = if is_plain_directory(&file, folder)? {
+    let expected = wanted.wanted()?;
+    let differences = match read_permissions(folder) {
+        Ok((actual, unknown)) if unknown.is_empty() && is_as_wanted(&actual, &expected) => {
+            return Ok(FolderOutcome::Present);
+        }
+        Ok((actual, unknown)) => Some(differences(&actual, &unknown, &expected, account_name)),
+        Err(e) if is_denied(&e) => None,
+        Err(e) => return Err(e),
+    };
+    // By name: where the folder may not be opened, the folder it is in still says what it is.
+    let metadata = std::fs::symlink_metadata(folder).map_err(|e| Error::os_at("read the type of", folder, e))?;
+    let found = if is_plain_directory(&metadata) {
         debug_assert_eq!(expected.owner, administrators(), "the command makes them the owner");
         // The command names the path as text, and Windows PowerShell takes no `\\?\` form.
         let path: Vec<u16> =
@@ -215,9 +239,10 @@ fn held_as_made(folder: &Path, wanted: &Descriptor) -> Result<FolderOutcome> {
                 .as_os_str()
                 .encode_wide()
                 .collect();
-        OwnFolderFound::Folder {
-            differences: differences(&actual, &expected, account_name),
-            command: restoring_command(&path, &wanted.dacl_sddl()?),
+        let command = restoring_command(&path, &wanted.dacl_sddl()?);
+        match differences {
+            Some(differences) => OwnFolderFound::Folder { differences, command },
+            None => OwnFolderFound::Unreadable { command },
         }
     } else {
         OwnFolderFound::NotAFolder
@@ -228,14 +253,9 @@ fn held_as_made(folder: &Path, wanted: &Descriptor) -> Result<FolderOutcome> {
     })
 }
 
-/// Whether `file`, which [`open_unfollowed`] opened at `path`, is a directory and no link or other reparse point.
-fn is_plain_directory(file: &File, path: &Path) -> Result<bool> {
-    let reparse = reparse_tag(file).map_err(|e| Error::os_at("read the type of", path, e))?;
-    let directory = file
-        .metadata()
-        .map_err(|e| Error::os_at("read the type of", path, e))?
-        .is_dir();
-    Ok(reparse.is_none() && directory)
+/// Whether `metadata`, read without following a link, is of a directory that is no link or other reparse point.
+fn is_plain_directory(metadata: &Metadata) -> bool {
+    metadata.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == FILE_ATTRIBUTE_DIRECTORY
 }
 
 /// The folder `id` names, for the machine. `name` stands for it in an error.

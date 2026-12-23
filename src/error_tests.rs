@@ -1342,6 +1342,29 @@ fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_c
     assert!(std::error::Error::source(&e).is_none());
 }
 
+/// It does not say that the permissions are wrong: an account that is no administrator may not read those of a folder
+/// that is as goetia makes it.
+#[skuld::test]
+fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_the_command() {
+    let e = Error::FolderNotAsMade {
+        path: PathBuf::from("/p"),
+        found: Box::new(OwnFolderFound::Unreadable {
+            command: "mend /p".to_string(),
+        }),
+    };
+    assert_eq!(
+        e.report().to_string(),
+        "refusing /p: goetia may not read its owner and permissions (access denied), so goetia cannot vouch for it. \
+         What differs:\n  - its permissions do not let goetia read them or the owner, so goetia cannot say what else \
+         differs. A folder goetia made lets every administrator read them: if you did not run goetia as an \
+         administrator, do that first\nAn older goetia may have made the folder this way, or somebody changed it. \
+         First make sure the folder has not been tampered with: that it is still a folder and not a link, and that \
+         nothing is in it that you do not expect. Then run this command in an elevated Command Prompt or PowerShell, \
+         and after it the goetia command again. This one gives the folder goetia's owner and permissions, and keeps the \
+         logs and records in it:\n    mend /p"
+    );
+}
+
 /// A command would act on what a link leads to.
 #[skuld::test]
 fn report_of_a_link_in_the_place_of_goetias_folder_names_the_path_and_the_way_out() {

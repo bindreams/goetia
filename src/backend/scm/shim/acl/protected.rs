@@ -60,7 +60,10 @@ mod system {
         SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
     };
 
-    use super::super::{Judged, ObjectKind, ObjectSecurity, system::describe};
+    use super::super::{
+        Judged, ObjectKind, ObjectSecurity,
+        system::{describe, refuse_unknown},
+    };
     use crate::backend::scm::dir::ParentDir;
     use crate::backend::scm::sid::{Sid, try_sid_display};
     use crate::backend::scm::wide::{units_until_nul, wide_null};
@@ -230,7 +233,10 @@ mod system {
             }
             // SAFETY: `owner` and `dacl` point into `self.raw`, which is live for the call; the DACL
             // is null only when the descriptor has none, which `describe` reports as a NULL DACL.
-            unsafe { describe(self.raw, owner, dacl, PathBuf::new(), ObjectKind::File) }
+            unsafe {
+                let refuse = &mut refuse_unknown(Path::new(""));
+                describe(self.raw, owner, dacl, PathBuf::new(), ObjectKind::File, refuse)
+            }
         }
 
         /// This descriptor's DACL as SDDL (`D:P(..)..`), in which an account is a SID or an abbreviation of one, never

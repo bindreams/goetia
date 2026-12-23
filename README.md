@@ -1667,8 +1667,8 @@ check does not judge it, and it is held only to how `install` makes it.
 another owner or other permissions than `install` gives it, and changes nothing. A
 `Goetia` made by goetia 0.4.0 or earlier is refused this way, because it inherits the
 permissions of `%ProgramData%`, which let every user add to it. The error names the
-folder, lists what differs, and ends with a command that gives the folder goetia's
-owner and permissions:
+folder, lists what differs (or says that goetia may not read the permissions), and ends
+with a command that gives the folder goetia's owner and permissions:
 
 ```
 refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. What differs:

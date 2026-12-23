@@ -28,13 +28,13 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
-    RtlDosPathNameToNtPathName_U_WithStatus,
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT,
+    FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile, RtlDosPathNameToNtPathName_U_WithStatus,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_NO_MORE_FILES, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_OBJECT_NAME_INVALID,
@@ -417,10 +417,44 @@ impl ParentDir {
     }
 }
 
-/// Opens the directory `path`, following links, for [`MAKE_IN`] alone, shared for everything. `NtCreateFile` and not
-/// `CreateFileW`, which adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to what is asked, so that a directory that
-/// grants neither opens. A file is `NotADirectory`, in Windows' words.
+/// Opens the directory `path`, following links, for [`MAKE_IN`] alone, shared for everything. A file is
+/// `NotADirectory`, in Windows' words.
 fn open_to_make(path: &Path) -> io::Result<File> {
+    open_for_alone(path, MAKE_IN, FILE_DIRECTORY_FILE)
+}
+
+/// Opens the file or folder `path` to read its owner and permissions and nothing else of it, shared for everything. A
+/// link is opened as itself, not followed.
+pub(in crate::backend::scm) fn open_to_read_permissions(path: &Path) -> io::Result<File> {
+    // With backup intent, a caller that has the backup privilege enabled reads them whatever they are.
+    open_for_alone(
+        &verbatim(path)?,
+        READ_CONTROL,
+        FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
+    )
+}
+
+/// `path` as a verbatim one (`\\?\C:\..`), which is not held to `MAX_PATH`, as `std` opens a long one. A device's path
+/// (`\\.\..`) is kept.
+fn verbatim(path: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let Some(Component::Prefix(prefix)) = absolute.components().next() else {
+        return Ok(absolute);
+    };
+    let (start, rest) = match prefix.kind() {
+        Prefix::Disk(_) => (r"\\?\", absolute.as_os_str().encode_wide().collect::<Vec<u16>>()),
+        // `\\server\share\..`, from its second backslash.
+        Prefix::UNC(..) => (r"\\?\UNC", absolute.as_os_str().encode_wide().skip(1).collect()),
+        _ => return Ok(absolute),
+    };
+    let units: Vec<u16> = start.encode_utf16().chain(rest).collect();
+    Ok(PathBuf::from(OsString::from_wide(&units)))
+}
+
+/// Opens `path` for `access` alone with the `NtCreateFile` options `options`, shared for everything. `NtCreateFile` and
+/// not `CreateFileW`, which adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to what is asked, so that what grants neither
+/// opens.
+fn open_for_alone(path: &Path, access: u32, options: u32) -> io::Result<File> {
     let wide = wide_null(path)?;
     let mut name = NtPath(UNICODE_STRING {
         Length: 0,
@@ -433,16 +467,7 @@ fn open_to_make(path: &Path) -> io::Result<File> {
     if status < 0 {
         return Err(io_error(status));
     }
-    nt_create(
-        null_mut(),
-        &name.0,
-        MAKE_IN,
-        SHARE_ALL,
-        FILE_OPEN,
-        FILE_DIRECTORY_FILE,
-        None,
-    )
-    .map_err(io_error)
+    nt_create(null_mut(), &name.0, access, SHARE_ALL, FILE_OPEN, options, None).map_err(io_error)
 }
 
 /// A path in the form `NtCreateFile` takes, as `RtlDosPathNameToNtPathName_U_WithStatus` allocated it, freed on drop.

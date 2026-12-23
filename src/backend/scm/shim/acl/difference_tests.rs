@@ -47,7 +47,7 @@ fn made_and(ace: Ace) -> ObjectSecurity {
 
 fn said(actual: &ObjectSecurity) -> Vec<String> {
     assert!(!is_as_wanted(actual, &made()));
-    differences(actual, &made(), name)
+    differences(actual, &[], &made(), name)
 }
 
 #[skuld::test]
@@ -55,7 +55,7 @@ fn nothing_differs_of_a_folder_as_made() {
     let mut folder = made();
     folder.dacl.as_mut().unwrap().reverse();
 
-    assert_eq!(differences(&folder, &made(), name), Vec::<String>::new());
+    assert_eq!(differences(&folder, &[], &made(), name), Vec::<String>::new());
 }
 
 /// `Goetia` as 0.4.0 made it in a stock `%ProgramData%`: owned by Administrators, everything else inherited.
@@ -212,5 +212,27 @@ fn a_deny_entry_and_a_conditional_one_say_so() {
     assert_eq!(
         said(&made_and(deny)),
         ["should not be there: Users denied: create files (this folder only)"]
+    );
+}
+
+/// Each is listed beside what else differs, a kind as often as it is there.
+#[skuld::test]
+fn an_entry_of_an_unknown_kind_is_said_with_the_rest() {
+    let mut folder = made_and(allow(users(), FULL, 0));
+    folder.dacl.as_mut().unwrap().remove(0);
+
+    assert_eq!(
+        differences(&folder, &[5, 17, 5], &made(), name),
+        [
+            "should not be there: Users allowed: full control (this folder only)",
+            "should not be there: an entry of a kind goetia does not know (type 5)",
+            "should not be there: an entry of a kind goetia does not know (type 17)",
+            "should not be there: an entry of a kind goetia does not know (type 5)",
+            "missing: SYSTEM allowed: full control (this folder and everything in it)",
+        ]
+    );
+    assert_eq!(
+        differences(&made(), &[5], &made(), name),
+        ["should not be there: an entry of a kind goetia does not know (type 5)"]
     );
 }
