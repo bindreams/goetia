@@ -97,16 +97,18 @@ where
 {
     let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
     Cli::try_parse_from(&args).map_err(|e| {
-        let Stream { writer, styling } = if e.use_stderr() { err } else { out };
+        let stream = if e.use_stderr() { err } else { out };
         let text = e.render();
+        let (plain, styled) = (text.to_string(), text.ansi().to_string());
         // Among clap's styles, a code that was typed cannot be told from clap's own.
         let typed_codes = || args.iter().any(|arg| arg.to_string_lossy().contains(is_escaped));
-        if styling == Styling::Styled && !typed_codes() {
-            let _ = write!(writer, "{}", text.ansi());
+        if styled != plain && !typed_codes() && stream.styling() == Styling::Styled {
+            let writer = stream.writer;
+            let _ = writer.write_all(styled.as_bytes());
             let _ = writer.flush();
         } else {
-            let mut stream = EscapedStream::new(writer, Styling::Plain);
-            let _ = write!(stream, "{text}");
+            let mut stream = EscapedStream::new(stream.writer, Styling::Plain);
+            let _ = stream.write_all(plain.as_bytes());
             let _ = stream.flush();
         }
         e.exit_code()
@@ -301,12 +303,12 @@ pub fn dispatch(
 ) -> i32 {
     // `out` is left alone under `--json`, which carries the exact text: U+2028 and the direction
     // controls are valid JSON as they are, where the wrapper's `\u{2028}` is not.
-    let mut err = EscapedStream::new(err.writer, err.styling);
+    let mut err = EscapedStream::from(err);
     let mut escaped_out;
     let out: &mut dyn Write = if cli.json {
         out.writer
     } else {
-        escaped_out = EscapedStream::new(out.writer, out.styling);
+        escaped_out = EscapedStream::from(out);
         &mut escaped_out
     };
     run(cli, get_manager, is_elevated, host, out, &mut err).code()

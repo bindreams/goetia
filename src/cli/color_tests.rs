@@ -1,10 +1,15 @@
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::rc::Rc;
 
 use clap::Parser as _;
 use clap::error::ErrorKind;
 
 use super::*;
 use crate::cli::Cli;
+use crate::cli::support::{Label, print_labeled};
+use crate::error::EscapedStream;
 
 fn args(line: &[&str]) -> Vec<OsString> {
     std::iter::once("goetia")
@@ -63,10 +68,82 @@ fn a_forced_stream_is_styled_even_where_ansi_is_refused() {
         (Choice::Forced, true, Styling::Styled),
         (Choice::Forced, false, Styling::Styled),
     ] {
-        assert_eq!(styling(choice, || takes_ansi), styled, "{choice:?}, {takes_ansi}");
+        assert_eq!(*styling(choice, move || takes_ansi), styled, "{choice:?}, {takes_ansi}");
     }
     // Asking a console turns its handling of the codes on, which a plain stream has no use for.
-    assert_eq!(styling(Choice::Plain, || panic!("asked")), Styling::Plain);
+    assert_eq!(*styling(Choice::Plain, || panic!("asked")), Styling::Plain);
+}
+
+/// Asking a console changes its mode for every program on it, so a stream is asked at its first text in colour and not
+/// before, and only once: that answer holds for what is written after it.
+#[skuld::test]
+fn a_stream_is_asked_once_at_its_first_text_in_colour() {
+    for (choice, takes_ansi, styled) in [
+        (Choice::IfAnsi, true, true),
+        (Choice::IfAnsi, false, false),
+        (Choice::Forced, false, true),
+    ] {
+        let context = format!("{choice:?}, {takes_ansi}");
+        let asked = Rc::new(Cell::new(0));
+        let count = Rc::clone(&asked);
+        let lazy = styling(choice, move || {
+            count.set(count.get() + 1);
+            takes_ansi
+        });
+        let label = if styled {
+            "\x1b[1m\x1b[31merror:\x1b[0m"
+        } else {
+            "error:"
+        };
+
+        let mut written = Vec::new();
+        let mut stream = EscapedStream::from(Stream::lazy(&mut written, &lazy));
+        writeln!(stream, "frpc: started").unwrap();
+        stream.flush().unwrap();
+        assert_eq!(asked.get(), 0, "{context}: plain text");
+        for _ in 0..2 {
+            print_labeled(&mut stream, Label::Error, None, |sink| sink.write_str("no"));
+            assert_eq!(asked.get(), 1, "{context}");
+        }
+        drop(stream);
+        let text = String::from_utf8(written).unwrap();
+        assert_eq!(text, format!("frpc: started\n{label} no\n{label} no\n"), "{context}");
+
+        // `main` hands the streams out twice, to `parse` and to `dispatch`.
+        let mut written = Vec::new();
+        let mut stream = EscapedStream::from(Stream::lazy(&mut written, &lazy));
+        print_labeled(&mut stream, Label::Error, None, |sink| sink.write_str("no"));
+        assert_eq!(asked.get(), 1, "{context}: handed out again");
+    }
+}
+
+/// What clap answers itself asks the stream it goes to, and only when it is written in colour.
+#[skuld::test]
+fn help_and_a_usage_error_ask_the_stream_they_are_written_to_in_colour() {
+    for (line, asked_out, asked_err) in [
+        (&["--help"][..], 1, 0),
+        (&["daemon", "bogus"], 0, 1),
+        // clap gives it no colour.
+        (&["--version"], 0, 0),
+        // Written plain, because of the code that was typed.
+        (&["daemon", "x\x1b[2Jy"], 0, 0),
+        (&["daemon", "list"], 0, 0),
+    ] {
+        let asked = [(); 2].map(|()| Rc::new(Cell::new(0)));
+        let [out_styling, err_styling] = asked.clone().map(|asked| {
+            styling(Choice::IfAnsi, move || {
+                asked.set(asked.get() + 1);
+                true
+            })
+        });
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let _ = crate::cli::parse(
+            args(line),
+            Stream::lazy(&mut out, &out_styling),
+            Stream::lazy(&mut err, &err_styling),
+        );
+        assert_eq!(asked.map(|asked| asked.get()), [asked_out, asked_err], "{line:?}");
+    }
 }
 
 #[skuld::test]

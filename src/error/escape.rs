@@ -13,7 +13,7 @@ use std::io;
 use anstyle::Style;
 
 #[cfg(feature = "cli")]
-use crate::cli::Styling;
+use crate::cli::{Stream, Styling};
 
 /// What is escaped: the controls (Cc: C0, DEL and C1), the line and paragraph separators, and the
 /// bidirectional embeddings, overrides and isolates. The rest of the format characters (ZWNJ, ZWJ,
@@ -79,32 +79,27 @@ fn escape_keeping_layout(text: &str) -> String {
 /// written as U+FFFD, or escaped if it is the carriage return.
 #[cfg(feature = "cli")]
 pub(crate) struct EscapedStream<'a> {
-    inner: &'a mut dyn io::Write,
-    styling: Styling,
+    inner: Stream<'a>,
     held: Vec<u8>,
 }
 
 #[cfg(feature = "cli")]
 impl<'a> EscapedStream<'a> {
     pub(crate) fn new(inner: &'a mut dyn io::Write, styling: Styling) -> Self {
-        EscapedStream {
-            inner,
-            styling,
-            held: Vec::new(),
-        }
+        Stream::new(inner, styling).into()
     }
 
     /// Writes `lead`, in `style` on a styled stream, and `rest` after it, both escaped, in one write of the inner
     /// stream. A tail held for the next write is written before them, as when the stream is dropped.
     pub(crate) fn write_led(&mut self, style: Style, lead: &str, rest: &str) -> io::Result<()> {
         self.settle()?;
-        let (on, off) = match self.styling {
+        let (on, off) = match self.inner.styling() {
             Styling::Plain => (String::new(), String::new()),
             Styling::Styled => (style.render().to_string(), style.render_reset().to_string()),
         };
         let (lead, rest) = (escape_keeping_layout(lead), escape_keeping_layout(rest));
         let line = format!("{on}{lead}{off}{rest}");
-        self.inner.write_all(line.as_bytes())
+        self.inner.writer.write_all(line.as_bytes())
     }
 
     /// Writes `rest`, holding what only the next write can decide.
@@ -151,7 +146,7 @@ impl<'a> EscapedStream<'a> {
 
     fn put(&mut self, text: &str) -> io::Result<()> {
         let mut out = IoAsFmt {
-            inner: &mut *self.inner,
+            inner: &mut *self.inner.writer,
             error: None,
         };
         write_escaped_keeping_layout(&mut out, text).map_err(|_| {
@@ -159,6 +154,16 @@ impl<'a> EscapedStream<'a> {
                 .take()
                 .unwrap_or_else(|| io::Error::other("formatting failed"))
         })
+    }
+}
+
+#[cfg(feature = "cli")]
+impl<'a> From<Stream<'a>> for EscapedStream<'a> {
+    fn from(inner: Stream<'a>) -> Self {
+        EscapedStream {
+            inner,
+            held: Vec::new(),
+        }
     }
 }
 
@@ -178,7 +183,7 @@ impl io::Write for EscapedStream<'_> {
     /// Flushes the inner stream. A held tail stays held: a flush does not say no byte is due, and
     /// a CRLF split by one must stay a CRLF.
     fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
+        self.inner.writer.flush()
     }
 }
 

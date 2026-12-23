@@ -1,7 +1,10 @@
-//! Whether goetia writes in colour: decided once, before anything is written, for stdout and stderr apart.
+//! Whether goetia writes in colour, for stdout and stderr apart. What was asked for is settled before anything is
+//! written; the stream is asked whether it takes ANSI codes when there is something to write in colour.
 
+use std::cell::LazyCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal, Write};
+use std::ops::Deref;
 
 #[cfg(not(windows))]
 mod unix;
@@ -106,10 +109,13 @@ pub(crate) fn decide(when: ColorWhen, env: &ColorEnv, is_terminal: bool) -> Choi
     }
 }
 
-/// `take_ansi` has the stream take ANSI codes if it can and says whether it does. It is called only when they may be
-/// written.
-pub(crate) fn styling(choice: Choice, take_ansi: impl FnOnce() -> bool) -> Styling {
-    match choice {
+/// A styling that is found out when it is first read, and stays.
+pub(crate) type LazyStyling = LazyCell<Styling, Box<dyn FnOnce() -> Styling>>;
+
+/// `take_ansi` has the stream take ANSI codes if it can and says whether it does. It is called when the styling is first
+/// read, and only when the codes may be written.
+pub(crate) fn styling(choice: Choice, take_ansi: impl FnOnce() -> bool + 'static) -> LazyStyling {
+    LazyCell::new(Box::new(move || match choice {
         Choice::Plain => Styling::Plain,
         Choice::IfAnsi => {
             if take_ansi() {
@@ -122,57 +128,67 @@ pub(crate) fn styling(choice: Choice, take_ansi: impl FnOnce() -> bool) -> Styli
             take_ansi();
             Styling::Styled
         }
-    }
+    }))
 }
 
 // The streams =========================================================================================================
 
 /// Where goetia writes, and whether in colour.
 pub struct Stream<'a> {
-    pub(super) writer: &'a mut dyn Write,
-    pub(super) styling: Styling,
+    pub(crate) writer: &'a mut dyn Write,
+    styling: &'a dyn Deref<Target = Styling>,
 }
 
 impl<'a> Stream<'a> {
     pub fn new(writer: &'a mut dyn Write, styling: Styling) -> Self {
+        let styling: &dyn Deref<Target = Styling> = match styling {
+            Styling::Plain => &&Styling::Plain,
+            Styling::Styled => &&Styling::Styled,
+        };
+        Self { writer, styling }
+    }
+
+    fn lazy(writer: &'a mut dyn Write, styling: &'a LazyStyling) -> Self {
         Self { writer, styling }
     }
 
     pub fn plain(writer: &'a mut dyn Write) -> Self {
         Self::new(writer, Styling::Plain)
     }
+
+    /// Whether the text about to be written is in colour. Read it only for text that has a colour: the first read may
+    /// change the console's mode.
+    pub(crate) fn styling(&self) -> Styling {
+        **self.styling
+    }
 }
 
 /// This process's stdout and stderr.
 pub struct StdStreams {
-    out: (io::Stdout, Styling),
-    err: (io::Stderr, Styling),
+    out: (io::Stdout, LazyStyling),
+    err: (io::Stderr, LazyStyling),
 }
 
 impl StdStreams {
-    /// Decides for each of the two whether it is written in colour. On Windows, a console that is to show colour is
-    /// made to handle ANSI codes, and stays so after goetia exits.
+    /// Settles for each of the two whether it may be written in colour. On Windows, a console is made to handle ANSI
+    /// codes at the first write in colour, and stays so after goetia exits.
     pub fn open(when: ColorWhen, env: &ColorEnv) -> StdStreams {
-        let (out, err) = (io::stdout(), io::stderr());
-        let out_styling = styling_of(&out, when, env);
-        let err_styling = styling_of(&err, when, env);
         StdStreams {
-            out: (out, out_styling),
-            err: (err, err_styling),
+            out: (io::stdout(), styling_of(io::stdout(), when, env)),
+            err: (io::stderr(), styling_of(io::stderr(), when, env)),
         }
     }
 
     /// stdout and stderr, for [`parse`](super::parse) and then for [`dispatch`](super::dispatch).
     pub fn split(&mut self) -> (Stream<'_>, Stream<'_>) {
-        (
-            Stream::new(&mut self.out.0, self.out.1),
-            Stream::new(&mut self.err.0, self.err.1),
-        )
+        let (out, err) = (&mut self.out, &mut self.err);
+        (Stream::lazy(&mut out.0, &out.1), Stream::lazy(&mut err.0, &err.1))
     }
 }
 
-fn styling_of(stream: &(impl IsTerminal + platform::AsStream), when: ColorWhen, env: &ColorEnv) -> Styling {
-    styling(decide(when, env, stream.is_terminal()), || platform::take_ansi(stream))
+fn styling_of(stream: impl IsTerminal + platform::AsStream + 'static, when: ColorWhen, env: &ColorEnv) -> LazyStyling {
+    let choice = decide(when, env, stream.is_terminal());
+    styling(choice, move || platform::take_ansi(&stream))
 }
 
 #[cfg(test)]
