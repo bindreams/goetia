@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::Styling;
 use crate::decide::{self, Outcome};
 use crate::error::{Error, Reason};
 
@@ -9,11 +10,15 @@ fn id() -> Id {
 /// `(exit code, stdout, stderr)` of what `refuse` writes for `mood`.
 fn reported(
     mood: Mood,
-    refuse: impl FnOnce(&Lines, &mut Vec<u8>, &mut Vec<u8>) -> ExitCode,
+    refuse: impl FnOnce(&Lines, &mut Vec<u8>, &mut EscapedStream<'_>) -> ExitCode,
 ) -> (ExitCode, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let id = id();
-    let code = refuse(&Lines { id: &id, mood }, &mut out, &mut err);
+    let code = refuse(
+        &Lines { id: &id, mood },
+        &mut out,
+        &mut EscapedStream::new(&mut err, Styling::Plain),
+    );
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
@@ -175,26 +180,26 @@ fn only_a_conflict_or_a_refusal_is_a_refusal() {
     };
     let create = Outcome::Create;
     assert!(matches!(
-        lines.refusal(&create, &mut out, &mut err),
+        lines.refusal(&create, &mut out, &mut EscapedStream::new(&mut err, Styling::Plain)),
         ControlFlow::Continue(NotRefused::Create)
     ));
     let up_to_date = Outcome::UpToDate;
     assert!(matches!(
-        lines.refusal(&up_to_date, &mut out, &mut err),
+        lines.refusal(&up_to_date, &mut out, &mut EscapedStream::new(&mut err, Styling::Plain)),
         ControlFlow::Continue(NotRefused::UpToDate)
     ));
     let update = Outcome::Update {
         spec_diff: "d".to_string(),
     };
     assert!(matches!(
-        lines.refusal(&update, &mut out, &mut err),
+        lines.refusal(&update, &mut out, &mut EscapedStream::new(&mut err, Styling::Plain)),
         ControlFlow::Continue(NotRefused::Update { spec_diff: "d" })
     ));
     let stale = Outcome::Stale {
         from_version: "0".to_string(),
     };
     assert!(matches!(
-        lines.refusal(&stale, &mut out, &mut err),
+        lines.refusal(&stale, &mut out, &mut EscapedStream::new(&mut err, Styling::Plain)),
         ControlFlow::Continue(NotRefused::Stale { from_version: "0" })
     ));
     assert!(out.is_empty() && err.is_empty());
@@ -227,7 +232,7 @@ fn only_a_conflict_or_a_refusal_is_a_refusal() {
         ),
     ] {
         assert!(
-            matches!(lines.refusal(&outcome, &mut out, &mut err), ControlFlow::Break(c) if c == code),
+            matches!(lines.refusal(&outcome, &mut out, &mut EscapedStream::new(&mut err, Styling::Plain)), ControlFlow::Break(c) if c == code),
             "{outcome:?}"
         );
     }

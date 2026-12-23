@@ -72,7 +72,7 @@ fn layout_mode_keeps_a_carriage_return_only_before_a_line_feed() {
 fn streamed(chunks: &[&[u8]]) -> Vec<u8> {
     let mut sink = Vec::new();
     {
-        let mut stream = EscapedStream::new(&mut sink);
+        let mut stream = EscapedStream::new(&mut sink, Styling::Plain);
         for chunk in chunks {
             std::io::Write::write_all(&mut stream, chunk).unwrap();
         }
@@ -181,7 +181,7 @@ fn a_flush_keeps_a_held_tail_and_a_crlf_split_by_it_stays_whole() {
     let probe = Probe::default();
     let mut inner = probe.clone();
     {
-        let mut stream = EscapedStream::new(&mut inner);
+        let mut stream = EscapedStream::new(&mut inner, Styling::Plain);
         std::io::Write::write_all(&mut stream, b"a\r").unwrap();
         std::io::Write::flush(&mut stream).unwrap();
         assert_eq!(probe.0.borrow().0, b"a", "the carriage return is still held");
@@ -272,7 +272,7 @@ impl std::io::Write for Failing {
 #[skuld::test]
 fn a_failing_inner_stream_returns_its_own_error_from_write_and_flush() {
     let mut inner = Failing;
-    let mut stream = EscapedStream::new(&mut inner);
+    let mut stream = EscapedStream::new(&mut inner, Styling::Plain);
 
     let e = std::io::Write::write_all(&mut stream, b"text").unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");

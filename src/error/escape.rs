@@ -9,6 +9,9 @@ use std::fmt;
 #[cfg(feature = "cli")]
 use std::io;
 
+#[cfg(feature = "cli")]
+use crate::cli::Styling;
+
 /// What is escaped: the controls (Cc: C0, DEL and C1), the line and paragraph separators, and the
 /// bidirectional embeddings, overrides and isolates. The rest of the format characters (ZWNJ, ZWJ,
 /// the soft hyphen, the direction marks) are text in some scripts and stay.
@@ -66,14 +69,18 @@ pub(crate) fn escape(text: &str) -> String {
 #[cfg(feature = "cli")]
 pub(crate) struct EscapedStream<'a> {
     inner: &'a mut dyn io::Write,
+    // Read by the styled labels, which come next.
+    #[expect(dead_code)]
+    styling: Styling,
     held: Vec<u8>,
 }
 
 #[cfg(feature = "cli")]
 impl<'a> EscapedStream<'a> {
-    pub(crate) fn new(inner: &'a mut dyn io::Write) -> Self {
+    pub(crate) fn new(inner: &'a mut dyn io::Write, styling: Styling) -> Self {
         EscapedStream {
             inner,
+            styling,
             held: Vec::new(),
         }
     }

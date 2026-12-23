@@ -41,8 +41,8 @@ use jiff::tz::{OffsetRound, TimeZone};
 use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 
 use super::ExitCode;
-use super::support::{InstalledIndex, print_line, state_str};
-use crate::error::{Chain, Error, Reason, Sink};
+use super::support::{InstalledIndex, Label, print_labeled, state_str};
+use crate::error::{Chain, Error, EscapedStream, Reason, Sink};
 use crate::manager::{Exit, Status};
 use crate::spec::DaemonKind;
 
@@ -406,9 +406,9 @@ pub(crate) fn unsupported(subcommand: &str) -> Report {
 // Rendering ===========================================================================================================
 
 /// Writes the entries of `report.errors` as `error:` lines, each under its id when it has one.
-pub(crate) fn print_errors(report: &Report, err: &mut dyn Write) {
+pub(crate) fn print_errors(report: &Report, err: &mut EscapedStream<'_>) {
     for error in &report.errors {
-        print_line(err, Some("error"), error.id.as_deref(), |sink| error.write_shown(sink));
+        print_labeled(err, Label::Error, error.id.as_deref(), |sink| error.write_shown(sink));
     }
 }
 
@@ -435,11 +435,11 @@ pub(crate) fn write(report: &Report, out: &mut dyn Write) -> std::io::Result<()>
 /// or full disk would leave an empty stdout beside exit `0`. The write failure
 /// is not a kind: kinds describe daemons, and there is no document left to
 /// carry one.
-pub(crate) fn emit(report: &Report, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+pub(crate) fn emit(report: &Report, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     match write(report, out) {
         Ok(()) => exit_code(report),
         Err(e) => {
-            print_line(err, Some("error"), None, |sink| {
+            print_labeled(err, Label::Error, None, |sink| {
                 write!(sink, "failed to write the --json document to stdout: {}", Chain(&e))
             });
             ExitCode::Error

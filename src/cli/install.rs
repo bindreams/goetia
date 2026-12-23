@@ -16,7 +16,7 @@ use super::support::{load_and_warn, print_error, print_line, require_elevation};
 use super::wait::{NOT_FOR_A_TASK, WaitArgs};
 use crate::backend::Identity;
 use crate::decide::Outcome;
-use crate::error::Result;
+use crate::error::{EscapedStream, Result};
 use crate::manager::flow::NOTHING_TO_ARM;
 use crate::manager::{Budget, ServiceManager, Step};
 use crate::shim::HostCommand;
@@ -50,13 +50,13 @@ pub struct Args {
     pub interactive: InteractiveArgs,
 }
 
-pub fn run(
+pub(crate) fn run(
     args: &Args,
     get_manager: &dyn Fn() -> Result<Box<dyn ServiceManager>>,
     is_elevated: &dyn Fn() -> bool,
     host: &dyn Fn() -> Result<HostCommand>,
     out: &mut dyn Write,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     let spec = match load_and_warn(&args.file, err) {
         Ok(spec) => spec,
@@ -168,7 +168,7 @@ fn refuse_for_a_task(spec: &DaemonSpec, args: &Args) -> Result<()> {
 /// (including any diff) always goes to `out`; a refusal or conflict
 /// additionally gets a one-line diagnostic on `err`, so a script that only
 /// captures stderr for errors still learns that an exit-1/5 run had one.
-fn report_outcome(id: &Id, outcome: &Outcome, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+fn report_outcome(id: &Id, outcome: &Outcome, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     let lines = Lines { id, mood: Mood::Done };
     let settled = match lines.refusal(outcome, out, err) {
         ControlFlow::Break(code) => return code,
@@ -186,7 +186,7 @@ fn report_outcome(id: &Id, outcome: &Outcome, out: &mut dyn Write, err: &mut dyn
             let _ = write!(out, "{spec_diff}");
         }
         NotRefused::Stale { from_version } => {
-            print_line(out, None, Some(id.as_str()), |sink| {
+            print_line(out, Some(id.as_str()), |sink| {
                 write!(sink, "regenerated (was built by goetia {from_version})")
             });
         }

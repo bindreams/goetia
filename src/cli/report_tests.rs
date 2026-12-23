@@ -3,6 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use jiff::tz::{Offset, TimeZone};
 
 use super::*;
+use crate::cli::Styling;
 use crate::manager::{DaemonStatus, Exit, State, TaskStatus};
 use crate::spec::DaemonKind;
 
@@ -231,7 +232,11 @@ fn emit_exits_one_when_only_the_flush_fails() {
     );
 
     let mut err = Vec::new();
-    let code = emit(&report, &mut FailingFlush, &mut err);
+    let code = emit(
+        &report,
+        &mut FailingFlush,
+        &mut EscapedStream::new(&mut err, Styling::Plain),
+    );
 
     assert_eq!(code, ExitCode::Error);
     let text = String::from_utf8(err).expect("stderr is UTF-8");
@@ -251,7 +256,11 @@ fn emit_exits_one_when_the_document_cannot_be_written() {
     );
 
     let mut err = Vec::new();
-    let code = emit(&report, &mut FailingWriter, &mut err);
+    let code = emit(
+        &report,
+        &mut FailingWriter,
+        &mut EscapedStream::new(&mut err, Styling::Plain),
+    );
 
     assert_eq!(code, ExitCode::Error);
     let text = String::from_utf8(err).expect("stderr is UTF-8");
@@ -268,7 +277,11 @@ fn a_write_failure_replaces_the_reports_own_code_whatever_it_was() {
         &[Kind::NotInstalled][..],
     ] {
         let report = report(kinds);
-        let code = emit(&report, &mut FailingWriter, &mut Vec::new());
+        let code = emit(
+            &report,
+            &mut FailingWriter,
+            &mut EscapedStream::new(&mut Vec::new(), Styling::Plain),
+        );
         assert_eq!(code, ExitCode::Error, "{:?}", kinds[0]);
     }
 }
@@ -279,7 +292,7 @@ fn emit_returns_the_reports_own_code_when_the_write_succeeds() {
     let mut out = Vec::new();
     let mut err = Vec::new();
 
-    let code = emit(&report, &mut out, &mut err);
+    let code = emit(&report, &mut out, &mut EscapedStream::new(&mut err, Styling::Plain));
 
     assert_eq!(code, exit_code(&report));
     assert_eq!(code, ExitCode::Indeterminate);
@@ -339,8 +352,8 @@ fn every_rendering_of_an_unusable_entry_has_the_same_prefix_and_reason() {
         assert_eq!(report.errors[0].message, message);
 
         let (mut err, mut warn) = (Vec::new(), Vec::new());
-        print_errors(&report, &mut err);
-        print_unusable_warnings(&index.unusable, &mut warn);
+        print_errors(&report, &mut EscapedStream::new(&mut err, Styling::Plain));
+        print_unusable_warnings(&index.unusable, &mut EscapedStream::new(&mut warn, Styling::Plain));
         assert_eq!(String::from_utf8(err).unwrap(), format!("error: x: {message}\n"));
         assert_eq!(String::from_utf8(warn).unwrap(), format!("warning: x: {message}\n"));
     }

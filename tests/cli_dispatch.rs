@@ -24,6 +24,8 @@ use goetia::testing::service_fields;
 #[path = "support/mod.rs"]
 mod support;
 
+use support::dispatch::{dispatch_get_manager, no_host};
+
 fn main() {
     goetia::testing::run_all();
 }
@@ -110,30 +112,6 @@ fn up_to_date_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     (fake, manifest)
 }
 
-/// Parse `args` and dispatch against an arbitrary `get_manager` closure,
-/// capturing stdout/stderr as strings. The lowest of the three layers here,
-/// for the paths where obtaining a manager is itself what fails, and for
-/// proving a subcommand never asks for one. `is_elevated` is passed
-/// straight through, so a test can hand in a closure that panics if called
-/// — proof a read-only subcommand never checks elevation. `host` likewise: `no_host` for a
-/// subcommand that must never ask for the host command, `fixed_host` for a dry-run that may.
-fn dispatch_get_manager(
-    args: &[&str],
-    get_manager: &dyn Fn() -> goetia::Result<Box<dyn ServiceManager>>,
-    is_elevated: &dyn Fn() -> bool,
-    host: &dyn Fn() -> goetia::Result<HostCommand>,
-) -> (i32, String, String) {
-    let cli = Cli::try_parse_from(args).unwrap_or_else(|e| panic!("parse {args:?}: {e}"));
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let code = cli::dispatch(&cli, get_manager, is_elevated, host, &mut out, &mut err);
-    (
-        code,
-        String::from_utf8(out).expect("stdout is UTF-8"),
-        String::from_utf8(err).expect("stderr is UTF-8"),
-    )
-}
-
 /// [`dispatch_get_manager`] against any cloneable manager — [`FlakyManager`]
 /// as well as [`Fake`].
 fn dispatch_with<M: ServiceManager + Clone + 'static>(
@@ -144,11 +122,6 @@ fn dispatch_with<M: ServiceManager + Clone + 'static>(
     let mgr = mgr.clone();
     let get_manager = move || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(mgr.clone())) };
     dispatch_get_manager(args, &get_manager, is_elevated, &fixed_host)
-}
-
-/// The `host` a subcommand that installs through a manager, or needs no shim, must never call.
-fn no_host() -> goetia::Result<HostCommand> {
-    panic!("only a Windows `install --dry-run` of a `protocol: plain` daemon asks for the host command")
 }
 
 /// A host command for a dry-run that may ask for one (`dispatch_with` hands it in); on Linux and

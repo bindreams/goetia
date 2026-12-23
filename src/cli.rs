@@ -44,6 +44,7 @@ mod support;
 pub mod uninstall;
 pub mod wait;
 
+use std::fmt::Write as _;
 use std::io::Write;
 
 use clap::{Parser, Subcommand};
@@ -54,6 +55,7 @@ pub use color::{ColorEnv, ColorWhen, Styling, color_when};
 pub use cosca::elevation::is_elevated;
 pub use exit::ExitCode;
 
+use self::support::{Label, print_labeled};
 use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
 use crate::shim::HostCommand;
@@ -94,7 +96,7 @@ where
 {
     Cli::try_parse_from(args).map_err(|e| {
         // `StyledStr`'s `Display` drops clap's colour, whose ESC bytes the stream would escape.
-        let mut stream = EscapedStream::new(if e.use_stderr() { err } else { out });
+        let mut stream = EscapedStream::new(if e.use_stderr() { err } else { out }, Styling::Plain);
         let _ = write!(stream, "{}", e.render());
         let _ = stream.flush();
         e.exit_code()
@@ -289,12 +291,12 @@ pub fn dispatch(
 ) -> i32 {
     // `out` is left alone under `--json`, which carries the exact text: U+2028 and the direction
     // controls are valid JSON as they are, where the wrapper's `\u{2028}` is not.
-    let mut err = EscapedStream::new(err);
+    let mut err = EscapedStream::new(err, Styling::Plain);
     let mut escaped_out;
     let out: &mut dyn Write = if cli.json {
         out
     } else {
-        escaped_out = EscapedStream::new(out);
+        escaped_out = EscapedStream::new(out, Styling::Plain);
         &mut escaped_out
     };
     run(cli, get_manager, is_elevated, host, out, &mut err).code()
@@ -306,7 +308,7 @@ fn run(
     is_elevated: &dyn Fn() -> bool,
     host: &dyn Fn() -> Result<HostCommand>,
     out: &mut dyn Write,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     let Command::Daemon(cmd) = &cli.command;
 
@@ -324,11 +326,12 @@ fn run(
     // the wait flags alike inert, and must keep accepting all three.
     // After the `--json` refusal, so that one wins when both apply.
     if matches!(cmd, DaemonCommand::Install(args) if args.wait.was_given() && !args.start && !args.dry_run) {
-        let _ = writeln!(
-            err,
-            "error: `--timeout`/`--no-timeout` need `--start`: `daemon install` on its own starts \
-             nothing, so there is nothing to wait for"
-        );
+        print_labeled(err, Label::Error, None, |sink| {
+            sink.write_str(
+                "`--timeout`/`--no-timeout` need `--start`: `daemon install` on its own starts nothing, so there is \
+                 nothing to wait for",
+            )
+        });
         return ExitCode::Usage;
     }
 

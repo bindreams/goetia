@@ -2,7 +2,8 @@ use super::{
     UndeterminedEntry, print_undetermined_warnings, print_unusable_warnings, print_warnings, require_elevation,
     state_str,
 };
-use crate::error::Reason;
+use crate::cli::Styling;
+use crate::error::{EscapedStream, Reason};
 use crate::manager::State;
 use crate::spec::{Id, Warning};
 
@@ -12,7 +13,7 @@ fn rendered(id: Option<Id>) -> String {
         message: "a message".to_string(),
     }];
     let mut out: Vec<u8> = Vec::new();
-    print_warnings(&warnings, &mut out);
+    print_warnings(&warnings, &mut EscapedStream::new(&mut out, Styling::Plain));
     String::from_utf8(out).expect("print_warnings writes utf-8")
 }
 
@@ -34,7 +35,14 @@ fn a_manifest_level_warning_is_printed_with_no_id() {
 fn a_subcommand_that_needs_elevation_is_named_in_backticks() {
     let mut err: Vec<u8> = Vec::new();
 
-    assert!(require_elevation("daemon install", &|| false, &mut err).is_err());
+    assert!(
+        require_elevation(
+            "daemon install",
+            &|| false,
+            &mut EscapedStream::new(&mut err, Styling::Plain)
+        )
+        .is_err()
+    );
 
     assert_eq!(
         String::from_utf8(err).unwrap(),
@@ -49,7 +57,7 @@ fn a_warning_is_printed_with_control_and_direction_characters_escaped() {
         message: "manifest directory `-f a\nb\u{202e}`".to_string(),
     }];
     let mut out: Vec<u8> = Vec::new();
-    print_warnings(&warnings, &mut out);
+    print_warnings(&warnings, &mut EscapedStream::new(&mut out, Styling::Plain));
     assert_eq!(
         String::from_utf8(out).unwrap(),
         concat!(r"warning: manifest directory `-f a\u{a}b\u{202e}`", "\n")
@@ -62,7 +70,7 @@ fn a_warning_is_printed_with_control_and_direction_characters_escaped() {
 fn an_unusable_or_undetermined_entry_is_printed_with_control_and_direction_characters_escaped() {
     let mut out: Vec<u8> = Vec::new();
     let unusable = std::collections::BTreeMap::from([("a\nb".to_string(), Reason::said("why\u{1b}[0m"))]);
-    print_unusable_warnings(&unusable, &mut out);
+    print_unusable_warnings(&unusable, &mut EscapedStream::new(&mut out, Styling::Plain));
     let undetermined = [
         UndeterminedEntry {
             name: Some("c\u{202e}d".to_string()),
@@ -73,7 +81,7 @@ fn an_unusable_or_undetermined_entry_is_printed_with_control_and_direction_chara
             reason: Reason::said("all\rgone"),
         },
     ];
-    print_undetermined_warnings(&undetermined, &mut out);
+    print_undetermined_warnings(&undetermined, &mut EscapedStream::new(&mut out, Styling::Plain));
     assert_eq!(
         String::from_utf8(out).unwrap(),
         concat!(
@@ -120,7 +128,7 @@ fn a_reason_wrapping_a_command_error_keeps_the_stderr_layout_of_the_report() {
 
     let mut out: Vec<u8> = Vec::new();
     let unusable = std::collections::BTreeMap::from([("x".to_string(), Reason::failed(command()))]);
-    print_unusable_warnings(&unusable, &mut out);
+    print_unusable_warnings(&unusable, &mut EscapedStream::new(&mut out, Styling::Plain));
     let undetermined = [
         UndeterminedEntry {
             name: Some("y".to_string()),
@@ -131,7 +139,7 @@ fn a_reason_wrapping_a_command_error_keeps_the_stderr_layout_of_the_report() {
             reason: Reason::failed(command()),
         },
     ];
-    print_undetermined_warnings(&undetermined, &mut out);
+    print_undetermined_warnings(&undetermined, &mut EscapedStream::new(&mut out, Styling::Plain));
     assert_eq!(
         String::from_utf8(out).unwrap(),
         format!(

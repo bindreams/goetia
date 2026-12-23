@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::Styling;
 use crate::cli::report::{ErrorReport, Kind};
 use crate::manager::{DaemonStatus, Exit, State, Status, TaskStatus};
 
@@ -13,7 +14,7 @@ fn rendered(id: Option<&str>, message: &str) -> (String, String) {
         undetermined: Vec::new(),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    print_text(&report, &mut out, &mut err);
+    print_text(&report, &mut out, &mut EscapedStream::new(&mut err, Styling::Plain));
     (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
@@ -118,7 +119,7 @@ fn a_failed_commands_stderr_is_printed_as_the_report_prints_it() {
         undetermined: Vec::new(),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    print_text(&report, &mut out, &mut err);
+    print_text(&report, &mut out, &mut EscapedStream::new(&mut err, Styling::Plain));
     assert_eq!(String::from_utf8(err).unwrap(), format!("error: x: {}\n", e.report()));
     assert!(
         e.report()

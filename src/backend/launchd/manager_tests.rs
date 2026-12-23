@@ -1149,7 +1149,8 @@ fn a_verb_handed_one_item_too_few_trips_the_assertion() {
 #[skuld::test]
 fn a_restart_that_cannot_reserve_sends_nothing() {
     use crate::cli::wait::WaitArgs;
-    use crate::cli::{ExitCode, restart};
+    use crate::cli::{ExitCode, Styling, restart};
+    use crate::error::EscapedStream;
 
     type Allowance = fn(usize) -> test_allowance::Allowance;
     let (reapers, files) = counted(&[Step::Stop, Step::Start]);
@@ -1170,7 +1171,13 @@ fn a_restart_that_cannot_reserve_sends_nothing() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let _short = allow(n);
 
-        let code = restart::run(&args, &manager, &|| true, &mut out, &mut err);
+        let code = restart::run(
+            &args,
+            &manager,
+            &|| true,
+            &mut out,
+            &mut EscapedStream::new(&mut err, Styling::Plain),
+        );
 
         let err = String::from_utf8(err).unwrap();
         assert_eq!(code, ExitCode::Error, "{err}");
@@ -3404,7 +3411,8 @@ fn dry_run_and_diff_ask_launchd_nothing_and_install_start_is_refused_before_it_s
 ) {
     use crate::cli::interactive::InteractiveArgs;
     use crate::cli::wait::WaitArgs;
-    use crate::cli::{ExitCode, diff, install};
+    use crate::cli::{ExitCode, Styling, diff, install};
+    use crate::error::EscapedStream;
     use crate::shim::HostCommand;
 
     let name = format!("goetia-cli-{:x}", std::process::id());
@@ -3433,7 +3441,14 @@ fn dry_run_and_diff_ask_launchd_nothing_and_install_start_is_refused_before_it_s
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let host = || -> Result<HostCommand> { unreachable!("a launchd install never asks for the host command") };
-        let code = install::run(&args, &manager_over(script), &|| true, &host, &mut out, &mut err);
+        let code = install::run(
+            &args,
+            &manager_over(script),
+            &|| true,
+            &host,
+            &mut out,
+            &mut EscapedStream::new(&mut err, Styling::Plain),
+        );
         (code, String::from_utf8(err).unwrap())
     };
 
@@ -3452,7 +3467,12 @@ fn dry_run_and_diff_ask_launchd_nothing_and_install_start_is_refused_before_it_s
     let args = diff::Args {
         file: dir.path().to_path_buf(),
     };
-    let code = diff::run(&args, &manager_over(&script), &mut Vec::new(), &mut Vec::new());
+    let code = diff::run(
+        &args,
+        &manager_over(&script),
+        &mut Vec::new(),
+        &mut EscapedStream::new(&mut Vec::new(), Styling::Plain),
+    );
     assert_eq!(code, ExitCode::Drift, "diff reports the drift");
     script.assert_spent("neither --dry-run nor diff asks launchd");
 
