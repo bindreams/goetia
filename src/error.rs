@@ -215,22 +215,21 @@ pub enum Error {
         absence: PromptAbsence,
     },
 
-    /// The person asked for a real account's password cancelled the prompt (Ctrl+D or Esc): that account goes
-    /// without one.
+    /// The prompt for a real account's password was cancelled: that account goes without one.
     #[error("the prompt for the password of {kind} account `{account}` was cancelled")]
     PromptCancelled {
         account: String,
         kind: crate::spec::DaemonKind,
     },
 
-    /// The person asked for a real account's password interrupted the prompt (Ctrl+C): the whole command stops.
+    /// The prompt for a real account's password was interrupted: the whole command stops.
     #[error("the prompt for the password of {kind} account `{account}` was interrupted, so the command stopped")]
     PromptInterrupted {
         account: String,
         kind: crate::spec::DaemonKind,
     },
 
-    /// The prompt for a real account's password failed. Its [`remedy`](Error::remedy) is the variable.
+    /// The prompt for a real account's password failed.
     #[error("failed to ask for the password of {kind} account `{account}`")]
     PromptFailed {
         account: String,
@@ -1544,7 +1543,7 @@ impl fmt::Display for FolderRole {
     }
 }
 
-/// Why a person asked for a password gave none.
+/// Why a `PasswordPrompt` gave no password.
 #[derive(Debug, thiserror::Error)]
 pub enum PromptError {
     /// They stopped the prompt: this account goes without a password, and the command goes on.

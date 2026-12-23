@@ -166,9 +166,7 @@ use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, Protocol, User};
 // Scm =================================================================================================================
 
 /// The Windows service manager. Every operation opens exactly the SCM/registry handles it needs and
-/// closes them again. It holds the source of `protocol: plain` services' host, the check on the folder
-/// it lives in, the boundary to Task Scheduler, and who is asked for a password the variable does not
-/// give, with that prompt's answers.
+/// closes them again.
 pub struct Scm {
     /// `None` for [`Scm::new`]: no host to provide, and no files of the manager's own to sweep.
     shim: Option<Box<dyn ShimProvider>>,
@@ -451,21 +449,21 @@ impl InstalledService for WindowsSnapshot {
 /// The service half of every verb: what the Windows backend does for an id the SCM holds.
 impl Scm {
     /// The install lock of a daemon that runs under the shim host, taken as [`hosted_scope`] orders it, with the
-    /// password asked by `ask`. Before the lock: a manager with no provider is refused ([`Error::NoShimProvider`]).
-    /// While the lock is let go, and again once it is taken again, for every install, up to date or not: a `logs:` of
-    /// `spec` in goetia's logs folder ([`default_log::refuse_logs_in_folder`]), and one that others can change the path
-    /// of or whose folder is missing ([`check_log`], which `daemon` serves with the account the daemon runs as, and
-    /// `account` names as the install registers it; `daemon` is called only for a `logs:`, and is a lookup that changes
-    /// nothing). Once it is taken again, the files nothing references are swept (by the provider, in a folder that
-    /// exists and passes the folder check: see [`sweep_folder`]), and the host is provided and checked before anything
-    /// is read: `provide` must return `rendered`, the host the definition registers (the flow's render, from the
-    /// provider's `preview`: a sibling shim upgraded while the install waited on the lock would otherwise register a
-    /// file that was never placed), an absolute path that passes the folder check (which walks it and its ancestors),
-    /// to a file carrying this library's marker. A sweep that cannot read what is referenced or cannot delete a file
-    /// does not fail the install: the file is not what the install needs, and the next sweep finds it. The install flow
-    /// has rendered the definition already, so every refusal `render_for_install` can make (the previewed host's path,
-    /// an account, `restart: always`) has come before the lock is taken or the provider writes. `protocol: native` has
-    /// no host, so nothing is held or checked: its preconditions are `apply`'s, before any write.
+    /// password asked by `ask`. Refuses a manager with no provider ([`Error::NoShimProvider`]) before the lock. The
+    /// refusals [`hosted_scope`] runs, for every install, up to date or not, are a `logs:` of `spec` in goetia's logs
+    /// folder ([`default_log::refuse_logs_in_folder`]) and one others can change the path of or whose folder is
+    /// missing ([`check_log`], which `daemon` serves with the account the daemon runs as, and `account` names as the
+    /// install registers it; `daemon` is called only for a `logs:`, and is a lookup that changes nothing). Its
+    /// `provide` step sweeps the files nothing references (by the provider, in a folder that exists and passes the
+    /// folder check: see [`sweep_folder`]), then has the host provided and checks it: the provider must return
+    /// `rendered`, the host the definition registers (the flow's render, from the provider's `preview`: a sibling shim
+    /// upgraded while the install waited on the lock would otherwise register a file that was never placed), an
+    /// absolute path that passes the folder check (which walks it and its ancestors), to a file carrying this
+    /// library's marker. A sweep that cannot read what is referenced or cannot delete a file does not fail the
+    /// install: the file is not what the install needs, and the next sweep finds it. The install flow has rendered the
+    /// definition already, so every refusal `render_for_install` can make (the previewed host's path, an account,
+    /// `restart: always`) has come before the lock is taken or the provider writes. `protocol: native` has no host, so
+    /// nothing is held or checked: its preconditions are `apply`'s, before any write.
     fn begin_hosted_install(
         &self,
         spec: &DaemonSpec,
@@ -1167,7 +1165,7 @@ pub(super) fn start_after_stop_on<A: super::wait::ScmActor>(
     super::wait::request_start_after_stop(actor).map_err(|e| start_refused(id, e, refused))
 }
 
-/// The error of `start` for `e`, the start's ([`start_on`]).
+/// `e`, a failed start of `id`, as goetia's error. A logon refusal also calls `refused` ([`start_on`]).
 fn start_refused(id: &Id, e: std::io::Error, refused: impl FnOnce()) -> Error {
     if e.raw_os_error() == Some(ERROR_SERVICE_LOGON_FAILED as i32) {
         refused();

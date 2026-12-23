@@ -64,7 +64,7 @@ fn read_line(
             '\u{4}' | '\u{1B}' => return Ok(End::Cancelled),
             '\u{8}' | '\u{7F}' => {
                 if password.pop().is_some() {
-                    // Does not go up a row: the stars above stay, which the README states.
+                    // Does not go up a row: the stars above stay.
                     show(write, "\u{8} \u{8}")?;
                 }
             }

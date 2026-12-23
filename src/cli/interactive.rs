@@ -40,7 +40,6 @@ pub enum Console {
 }
 
 impl Console {
-    /// The console of a command whose stdin is a console or not, and whose stderr is a terminal or not.
     pub fn of(stdin_is_console: bool, stderr_is_terminal: bool) -> Console {
         match (stdin_is_console, stderr_is_terminal) {
             (false, true) => Console::Absent,
