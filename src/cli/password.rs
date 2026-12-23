@@ -6,8 +6,8 @@ use std::fs::File;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle};
 
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-use windows_sys::Win32::Globalization::{CP_UTF8, MB_ERR_INVALID_CHARS, MB_USEGLYPHCHARS, MultiByteToWideChar};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_FLAGS, ERROR_NO_UNICODE_TRANSLATION, WAIT_OBJECT_0};
+use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MB_USEGLYPHCHARS, MultiByteToWideChar};
 use windows_sys::Win32::System::Console::{
     ALTNUMPAD_BIT, CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
     ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetConsoleOutputCP, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
@@ -108,9 +108,6 @@ fn set_mode(console: BorrowedHandle<'_>, mode: CONSOLE_MODE) -> io::Result<()> {
 /// The Alt key, as `winuser.h` numbers it.
 const VK_MENU: u16 = 0x12;
 
-/// The code page of GB18030.
-const GB18030: u32 = 54936;
-
 /// What is typed on a console, one UTF-16 unit at a time.
 struct Typing<'a> {
     keys: BorrowedHandle<'a>,
@@ -127,7 +124,7 @@ impl<'a> Typing<'a> {
     /// The next unit, waiting for one.
     fn next_unit(&mut self) -> io::Result<u16> {
         while self.left == 0 {
-            if let Some((unit, times)) = typed(&next_record(self.keys)?) {
+            if let Some((unit, times)) = typed(&next_record(self.keys)?)? {
                 (self.unit, self.left) = (unit, times);
             }
         }
@@ -138,10 +135,10 @@ impl<'a> Typing<'a> {
 
 /// The unit `record` types, and how many times. A key types as it goes down, except that a character given by its
 /// number (Alt and the keypad) comes as Alt goes up, and is converted if the console marks it as raw. A control character
-/// given so types nothing.
-fn typed(record: &INPUT_RECORD) -> Option<(u16, u16)> {
+/// given so types nothing. An error when a raw character cannot be converted.
+fn typed(record: &INPUT_RECORD) -> io::Result<Option<(u16, u16)>> {
     if u32::from(record.EventType) != KEY_EVENT {
-        return None;
+        return Ok(None);
     }
     // SAFETY: the record's type says that it holds a key event.
     let key = unsafe { record.Event.KeyEvent };
@@ -152,39 +149,71 @@ fn typed(record: &INPUT_RECORD) -> Option<(u16, u16)> {
         (true, _) => (unit, key.wRepeatCount.max(1)),
         (false, VK_MENU) => {
             let unit = if key.dwControlKeyState & ALTNUMPAD_BIT != 0 {
-                // The output code page, not the input one: it is what the console's own reader converts with.
-                // SAFETY: takes no pointer.
-                unit_of_raw(unit, unsafe { GetConsoleOutputCP() })?
+                match unit_of_raw(unit, output_code_page()?)? {
+                    Some(unit) => unit,
+                    None => return Ok(None),
+                }
             } else {
                 unit
             };
             // Alt+013 gives Enter's character and Alt+03 Ctrl+C's: a number typed for a password must not end it.
             if char::from_u32(unit.into()).is_some_and(char::is_control) {
-                return None;
+                return Ok(None);
             }
             (unit, 1)
         }
-        (false, _) => return None,
+        (false, _) => return Ok(None),
     };
     // A key that types nothing carries 0. Passed on, it would part the halves of a surrogate pair.
-    (unit != 0).then_some((unit, times))
+    Ok((unit != 0).then_some((unit, times)))
+}
+
+/// The console's output code page, not its input one: it is what the console's own reader converts with.
+fn output_code_page() -> io::Result<u32> {
+    // SAFETY: takes no pointer.
+    match unsafe { GetConsoleOutputCP() } {
+        0 => Err(io::Error::last_os_error()),
+        page => Ok(page),
+    }
 }
 
 /// The UTF-16 unit of `raw`, a character of `code_page`: one byte, or two with the first in the high byte. `None`
-/// where the bytes are no character.
-fn unit_of_raw(raw: u16, code_page: u32) -> Option<u16> {
+/// where the bytes are not one character; an error, which names the code page, where Windows cannot tell.
+fn unit_of_raw(raw: u16, code_page: u32) -> io::Result<Option<u16>> {
     let bytes = raw.to_be_bytes();
     let bytes = &bytes[usize::from(bytes[0] == 0)..];
-    // Without the first flag, bytes that are no character become a substitute one. The second gives a control character's
-    // glyph, as the console's own reader does; UTF-8 and GB18030 refuse it.
-    let flags = match code_page {
-        CP_UTF8 | GB18030 => MB_ERR_INVALID_CHARS,
-        _ => MB_ERR_INVALID_CHARS | MB_USEGLYPHCHARS,
+    // Room for two: the bytes can be two characters.
+    let mut units = [0; 2];
+    let mut convert = |flags| {
+        // SAFETY: `bytes` and `units` have the lengths passed beside them.
+        let written = unsafe {
+            MultiByteToWideChar(
+                code_page,
+                flags,
+                bytes.as_ptr(),
+                bytes.len() as i32,
+                units.as_mut_ptr(),
+                units.len() as i32,
+            )
+        };
+        done(written).map(|()| (written == 1).then_some(units[0]))
     };
-    let mut unit = 0;
-    // SAFETY: `bytes` has the length passed beside it; `unit` has room for the one unit asked for.
-    let written = unsafe { MultiByteToWideChar(code_page, flags, bytes.as_ptr(), bytes.len() as i32, &mut unit, 1) };
-    (written == 1).then_some(unit)
+    let failed_with = |e: &io::Error, code: u32| e.raw_os_error() == Some(code as i32);
+    // Without the first flag, bytes that are no character become a substitute one. The second gives a control character's
+    // glyph, as the console's own reader does; some code pages (UTF-8) refuse it.
+    let converted = match convert(MB_ERR_INVALID_CHARS | MB_USEGLYPHCHARS) {
+        Err(e) if failed_with(&e, ERROR_INVALID_FLAGS) => convert(MB_ERR_INVALID_CHARS),
+        converted => converted,
+    };
+    match converted {
+        Err(e) if failed_with(&e, ERROR_NO_UNICODE_TRANSLATION) => Ok(None),
+        converted => converted.map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("a character typed by its number cannot be read in the console's code page, {code_page}: {e}"),
+            )
+        }),
+    }
 }
 
 /// The next record of the console `keys`, waiting for one.

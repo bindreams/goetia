@@ -166,7 +166,8 @@ fn ctrl_c() -> INPUT_RECORD {
 /// A press with a repeat count of 0 is still a press.
 #[skuld::test]
 fn a_press_repeated_no_times_types_once() {
-    assert_eq!(typed(&key(true, 0, 0, u16::from(b'a'), 0)), Some((u16::from(b'a'), 1)));
+    let press = key(true, 0, 0, u16::from(b'a'), 0);
+    assert_eq!(typed(&press).unwrap(), Some((u16::from(b'a'), 1)));
 }
 
 /// Queues `records` in the console `keys`, as its keyboard would.
@@ -335,19 +336,28 @@ fn a_raw_character_is_converted_from_the_output_code_page() {
 }
 
 /// A raw character of two bytes has the first in its high byte. A pair that is no character of the code page types
-/// nothing, not a substitute.
+/// nothing, not a substitute, and so do two characters.
 #[skuld::test]
 fn a_raw_character_of_two_bytes_is_converted_as_a_pair() {
-    assert_eq!(unit_of_raw(0x82A0, 932), Some(0x3042));
-    assert_eq!(unit_of_raw(0x8120, 932), None);
+    assert_eq!(unit_of_raw(0x82A0, 932).unwrap(), Some(0x3042));
+    assert_eq!(unit_of_raw(0x8120, 932).unwrap(), None);
+    assert_eq!(unit_of_raw(0x4142, 437).unwrap(), None);
 }
 
 /// UTF-8 and GB18030 refuse a flag that the other code pages take.
 #[skuld::test]
 fn a_raw_character_is_converted_from_utf_8_and_gb18030() {
-    assert_eq!(unit_of_raw(0x41, 65001), Some(0x41));
-    assert_eq!(unit_of_raw(0xE1, 65001), None);
-    assert_eq!(unit_of_raw(0xB0A1, 54936), Some(0x554A));
+    assert_eq!(unit_of_raw(0x41, 65001).unwrap(), Some(0x41));
+    assert_eq!(unit_of_raw(0xE1, 65001).unwrap(), None);
+    assert_eq!(unit_of_raw(0xB0A1, 54936).unwrap(), Some(0x554A));
+}
+
+/// UTF-7 takes no flag, so a wrong character could not be told from a right one: the ask fails, naming the code page,
+/// rather than leave a typed character out of the password.
+#[skuld::test]
+fn a_raw_character_of_a_code_page_that_takes_no_flag_is_an_error() {
+    let e = unit_of_raw(0x41, 65000).unwrap_err();
+    assert!(e.to_string().contains("code page, 65000: "), "{e}");
 }
 
 /// `<con` gives a program a console for its standard input, open for reading only, which cannot change the console's
