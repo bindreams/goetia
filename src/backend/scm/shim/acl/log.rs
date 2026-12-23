@@ -23,9 +23,6 @@ use crate::backend::scm::sid::creator_owner;
 use crate::error::{LogRefusal, MissingLogFolder, is_escaped};
 use crate::spec::Id;
 
-/// `OBJECT_INHERIT_ACE`: the entry is passed on to the files made in the folder it is on.
-const OBJECT_INHERIT_ACE: u8 = 0x01;
-
 /// Judges `log`, the `logs:` path of the daemon `id`, which runs as `daemon`, whatever a manager's
 /// [`CheckPermissions`] is: no caller vouches for a path the user names. A refusal for the permissions of a folder
 /// on the way, of the log's own folder or of the log is [`Error::FolderUnsafe`] for a daemon's log, naming what was
@@ -302,27 +299,15 @@ fn open_as_itself(path: &Path) -> Result<Option<fs::File>> {
 }
 
 /// The file the shim makes at `path` in `folder`, as its permissions will be: the daemon's account owns it, and it
-/// holds each entry of the folder that is passed on to files, whether or not the entry applies to the folder itself
-/// (an entry that is inherit-only on the folder is the one to look for). `CREATOR OWNER` becomes the daemon's
+/// holds each entry the folder passes on to files ([`inherited_by_files`]). `CREATOR OWNER` becomes the daemon's
 /// account, as Windows makes it; `OWNER RIGHTS` is kept, as Windows keeps it. `CREATOR GROUP` is the primary group of
 /// that account, which is not read and is not trusted: an entry for it that lets it tamper with the file is refused.
 fn inherited_file(folder: &ObjectSecurity, daemon: &Sid, path: PathBuf) -> ObjectSecurity {
     let creator_owner = creator_owner();
-    let dacl = folder
-        .dacl
-        .iter()
-        .flatten()
-        .filter(|ace| ace.flags & OBJECT_INHERIT_ACE != 0)
-        .map(|ace| Ace {
-            trustee: if ace.trustee == creator_owner {
-                daemon.clone()
-            } else {
-                ace.trustee.clone()
-            },
-            flags: 0,
-            ..ace.clone()
-        })
-        .collect();
+    let mut dacl: Vec<Ace> = inherited_by_files(folder).collect();
+    for ace in dacl.iter_mut().filter(|ace| ace.trustee == creator_owner) {
+        ace.trustee = daemon.clone();
+    }
     ObjectSecurity {
         path,
         owner: daemon.clone(),

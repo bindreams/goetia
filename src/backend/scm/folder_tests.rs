@@ -147,17 +147,13 @@ fn a_logs_folder_that_appears_after_the_first_judgement_is_refused(#[fixture(scm
     assert_eq!(path, &logs);
 }
 
-/// A folder that is there, on a volume that keeps no ACLs (the named-pipe file system's root), is refused for the
-/// volume, where deleting it would not help, before it is held to how goetia makes it.
+/// Reading the permissions of a folder on a volume that keeps no ACLs (the named-pipe file system's root) refuses it for
+/// the volume, so that it is not held to how goetia makes it: deleting it would not help.
 #[skuld::test]
 fn a_folder_that_is_there_on_a_volume_that_keeps_no_acls_is_refused_for_the_volume() {
-    let refused = ensure_as_made(
-        Path::new(r"\\.\pipe\"),
-        &Descriptor::for_folder().unwrap(),
-        Making::Make,
-        &|_| Ok(Judged::Unjudged),
-    )
-    .unwrap_err();
+    let root = Path::new(r"\\.\pipe\");
+
+    let refused = read_permissions(&open_to_read_permissions(root).unwrap(), root).unwrap_err();
 
     assert!(matches!(refused, Error::FolderUnsafe { .. }), "{refused:?}");
 }
@@ -755,31 +751,43 @@ fn only_a_refusal_whose_command_takes_access_to_a_log_says_to_install_again(#[fi
         None
     };
     for (case, folder, change, logs, says_it) in [
-        ("logs, another owner", "logs", owner, as_made, false),
-        ("logs, an entry", "logs", entry, as_made, true),
-        ("logs, an unknown entry", "logs", unknown, as_made, true),
-        ("logs, unreadable", "logs", unreadable, as_made, true),
-        ("runs, an entry", "runs", entry, as_made, false),
-        ("runs, unreadable", "runs", unreadable, as_made, false),
-        ("Goetia, with logs as made", "", entry, as_made, false),
-        ("Goetia, with logs that inherits", "", entry, inheriting, true),
+        ("logs, another owner", OwnFolder::Logs, owner, as_made, false),
+        ("logs, an entry", OwnFolder::Logs, entry, as_made, true),
+        ("logs, an unknown entry", OwnFolder::Logs, unknown, as_made, true),
+        ("logs, unreadable", OwnFolder::Logs, unreadable, as_made, true),
+        ("runs, an entry", OwnFolder::Runs, entry, as_made, false),
+        ("runs, unreadable", OwnFolder::Runs, unreadable, as_made, false),
+        ("Goetia, with logs as made", OwnFolder::Goetia, entry, as_made, false),
+        (
+            "Goetia, with logs that inherits",
+            OwnFolder::Goetia,
+            entry,
+            inheriting,
+            true,
+        ),
         (
             "Goetia, unreadable, with logs that inherits",
-            "",
+            OwnFolder::Goetia,
             unreadable,
             inheriting,
             true,
         ),
-        ("Goetia, with logs unreadable", "", entry, unreadable, true),
-        ("Goetia, with no logs", "", entry, missing, false),
-        ("Goetia, with a link for logs", "", entry, link, false),
+        (
+            "Goetia, with logs unreadable",
+            OwnFolder::Goetia,
+            entry,
+            unreadable,
+            true,
+        ),
+        ("Goetia, with no logs", OwnFolder::Goetia, entry, missing, false),
+        ("Goetia, with a link for logs", OwnFolder::Goetia, entry, link, false),
     ] {
         let dir = tempfile::tempdir().unwrap();
         runs_under(dir.path())
             .ensure_roots(&FolderCheck::new(CheckPermissions::Disable))
             .unwrap();
         let _logs_access = logs(&logs_folder(dir.path()));
-        let changed = own_folder(dir.path(), folder);
+        let changed = folder.path(dir.path());
         let _access = change(&changed);
 
         let said = refusal(dir.path());
@@ -850,32 +858,16 @@ fn a_link_or_a_file_whose_permissions_may_not_be_read_is_refused_with_no_command
     assert_refused_as_no_folder(&refusal(dir.path()), &goetia, "a file");
 }
 
-/// Goetia's own folders under `program_data`, by name; an empty one is `Goetia` itself.
-const OWN_FOLDERS: [&str; 3] = ["", "logs", "runs"];
+const OWN_FOLDERS: [OwnFolder; 3] = [OwnFolder::Goetia, OwnFolder::Logs, OwnFolder::Runs];
 
-/// The path of the one of [`OWN_FOLDERS`] named `name`.
-fn own_folder(program_data: &Path, name: &str) -> PathBuf {
-    // `components` drops the separator that joining an empty name leaves.
-    goetia_folder(program_data).join(name).components().collect()
-}
-
-/// Makes goetia's folders as an install does, and then takes away the one named `name` with what is in it. Its path.
-fn all_but(program_data: &Path, name: &str) -> PathBuf {
+/// Makes goetia's folders as an install does, and then takes away `own` with what is in it. Its path.
+fn all_but(program_data: &Path, own: OwnFolder) -> PathBuf {
     runs_under(program_data)
         .ensure_roots(&FolderCheck::new(CheckPermissions::Disable))
         .unwrap();
-    let folder = own_folder(program_data, name);
+    let folder = own.path(program_data);
     fs::remove_dir_all(&folder).unwrap();
     folder
-}
-
-/// What goetia gives the folder named `name`.
-fn descriptor_of(name: &str) -> Descriptor {
-    match name {
-        "logs" => Descriptor::for_logs(),
-        _ => Descriptor::for_folder(),
-    }
-    .unwrap()
 }
 
 /// A junction or a file with goetia's own owner and permissions, as the printed command leaves one, is still no folder
@@ -884,30 +876,30 @@ fn descriptor_of(name: &str) -> Descriptor {
 fn a_link_or_a_file_with_goetias_owner_and_permissions_is_refused_with_no_command(
     #[fixture(scm_group)] _group: &Group,
 ) {
-    for name in OWN_FOLDERS {
+    for own in OWN_FOLDERS {
         let dir = tempfile::tempdir().unwrap();
         let target = tempfile::tempdir().unwrap();
-        let folder = all_but(dir.path(), name);
-        let descriptor = descriptor_of(name);
+        let folder = all_but(dir.path(), own);
+        let descriptor = own.descriptor().unwrap();
         descriptor
             .create_each(std::slice::from_ref(&folder), &Judged::Unjudged)
             .unwrap();
         make_mount_point(&folder, target.path());
         let link = read_path(&folder).unwrap();
-        assert!(is_as_wanted(&link, &descriptor.wanted().unwrap()), "`{name}`: {link:?}");
+        assert!(is_as_wanted(&link, &descriptor.wanted().unwrap()), "{own:?}: {link:?}");
 
         let made = runs_under(dir.path()).ensure_roots(&FolderCheck::new(CheckPermissions::Disable));
 
         let through = fs::read_dir(target.path()).unwrap().count();
-        assert_eq!(through, 0, "`{name}`: nothing is made through the link");
+        assert_eq!(through, 0, "{own:?}: nothing is made through the link");
         let said = made.expect_err("a link is refused").report().to_string();
-        assert_refused_as_no_folder(&said, &folder, &format!("a link at `{name}`"));
+        assert_refused_as_no_folder(&said, &folder, &format!("a link at {own:?}"));
 
         fs::remove_dir(&folder).unwrap();
         fs::write(&folder, "").unwrap();
         set_owner(&folder, "S-1-5-32-544");
         set_dacl(&descriptor, &folder).unwrap();
-        assert_refused_as_no_folder(&refusal(dir.path()), &folder, &format!("a file at `{name}`"));
+        assert_refused_as_no_folder(&refusal(dir.path()), &folder, &format!("a file at {own:?}"));
     }
 }
 
@@ -930,14 +922,14 @@ fn a_link_with_goetias_owner_and_permissions_is_refused_where_nothing_is_made(#[
 #[skuld::test]
 fn a_link_put_in_the_folders_place_before_the_command_is_refused_after_it(#[fixture(scm_group)] _group: &Group) {
     for (shell, run) in SHELLS {
-        for name in OWN_FOLDERS {
-            let case = format!("`{name}`, in {shell}");
+        for own in OWN_FOLDERS {
+            let case = format!("{own:?}, in {shell}");
             let dir = tempfile::tempdir().unwrap();
             let target = tempfile::tempdir().unwrap();
             write_kept(target.path());
             let security = || [target.path().to_path_buf(), target.path().join(KEPT)].map(|at| read_path(&at).unwrap());
             let before = security();
-            let folder = all_but(dir.path(), name);
+            let folder = all_but(dir.path(), own);
             make_inheriting(&folder);
             let said = refusal(dir.path());
             fs::remove_dir(&folder).unwrap();
@@ -998,14 +990,14 @@ fn goetias_folder_is_not_made_where_its_parent_leads_since_it_was_judged() {
 }
 
 /// The refusal of the folder `changed` that `change` changes after it was found as made, while the folder `judged` is
-/// judged, both by name ([`OWN_FOLDERS`]).
+/// judged.
 fn refusal_of_a_folder_changed_while_judged(
     program_data: &Path,
-    (judged, changed): (&str, &str),
+    (judged, changed): (OwnFolder, OwnFolder),
     change: impl Fn(&Path),
 ) -> String {
     make_goetia_folders(program_data, |_| Ok(Judged::Unjudged)).unwrap();
-    let (judged, changed) = (own_folder(program_data, judged), own_folder(program_data, changed));
+    let (judged, changed) = (judged.path(program_data), changed.path(program_data));
 
     let refused = make_goetia_folders(program_data, |path| {
         if path != judged {
@@ -1021,7 +1013,11 @@ fn refusal_of_a_folder_changed_while_judged(
     said
 }
 
-const JUDGED_AND_CHANGED: [(&str, &str); 3] = [("", ""), ("logs", ""), ("logs", "logs")];
+const JUDGED_AND_CHANGED: [(OwnFolder, OwnFolder); 3] = [
+    (OwnFolder::Goetia, OwnFolder::Goetia),
+    (OwnFolder::Logs, OwnFolder::Goetia),
+    (OwnFolder::Logs, OwnFolder::Logs),
+];
 
 /// A folder of goetia's that another account takes over after it was found as made, while it or one in it is judged,
 /// is refused with what differs and the command too.
@@ -1078,7 +1074,7 @@ fn a_folder_that_becomes_a_link_while_it_is_judged_is_refused_as_one(#[fixture(s
     let target = tempfile::tempdir().unwrap();
     set_owner(target.path(), USERS);
 
-    let said = refusal_of_a_folder_changed_while_judged(dir.path(), ("logs", "logs"), |logs| {
+    let said = refusal_of_a_folder_changed_while_judged(dir.path(), (OwnFolder::Logs, OwnFolder::Logs), |logs| {
         make_mount_point(logs, target.path());
     });
 

@@ -291,6 +291,10 @@ fn files_inherit_otherwise_where_an_entry_for_them_differs() {
         ("an entry missing", only_system, true),
         ("no permission list", no_dacl, true),
     ] {
-        assert_eq!(files_inherit_otherwise(&logs, &logs_made()), otherwise, "{case}");
+        assert_eq!(files_inherit_otherwise(&logs, &[], &logs_made()), otherwise, "{case}");
     }
+    assert!(
+        files_inherit_otherwise(&logs_made(), &[5], &logs_made()),
+        "an entry of a kind goetia does not know"
+    );
 }

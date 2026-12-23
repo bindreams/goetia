@@ -4,13 +4,9 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Ace, FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, INHERIT_ONLY_ACE, ObjectSecurity, Sid, map_generic,
+    Ace, CONTAINER_INHERIT_ACE, FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, INHERIT_ONLY_ACE,
+    INHERITED_ACE, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, ObjectSecurity, Sid, inherited_by_files, map_generic,
 };
-
-const OBJECT_INHERIT_ACE: u8 = 0x01;
-const CONTAINER_INHERIT_ACE: u8 = 0x02;
-const NO_PROPAGATE_INHERIT_ACE: u8 = 0x04;
-const INHERITED_ACE: u8 = 0x10;
 
 /// The sets of rights Windows' own permission dialog names, the widest first.
 const NAMED_SETS: [(u32, &str); 4] = [
@@ -96,20 +92,18 @@ pub(crate) fn differences(
 }
 
 /// Whether a file that inherits its permissions from the folder has others from `actual` than it would from `wanted`.
-/// With no DACL in `actual`, what the files have is not known from it, and the answer is that they do.
-pub(crate) fn files_inherit_otherwise(actual: &ObjectSecurity, wanted: &ObjectSecurity) -> bool {
+/// With no DACL in `actual`, or with entries it leaves out (`unknown`, as for [`differences`]), what the files have is
+/// not known from it, and the answer is that they do.
+pub(crate) fn files_inherit_otherwise(actual: &ObjectSecurity, unknown: &[u8], wanted: &ObjectSecurity) -> bool {
     let for_files = |folder: &ObjectSecurity| {
-        let entries = folder.dacl.iter().flatten();
-        let entries = entries
-            .filter(|ace| ace.flags & OBJECT_INHERIT_ACE != 0)
+        inherited_by_files(folder)
             .map(|ace| Ace {
-                flags: 0,
                 mask: map_generic(ace.mask),
-                ..ace.clone()
-            });
-        entries.collect::<BTreeSet<_>>()
+                ..ace
+            })
+            .collect::<BTreeSet<_>>()
     };
-    actual.dacl.is_none() || for_files(actual) != for_files(wanted)
+    actual.dacl.is_none() || !unknown.is_empty() || for_files(actual) != for_files(wanted)
 }
 
 fn entry(ace: &Ace, name: impl Fn(&Sid) -> String) -> String {

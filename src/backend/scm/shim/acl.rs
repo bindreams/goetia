@@ -146,7 +146,12 @@ pub(crate) struct Unsafe {
     pub(crate) right: &'static str,
 }
 
+// The ACE header's flags.
+const OBJECT_INHERIT_ACE: u8 = 0x01;
+const CONTAINER_INHERIT_ACE: u8 = 0x02;
+const NO_PROPAGATE_INHERIT_ACE: u8 = 0x04;
 const INHERIT_ONLY_ACE: u8 = 0x08;
+const INHERITED_ACE: u8 = 0x10;
 
 const DELETE: u32 = 0x1_0000;
 const WRITE_DAC: u32 = 0x4_0000;
@@ -302,6 +307,18 @@ fn map_generic(mask: u32) -> u32 {
     mapped
 }
 
+/// The entries a file made in `folder` inherits, as they are on the file: each that is passed on to files, whether or
+/// not it applies to the folder itself. `CREATOR OWNER` is kept, where Windows puts the account that makes the file.
+fn inherited_by_files(folder: &ObjectSecurity) -> impl Iterator<Item = Ace> {
+    let entries = folder.dacl.iter().flatten();
+    entries
+        .filter(|ace| ace.flags & OBJECT_INHERIT_ACE != 0)
+        .map(|ace| Ace {
+            flags: 0,
+            ..ace.clone()
+        })
+}
+
 // FolderCheck =========================================================================================================
 
 /// Whether the manager checks the shim folder's permissions.
@@ -450,7 +467,6 @@ mod system {
     };
 
     use super::{Ace, BYPASS_ACCESS_CONTROL_ON, ObjectKind, ObjectSecurity, Sid, Unsafe, everyone};
-    use crate::backend::scm::dir::open_to_read_permissions;
     use crate::error::{Error, Result};
 
     // The ACE types a file's DACL can hold: allow and deny, plain or conditional. A conditional ACE
@@ -804,11 +820,11 @@ mod system {
         read_object(&file, shown)
     }
 
-    /// [`read_path`] of a folder, asking for no more than the right to read its owner and permissions, with the types
-    /// of the entries of a kind goetia does not know, which the DACL leaves out. Its kind is not read: what is there
-    /// may be no folder.
-    pub(crate) fn read_permissions(folder: &Path) -> Result<(ObjectSecurity, Vec<u8>)> {
-        let file = open_to_read_permissions(folder).map_err(|e| Error::os_at("read the permissions of", folder, e))?;
+    /// The owner and DACL of what is to be a folder of goetia's own, on a volume that keeps ACLs, and the types of the
+    /// entries goetia does not know, which the DACL leaves out. `file` is `folder` as
+    /// [`open_to_read_permissions`](crate::backend::scm::dir::open_to_read_permissions) opened it. The result's `kind`
+    /// is `Folder` whatever is there.
+    pub(crate) fn read_permissions(file: &File, folder: &Path) -> Result<(ObjectSecurity, Vec<u8>)> {
         let handle = file.as_raw_handle() as HANDLE;
         let shown = display_path(folder);
         require_acls(handle, &shown)?;

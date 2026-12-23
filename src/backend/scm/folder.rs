@@ -14,6 +14,7 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
+use super::dir::open_to_read_permissions;
 use super::shim::acl::{
     Descriptor, Judged, account_name, differences, display_path, file_owner, files_inherit_otherwise, is_as_wanted,
     is_trusted, is_unreadable, missing_components, open_unfollowed, read_permissions, require_acls_under,
@@ -39,9 +40,42 @@ pub(crate) fn logs_folder(program_data: &Path) -> PathBuf {
     goetia_folder(program_data).join("logs")
 }
 
-/// `<program_data>\Goetia\runs`: what holds the run records of every task.
-pub(crate) fn runs_folder(program_data: &Path) -> PathBuf {
-    goetia_folder(program_data).join("runs")
+/// A folder goetia makes for itself under `%ProgramData%`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnFolder {
+    /// [`goetia_folder`].
+    Goetia,
+    /// [`logs_folder`].
+    Logs,
+    /// `Goetia\runs`: what holds the run records of every task.
+    Runs,
+}
+
+impl OwnFolder {
+    pub(crate) fn path(self, program_data: &Path) -> PathBuf {
+        match self {
+            Self::Goetia => goetia_folder(program_data),
+            Self::Logs => logs_folder(program_data),
+            Self::Runs => goetia_folder(program_data).join("runs"),
+        }
+    }
+
+    /// The owner and permissions goetia makes it with.
+    pub(crate) fn descriptor(self) -> Result<Descriptor> {
+        match self {
+            Self::Goetia | Self::Runs => Descriptor::for_folder(),
+            Self::Logs => Descriptor::for_logs(),
+        }
+    }
+
+    /// The folder of goetia's own it is in, if any, and then itself.
+    fn outermost_first(self) -> &'static [OwnFolder] {
+        match self {
+            Self::Goetia => &[Self::Goetia],
+            Self::Logs => &[Self::Goetia, Self::Logs],
+            Self::Runs => &[Self::Goetia, Self::Runs],
+        }
+    }
 }
 
 /// Makes `Goetia` and `Goetia\logs` under `program_data`. `Goetia` is made with [`Descriptor::for_folder`]
@@ -130,72 +164,65 @@ pub(crate) fn goetia_folders(
     judge: impl Fn(&Path) -> Result<Judged>,
     making: Making,
 ) -> Result<FolderOutcome> {
-    let judge = |path: &Path| judge_own(program_data, path, &judge);
-    let goetia = goetia_folder(program_data);
-    let found = judged(&goetia, &Descriptor::for_folder()?, &judge, making)?;
+    let found = judged(program_data, OwnFolder::Goetia, &judge, making)?;
     if found == FolderOutcome::Absent || making == Making::Nothing {
         return Ok(found);
     }
-    judged(&logs_folder(program_data), &Descriptor::for_logs()?, &judge, making)?;
-    Ok(FolderOutcome::Present)
+    judged(program_data, OwnFolder::Logs, &judge, making)
 }
 
-/// [`ensure_as_made`] of `folder`, which `judge` judges after, and which must sit on a volume that keeps permissions.
+/// [`ensure_as_made`] of `own`, which `judge` judges after, and which must sit on a volume that keeps permissions.
 fn judged(
-    folder: &Path,
-    wanted: &Descriptor,
+    program_data: &Path,
+    own: OwnFolder,
     judge: &impl Fn(&Path) -> Result<Judged>,
     making: Making,
 ) -> Result<FolderOutcome> {
-    let outcome = ensure_as_made(folder, wanted, making, judge)?;
-    judge(folder)?;
+    let outcome = ensure_as_made(program_data, own, making, judge)?;
+    judge_own(program_data, own, judge)?;
     Ok(outcome)
 }
 
-/// Makes `folder`, whose parent exists, with `wanted` when it is missing; one that is there must be as
-/// `wanted` makes it (owner, protection and entries) or it is refused ([`Error::FolderNotAsMade`]). A folder
+/// Makes `own` under `program_data`, whose parent exists, when it is missing; one that is there must be a folder as
+/// goetia makes it (owner, protection and entries) or it is refused ([`Error::FolderNotAsMade`]). A folder
 /// is never repaired or adopted, and one that appears after it was found missing is refused. A missing folder is
-/// judged by `judge` first, which judges the folder it is made in, so that nothing is made under a folder that does
-/// not pass, and it is made in that folder as judged ([`Judged`]); one that appears while it is judged is held to how
-/// `wanted` makes it. Under [`Making::Nothing`] a folder that is missing is [`FolderOutcome::Absent`]: none is judged
-/// or made.
+/// judged by `judge` first ([`judge_own`]), which judges the folder it is made in, so that nothing is made under a
+/// folder that does not pass, and it is made in that folder as judged ([`Judged`]); one that appears while it is judged
+/// is held to how goetia makes it. Under [`Making::Nothing`] a folder that is missing is [`FolderOutcome::Absent`]:
+/// none is judged or made.
 pub(crate) fn ensure_as_made(
-    folder: &Path,
-    wanted: &Descriptor,
+    program_data: &Path,
+    own: OwnFolder,
     making: Making,
     judge: &impl Fn(&Path) -> Result<Judged>,
 ) -> Result<FolderOutcome> {
-    if missing_components(folder)?.is_empty() {
-        return held_as_made(folder, wanted);
+    let folder = own.path(program_data);
+    if missing_components(&folder)?.is_empty() {
+        return held_as_made(program_data, own);
     }
     if making == Making::Nothing {
         return Ok(FolderOutcome::Absent);
     }
-    let parent = judge(folder)?;
-    require_acls_under(folder)?;
-    let missing = missing_components(folder)?;
+    let parent = judge_own(program_data, own, judge)?;
+    require_acls_under(&folder)?;
+    let missing = missing_components(&folder)?;
     if missing.is_empty() {
-        return held_as_made(folder, wanted);
+        return held_as_made(program_data, own);
     }
-    wanted.create_each(&missing, &parent)?;
+    own.descriptor()?.create_each(&missing, &parent)?;
     Ok(FolderOutcome::Present)
 }
 
-/// `judge`'s judgement of `path`, which is one of goetia's own folders under `program_data`. One of those folders that
-/// it finds unsafe, or whose permissions it may not or cannot read, was changed since it was held to how goetia makes
-/// it, and is refused as one that is not as made. An access denied at a folder may come from the one it is in, so
-/// that one is held first.
-pub(crate) fn judge_own(program_data: &Path, path: &Path, judge: &impl Fn(&Path) -> Result<Judged>) -> Result<Judged> {
-    judge(path).or_else(|e| {
-        let refused = match &e {
-            Error::FolderUnsafe { path, .. } => Some(path),
-            Error::Os { path: Some(path), .. } if is_denied(&e) || is_unreadable(&e) => Some(path),
-            _ => None,
-        };
-        if let Some(refused) = refused.map(|path| display_path(path)) {
-            for (folder, wanted) in own_folders(program_data)? {
-                if refused.starts_with(display_path(&folder)) {
-                    held_as_made(&folder, &wanted)?;
+/// `judge`'s judgement of `own`. Where it refuses something on the way (unsafe, denied or unreadable), `own` and the
+/// folder of goetia's it is in, each if it is there, are first held to how goetia makes them, so that one changed since
+/// is refused as not as made; otherwise `judge`'s error stands. The outer one comes first, because a denial may come
+/// from it.
+fn judge_own(program_data: &Path, own: OwnFolder, judge: &impl Fn(&Path) -> Result<Judged>) -> Result<Judged> {
+    judge(&own.path(program_data)).or_else(|e| {
+        if matches!(e, Error::FolderUnsafe { .. }) || is_denied(&e) || is_unreadable(&e) {
+            for &own in own.outermost_first() {
+                if missing_components(&own.path(program_data))?.is_empty() {
+                    held_as_made(program_data, own)?;
                 }
             }
         }
@@ -208,68 +235,82 @@ fn is_denied(error: &Error) -> bool {
     matches!(error, Error::Os { .. }) && error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
 }
 
-/// Goetia's own folders under `program_data`, with what makes each, a folder before those in it.
-fn own_folders(program_data: &Path) -> Result<[(PathBuf, Descriptor); 3]> {
-    Ok([
-        (goetia_folder(program_data), Descriptor::for_folder()?),
-        (logs_folder(program_data), Descriptor::for_logs()?),
-        (runs_folder(program_data), Descriptor::for_folder()?),
-    ])
-}
-
-/// `Present` when `folder`, which is there, is as `wanted` makes it (owner, protection and entries), and
-/// [`Error::FolderNotAsMade`] when it is not, or when its owner and permissions may not be read (access denied). Reads
-/// only.
-fn held_as_made(folder: &Path, wanted: &Descriptor) -> Result<FolderOutcome> {
+/// `Present` when `own`, which is there, is a folder as goetia makes it (owner, protection and entries), and
+/// [`Error::FolderNotAsMade`] when it is not, or when its owner and permissions may not be read (access denied). A link
+/// or a file is refused whatever its owner and permissions: the command a refusal prints gives goetia's to a link that
+/// took the folder's place. Reads only.
+fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
+    let folder = own.path(program_data);
+    let type_unread = |e| Error::os_at("read the type of", &folder, e);
+    let wanted = own.descriptor()?;
     let expected = wanted.wanted()?;
-    let holds_logs = is_logs_folder(folder);
-    let found = match read_permissions(folder) {
-        Ok((actual, unknown)) if unknown.is_empty() && is_as_wanted(&actual, &expected) => {
+    let (read, metadata) = match open_to_read_permissions(&folder) {
+        Ok(file) => {
+            let read = read_permissions(&file, &folder)?;
+            // The type last: once the permissions are goetia's, no other account can open the folder to make it a link.
+            (Some(read), file.metadata().map_err(type_unread)?)
+        }
+        // By name: where the folder may not be opened, the folder it is in still says what it is.
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            (None, std::fs::symlink_metadata(&folder).map_err(type_unread)?)
+        }
+        Err(e) => return Err(Error::os_at("read the permissions of", &folder, e)),
+    };
+    let found = if !is_plain_directory(&metadata) {
+        OwnFolderFound::NotAFolder
+    } else {
+        if let Some((actual, unknown)) = &read
+            && unknown.is_empty()
+            && is_as_wanted(actual, &expected)
+        {
             return Ok(FolderOutcome::Present);
         }
-        Ok((actual, unknown)) => Some((
-            differences(&actual, &unknown, &expected, account_name),
-            holds_logs && files_inherit_otherwise(&actual, &expected),
-        )),
-        Err(e) if is_denied(&e) => None,
-        Err(e) => return Err(e),
-    };
-    // By name: where the folder may not be opened, the folder it is in still says what it is.
-    let metadata = std::fs::symlink_metadata(folder).map_err(|e| Error::os_at("read the type of", folder, e))?;
-    let found = if is_plain_directory(&metadata) {
         debug_assert_eq!(expected.owner, administrators(), "the command makes them the owner");
         // The command names the path as text, and Windows PowerShell takes no `\\?\` form.
         let path: Vec<u16> =
-            display_path(&std::path::absolute(folder).map_err(|e| Error::os_at("resolve", folder, e))?)
+            display_path(&std::path::absolute(&folder).map_err(|e| Error::os_at("resolve", &folder, e))?)
                 .as_os_str()
                 .encode_wide()
                 .collect();
         let command = restoring_command(&path, &wanted.dacl_sddl()?);
-        match found {
-            Some((differences, takes_log_access)) => OwnFolderFound::Folder {
-                differences,
+        let takes_log_access = match own {
+            OwnFolder::Goetia => logs_inherit(program_data),
+            // What the logs inherit cannot be told where it may not be read, so it may be an older goetia's.
+            OwnFolder::Logs => read
+                .as_ref()
+                .is_none_or(|(actual, unknown)| files_inherit_otherwise(actual, unknown, &expected)),
+            OwnFolder::Runs => false,
+        };
+        match read {
+            Some((actual, unknown)) => OwnFolderFound::Folder {
+                differences: differences(&actual, &unknown, &expected, account_name),
                 command,
                 takes_log_access,
             },
-            // What the logs inherit cannot be told, so it may be an older goetia's.
             None => OwnFolderFound::Unreadable {
                 command,
-                takes_log_access: holds_logs,
+                takes_log_access,
             },
         }
-    } else {
-        OwnFolderFound::NotAFolder
     };
     Err(Error::FolderNotAsMade {
-        path: folder.to_path_buf(),
+        path: folder,
         found: Box::new(found),
     })
 }
 
-/// Whether `folder`, one of goetia's own, is the [`logs_folder`].
-fn is_logs_folder(folder: &Path) -> bool {
-    let program_data = folder.parent().and_then(Path::parent);
-    program_data.is_some_and(|program_data| logs_folder(program_data) == folder)
+/// Whether `logs` under `program_data` is a folder that takes permissions from `Goetia`, or that cannot be told.
+fn logs_inherit(program_data: &Path) -> bool {
+    let logs = logs_folder(program_data);
+    let file = match open_to_read_permissions(&logs) {
+        Ok(file) => file,
+        Err(e) => return e.kind() != io::ErrorKind::NotFound,
+    };
+    // Nothing `Goetia` passes on reaches what a link leads to.
+    if file.metadata().is_ok_and(|metadata| !is_plain_directory(&metadata)) {
+        return false;
+    }
+    !read_permissions(&file, &logs).is_ok_and(|(actual, _)| actual.protected)
 }
 
 /// Whether `metadata`, read without following a link, is of a directory that is no link or other reparse point.

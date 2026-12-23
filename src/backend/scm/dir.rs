@@ -423,13 +423,16 @@ fn open_to_make(path: &Path) -> io::Result<File> {
     open_for_alone(path, MAKE_IN, FILE_DIRECTORY_FILE)
 }
 
-/// Opens the file or folder `path` to read its owner and permissions and nothing else of it, shared for everything. A
-/// link is opened as itself, not followed.
+/// Opens the file or folder `path` to read its owner, its permissions and its type and nothing else of it, shared for
+/// everything. A link is opened as itself, not followed.
+///
+/// The right to read the type (`FILE_READ_ATTRIBUTES`) refuses nothing that could be told without it: Windows grants it
+/// to whoever may list the folder `path` is in, which reading the type by name takes too.
 pub(in crate::backend::scm) fn open_to_read_permissions(path: &Path) -> io::Result<File> {
     // With backup intent, a caller that has the backup privilege enabled reads them whatever they are.
     open_for_alone(
         &verbatim(path)?,
-        READ_CONTROL,
+        READ_CONTROL | FILE_READ_ATTRIBUTES,
         FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
     )
 }
@@ -452,8 +455,8 @@ fn verbatim(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Opens `path` for `access` alone with the `NtCreateFile` options `options`, shared for everything. `NtCreateFile` and
-/// not `CreateFileW`, which adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to what is asked, so that what grants neither
-/// opens.
+/// not `CreateFileW`, which adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to what is asked, so that what does not grant
+/// them opens.
 fn open_for_alone(path: &Path, access: u32, options: u32) -> io::Result<File> {
     let wide = wide_null(path)?;
     let mut name = NtPath(UNICODE_STRING {
