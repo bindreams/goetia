@@ -1328,6 +1328,7 @@ fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_c
         found: Box::new(OwnFolderFound::Folder {
             differences: vec!["owner: a; goetia sets b".to_string(), "missing: c".to_string()],
             command: "mend /p".to_string(),
+            takes_log_access: false,
         }),
     };
     assert_eq!(
@@ -1336,7 +1337,7 @@ fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_c
          What differs:\n  - owner: a; goetia sets b\n  - missing: c\nAn older goetia may have made the folder this \
          way, or somebody changed it. First make sure the folder has not been tampered with: that it is still a folder \
          and not a link, and that nothing is in it that you do not expect. Then run this command in an elevated Command \
-         Prompt or PowerShell, and after it the goetia command again. This one gives the folder goetia's owner and \
+         Prompt or PowerShell, and after it the goetia command again. The command gives the folder goetia's owner and \
          permissions, and keeps the logs and records in it:\n    mend /p"
     );
     assert!(std::error::Error::source(&e).is_none());
@@ -1350,6 +1351,7 @@ fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_th
         path: PathBuf::from("/p"),
         found: Box::new(OwnFolderFound::Unreadable {
             command: "mend /p".to_string(),
+            takes_log_access: false,
         }),
     };
     assert_eq!(
@@ -1360,9 +1362,44 @@ fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_th
          administrator, do that first\nAn older goetia may have made the folder this way, or somebody changed it. \
          First make sure the folder has not been tampered with: that it is still a folder and not a link, and that \
          nothing is in it that you do not expect. Then run this command in an elevated Command Prompt or PowerShell, \
-         and after it the goetia command again. This one gives the folder goetia's owner and permissions, and keeps the \
+         and after it the goetia command again. The command gives the folder goetia's owner and permissions, and keeps the \
          logs and records in it:\n    mend /p"
     );
+}
+
+/// The sentence comes before the command, which ends the message, and only where the command has that effect.
+#[skuld::test]
+fn report_of_a_logs_folder_whose_command_takes_access_to_a_log_says_to_install_the_daemon_again() {
+    let command = || "mend /p".to_string();
+    let found = |takes_log_access| {
+        [
+            OwnFolderFound::Folder {
+                differences: vec!["missing: c".to_string()],
+                command: command(),
+                takes_log_access,
+            },
+            OwnFolderFound::Unreadable {
+                command: command(),
+                takes_log_access,
+            },
+        ]
+    };
+    let report = |found| {
+        let path = PathBuf::from("/p");
+        let found = Box::new(found);
+        Error::FolderNotAsMade { path, found }.report().to_string()
+    };
+    for (takes, keeps) in found(true).into_iter().zip(found(false)) {
+        let sentence = "A daemon that goetia 0.3 or older installed, and that runs as an account other than SYSTEM or \
+                        an administrator, cannot open its log in this folder after the command until you run \
+                        `goetia daemon install` for it again. ";
+        let says = report(takes);
+        assert!(
+            says.contains(&format!("{sentence}The command gives the folder")),
+            "{says}"
+        );
+        assert_eq!(says.replace(sentence, ""), report(keeps));
+    }
 }
 
 /// No command: it would give the link its permissions and make no folder.

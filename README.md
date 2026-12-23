@@ -1687,6 +1687,10 @@ refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gi
    Administrators the owner and replaces all of the folder's permissions. The logs and
    run records in the folder stay.
 3. Run `install` again. It checks each folder in turn, so it may refuse the next one.
+   Run it for every daemon that goetia 0.3 or older installed and that runs as an account
+   other than SYSTEM or an administrator: the log of such a daemon in `Goetia\logs` inherited
+   its account's access, which the command for `Goetia` or `logs` removes, and the daemon
+   cannot open the log until `install` grants the access again.
 
 A link or a file in the place of one of these folders is refused without a command:
 delete it, and `install` makes the folder.

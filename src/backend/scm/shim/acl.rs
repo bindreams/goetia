@@ -46,7 +46,7 @@ mod powershell;
 mod protected;
 
 #[cfg(windows)]
-pub(crate) use difference::differences;
+pub(crate) use difference::{differences, files_inherit_otherwise};
 #[cfg(windows)]
 pub(crate) use log::check_log;
 #[cfg(all(windows, any(test, feature = "testing")))]

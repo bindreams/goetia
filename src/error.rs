@@ -1482,11 +1482,15 @@ pub enum OwnFolderFound {
         differences: Vec<String>,
         /// The command that gives the folder goetia's owner and permissions.
         command: String,
+        /// Whether that command may take from a daemon of an older goetia the access to its default log.
+        takes_log_access: bool,
     },
     /// A folder whose owner and permissions goetia may not read (access denied).
     Unreadable {
         /// The command that gives the folder goetia's owner and permissions.
         command: String,
+        /// As for [`OwnFolderFound::Folder`].
+        takes_log_access: bool,
     },
 }
 
@@ -1885,22 +1889,30 @@ fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pie
             path.display()
         ))
     };
-    let (listed, command) = match found {
+    let (listed, command, takes_log_access) = match found {
         OwnFolderFound::NotAFolder => {
             return refusal(NOT_GOETIAS).text(
                 "; delete the folder (goetia makes it again; it holds the records of finished runs and the daemons' \
                  default logs, so keep any you want first) and run the command again",
             );
         }
-        OwnFolderFound::Folder { differences, command } => (
+        OwnFolderFound::Folder {
+            differences,
+            command,
+            takes_log_access,
+        } => (
             differences
                 .iter()
                 .fold(refusal(NOT_GOETIAS).text(". What differs:"), |lines, difference| {
                     lines.line_break().text(LISTED_ITEM).text(difference.as_str())
                 }),
             command,
+            *takes_log_access,
         ),
-        OwnFolderFound::Unreadable { command } => (
+        OwnFolderFound::Unreadable {
+            command,
+            takes_log_access,
+        } => (
             refusal("goetia may not read its owner and permissions (access denied)")
                 .text(". What differs:")
                 .line_break()
@@ -1911,7 +1923,15 @@ fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pie
                      administrator, do that first",
                 ),
             command,
+            *takes_log_access,
         ),
+    };
+    let install_again = if takes_log_access {
+        "A daemon that goetia 0.3 or older installed, and that runs as an account other than SYSTEM or an \
+         administrator, cannot open its log in this folder after the command until you run `goetia daemon install` for \
+         it again. "
+    } else {
+        ""
     };
     listed
         .line_break()
@@ -1919,9 +1939,10 @@ fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pie
             "An older goetia may have made the folder this way, or somebody changed it. First make sure the folder has \
              not been tampered with: that it is still a folder and not a link, and that nothing is in it that you do \
              not expect. Then run this command in an elevated Command Prompt or PowerShell, and after it the \
-             goetia command again. This one gives the folder goetia's owner and permissions, and keeps the logs and \
-             records in it:",
+             goetia command again. ",
         )
+        .text(install_again)
+        .text("The command gives the folder goetia's owner and permissions, and keeps the logs and records in it:")
         .then(statement_lines(std::slice::from_ref(command)))
 }
 

@@ -40,8 +40,8 @@
 //! masks of `Descriptor::for_runs`. The account can make the directory a mount point, so the directory is
 //! reached only through [`Dir`] (see the note of its module); [`Runs::remove_all`] alone takes a link, and
 //! deletes it. Every file in the directory is made, opened and deleted relative to that handle, never by
-//! path. The permissions are written on every `ensure`, to the directory alone and never to what is in it,
-//! so a reinstall that changes the account can still write and prune what the old account wrote.
+//! path. The owner and the permissions are written on every `ensure`, to the directory alone and never to what
+//! is in it, so a reinstall that changes the account can still write and prune what the old account wrote.
 //!
 //! The folders above it are goetia's to make ([`Runs::ensure_roots`]): a standard user can create
 //! `%ProgramData%\Goetia` first, so one that exists must be one goetia could trust, and `runs` must
@@ -466,9 +466,11 @@ impl Runs {
     }
 
     /// Makes the directory, in `runs`, which [`Runs::ensure_roots`] saw to, with permissions that name
-    /// `principals`, the accounts the task runs as; or, when it is there, sets its permissions to name them
-    /// ([`Descriptor::set_dacl_of`]: the directory alone, never what is in it). Call it on every write of
-    /// the task, so that a reinstall that changes the account can still write.
+    /// `principals`, the accounts the task runs as; or, when it is there, gives it the owner and permissions a new one
+    /// has ([`Descriptor::set_owner_and_dacl_of`]: the directory alone, never what is in it). Only an elevated token
+    /// can; an unelevated one, which no install is, sets the permissions alone. A directory in a `Goetia` another
+    /// account made first can be that account's, which as its owner could change the permissions back. Call it on every
+    /// write of the task, so that a reinstall that changes the account can still write.
     ///
     /// A directory that is there and is a link (the account can make one: see the module's note) is
     /// [`Error::RecordsDirLink`] and nothing is written to what it points to; the uninstall removes it
@@ -482,11 +484,18 @@ impl Runs {
         let made = ParentDir::open_own(&self.root, OwnFolderKind::Runs)
             .and_then(|runs| runs.create(OsStr::new(&self.id), &permissions));
         match made {
-            Err(Error::AlreadyExists { .. }) => Dir::open_for_dacl(&self.dir).and_then(|dir| {
-                permissions
-                    .set_dacl_of(dir.file())
-                    .map_err(|e| Error::os_at("set the permissions of", &self.dir, e))
-            }),
+            Err(Error::AlreadyExists { .. }) => {
+                // As for the default log: only an elevated token may assign Administrators as the owner.
+                let owner = cosca::elevation::is_elevated();
+                Dir::open_for_dacl(&self.dir, owner).and_then(|dir| {
+                    let set = if owner {
+                        permissions.set_owner_and_dacl_of(dir.file())
+                    } else {
+                        permissions.set_dacl_of(dir.file())
+                    };
+                    set.map_err(|e| Error::os_at("set the owner and permissions of", &self.dir, e))
+                })
+            }
             made => made,
         }?;
         self.reopen()

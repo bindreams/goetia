@@ -56,8 +56,8 @@ fn record(n: u8, started: u64) -> RunRecord {
 }
 
 /// The task's directory made plainly in `dir`, then given the permissions an install gives it for
-/// `principal`. A directory that exists has only its permissions set, which needs no elevation; making
-/// it with Administrators as its owner does, and is the tests of the `scm` group.
+/// `principal`. Setting the permissions of a directory that exists needs no elevation; making Administrators
+/// its owner does, and is the tests of the `scm` group.
 fn made_for(runs: &Runs, principal: &crate::backend::scm::sid::Sid) {
     fs::create_dir_all(&runs.dir).unwrap();
     runs.ensure(std::slice::from_ref(principal)).unwrap();

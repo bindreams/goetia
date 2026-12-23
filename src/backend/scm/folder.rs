@@ -15,8 +15,9 @@ use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
 use super::shim::acl::{
-    Descriptor, Judged, account_name, differences, display_path, file_owner, is_as_wanted, is_trusted, is_unreadable,
-    missing_components, open_unfollowed, read_permissions, require_acls_under, restoring_command,
+    Descriptor, Judged, account_name, differences, display_path, file_owner, files_inherit_otherwise, is_as_wanted,
+    is_trusted, is_unreadable, missing_components, open_unfollowed, read_permissions, require_acls_under,
+    restoring_command,
 };
 use super::sid::administrators;
 use super::wide::units_until_nul;
@@ -221,11 +222,15 @@ fn own_folders(program_data: &Path) -> Result<[(PathBuf, Descriptor); 3]> {
 /// only.
 fn held_as_made(folder: &Path, wanted: &Descriptor) -> Result<FolderOutcome> {
     let expected = wanted.wanted()?;
-    let differences = match read_permissions(folder) {
+    let holds_logs = is_logs_folder(folder);
+    let found = match read_permissions(folder) {
         Ok((actual, unknown)) if unknown.is_empty() && is_as_wanted(&actual, &expected) => {
             return Ok(FolderOutcome::Present);
         }
-        Ok((actual, unknown)) => Some(differences(&actual, &unknown, &expected, account_name)),
+        Ok((actual, unknown)) => Some((
+            differences(&actual, &unknown, &expected, account_name),
+            holds_logs && files_inherit_otherwise(&actual, &expected),
+        )),
         Err(e) if is_denied(&e) => None,
         Err(e) => return Err(e),
     };
@@ -240,9 +245,17 @@ fn held_as_made(folder: &Path, wanted: &Descriptor) -> Result<FolderOutcome> {
                 .encode_wide()
                 .collect();
         let command = restoring_command(&path, &wanted.dacl_sddl()?);
-        match differences {
-            Some(differences) => OwnFolderFound::Folder { differences, command },
-            None => OwnFolderFound::Unreadable { command },
+        match found {
+            Some((differences, takes_log_access)) => OwnFolderFound::Folder {
+                differences,
+                command,
+                takes_log_access,
+            },
+            // What the logs inherit cannot be told, so it may be an older goetia's.
+            None => OwnFolderFound::Unreadable {
+                command,
+                takes_log_access: holds_logs,
+            },
         }
     } else {
         OwnFolderFound::NotAFolder
@@ -251,6 +264,12 @@ fn held_as_made(folder: &Path, wanted: &Descriptor) -> Result<FolderOutcome> {
         path: folder.to_path_buf(),
         found: Box::new(found),
     })
+}
+
+/// Whether `folder`, one of goetia's own, is the [`logs_folder`].
+fn is_logs_folder(folder: &Path) -> bool {
+    let program_data = folder.parent().and_then(Path::parent);
+    program_data.is_some_and(|program_data| logs_folder(program_data) == folder)
 }
 
 /// Whether `metadata`, read without following a link, is of a directory that is no link or other reparse point.

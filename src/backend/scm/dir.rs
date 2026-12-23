@@ -46,7 +46,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileDispositionInfoEx,
     FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC,
+    READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::RtlFreeUnicodeString;
@@ -104,11 +104,11 @@ impl Dir {
         Self::open_with(path, ACCESS)?.not_a_link()
     }
 
-    /// [`Dir::open`] of a task's records directory, for a handle that will also write its permissions. A link is
-    /// [`Error::RecordsDirLink`].
-    pub(super) fn open_for_dacl(path: &Path) -> crate::error::Result<Dir> {
-        let dir =
-            Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL).map_err(|e| Error::os_at("open", path, e))?;
+    /// [`Dir::open`] of a task's records directory, for a handle that will also write its permissions and, with
+    /// `owner`, its owner. A link is [`Error::RecordsDirLink`].
+    pub(super) fn open_for_dacl(path: &Path, owner: bool) -> crate::error::Result<Dir> {
+        let access = ACCESS | WRITE_DAC | READ_CONTROL | if owner { WRITE_OWNER } else { 0 };
+        let dir = Self::open_with(path, access).map_err(|e| Error::os_at("open", path, e))?;
         if dir.link {
             return Err(dir.link_refusal());
         }
@@ -193,7 +193,7 @@ impl Dir {
         &self.path
     }
 
-    /// The handle, for the one call that takes it: the write of the directory's permissions, which needs a
+    /// The handle, for the one call that takes it: the write of the directory's owner and permissions, which needs a
     /// directory opened by [`Dir::open_for_dacl`].
     pub(super) fn file(&self) -> &File {
         &self.file

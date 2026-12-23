@@ -236,3 +236,61 @@ fn an_entry_of_an_unknown_kind_is_said_with_the_rest() {
         ["should not be there: an entry of a kind goetia does not know (type 5)"]
     );
 }
+
+/// `logs` as goetia makes it: nothing for Everyone.
+fn logs_made() -> ObjectSecurity {
+    let mut logs = made();
+    logs.dacl.as_mut().unwrap().pop();
+    logs
+}
+
+/// What `logs` passes to the files in it, for each way it is found, against what goetia's own passes.
+#[skuld::test]
+fn files_inherit_otherwise_where_an_entry_for_them_differs() {
+    let inherited = |mut folder: ObjectSecurity| {
+        folder.protected = false;
+        for ace in folder.dacl.iter_mut().flatten() {
+            ace.flags |= INHERITED;
+        }
+        folder
+    };
+    let with = |ace: Ace| {
+        let mut logs = logs_made();
+        logs.dacl.as_mut().unwrap().push(ace);
+        logs
+    };
+    let mut owned_by_users = logs_made();
+    owned_by_users.owner = users();
+    let mut no_dacl = logs_made();
+    no_dacl.dacl = None;
+    let mut only_system = logs_made();
+    only_system.dacl.as_mut().unwrap().pop();
+
+    for (case, logs, otherwise) in [
+        ("as made", logs_made(), false),
+        ("another owner", owned_by_users, false),
+        ("the same entries, inherited", inherited(logs_made()), false),
+        (
+            "goetia 0.3's",
+            inherited(with(allow(creator_owner(), FULL, ALL | INHERIT_ONLY))),
+            true,
+        ),
+        ("goetia 0.3's, once `Goetia` is mended", inherited(made()), true),
+        ("an entry of its own", with(allow(users(), FULL, ALL)), true),
+        (
+            "an entry files alone inherit",
+            with(allow(users(), FULL, OBJECT_INHERIT)),
+            true,
+        ),
+        ("an entry of the folder alone", with(allow(users(), FULL, 0)), false),
+        (
+            "an entry folders alone inherit",
+            with(allow(users(), FULL, CONTAINER_INHERIT)),
+            false,
+        ),
+        ("an entry missing", only_system, true),
+        ("no permission list", no_dacl, true),
+    ] {
+        assert_eq!(files_inherit_otherwise(&logs, &logs_made()), otherwise, "{case}");
+    }
+}

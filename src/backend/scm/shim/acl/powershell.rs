@@ -9,6 +9,10 @@
 /// - PowerShell would expand a `$` in the double quotes before the command runs, so what a variable would hold is kept
 ///   in the application domain. No cmdlet is used: started from a cmd that PowerShell 7 started, Windows PowerShell
 ///   loads PowerShell 7's.
+///
+/// Measured on Windows Server 2025: where a junction has taken the folder's place, or is in the folder, the command
+/// changes the junction and leaves what it leads to as it was. A file in the folder that inherits its permissions gets
+/// the folder's new ones, a hard link's target too; an ordinary user can only link a file they may already modify.
 pub(crate) fn restoring_command(path: &[u16], dacl: &str) -> String {
     let path = shell_quoted(path);
     format!(
