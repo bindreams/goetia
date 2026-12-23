@@ -340,7 +340,10 @@ fn sh_over(script: &str, directories: &[&Path]) -> Journalctl {
 }
 
 fn entries_of(journal: &Journalctl) -> Result<Vec<Entry>> {
-    let mut entries = journal.newest_first(&[Match::new("UNIT", "x.service")])?;
+    all_of(journal.newest_first(&[Match::new("UNIT", "x.service")])?)
+}
+
+fn all_of(mut entries: Box<dyn Entries>) -> Result<Vec<Entry>> {
     let mut all = Vec::new();
     while let Some(entry) = entries.next()? {
         all.push(entry);
@@ -447,6 +450,10 @@ fn one() -> Reservation {
     Reservation::make(0, 1).expect("a temp file")
 }
 
+fn read_after(journal: &Journalctl, scope: Scope, matches: &[Match], cursor: Option<&Cursor>) -> Result<Vec<Entry>> {
+    all_of(journal.read_after(scope, matches, cursor, &mut one())?)
+}
+
 const ECHO: &str = r#"printf '{"ARGS":"%s"}\n' "$*""#;
 
 /// The first entry of `follower`, which ends it.
@@ -481,11 +488,7 @@ fn every_query_passes_dash_a() {
         ),
         (
             "read after a cursor",
-            args_of(
-                journal
-                    .read_after(Scope::Manager, &unit, Some(&cursor), &mut one())
-                    .expect("read_after"),
-            ),
+            args_of(read_after(&journal, Scope::Manager, &unit, Some(&cursor)).expect("read_after")),
         ),
     ] {
         assert!(args.starts_with("-a -o json --no-pager --system "), "{what}: {args}");
@@ -559,11 +562,7 @@ fn only_the_managers_queries_read_the_system_journal_alone_and_from_pid_1() {
         ));
         assert_eq!(has(&follow, "--system"), manager, "follow {scope:?}: {follow}");
         assert_eq!(has(&follow, "_PID=1"), manager, "follow {scope:?}: {follow}");
-        let read = args_of(
-            journal
-                .read_after(scope, &unit, Some(&cursor), &mut one())
-                .expect("read_after"),
-        );
+        let read = args_of(read_after(&journal, scope, &unit, Some(&cursor)).expect("read_after"));
         assert_eq!(has(&read, "--system"), manager, "read_after {scope:?}: {read}");
         assert_eq!(has(&read, "_PID=1"), manager, "read_after {scope:?}: {read}");
     }
@@ -576,16 +575,8 @@ fn a_read_after_no_cursor_starts_at_the_start_and_binds_a_job_to_the_boot() {
     let journal = sh(ECHO);
     let job = [Match::new("UNIT", "x.service"), Match::new("JOB_ID", "7")];
 
-    let of_a_job = args_of(
-        journal
-            .read_after(Scope::Manager, &job, None, &mut one())
-            .expect("read_after"),
-    );
-    let of_a_unit = args_of(
-        journal
-            .read_after(Scope::Output, &job[..1], None, &mut one())
-            .expect("read_after"),
-    );
+    let of_a_job = args_of(read_after(&journal, Scope::Manager, &job, None).expect("read_after"));
+    let of_a_unit = args_of(read_after(&journal, Scope::Output, &job[..1], None).expect("read_after"));
 
     assert_eq!(
         of_a_job,
@@ -617,11 +608,7 @@ fn a_read_after_a_cursor_asks_for_every_match() {
         Match::new("_TRANSPORT", "stdout"),
     ];
 
-    let args = args_of(
-        journal
-            .read_after(Scope::Output, &matches, Some(&Cursor::of("c")), &mut one())
-            .expect("read_after"),
-    );
+    let args = args_of(read_after(&journal, Scope::Output, &matches, Some(&Cursor::of("c"))).expect("read_after"));
 
     assert_eq!(
         args,
@@ -632,15 +619,11 @@ fn a_read_after_a_cursor_asks_for_every_match() {
 #[skuld::test]
 fn a_read_after_discards_a_partial_trailing_line_and_fails_with_journalctls_words() {
     let journal = sh(r##"printf '{"N":"1"}\n{"N":'"##);
-    let all = journal
-        .read_after(Scope::Manager, &[], Some(&Cursor::of("c")), &mut one())
-        .expect("read_after");
+    let all = read_after(&journal, Scope::Manager, &[], Some(&Cursor::of("c"))).expect("read_after");
     assert_eq!(all.len(), 1);
 
     let journal = sh(r#"echo "Failed to seek" >&2; exit 1"#);
-    let e = journal
-        .read_after(Scope::Manager, &[], Some(&Cursor::of("c")), &mut one())
-        .expect_err("it failed");
+    let e = read_after(&journal, Scope::Manager, &[], Some(&Cursor::of("c"))).expect_err("it failed");
     assert!(e.report().to_string().contains("Failed to seek"), "{e}");
 }
 
@@ -657,9 +640,7 @@ fn entries_decode_a_message_given_as_a_byte_array() {
 fn a_message_of_4088_bytes_arrives_whole() {
     let journal = sh(r#"printf '{"MESSAGE":"'; head -c 4088 /dev/zero | tr '\0' x; printf '"}\n'"#);
 
-    let all = journal
-        .read_after(Scope::Manager, &[], Some(&Cursor::of("c")), &mut one())
-        .expect("read_after");
+    let all = read_after(&journal, Scope::Manager, &[], Some(&Cursor::of("c"))).expect("read_after");
 
     assert_eq!(all[0].bytes("MESSAGE").map(<[u8]>::len), Some(4088));
 }
@@ -765,7 +746,7 @@ fn cursors(entries: Vec<Entry>) -> Result<Vec<String>> {
 const READS: [(&str, Read); 5] = [
     ("newest_first", |journal| cursors(entries_of(journal)?)),
     ("read_after", |journal| {
-        cursors(journal.read_after(Scope::Output, &[], None, &mut one())?)
+        cursors(read_after(journal, Scope::Output, &[], None)?)
     }),
     ("tail", |journal| {
         Ok(journal
@@ -937,9 +918,7 @@ fn a_repeated_reads_error_has_none_of_the_dropped_reads_words() {
     let later = r#"echo "the kept read said this" >&2; exit 1"#;
     let journal = sh_over(&first_then(dir.path(), first, later), &[dir.path()]);
 
-    let e = journal
-        .read_after(Scope::Output, &[], None, &mut one())
-        .expect_err("the second read failed");
+    let e = read_after(&journal, Scope::Output, &[], None).expect_err("the second read failed");
 
     assert!(
         matches!(&e, Error::Command { stderr, .. } if stderr == "the kept read said this"),

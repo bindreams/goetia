@@ -964,7 +964,8 @@ Where a task's output goes:
   note and the exact exit). Lifting the limit is host-wide: `RateLimitBurst=0`
   under `[Journal]` in a `journald.conf.d` drop-in, and a restart of journald.
   If `run` cannot go on reading the journal while the task runs, it prints a note
-  with the reason and shows the rest of the output when the run ends.
+  with the reason and, when the run ends, shows what the journal still holds of
+  the rest.
 - **launchd and Windows without `logs`**: nowhere goetia reads, and a Windows
   task writes its output to `NUL`. `run` waits, reports the exit, and says why
   it shows no output. This is deliberate: a task with no `logs` may have none

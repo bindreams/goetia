@@ -333,7 +333,8 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobE
     match job_ended.try_recv() {
         Ok(Ok(())) => {
             journal.sync()?;
-            for entry in journal.read_after(Scope::Manager, &query, None, draws)? {
+            let mut entries = journal.read_after(Scope::Manager, &query, None, draws)?;
+            while let Some(entry) = entries.next()? {
                 if let Some(started) = started_by(&entry, id)? {
                     return Ok(started);
                 }
@@ -454,20 +455,23 @@ impl Run {
             Ending::NoExit { result } => result,
         };
         // No sync: the manager sent an exit before the "Failed with result" just read, so it is stored.
-        let entries = self
-            .journal
-            .read_after(Scope::Manager, &query, None, &mut self.draws)
-            .map_err(|e| {
-                let unread = "the journal could not be read again for the run's exit";
-                self.unrecorded(format!("systemd failed the unit as `{result}`, and {unread}"), Some(e))
-            })?;
-        match entries.iter().find_map(ending_of) {
-            Some(Ending::Exit(exit)) => self.established(exit),
-            Some(Ending::NoExit { .. }) | None => Err(self.unrecorded(
-                format!("systemd failed the unit as `{result}` and recorded no exit for the run"),
-                None,
-            )),
+        let entries = self.journal.read_after(Scope::Manager, &query, None, &mut self.draws);
+        let unread = |e| {
+            let unread = "the journal could not be read again for the run's exit";
+            self.unrecorded(format!("systemd failed the unit as `{result}`, and {unread}"), Some(e))
+        };
+        let mut entries = entries.map_err(unread)?;
+        while let Some(entry) = entries.next().map_err(unread)? {
+            match ending_of(&entry) {
+                Some(Ending::Exit(exit)) => return self.established(exit),
+                Some(Ending::NoExit { .. }) => break,
+                None => {}
+            }
         }
+        Err(self.unrecorded(
+            format!("systemd failed the unit as `{result}` and recorded no exit for the run"),
+            None,
+        ))
     }
 
     /// The first terminal entry a follower of `query` gives. The follower is dropped when it returns.
@@ -545,13 +549,13 @@ pub(crate) struct JournalOutput {
 impl JournalOutput {
     /// Copies the run's output to `out` until the run has ended, which is when `ended` is closed:
     /// each line of the stream as it is written, then, once the follower is stopped and the journal
-    /// synced, the stream's lines it had not yet delivered. The marker line is not shown.
+    /// synced, the stream's lines it had not yet delivered, as they are read. The marker line is not shown.
     ///
-    /// A live read that fails is no failure of the stream: a note says so at once, and the rest of the
-    /// output is shown when the run has ended. Nor is a run whose marker is not in the journal after all
-    /// that (journald's rate limit dropped it, or systemd 255.0 skipped it), which shows a note instead of
-    /// lines ([`NO_MARKER`]). Any other failure ends the stream and is returned: of the read at the end, of
-    /// a write to `out`, or an entry that does not say what goetia needs of it.
+    /// A live read that fails is no failure of the stream: a note says so at once, and what the journal
+    /// still holds of the rest is shown when the run has ended. Nor is a run whose marker is not in the
+    /// journal after all that (journald's rate limit dropped it, or systemd 255.0 skipped it), which shows
+    /// a note instead of lines ([`NO_MARKER`]). Any other failure ends the stream and is returned: of the
+    /// read at the end, of a write to `out`, or an entry that does not say what goetia needs of it.
     pub(crate) fn stream(self, out: &mut dyn Write, ended: &Receiver<()>, exit_recorded: &AtomicBool) -> Result<()> {
         let JournalOutput {
             unit,
@@ -572,8 +576,8 @@ impl JournalOutput {
         );
         if let LiveOutcome::ReadFailed(e) = live(&mut selection, follower, watcher, out, ended)? {
             let note = format!(
-                "note: the run's output can no longer be shown as it is written ({}); the rest is shown when the \
-                 run ends\n",
+                "note: the run's output can no longer be shown as it is written ({}); what the journal still \
+                 holds of the rest is shown when the run ends\n",
                 e.report()
             );
             output::show(out, note.as_bytes())?;
@@ -616,10 +620,11 @@ impl Selection {
         }
     }
 
-    /// Takes the next of the unit's lines, in journal order: adds to `into` what of it is the run's
-    /// output. Before the marker nothing is the run's; the marker is the first line with its text and
-    /// is not output; after it every line of its stream is, the same text again included.
-    fn take(&mut self, entry: &Entry, into: &mut Vec<u8>) -> Result<()> {
+    /// Takes the next of the unit's lines, in journal order: writes to `out` what of it is the run's
+    /// output. Before the marker nothing is the run's; the marker is the first line with its text and is not
+    /// output; after it every line of its stream is, the same text again included. `Err` is a failure of
+    /// `out`, or an entry that does not say what goetia needs of it.
+    fn show(&mut self, entry: &Entry, out: &mut dyn Write) -> Result<()> {
         match &mut self.found {
             None if entry.bytes("MESSAGE") == Some(self.marker.as_slice()) => {
                 let stream = entry
@@ -629,7 +634,10 @@ impl Selection {
             }
             Some((stream, last)) if entry.get("_STREAM_ID") == Some(stream.as_str()) => {
                 *last = entry.cursor()?;
-                push_line(into, entry);
+                let line = line_of(entry);
+                if !line.is_empty() {
+                    output::show(out, &line)?;
+                }
             }
             _ => {}
         }
@@ -646,8 +654,8 @@ enum LiveOutcome {
 }
 
 /// Writes each line of the run that `follower`, as [`Journal::follow`] answered, delivers, until `ended`
-/// is closed or the follower fails. `Err` is a failure of `out`, or an entry `selection` cannot take.
-/// The follower's `journalctl` is gone when this returns.
+/// is closed or the follower fails. `Err` is a failure of `out`, or an entry that does not say what goetia
+/// needs of it. The follower's `journalctl` is gone when this returns.
 fn live(
     selection: &mut Selection,
     follower: Result<Box<dyn Follower>>,
@@ -695,17 +703,13 @@ fn show_followed(selection: &mut Selection, follower: &mut dyn Follower, out: &m
             Ok(None) => return Ok(LiveOutcome::Ended),
             Err(e) => return Ok(LiveOutcome::ReadFailed(e)),
         };
-        let mut line = Vec::new();
-        selection.take(&entry, &mut line)?;
-        if !line.is_empty() {
-            output::show(out, &line)?;
-        }
+        selection.show(&entry, out)?;
     }
 }
 
-/// What the run wrote that the follower had not delivered, after the journal is synced: `query`'s
+/// Writes what the run wrote that the follower had not delivered, after the journal is synced: `query`'s
 /// lines after the stream's last line shown or, when the follower never met the marker, after `from`,
-/// searched for the marker once more. With none, the note ([`NO_MARKER`]).
+/// searched for the marker once more. With none in all of them, the note ([`NO_MARKER`]).
 fn rest(
     journal: &dyn Journal,
     query: &[Match],
@@ -717,23 +721,15 @@ fn rest(
 ) -> Result<()> {
     journal.sync()?;
     let after = selection.found.as_ref().map_or(from, |(_, last)| Some(last));
-    let entries = journal.read_after(Scope::Output, query, after, draws)?;
-    let mut text = Vec::new();
-    for entry in &entries {
-        selection.take(entry, &mut text)?;
+    let mut entries = journal.read_after(Scope::Output, query, after, draws)?;
+    while let Some(entry) = entries.next()? {
+        selection.show(&entry, out)?;
     }
-    if selection.found.is_none() {
-        // A wait that found no exit is reported as its own error, not with a note beside it.
-        return if exit_recorded {
-            output::show(out, NO_MARKER.as_bytes())
-        } else {
-            Ok(())
-        };
+    // A wait that found no exit is reported as its own error, not with a note beside it.
+    if selection.found.is_none() && exit_recorded {
+        output::show(out, NO_MARKER.as_bytes())?;
     }
-    if text.is_empty() {
-        return Ok(());
-    }
-    output::show(out, &text)
+    Ok(())
 }
 
 /// `entry`'s line, as the bytes the journal holds, if it has one, ended as the program ended it: an
@@ -742,16 +738,18 @@ fn rest(
 /// no newline (`eof`), a piece of a line cut at `LineMax` (`line-max`) and a line left unterminated
 /// when another process wrote next (`pid-change`) end with no byte; a line ended by a NUL byte
 /// (`nul`) ends with it; any other entry, with no field or one not known, ends with a newline. An
-/// entry with no `MESSAGE` adds nothing.
-fn push_line(into: &mut Vec<u8>, entry: &Entry) {
-    if let Some(message) = entry.bytes("MESSAGE") {
-        into.extend_from_slice(message);
-        match entry.get("_LINE_BREAK") {
-            Some("eof" | "line-max" | "pid-change") => {}
-            Some("nul") => into.push(0),
-            _ => into.push(b'\n'),
-        }
+/// entry with no `MESSAGE` is empty.
+fn line_of(entry: &Entry) -> Vec<u8> {
+    let Some(message) = entry.bytes("MESSAGE") else {
+        return Vec::new();
+    };
+    let mut line = message.to_vec();
+    match entry.get("_LINE_BREAK") {
+        Some("eof" | "line-max" | "pid-change") => {}
+        Some("nul") => line.push(0),
+        _ => line.push(b'\n'),
     }
+    line
 }
 
 #[cfg(test)]

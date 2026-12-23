@@ -235,8 +235,8 @@ pub(super) trait Journal: Send + Sync {
 
     /// Every entry `matches` select after `cursor` (from the start of the boot for a query on
     /// `JOB_ID`, and of the journal otherwise, with none), once the journal holds everything written
-    /// before the call ([`Journal::sync`] is the caller's to have made). Draws a temp file as
-    /// [`Journal::follow`] does.
+    /// before the call ([`Journal::sync`] is the caller's to have made). They are given as they are read,
+    /// so an `Err` can come after some of them. Draws a temp file as [`Journal::follow`] does.
     ///
     /// "Every" holds across a journal rotation. With a `cursor`, systemd 255.0 can skip the first, as
     /// [`Journal::follow`] says.
@@ -246,7 +246,7 @@ pub(super) trait Journal: Send + Sync {
         matches: &[Match],
         cursor: Option<&Cursor>,
         draws: &mut Reservation,
-    ) -> Result<Vec<Entry>>;
+    ) -> Result<Box<dyn Entries>>;
 
     /// Where the journal ends now: the cursor of its newest entry, in every journal the reader may
     /// open ([`Scope::Output`]); `None` for a journal with no entry. What is written after the call is

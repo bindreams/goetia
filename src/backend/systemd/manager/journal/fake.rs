@@ -71,7 +71,7 @@ pub(in crate::backend::systemd::manager) struct Fake {
     unreadable: bool,
     /// `tail` fails.
     tail_fails: bool,
-    /// A `newest_first` fails after the entries, and every `read_after` fails.
+    /// A `newest_first` fails after the entries, and every `read_after` before any.
     then_fails: bool,
     sync_fails: bool,
     state: Arc<Mutex<State>>,
@@ -105,8 +105,8 @@ impl Fake {
         self
     }
 
-    /// A journal whose `newest_first` fails once it has given every entry, and whose `read_after`, which
-    /// gives every entry or none, fails.
+    /// A journal whose `newest_first` fails once it has given every entry, and whose `read_after` fails
+    /// before any ([`Fake::then_reads_then_fails`] is one that fails after some).
     pub(in crate::backend::systemd::manager) fn then_fails(mut self) -> Fake {
         self.then_fails = true;
         self
@@ -364,7 +364,7 @@ impl Journal for Fake {
         matches: &[Match],
         cursor: Option<&Cursor>,
         draws: &mut Reservation,
-    ) -> Result<Vec<Entry>> {
+    ) -> Result<Box<dyn Entries>> {
         Fake::draw(draws)?;
         self.state.lock().unwrap().scopes.push(("read_after", scope));
         self.record("read_after".to_string());
@@ -379,12 +379,7 @@ impl Journal for Fake {
             return Err(Fake::failed());
         }
         let script = self.state.lock().unwrap().after.pop_front().unwrap_or_default();
-        let mut read = self.live(script, matches);
-        let mut all = Vec::new();
-        while let Some(entry) = read.next()? {
-            all.push(entry);
-        }
-        Ok(all)
+        Ok(Box::new(self.live(script, matches)))
     }
 
     fn tail(&self) -> Result<Option<Cursor>> {

@@ -299,13 +299,12 @@ impl Journal for Journalctl {
         matches: &[Match],
         cursor: Option<&Cursor>,
         draws: &mut Reservation,
-    ) -> Result<Vec<Entry>> {
-        let mut lines = self.query(arguments(scope, &[], cursor, matches), QueryKind::Read, drawn(draws)?)?;
-        let mut all = Vec::new();
-        while let Some(entry) = lines.next()? {
-            all.push(entry);
-        }
-        Ok(all)
+    ) -> Result<Box<dyn Entries>> {
+        Ok(Box::new(self.query(
+            arguments(scope, &[], cursor, matches),
+            QueryKind::Read,
+            drawn(draws)?,
+        )?))
     }
 
     fn tail(&self) -> Result<Option<Cursor>> {
