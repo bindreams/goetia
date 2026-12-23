@@ -213,10 +213,22 @@ fn install_with<B: Backend>(
     // lock and its provider's file) is never taken for an install that cannot be rendered.
     let desired = b.render_for_install(spec)?;
     let desired_text = desired.to_string();
-    // Read ahead of the scope only if `begin_install` calls it; the read under the scope decides, and alone warns.
-    let planned =
-        || plan(b, spec, &desired_text, force).map(|planned| disposition(&planned.outcome) == Disposition::Write);
-    let mut scope = b.begin_install(spec, &desired, planned, reservation)?;
+    // Read ahead of the scope only if `begin_install` calls it. The read under the scope decides and warns; where the
+    // install fails before that one, the read ahead warns.
+    // Only its warning is kept: a snapshot may hold what it read open, and the scope can take long to get.
+    let mut ahead = None;
+    let writes = || {
+        let planned = plan(b, spec, &desired_text, force)?;
+        ahead = planned.warning;
+        Ok(disposition(&planned.outcome) == Disposition::Write)
+    };
+    let mut scope = match b.begin_install(spec, &desired, writes, reservation) {
+        Ok(scope) => scope,
+        Err(e) => {
+            warn(ahead, err);
+            return Err(e);
+        }
+    };
 
     // No cap: `Raced` is a state change the backend detected or a wait that has ended, not a wait for time to pass.
     loop {
@@ -290,13 +302,17 @@ struct Plan<S> {
 }
 
 impl<S> Plan<S> {
-    /// The outcome and the snapshot, once the warning, if any, is written to `err`. A failed write is ignored: it
-    /// fails nothing the install does.
+    /// The outcome and the snapshot, once the warning, if any, is written to `err`.
     fn warned(self, err: &mut dyn Write) -> (Outcome, Option<S>) {
-        if let Some(warning) = self.warning {
-            let _ = writeln!(err, "{warning}");
-        }
+        warn(self.warning, err);
         (self.outcome, self.snapshot)
+    }
+}
+
+/// Writes `warning`, if any, to `err`. A failed write is ignored: it fails nothing the install does.
+fn warn(warning: Option<String>, err: &mut dyn Write) {
+    if let Some(warning) = warning {
+        let _ = writeln!(err, "{warning}");
     }
 }
 
@@ -321,8 +337,13 @@ fn plan<B: Backend>(b: &B, spec: &DaemonSpec, desired: &str, force: bool) -> Res
 /// Always as if `force` were `false`: the forced outcome would hide the conflict `--force` exists
 /// to let a user decide about.
 pub(crate) fn preview<B: Backend>(b: &B, spec: &DaemonSpec) -> Result<Outcome> {
+    preview_with(b, spec, &mut io::stderr())
+}
+
+/// [`preview`], with its warnings written to `err`.
+fn preview_with<B: Backend>(b: &B, spec: &DaemonSpec, err: &mut dyn Write) -> Result<Outcome> {
     let desired = b.render_for_install(spec)?.to_string();
-    Ok(plan(b, spec, &desired, false)?.warned(&mut io::stderr()).0)
+    Ok(plan(b, spec, &desired, false)?.warned(err).0)
 }
 
 // enable and disable ==================================================================================================

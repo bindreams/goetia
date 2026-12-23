@@ -152,12 +152,15 @@ fn a_command_has_a_console_when_its_stdin_and_stderr_are_one() {
 fn the_prompt_reads_a_real_console_and_puts_its_mode_back() {
     on_its_own_console("the_prompt_reads_a_real_console_and_puts_its_mode_back", || {
         let keys = open("CONIN$");
-        let cooked = RawMode::COOKED | ENABLE_WINDOW_INPUT;
+        // What the console would do with a key itself, and a bit that is none of the prompt's business.
+        let keys_handled =
+            ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT;
+        let cooked = keys_handled | ENABLE_WINDOW_INPUT;
         set_mode(keys.as_handle(), cooked).unwrap();
         let before = mode(keys.as_handle()).unwrap();
         assert_eq!(before & cooked, cooked, "precondition: every bit is on");
         let raw = RawMode::enter(keys.as_handle()).unwrap();
-        assert_eq!(mode(keys.as_handle()).unwrap(), before & !RawMode::COOKED);
+        assert_eq!(mode(keys.as_handle()).unwrap(), before & !keys_handled);
         drop(raw);
         assert_eq!(mode(keys.as_handle()).unwrap(), before);
 
