@@ -10,7 +10,9 @@ use crate::backend::scm::shim::acl::{
     CheckPermissions, DEFAULT_LOG_ACCESS, FolderCheck, Judged, account_name, is_as_wanted, read_path,
 };
 use crate::backend::scm::sid::{administrators, sid_from_parts};
-use crate::backend::scm::test_support::{NarrowedDacl, effective_rights, make_mount_point, set_dacl, set_owner};
+use crate::backend::scm::test_support::{
+    NarrowedDacl, effective_rights, make_mount_point, set_dacl, set_owner, set_reparse_point,
+};
 use crate::spec::Id;
 use crate::testing::groups::{Group, scm_group};
 use crate::testing::{printed_statements, run_printed_commands};
@@ -297,6 +299,9 @@ const MAY_NOT_BE_READ: &str = "goetia may not read its owner and permissions (ac
 
 /// What a refusal says of a link or a file, whose way out is no command.
 const NO_FOLDER: &str = "it is a link or not a folder";
+
+/// What a refusal says to do once a link or a file that hid the tasks' run records is deleted.
+const REINSTALL_TASKS: &str = "reinstall every task";
 
 /// Goetia's own permissions and an entry for one property of a directory service's object: type 5.
 const WITH_AN_UNKNOWN_ENTRY: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;WD)\
@@ -870,7 +875,8 @@ fn all_but(program_data: &Path, own: OwnFolder) -> PathBuf {
 }
 
 /// A junction or a file with goetia's own owner and permissions, as the printed command leaves one, is still no folder
-/// of goetia's: it is refused in the place of each, with no command, and nothing is made through the junction.
+/// of goetia's: it is refused in the place of each, with no command, and nothing is made through the junction. In the
+/// place of `Goetia` or `runs` it hid the folders of the tasks' run records, which only each task's install makes.
 #[skuld::test]
 fn a_link_or_a_file_with_goetias_owner_and_permissions_is_refused_with_no_command(
     #[fixture(scm_group)] _group: &Group,
@@ -893,13 +899,46 @@ fn a_link_or_a_file_with_goetias_owner_and_permissions_is_refused_with_no_comman
         assert_eq!(through, 0, "{own:?}: nothing is made through the link");
         let said = made.expect_err("a link is refused").report().to_string();
         assert_refused_as_no_folder(&said, &folder, &format!("a link at {own:?}"));
+        assert_eq!(
+            said.contains(REINSTALL_TASKS),
+            own != OwnFolder::Logs,
+            "{own:?}: {said}"
+        );
 
         fs::remove_dir(&folder).unwrap();
         fs::write(&folder, "").unwrap();
         set_owner(&folder, "S-1-5-32-544");
         set_dacl(&descriptor, &folder).unwrap();
-        assert_refused_as_no_folder(&refusal(dir.path()), &folder, &format!("a file at {own:?}"));
+        let said = refusal(dir.path());
+        assert_refused_as_no_folder(&said, &folder, &format!("a file at {own:?}"));
+        assert_eq!(
+            said.contains(REINSTALL_TASKS),
+            own != OwnFolder::Logs,
+            "{own:?}: {said}"
+        );
     }
+}
+
+/// A folder whose reparse tag names no other file (`IO_REPARSE_TAG_HSM2` here) is no link: it is judged by its own owner
+/// and permissions. The folder is `logs`, as Windows opens nothing in a folder whose tag no driver handles.
+#[skuld::test]
+fn a_folder_with_a_tag_that_is_no_links_is_held_to_its_owner_and_permissions(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = logs_folder(dir.path());
+    let install = || runs_under(dir.path()).ensure_roots(&FolderCheck::new(CheckPermissions::Disable));
+    install().unwrap();
+    set_reparse_point(&logs, 0x8000_0007, b"x");
+
+    install().unwrap_or_else(|e| panic!("as goetia makes it: {}", e.report()));
+
+    let unreadable = NarrowedDacl::new(&logs, NOT_READABLE);
+    let said = refusal(dir.path());
+    assert!(said.contains(MAY_NOT_BE_READ), "{said}");
+    drop(unreadable);
+
+    let _changed = NarrowedDacl::new(&logs, WITH_AN_UNKNOWN_ENTRY);
+    let said = refusal(dir.path());
+    assert!(said.contains(UNKNOWN_ENTRY), "{said}");
 }
 
 /// The judgement that makes nothing refuses such a junction too.
@@ -986,6 +1025,37 @@ fn goetias_folder_is_not_made_where_its_parent_leads_since_it_was_judged() {
         "{refused:?}"
     );
     assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0, "nothing was made");
+}
+
+/// `logs` and `runs` are made in `Goetia` itself, and not where a mount point leads that it became, while it was empty,
+/// after it was found as made. Where that leads passes the judgement.
+#[skuld::test]
+fn logs_and_runs_are_not_made_where_goetia_leads_since_it_was_found_as_made(#[fixture(scm_group)] _group: &Group) {
+    for own in [OwnFolder::Logs, OwnFolder::Runs] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let goetia = goetia_folder(dir.path());
+        make_goetia_as_an_install_does(dir.path());
+        ensure_as_made(dir.path(), OwnFolder::Goetia, Making::Make, &|_: &Path| {
+            Ok(Judged::Unjudged)
+        })
+        .unwrap();
+
+        let made = ensure_as_made(dir.path(), own, Making::Make, &|_: &Path| {
+            make_mount_point(&goetia, target.path());
+            Ok(Judged::At(target.path().canonicalize().unwrap()))
+        });
+
+        let through = fs::read_dir(target.path()).unwrap().count();
+        assert_eq!(through, 0, "{own:?}: nothing is made through the link");
+        let refused = made.expect_err("a link is refused");
+        assert!(
+            matches!(&refused, Error::OwnFolderLink { path, .. } if path == &goetia),
+            "{own:?}: {refused:?}"
+        );
+        let said = refused.report().to_string();
+        assert!(said.contains(REINSTALL_TASKS), "{own:?}: {said}");
+    }
 }
 
 /// The refusal of the folder `changed` that `change` changes after it was found as made, while the folder `judged` is
