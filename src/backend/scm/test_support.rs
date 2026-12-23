@@ -98,9 +98,21 @@ pub(crate) fn registered_task_with(
 ) -> crate::backend::scm::manager::task::api::Registered {
     let definition = crate::backend::scm::task_xml::TaskXml::new(spec, task_host()).unwrap();
     crate::backend::scm::manager::task::api::Registered {
-        xml: definition.to_xml(&definition.account(), armed, token),
+        xml: definition.to_xml(&spelled_principal(&definition), armed, token),
         data: crate::blob::metadata_text(spec),
         enabled: Some(true),
+    }
+}
+
+/// The account of `definition` as a registration would name it if Task Scheduler took it as it is spelled.
+pub(crate) fn spelled_principal(
+    definition: &crate::backend::scm::task_xml::TaskXml,
+) -> crate::backend::scm::instance::Principal {
+    use crate::backend::scm::instance::{Principal, TaskAccount};
+
+    match definition.account() {
+        TaskAccount::Service(sid) => Principal::Service(sid),
+        TaskAccount::User(name) => Principal::User(name),
     }
 }
 

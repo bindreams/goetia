@@ -846,4 +846,4 @@ pub fn grant_logon_right(user: &UserAccount, right: Right) -> Result<()> {
 
 #[cfg(test)]
 #[path = "identity_tests.rs"]
-mod identity_tests;
+pub(in crate::backend::scm) mod identity_tests;

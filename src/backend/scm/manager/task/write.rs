@@ -27,7 +27,7 @@ use super::{TaskPath, TaskSnapshot};
 use crate::backend::scm::default_log::{self, Naming, Step};
 use crate::backend::scm::folder::{FolderOutcome, program_data};
 use crate::backend::scm::generate::{self, ScmRegistration, WindowsDefinition};
-use crate::backend::scm::instance::TaskAccount;
+use crate::backend::scm::instance::{Principal, TaskAccount};
 use crate::backend::scm::manager::identity::{self, Answer, DaemonAccount, Right, Written};
 use crate::backend::scm::manager::{
     Logon, Scm, ScmSnapshot, accounts_kept_before_change, apply_gated, make_default_log, prepare,
@@ -75,17 +75,16 @@ pub(in crate::backend::scm) fn task_account(
 /// the variable alone.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn registration_password(stored: &StoredAccount) -> Result<Option<String>> {
-    let (StoredAccount::Blob(account) | StoredAccount::Principal(account)) = stored;
-    match account {
-        TaskAccount::Service(_) => Ok(None),
-        TaskAccount::User(name) => match identity::variable_password()? {
-            Some(password) => Ok(Some(password)),
-            None => Err(Error::PasswordRequired {
-                account: name.clone(),
-                kind: DaemonKind::Task,
-                absence: crate::error::PromptAbsence::NoPrompt,
-            }),
-        },
+    let Some(user) = stored.user() else {
+        return Ok(None);
+    };
+    match identity::variable_password()? {
+        Some(password) => Ok(Some(password)),
+        None => Err(Error::PasswordRequired {
+            account: user.to_owned(),
+            kind: DaemonKind::Task,
+            absence: crate::error::PromptAbsence::NoPrompt,
+        }),
     }
 }
 
@@ -112,7 +111,33 @@ pub(crate) enum StoredAccount {
     Blob(TaskAccount),
     /// The principal's, since the stored XML does not read as a definition (the blob will not decode, a hand edit
     /// left no action): the task is registered again under it as it stands, so there is nothing to compare.
-    Principal(TaskAccount),
+    Principal(Principal),
+}
+
+impl StoredAccount {
+    /// What the task, stored as `registered`, is registered again as. A user is named as the stored principal names
+    /// them, so that the XML and the call agree. An error when the blob names a user and the XML no principal.
+    pub(crate) fn principal(&self, registered: &Registered) -> Result<Principal> {
+        match self {
+            StoredAccount::Blob(TaskAccount::Service(sid)) => Ok(Principal::Service(sid.clone())),
+            // A user even if a hand edit changed the principal's logon type, so its password is still asked for.
+            StoredAccount::Blob(TaskAccount::User(_)) => {
+                Ok(Principal::User(stored_principal(registered)?.user_id().to_owned()))
+            }
+            StoredAccount::Principal(principal) => Ok(principal.clone()),
+        }
+    }
+
+    /// The user whose password registers the task again: as the blob spells them, or as the principal names them where
+    /// the blob cannot say. `None` for an account that has no password.
+    pub(crate) fn user(&self) -> Option<&str> {
+        match self {
+            StoredAccount::Blob(TaskAccount::User(name)) | StoredAccount::Principal(Principal::User(name)) => {
+                Some(name)
+            }
+            StoredAccount::Blob(TaskAccount::Service(_)) | StoredAccount::Principal(Principal::Service(_)) => None,
+        }
+    }
 }
 
 /// The account a stored task is registered as: the blob's when the XML reads as a definition, and otherwise its
@@ -126,7 +151,7 @@ pub(crate) fn stored_account(registered: &Registered) -> Result<StoredAccount> {
 }
 
 /// The account the stored XML's principal names, as Task Scheduler stores it. An error when it names none.
-fn stored_principal(registered: &Registered) -> Result<TaskAccount> {
+fn stored_principal(registered: &Registered) -> Result<Principal> {
     TaskXml::principal(&registered.xml)?.ok_or_else(|| Error::blob("the task's XML names no principal"))
 }
 
@@ -359,12 +384,12 @@ impl Scm {
             Registering::Create { armed } => (armed, Token::fresh(), None),
             Registering::Update { seen, armed, token } => (armed, token.unwrap_or_else(Token::fresh), Some(seen)),
         };
-        let account = registered_as(definition.account(), logon.account.sid())?;
+        let principal = principal_of(&logon.account)?;
         let registered = self
             .register_over(
                 &TaskPath::of(id),
-                &definition.to_xml(&account, armed, &token),
-                &account,
+                &definition.to_xml(&principal, armed, &token),
+                &principal,
                 logon.password.as_deref(),
                 seen,
             )
@@ -383,7 +408,7 @@ impl Scm {
         &self,
         path: &TaskPath,
         xml: &str,
-        who: &TaskAccount,
+        who: &Principal,
         password: Option<&str>,
         seen: Option<&Registered>,
     ) -> Result<Registration> {
@@ -399,19 +424,16 @@ impl Scm {
     }
 }
 
-/// `account`, the definition's, as a registration names it: a user by the SID `principal` that [`Scm::logon`] found,
-/// since Task Scheduler does not take every spelling of a name (`.\name`); any other account is a SID already.
-fn registered_as(account: TaskAccount, principal: &[u8]) -> Result<TaskAccount> {
-    match account {
-        TaskAccount::Service(_) => Ok(account),
-        TaskAccount::User(name) => match try_sid_display(principal) {
-            Some(sid) => Ok(TaskAccount::User(sid)),
-            None => Err(Error::AccountLookup {
-                detail: format!("Windows cannot show the SID of `{name}`"),
-                source: None,
-            }),
-        },
-    }
+/// `account` as an install registers it: by its SID, since Task Scheduler does not take every spelling of a name
+/// (`.\name`).
+fn principal_of(account: &DaemonAccount) -> Result<Principal> {
+    // An account that was looked up has a whole SID, so only Windows can refuse to show it.
+    let sid = try_sid_display(account.sid())
+        .ok_or_else(|| Error::os("show the SID of the task's account", std::io::Error::last_os_error()))?;
+    Ok(match account {
+        DaemonAccount::User(_) => Principal::User(sid),
+        DaemonAccount::Service(_) => Principal::Service(sid),
+    })
 }
 
 /// What [`Scm::task_register`] registers.
@@ -609,12 +631,12 @@ impl Scm {
         let Arming {
             xml,
             principal,
-            account,
+            user,
             written,
         } = armed_registration(snapshot, armed, verb, &lookup)?;
-        let password = match &account {
-            TaskAccount::Service(_) => None,
-            TaskAccount::User(name) => match password(name, written)? {
+        let password = match &user {
+            None => None,
+            Some(name) => match password(name, written)? {
                 Answer::Known(password) => Some(password),
                 Answer::Asked => return Ok(EnableOutcome::Raced),
             },
@@ -627,11 +649,9 @@ impl Scm {
                 password.as_deref(),
                 Some(snapshot.registered()),
             )
-            .map_err(|e| {
-                self.forgetting_rejected(e, || {
-                    let (TaskAccount::User(name) | TaskAccount::Service(name)) = &account;
-                    lookup(name, written)
-                })
+            .map_err(|e| match &user {
+                Some(name) => self.forgetting_rejected(e, || lookup(name, written)),
+                None => e,
             })?;
         Ok(match registered {
             Registration::Created => EnableOutcome::Done,
@@ -658,11 +678,11 @@ fn refuse_under_marker(runs: &Runs, verb: &str, id: &Id) -> Result<()> {
 struct Arming<'s> {
     /// The stored XML, armed or not.
     xml: String,
-    /// The account it is registered as: the one the stored principal names, so that the XML and the call agree.
-    principal: TaskAccount,
-    /// The account as its password is asked for: a user as the blob's spec spells it.
-    account: TaskAccount,
-    /// How the blob's spec wrote `account`; `None` for a principal.
+    /// What it is registered as ([`StoredAccount::principal`]).
+    principal: Principal,
+    /// Who is asked for a password ([`StoredAccount::user`]).
+    user: Option<String>,
+    /// How the blob's spec wrote its user; `None` for a principal.
     written: Option<Written<'s>>,
 }
 
@@ -688,8 +708,9 @@ fn armed_registration<'s>(
         let blob = snapshot.blob().map_err(Error::kept)?;
         TaskXml::with_triggers(&registered.xml, &blob.spec)?
     };
-    let (principal, account, written) = match stored_account(registered)? {
-        StoredAccount::Blob(account) => {
+    let stored = stored_account(registered)?;
+    let written = match &stored {
+        StoredAccount::Blob(_) => {
             let (blob, other) = snapshot.checked_account(lookup)?;
             if let Some(shown) = other {
                 return Err(Error::os(
@@ -697,23 +718,15 @@ fn armed_registration<'s>(
                     std::io::Error::other(registered_for_another_account(id, &shown)),
                 ));
             }
-            let principal = match &account {
-                TaskAccount::Service(_) => account.clone(),
-                // Still a user, whose password is asked for, when a hand edit changed how the principal logs on.
-                TaskAccount::User(_) => {
-                    let (TaskAccount::User(sid) | TaskAccount::Service(sid)) = stored_principal(registered)?;
-                    TaskAccount::User(sid)
-                }
-            };
-            (principal, account, written_user(&blob.spec.common().user))
+            written_user(&blob.spec.common().user)
         }
         // Registered again under its own principal, as it stands: no other account to move it to.
-        StoredAccount::Principal(account) => (account.clone(), account, None),
+        StoredAccount::Principal(_) => None,
     };
     Ok(Arming {
         xml,
-        principal,
-        account,
+        principal: stored.principal(registered)?,
+        user: stored.user().map(str::to_owned),
         written,
     })
 }

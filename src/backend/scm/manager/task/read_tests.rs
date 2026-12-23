@@ -126,7 +126,7 @@ fn the_host_a_task_is_regenerated_with_is_the_installed_actions_not_a_providers(
     let definition = crate::backend::scm::task_xml::TaskXml::new(&spec, moved.clone()).unwrap();
     let registered = Registered {
         xml: definition.to_xml(
-            &definition.account(),
+            &crate::backend::scm::test_support::spelled_principal(&definition),
             false,
             &crate::backend::scm::test_support::task_token(),
         ),

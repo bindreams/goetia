@@ -130,12 +130,17 @@ fn alices_sid() -> Sid {
     sid_from_parts(5, &[21, 1, 2, 3, 1001])
 }
 
-/// Alice, as the lookup of a user account finds her.
-fn alice() -> UserAccount {
+/// The user of SID `sid` whom Windows names `name`, as the lookup of a user account finds them.
+pub(in crate::backend::scm) fn user_account(sid: Sid, name: &str) -> UserAccount {
     UserAccount {
-        sid: alices_sid(),
-        name: "alice".to_owned(),
+        sid,
+        name: name.to_owned(),
     }
+}
+
+/// Alice's account.
+fn alice() -> UserAccount {
+    user_account(alices_sid(), "alice")
 }
 
 /// What the prompt is asked for alice's password, for task `nightly`.
@@ -653,10 +658,7 @@ fn a_user_is_named_as_windows_names_its_sid_however_the_spec_wrote_it() {
 /// SCM is given a user's own name, not the one the definition spells, and any other account as it is spelled.
 #[skuld::test]
 fn scm_is_given_a_users_own_name_and_any_other_account_as_spelled() {
-    let alice = UserAccount {
-        name: r"HOST\alice".to_owned(),
-        ..alice()
-    };
+    let alice = user_account(alices_sid(), r"HOST\alice");
     assert_eq!(
         DaemonAccount::User(alice).service_name(Some("alice")),
         Some(r"HOST\alice")

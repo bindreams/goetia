@@ -15,6 +15,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::*;
 use crate::backend::scm::instance::InstanceId;
+use crate::backend::scm::manager::identity::identity_tests::user_account;
 use crate::backend::scm::manager::identity::{PasswordPrompt, PasswordRequest, account_name_of_sid};
 use crate::backend::scm::manager::task::api::{Instance, Registration};
 use crate::backend::scm::manager::task::fake::{Call, Fake};
@@ -89,11 +90,13 @@ fn records_dir(dir: &TempDir) -> PathBuf {
     dir.path().join("Goetia").join("runs").join("nightly")
 }
 
-/// What a daemon that runs as `account` logs on with. Its account is no user, whatever `account` is: only a lookup
-/// finds one, and a write tells the two apart by the password alone.
+/// What a daemon that runs as `account` logs on with: a user, whatever `account` is, when there is a `password`.
 fn logon(account: Sid, password: Option<&str>) -> Logon {
     Logon {
-        account: DaemonAccount::Service(account),
+        account: match password {
+            Some(_) => DaemonAccount::User(user_account(account, "alice")),
+            None => DaemonAccount::Service(account),
+        },
         password: password.map(str::to_owned),
     }
 }
@@ -107,7 +110,7 @@ fn granted(_: &DaemonAccount) -> Result<()> {
 fn register_call(
     spec: &DaemonSpec,
     armed: bool,
-    who: TaskAccount,
+    who: Principal,
     password: Option<&str>,
     update: bool,
     token: &Token,
@@ -121,13 +124,13 @@ fn register_call(
     }
 }
 
-fn root() -> TaskAccount {
-    TaskAccount::Service("S-1-5-18".to_owned())
+fn root() -> Principal {
+    Principal::Service("S-1-5-18".to_owned())
 }
 
 /// The user of SID `sid`, as a registration names it.
-fn user(sid: &[u8]) -> TaskAccount {
-    TaskAccount::User(crate::testing::shown_sid(sid))
+fn user(sid: &[u8]) -> Principal {
+    Principal::User(crate::testing::shown_sid(sid))
 }
 
 /// The token of the one registration the fake saw: the argument the action's arguments end with.
@@ -919,8 +922,8 @@ fn as_service(name: &str) -> DaemonSpec {
     task_spec_as(User::Name(name.to_owned()), Some("30 3 * * *"))
 }
 
-fn service(sid: &str) -> TaskAccount {
-    TaskAccount::Service(sid.to_owned())
+fn service(sid: &str) -> Principal {
+    Principal::Service(sid.to_owned())
 }
 
 /// A task installed over one of another account is registered again, not updated: Task Scheduler keeps the
@@ -966,7 +969,7 @@ fn a_task_installed_as_another_account_is_deleted_and_created_with_the_armed_sta
                 Call::SetEnabled(PATH.to_owned(), false),
                 Call::Instances(PATH.to_owned()),
                 Call::Delete(PATH.to_owned()),
-                register_call(&new, armed, service("S-1-5-20"), None, false, &token),
+                register_call(&new, armed, service("S-1-5-32-545"), None, false, &token),
             ],
             "armed={armed}: disabled, checked, deleted, created"
         );
@@ -1763,7 +1766,14 @@ fn account_change_takes_armed_from_the_triggers_alone() {
         let token = registered_token(&fake);
         assert_eq!(
             fake.calls().last(),
-            Some(&register_call(&new, armed, service("S-1-5-20"), None, false, &token)),
+            Some(&register_call(
+                &new,
+                armed,
+                service("S-1-5-32-545"),
+                None,
+                false,
+                &token
+            )),
             "armed={armed}"
         );
         assert!(!runs.is_closed().unwrap(), "armed={armed}: the marker is taken away");
@@ -3211,7 +3221,7 @@ fn enable_of_a_real_user_task_registers_it_again_with_its_password() {
     else {
         panic!("enable registers, and nothing else: {calls:?}");
     };
-    assert_eq!(who, &TaskAccount::User(ALICE.to_owned()));
+    assert_eq!(who, &Principal::User(ALICE.to_owned()));
     assert_eq!(password.as_deref(), Some("secret"));
     assert!(update);
 }
@@ -3491,7 +3501,7 @@ fn undecodable(mut registered: Registered) -> TaskSnapshot {
 
 /// The task of the account this test runs as, by the name its blob has, registered for the SID that is the
 /// account's own (read-only); the account it registers again as is the first value.
-fn own_task(armed: bool) -> (TaskAccount, TaskSnapshot) {
+fn own_task(armed: bool) -> (Principal, TaskSnapshot) {
     let sid = process_user_sid();
     let name = account_name_of_sid(&sid).expect("the account this test runs as has a name");
     let spec = task_spec_as(User::Name(name.clone()), Some("30 3 * * *"));
@@ -3505,7 +3515,7 @@ fn own_task(armed: bool) -> (TaskAccount, TaskSnapshot) {
 }
 
 /// Whether `calls` is the task's one registration again, as `account`.
-fn registers_again_as(calls: &[Call], account: &TaskAccount) -> bool {
+fn registers_again_as(calls: &[Call], account: &Principal) -> bool {
     matches!(calls, [Call::Register { who, update: true, .. }] if who == account)
 }
 
@@ -3581,7 +3591,7 @@ fn arming_a_users_task_whose_logon_type_was_edited_out_registers_the_user_with_t
             .unwrap();
 
         assert!(
-            registers_again_as(&fake.calls(), &TaskAccount::User(ALICE.to_owned())),
+            registers_again_as(&fake.calls(), &Principal::User(ALICE.to_owned())),
             "armed {armed}: {:?}",
             fake.calls()
         );
@@ -3620,7 +3630,7 @@ fn disable_of_a_task_whose_xml_has_no_action_goes_through() {
         .unwrap();
 
     assert!(
-        registers_again_as(&fake.calls(), &TaskAccount::User(BOB.to_owned())),
+        registers_again_as(&fake.calls(), &Principal::User(BOB.to_owned())),
         "{:?}",
         fake.calls()
     );
@@ -3642,7 +3652,7 @@ fn disable_of_a_task_whose_blob_will_not_decode_goes_through() {
         .unwrap();
 
     assert!(
-        registers_again_as(&fake.calls(), &TaskAccount::User(BOB.to_owned())),
+        registers_again_as(&fake.calls(), &Principal::User(BOB.to_owned())),
         "{:?}",
         fake.calls()
     );
@@ -3867,7 +3877,7 @@ fn the_account_of_a_task_whose_blob_will_not_decode_is_its_stored_principal() {
     };
     assert_eq!(
         stored_account(&broken).unwrap(),
-        StoredAccount::Principal(TaskAccount::User("alice".to_owned())),
+        StoredAccount::Principal(Principal::User("alice".to_owned())),
         "the principal says it as the blob did, and is said to be the principal's"
     );
 }
@@ -4208,7 +4218,7 @@ fn a_service_is_removed_after_the_task_is_acquired_and_before_it_is_registered()
         [register_call(
             &spec,
             false,
-            root(),
+            service(&crate::testing::shown_sid(&process_user_sid())),
             None,
             false,
             &registered_token(&fake)

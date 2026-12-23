@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::backend::Identity;
 use crate::backend::scm::generate::{WindowsDefinition, registration};
+use crate::backend::scm::test_support::spelled_principal;
 use crate::spec::test_support::{abs, program};
 use crate::spec::{AccountId, DaemonSpec, StopAction, StopSignal, TaskSpec, User};
 use crate::testing::task;
@@ -59,7 +60,7 @@ fn built(spec: &DaemonSpec) -> TaskXml {
 
 /// The XML of `task` registered as its account is spelled.
 fn own_xml(task: &TaskXml, armed: bool, token: &Token) -> String {
-    task.to_xml(&task.account(), armed, token)
+    task.to_xml(&spelled_principal(task), armed, token)
 }
 
 fn invalid_message(error: Error) -> String {
@@ -260,7 +261,7 @@ fn stored_agrees_with_principal_has_triggers_and_token_of() {
         assert_eq!(stored.has_triggers, TaskXml::has_triggers(&xml));
         assert_eq!(stored.has_triggers, armed);
         assert_eq!(stored.principal, TaskXml::principal(&xml).unwrap());
-        assert_eq!(stored.principal, Some(TaskAccount::Service("S-1-5-18".to_owned())));
+        assert_eq!(stored.principal, Some(Principal::Service("S-1-5-18".to_owned())));
         assert_eq!(stored.token, Some(token()));
     }
     let tokenless = readback(&spec, &host(), DAILY_AT_0330).replace(TOKEN, "0123");
@@ -628,7 +629,7 @@ fn a_stored_principal_names_the_account_to_register_again_as() {
     let service = own_xml(&built(&spec()), true, &token());
     assert_eq!(
         TaskXml::principal(&service).unwrap(),
-        Some(TaskAccount::Service("S-1-5-18".to_owned()))
+        Some(Principal::Service("S-1-5-18".to_owned()))
     );
 
     let user = own_xml(
@@ -638,14 +639,14 @@ fn a_stored_principal_names_the_account_to_register_again_as() {
     );
     assert_eq!(
         TaskXml::principal(&user).unwrap(),
-        Some(TaskAccount::User("alice".to_owned()))
+        Some(Principal::User("alice".to_owned()))
     );
 
     // As Task Scheduler reads it back: the account a SID.
     let normalised = user.replace("<UserId>alice</UserId>", "<UserId>S-1-5-21-1-2-3-1001</UserId>");
     assert_eq!(
         TaskXml::principal(&normalised).unwrap(),
-        Some(TaskAccount::User("S-1-5-21-1-2-3-1001".to_owned()))
+        Some(Principal::User("S-1-5-21-1-2-3-1001".to_owned()))
     );
 
     // No principal is an answer; XML that cannot be read is an error.

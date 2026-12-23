@@ -27,7 +27,7 @@ use std::fmt;
 
 use cosca::quote::windows::join_wide;
 
-use crate::backend::scm::instance::{TaskAccount, bytes_of_hex, hex_of};
+use crate::backend::scm::instance::{Principal, TaskAccount, bytes_of_hex, hex_of};
 use crate::backend::scm::triggers::{Repeat, Trigger, compile};
 use crate::backend::xml_escape;
 use crate::blob::{self, Blob};
@@ -81,8 +81,8 @@ pub(crate) fn ending<S: AsRef<str>>(args: &[S]) -> Option<(&str, Option<Token>)>
 /// What the stored XML of a task says of its registration ([`TaskXml::stored`]).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Stored {
-    /// The account its principal names ([`TaskXml::principal`]).
-    pub principal: Option<TaskAccount>,
+    /// The account it names ([`TaskXml::principal`]).
+    pub principal: Option<Principal>,
     /// Whether it holds a trigger that is switched on, whatever the task's own flag ([`TaskXml::has_triggers`]).
     pub has_triggers: bool,
     /// The token its arguments end with, `None` when they end with no goetia ending for the task
@@ -237,7 +237,7 @@ impl TaskXml {
         self.host.clone()
     }
 
-    /// The account, which says which logon type the registration needs.
+    /// The account the definition names.
     pub(crate) fn account(&self) -> TaskAccount {
         self.account.clone()
     }
@@ -262,11 +262,11 @@ impl TaskXml {
         !self.triggers.is_empty()
     }
 
-    /// The XML to register the task as `account`, which is the definition's own account ([`TaskXml::account`]) as the
+    /// The XML to register the task as `principal`, which is the definition's own account ([`TaskXml::account`]) as the
     /// registration names it. The triggers are written only when `armed`, which is the installation's
     /// state and no part of the definition: an install over a disarmed task keeps it without any.
     /// `token` is the registration's, the action's last argument.
-    pub(crate) fn to_xml(&self, account: &TaskAccount, armed: bool, token: &Token) -> String {
+    pub(crate) fn to_xml(&self, principal: &Principal, armed: bool, token: &Token) -> String {
         let mut out = String::new();
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n");
         out.push_str("<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">");
@@ -274,13 +274,13 @@ impl TaskXml {
             "<RegistrationInfo><Description>{}</Description></RegistrationInfo>",
             xml_escape(&self.name)
         ));
-        let (user, logon) = match account {
-            TaskAccount::Service(name) => (name, ""),
-            TaskAccount::User(name) => (name, "<LogonType>Password</LogonType>"),
+        let logon = match principal {
+            Principal::Service(_) => "",
+            Principal::User(_) => "<LogonType>Password</LogonType>",
         };
         out.push_str(&format!(
             "<Principals><Principal id=\"Author\"><UserId>{}</UserId>{logon}<RunLevel>{}</RunLevel></Principal></Principals>",
-            xml_escape(user),
+            xml_escape(principal.user_id()),
             self.value("RunLevel")
         ));
         out.push_str(&self.settings_xml());

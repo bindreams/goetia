@@ -1220,7 +1220,7 @@ impl TaskApi for StopsDuring {
         &self,
         _: &TaskPath,
         _: &str,
-        _: &crate::backend::scm::instance::TaskAccount,
+        _: &crate::backend::scm::instance::Principal,
         _: Option<&str>,
         _: bool,
     ) -> crate::error::Result<crate::backend::scm::manager::task::api::Registration> {

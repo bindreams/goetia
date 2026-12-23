@@ -62,11 +62,13 @@ impl TaskSnapshot {
     /// not known to be another account's.
     pub(super) fn stored(&self) -> Result<StoredRegistration> {
         let stored = TaskXml::stored(&self.registered.xml, self.id.as_str())?;
-        let principal = match principal_text(stored.principal) {
-            Some(text) => known_account(identity::sid_of_principal(&text)).map_err(|e| Error::Step {
-                what: format!("look up the account of the registration of `{}`", self.id),
-                source: Box::new(e),
-            })?,
+        let principal = match stored.principal {
+            Some(principal) => {
+                known_account(identity::sid_of_principal(principal.user_id())).map_err(|e| Error::Step {
+                    what: format!("look up the account of the registration of `{}`", self.id),
+                    source: Box::new(e),
+                })?
+            }
             None => None,
         };
         Ok(StoredRegistration {
@@ -112,13 +114,14 @@ impl TaskSnapshot {
             what: format!("read the principal of the registration of `{}`", self.id),
             source: Box::new(e),
         })?;
-        let Some(text) = principal_text(principal) else {
+        let Some(principal) = principal else {
             return Ok((blob, Ok(Some(NO_PRINCIPAL.to_owned()))));
         };
-        let compared = compared(&text, &name, written_user(&common.user), lookup).map(|found| match found {
+        let registered = principal.user_id();
+        let compared = compared(registered, &name, written_user(&common.user), lookup).map(|found| match found {
             AccountMatch::Same => None,
-            AccountMatch::Other(registered) => Some(sid_display(&registered)),
-            AccountMatch::Missing => Some(unmapped(&text)),
+            AccountMatch::Other(sid) => Some(sid_display(&sid)),
+            AccountMatch::Missing => Some(unmapped(registered)),
         });
         Ok((blob, compared))
     }
@@ -175,13 +178,6 @@ pub(super) fn sid_of_account(name: &str, written: Option<Written<'_>>) -> Result
     match written {
         Some(_) => identity::service_account_sid(Some(name), written),
         None => identity::sid_of_principal(name),
-    }
-}
-
-/// The name a registration's principal is looked up by, as Task Scheduler stores it.
-fn principal_text(principal: Option<TaskAccount>) -> Option<String> {
-    match principal? {
-        TaskAccount::Service(text) | TaskAccount::User(text) => Some(text),
     }
 }
 
