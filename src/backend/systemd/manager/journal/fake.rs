@@ -44,7 +44,7 @@ struct Unindexed {
     met: bool,
 }
 
-/// What one follower or one `read_after` delivers.
+/// What one query delivers.
 #[derive(Default)]
 struct Script {
     entries: Vec<Entry>,
@@ -209,7 +209,7 @@ impl Fake {
         self.state.lock().unwrap().asked.clone()
     }
 
-    /// How many entries the `newest_first` queries have been given.
+    /// How many entries the queries have given.
     pub(in crate::backend::systemd::manager) fn read(&self) -> usize {
         self.state.lock().unwrap().read
     }
@@ -321,11 +321,15 @@ impl Journal for Fake {
         if self.unreadable {
             return Err(Fake::unread());
         }
-        Ok(Box::new(Scripted {
-            entries: self.seen(self.entries.clone(), matches).into_iter(),
-            then_fails: self.then_fails,
-            state: Arc::clone(&self.state),
-        }))
+        let script = Script {
+            entries: self.entries.clone(),
+            then: if self.then_fails {
+                Then::Fails(Fake::failed)
+            } else {
+                Then::Ends
+            },
+        };
+        Ok(Box::new(self.live(script, matches)))
     }
 
     fn follow(
@@ -402,25 +406,6 @@ impl Journal for Fake {
     }
 }
 
-struct Scripted {
-    entries: std::vec::IntoIter<Entry>,
-    then_fails: bool,
-    state: Arc<Mutex<State>>,
-}
-
-impl Entries for Scripted {
-    fn next(&mut self) -> Result<Option<Entry>> {
-        match self.entries.next() {
-            Some(entry) => {
-                self.state.lock().unwrap().read += 1;
-                Ok(Some(entry))
-            }
-            None if self.then_fails => Err(Fake::failed()),
-            None => Ok(None),
-        }
-    }
-}
-
 /// The entries a follower or a read has yet to deliver, and whether it was stopped.
 struct Queue {
     state: Mutex<(VecDeque<Entry>, bool)>,
@@ -438,6 +423,7 @@ impl Entries for Live {
         let mut state = self.queue.state.lock().unwrap();
         loop {
             if let Some(entry) = state.0.pop_front() {
+                self.journal.lock().unwrap().read += 1;
                 return Ok(Some(entry));
             }
             match self.queue.then {
