@@ -117,6 +117,11 @@ fn root() -> TaskAccount {
     TaskAccount::Service("S-1-5-18".to_owned())
 }
 
+/// The user of SID `sid`, as a registration names it.
+fn user(sid: &[u8]) -> TaskAccount {
+    TaskAccount::User(crate::testing::shown_sid(sid))
+}
+
 /// The token of the one registration the fake saw: the argument the action's arguments end with.
 fn registered_token(fake: &Fake) -> Token {
     let tokens: Vec<_> = fake
@@ -1021,14 +1026,7 @@ fn a_task_whose_user_was_created_again_is_deleted_and_created_for_the_new_accoun
             Call::SetEnabled(PATH.to_owned(), false),
             Call::Instances(PATH.to_owned()),
             Call::Delete(PATH.to_owned()),
-            register_call(
-                &spec,
-                true,
-                TaskAccount::User("alice".to_owned()),
-                Some("secret"),
-                false,
-                &token
-            ),
+            register_call(&spec, true, user(&users()), Some("secret"), false, &token),
         ],
         "disabled, checked, deleted, created for the new account"
     );
@@ -2778,12 +2776,47 @@ fn install_of_a_real_user_task_grants_the_batch_right_before_the_first_write() {
         [register_call(
             &spec,
             false,
-            TaskAccount::User("alice".to_owned()),
+            user(&process_user_sid()),
             Some("secret"),
             false,
             &registered_token(&fake)
         )]
     );
+}
+
+/// Task Scheduler refuses `.\alice`, which names an account to goetia as to SCM: an install registers the user by the
+/// SID `prepare` found, in the XML and as the user of the call, and by nothing the spec wrote.
+#[skuld::test]
+fn install_of_a_real_user_task_registers_the_users_sid() {
+    let (_dir, runs) = made_records();
+    let spec = task_spec_as(User::Name(r".\alice".into()), Some("30 3 * * *"));
+    let fake = Fake::new();
+    fake.on_register(Ok(Registration::Created));
+
+    scm(&fake)
+        .task_write_with(
+            &spec,
+            &definition(&spec),
+            None,
+            &runs,
+            &mut Running(vec![]),
+            prepared(process_user_sid(), Some("secret")),
+        )
+        .unwrap();
+
+    assert_registered_by_sid(&fake, &process_user_sid());
+    fake.finish();
+}
+
+/// The last call the fake saw registers the user of SID `sid`: its text is the call's user and the XML's principal.
+#[track_caller]
+fn assert_registered_by_sid(fake: &Fake, sid: &[u8]) {
+    let calls = fake.calls();
+    let Some(Call::Register { xml, who, .. }) = calls.last() else {
+        panic!("a registration is the last call: {calls:?}");
+    };
+    assert_eq!(who, &user(sid));
+    assert_eq!(TaskXml::principal(xml).unwrap().as_ref(), Some(who), "{xml}");
 }
 
 /// Everything the first write needs is reserved before it: a record directory that cannot be made
@@ -3450,7 +3483,7 @@ fn undecodable(mut registered: Registered) -> TaskSnapshot {
 }
 
 /// The task of the account this test runs as, by the name its blob has, registered for the SID that is the
-/// account's own (read-only); the account it registers again as is the second value.
+/// account's own (read-only); the account it registers again as is the first value.
 fn own_task(armed: bool) -> (TaskAccount, TaskSnapshot) {
     let sid = process_user_sid();
     let name = account_name_of_sid(&sid).expect("the account this test runs as has a name");
@@ -3461,10 +3494,7 @@ fn own_task(armed: bool) -> (TaskAccount, TaskSnapshot) {
         .xml
         .replace(&format!("<UserId>{name}</UserId>"), &format!("<UserId>{text}</UserId>"));
     assert!(registered.xml.contains(&text), "the principal is the SID of `{name}`");
-    (
-        definition(&spec).account(),
-        TaskSnapshot::new(id(), Ok(blob(&spec)), registered),
-    )
+    (user(&sid), TaskSnapshot::new(id(), Ok(blob(&spec)), registered))
 }
 
 /// Whether `calls` is the read of the task after its password, then its one registration again, as `account`.
@@ -3486,6 +3516,39 @@ fn enable_of_a_task_registered_for_the_sid_its_blobs_name_names_goes_through() {
         .unwrap();
 
     assert!(registers_again_as(&fake.calls(), &account), "{:?}", fake.calls());
+}
+
+/// `enable` and `disable` register the user by the SID the task is registered for, as an install does, whatever the
+/// spec wrote: Task Scheduler refuses `.\alice`. The password is asked for the account as the spec wrote it.
+#[skuld::test]
+fn arming_registers_the_users_sid_whatever_the_spec_wrote() {
+    let alice = sid_from_parts(5, &[21, 1, 2, 3, 1001]);
+    let spec = task_spec_as(User::Name(r".\alice".into()), Some("30 3 * * *"));
+    let lookup = |name: &str, _: Option<Written<'_>>| {
+        assert!([r".\alice", ALICE].contains(&name), "looked up `{name}`");
+        Ok(sid_from_parts(5, &[21, 1, 2, 3, 1001]))
+    };
+    for armed in [true, false] {
+        let snapshot = edited(&snapshot_of(&spec, !armed), |registered| {
+            registered.xml = registered
+                .xml
+                .replace(r"<UserId>.\alice</UserId>", &format!("<UserId>{ALICE}</UserId>"));
+        });
+        let fake = Fake::new();
+        fake.on_get(Ok(Some(snapshot.registered().clone())))
+            .on_register(Ok(Registration::Created));
+        let (_dir, runs) = records();
+
+        scm(&fake)
+            .task_set_armed_with(&snapshot, armed, &runs, lookup, |account, _| {
+                assert_eq!(account, r".\alice");
+                Ok("secret".to_owned())
+            })
+            .unwrap();
+
+        assert_registered_by_sid(&fake, &alice);
+        fake.finish();
+    }
 }
 
 /// A task whose XML has no action reads from its principal, as a hand edit leaves it: the task is registered again

@@ -247,8 +247,8 @@ fn asking_manager(host: &ServiceAccountHost) -> (Scm, Arc<Mutex<Vec<Vec<u8>>>>) 
     (host.manager().with_password_prompt(prompt), asked)
 }
 
-/// With the variable unset, a real user's task, named by `user.name` (also a name that starts as a SID string does)
-/// or by `user.id` (the SID string, which the task is registered with as it is), installs through the prompt, and
+/// With the variable unset, a real user's task, named by `user.name` (as `.\name`, and by a name that starts as a SID
+/// string does) or by `user.id` (the SID string, which the task is registered with as it is), installs through the prompt, and
 /// `enable` and `disable` register it again through it: each asks for that account and registers the task as it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(scm_group)] _group: &Group) {
@@ -265,7 +265,7 @@ fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(
         LocalUserGuard::PASSWORD,
     );
     for (user, written) in [
-        (&user, User::Name(user.name().to_owned())),
+        (&user, User::Name(format!(r".\{}", user.name()))),
         (&user, User::Id(AccountId::Sid(shown_sid(&user.sid())))),
         (&sid_like, User::Name(sid_like.name().to_owned())),
     ] {
@@ -546,7 +546,8 @@ fn a_real_users_daemon_changes_its_kind_through_the_prompt(#[fixture(scm_group)]
         .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
 }
 
-/// An install that finds a real user's task up to date reads no password (the task is not registered again) and
+/// Each spelling of a real user installs its task, a change of the spelling alone being an update, and registers it for
+/// the user's SID. An install that finds the task up to date reads no password (the task is not registered again) and
 /// still grants the account `SeBatchLogonRight`, which a task of it needs for a first start.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn an_up_to_date_install_of_a_real_users_task_needs_no_password_and_grants_the_batch_right(
@@ -561,24 +562,42 @@ fn an_up_to_date_install_of_a_real_users_task_needs_no_password_and_grants_the_b
     let id = &test_id();
     let host = ServiceAccountHost::new(id);
     let _guard = ServiceGuard::new(id.as_str());
-    let mgr = host.manager();
     let command = vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()];
-    assert_succeeded("install", &as_user("install", id, user.name(), &host, &command));
-    user.revoke("SeBatchLogonRight");
-    assert!(!user.holds("SeBatchLogonRight"), "the right is taken away");
-    let spec = task_spec(id, command, Some(SCHEDULE), User::Name(user.name().to_owned()), None);
+    for (nth, written) in user.spellings().into_iter().enumerate() {
+        let spec = task_spec(id, command.clone(), Some(SCHEDULE), written.clone(), None);
+        let installed = asking_manager(&host)
+            .0
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("install as {written:?}: {}", e.report()));
+        match nth {
+            0 => assert!(matches!(installed, Outcome::Create), "{written:?}: {installed:?}"),
+            _ => assert!(
+                matches!(installed, Outcome::Update { .. }),
+                "{written:?}: {installed:?}"
+            ),
+        }
+        assert_principal(id, &shown_sid(&user.sid()));
+        user.revoke("SeBatchLogonRight");
+        assert!(!user.holds("SeBatchLogonRight"), "the right is taken away");
 
-    let again = mgr.install(&spec, false).expect("install again without the password");
+        let again = host
+            .manager()
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("install as {written:?} again without the password: {}", e.report()));
 
-    assert!(matches!(again, Outcome::UpToDate), "{again:?}");
-    assert!(user.holds("SeBatchLogonRight"), "the install granted the right again");
-    // One that may ask, as the CLI's does on a console, asks nothing either: nothing is written.
-    let asking = host
-        .manager()
-        .with_password_prompt(NeverAsked)
-        .install(&spec, false)
-        .unwrap_or_else(|e| panic!("an up-to-date install that may ask: {}", e.report()));
-    assert!(matches!(asking, Outcome::UpToDate), "{asking:?}");
+        assert!(matches!(again, Outcome::UpToDate), "{written:?}: {again:?}");
+        assert!(
+            user.holds("SeBatchLogonRight"),
+            "{written:?}: the install granted the right again"
+        );
+        // One that may ask, as the CLI's does on a console, asks nothing either: nothing is written.
+        let asking = host
+            .manager()
+            .with_password_prompt(NeverAsked)
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("an up-to-date install that may ask: {}", e.report()));
+        assert!(matches!(asking, Outcome::UpToDate), "{written:?}: {asking:?}");
+    }
 }
 
 /// A real user's task whose `logs:` is in goetia's log folder is refused before the password is asked: the person

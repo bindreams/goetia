@@ -2115,6 +2115,61 @@ fn begin_run_of_a_service_is_not_a_task() {
     }
 }
 
+/// What the installed definition of a service shows as its account, for what SCM names (`live`) and the blob's user: the
+/// blob's spelling while both name one account, by SID, and otherwise what SCM names.
+#[skuld::test]
+fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
+    use crate::backend::scm::sid::{sid_from_parts, system};
+
+    // `bob`'s lookup fails; `gone` names no account.
+    let lookup = |name: &str, _: Option<identity::Written<'_>>| match name {
+        "alice" | r".\alice" | r"HOST\alice" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1001])),
+        r".\carol" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1003])),
+        "LocalSystem" => Ok(system()),
+        r".\gone" => Err(Error::AccountLookup {
+            detail: "no such account".to_owned(),
+            source: None,
+        }),
+        r".\bob" => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
+        _ => panic!("`{name}` was looked up"),
+    };
+    let named = |name: &str| User::Name(name.to_owned());
+    let id = Id::try_from("frpc").unwrap();
+    // (what SCM names, the blob's user, what is shown)
+    for (live, user, shown) in [
+        (Some(r".\alice"), named(r"HOST\alice"), Some(r"HOST\alice")),
+        (Some(r".\alice"), named("alice"), Some("alice")),
+        (Some(r".\carol"), named("alice"), Some(r".\carol")),
+        (Some(r".\alice"), User::Root, Some(r".\alice")),
+        (None, named("alice"), None),
+        (Some(r".\gone"), named("alice"), Some(r".\gone (no such account)")),
+        (Some(r".\alice"), named(r".\gone"), Some(r".\alice")),
+        // The same text is not looked up.
+        (Some(r".\same"), named(r".\same"), Some(r".\same")),
+        (None, User::Root, None),
+        // A `user.id` that names no account has no spelling: the regenerated definition reports it.
+        (
+            Some(r".\alice"),
+            User::Id(AccountId::Sid("S-1-5-21-1-2-3-999999".to_owned())),
+            Some(r".\alice"),
+        ),
+    ] {
+        let (account, warning) = shown_account(&id, live.map(str::to_owned), &user, lookup);
+        assert_eq!(account.as_deref(), shown, "{live:?} for {user:?}");
+        assert_eq!(warning, None, "{live:?} for {user:?}");
+    }
+
+    // Whether the two differ is not known: the blob's is shown, with a warning.
+    let (account, warning) = shown_account(&id, Some(r".\bob".to_owned()), &named("alice"), lookup);
+    assert_eq!(account.as_deref(), Some("alice"));
+    let warning = warning.expect("a check that could not be made is warned of");
+    assert!(
+        warning.starts_with("warning: the account the service `frpc` is registered for could not be checked")
+            && warning.contains("no domain controller"),
+        "{warning}"
+    );
+}
+
 /// An update looks the registered account up only for the one thing that needs it: the default log of a
 /// service that has one, when the account changes. A task, which has no such log here, and an account that
 /// stays are not looked up (a lookup is a call to the system, and may fail for a reason that has nothing to do

@@ -588,6 +588,139 @@ fn the_account_this_test_runs_as_resolves_back_to_its_own_sid() {
     assert_eq!(found, sid);
 }
 
+/// SCM refuses a bare name (error 1057), so a user is named as Windows names the SID that was found, whether the spec
+/// wrote the name, the bare name or the SID.
+#[skuld::test]
+fn a_user_is_named_as_windows_names_its_sid_however_the_spec_wrote_it() {
+    let sid = process_user_sid();
+    let shown = sid_display(&sid);
+    let (_, name, kind) = resolve_sid_string(&shown).expect("the token user resolves");
+    let (_, bare) = name.split_once('\\').expect("an account's name has its domain");
+    for written in [Written::Name(&name), Written::Name(bare), Written::Sid(&shown)] {
+        let (Written::Name(account) | Written::Sid(account)) = written;
+        let result = require_user_account(account, Some(written));
+        if kind == SidTypeUser {
+            let user = result.expect("a user account is accepted");
+            assert_eq!((&user.sid, &user.name), (&sid, &name), "{written:?}");
+        } else {
+            // `SYSTEM`, on a service host.
+            result.expect_err("not a user account");
+        }
+    }
+}
+
+/// SCM is given a user's own name, not the one the definition spells, and any other account as it is spelled.
+#[skuld::test]
+fn scm_is_given_a_users_own_name_and_any_other_account_as_spelled() {
+    let alice = UserAccount {
+        name: r"HOST\alice".to_owned(),
+        ..alice()
+    };
+    assert_eq!(
+        DaemonAccount::User(alice).service_name(Some("alice")),
+        Some(r"HOST\alice")
+    );
+    let service = DaemonAccount::Service(system());
+    assert_eq!(service.service_name(Some(r"NT SERVICE\frpc")), Some(r"NT SERVICE\frpc"));
+    assert_eq!(service.service_name(None), None);
+}
+
+// The name an account is looked up by ================================================================================
+
+/// `.\` is this machine, so what follows it is no account of a wider scope: `LocalService` is one of `NT AUTHORITY`.
+#[skuld::test]
+fn a_built_in_is_no_account_of_this_machine() {
+    let err = sid_for_account_name(r".\LocalService", Some("user.name")).expect_err("no such account here");
+    assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
+}
+
+/// What a scripted name lookup answers.
+#[derive(Clone, Copy)]
+enum Named {
+    User,
+    Domain,
+    None,
+    /// The lookup itself failed.
+    Fails,
+}
+
+/// Which names are looked up for each spelling, in order, and what comes of it: `.\name` as an account of this machine
+/// (`HOST`), and a name that is a domain once more so, since Windows lets a user be named as the computer.
+#[skuld::test]
+fn a_name_is_looked_up_as_written_and_a_dot_as_this_machine() {
+    use Named::{Domain, Fails, None as Nothing, User};
+    let sid = |last: u32| sid_from_parts(5, &[21, last]);
+    // (spelling, each lookup and its answer, the SID and kind found; `None` for no account, `Err` for a failure)
+    type Found = std::result::Result<Option<(u32, i32)>, ()>;
+    type Case = (&'static str, &'static [(&'static str, Named)], Found);
+    let cases: [Case; 9] = [
+        ("alice", &[("alice", User)], Ok(Some((1, SidTypeUser)))),
+        (r".\alice", &[(r"HOST\alice", User)], Ok(Some((1, SidTypeUser)))),
+        (r".\nobody", &[(r"HOST\nobody", Nothing)], Ok(None)),
+        (r"DOM\alice", &[(r"DOM\alice", User)], Ok(Some((1, SidTypeUser)))),
+        // A user named as the computer.
+        (
+            "HOST",
+            &[("HOST", Domain), (r"HOST\HOST", User)],
+            Ok(Some((2, SidTypeUser))),
+        ),
+        // No user is: the domain is what the name names.
+        (
+            "HOST",
+            &[("HOST", Domain), (r"HOST\HOST", Nothing)],
+            Ok(Some((1, SidTypeDomain))),
+        ),
+        ("HOST", &[("HOST", Domain), (r"HOST\HOST", Fails)], Err(())),
+        // Only a name that says no domain itself is looked up again.
+        (r"DOM\", &[(r"DOM\", Domain)], Ok(Some((1, SidTypeDomain)))),
+        ("dom@example", &[("dom@example", Domain)], Ok(Some((1, SidTypeDomain)))),
+    ];
+    for (case, (spelling, script, expected)) in cases.into_iter().enumerate() {
+        let mut asked = Vec::new();
+        let found = named_account(
+            spelling,
+            || Ok("HOST".to_owned()),
+            |name| {
+                asked.push(name.to_owned());
+                let nth = asked.len();
+                match script.get(nth - 1).map(|(_, answer)| *answer) {
+                    Some(User) => Ok((sid(nth as u32), SidTypeUser)),
+                    Some(Domain) => Ok((sid(nth as u32), SidTypeDomain)),
+                    Some(Nothing) => Err(Error::AccountLookup {
+                        detail: "no such account".to_owned(),
+                        source: None,
+                    }),
+                    Some(Fails) => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
+                    None => panic!("case {case}: `{name}` was looked up too"),
+                }
+            },
+        );
+        let names: Vec<&str> = script.iter().map(|(name, _)| *name).collect();
+        assert_eq!(asked, names, "case {case}: `{spelling}`");
+        let expected = expected.map(|found| found.map(|(nth, kind)| (sid(nth), kind)));
+        assert_eq!(
+            known_account(found).map_err(drop),
+            expected,
+            "case {case}: `{spelling}`"
+        );
+    }
+}
+
+/// This machine's name is read only for a name that needs it, and a read that fails is the lookup's failure.
+#[skuld::test]
+fn this_machines_name_is_read_only_for_a_name_that_needs_it() {
+    let user = |_: &str| Ok((alices_sid(), SidTypeUser));
+    for name in ["alice", r"DOM\alice"] {
+        named_account(name, || panic!("the machine's name was read for `{name}`"), user).unwrap();
+    }
+    let unread = || Err(Error::os("read the name", std::io::Error::other("refused")));
+    let failed = named_account(r".\alice", unread, user).expect_err("the machine's name could not be read");
+    assert!(
+        matches!(&failed, Error::Os { what, .. } if what == "read the name"),
+        "{failed:?}"
+    );
+}
+
 // lookup_growing ======================================================================================================
 
 /// A lookup call that plays `steps` in order: each sets the two lengths and answers with a status, `0` for success.
