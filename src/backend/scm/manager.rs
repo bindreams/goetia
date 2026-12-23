@@ -560,18 +560,16 @@ impl Scm {
             &snapshot.parameters,
             reads_preshutdown(snapshot),
         )?;
-        let mut warning = None;
         // A blob that does not decode has no account to compare.
         if let Ok(blob) = snapshot.blob() {
-            (definition.account, warning) =
-                shown_account(id, definition.account, &blob.spec.common().user, |name, written| {
-                    identity::service_account_sid(Some(name), written)
-                });
+            definition.account = shown_account(id, definition.account, &blob.spec.common().user, |name, written| {
+                identity::service_account_sid(Some(name), written)
+            })?;
         }
         Ok(InstalledDefinition {
             definition,
             external: ExternalConfig::Absent,
-            warning,
+            warning: None,
         })
     }
 
@@ -1318,23 +1316,20 @@ fn shown_account(
     live: Option<String>,
     user: &User,
     lookup: impl Fn(&str, Option<identity::Written<'_>>) -> Result<Sid>,
-) -> (Option<String>, Option<String>) {
+) -> Result<Option<String>> {
     let Ok(identity) = identity::resolve(user) else {
-        return (live, None);
+        return Ok(live);
     };
     let spelled = generate::spelled_account(user, &identity);
     if live == spelled {
-        return (live, None);
+        return Ok(live);
     }
     let (registered, named) = (account_text(&live), account_text(&spelled));
     match identity::compared(registered, named, written_user(user), lookup) {
-        Ok(identity::AccountMatch::Same) => (spelled, None),
-        Ok(identity::AccountMatch::Other(_)) => (live, None),
-        Ok(identity::AccountMatch::Missing) => (Some(identity::unmapped(registered)), None),
-        Err(e) => {
-            let warning = identity::unchecked_warning(DaemonKind::Service, id, &e);
-            (live, Some(warning))
-        }
+        Ok(identity::AccountMatch::Same) => Ok(spelled),
+        Ok(identity::AccountMatch::Other(_)) => Ok(live),
+        Ok(identity::AccountMatch::Missing) => Ok(Some(identity::unmapped(registered))),
+        Err(e) => Ok(Some(identity::unchecked_warning(DaemonKind::Service, id, &e))),
     }
 }
 

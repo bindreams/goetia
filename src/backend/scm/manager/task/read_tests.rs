@@ -438,8 +438,8 @@ fn a_read_whose_account_could_not_be_checked_warns_naming_the_task_and_the_failu
     assert_eq!(
         unchecked.warning,
         Some(format!(
-            "warning: the account the task `nightly` is registered for could not be checked against the one its \
-             user names: {}",
+            "warning: the account the task `nightly` is registered for could not be checked, so it is taken to be \
+             the one its user names: {}",
             denied(OLD_SID).report()
         ))
     );
