@@ -34,6 +34,7 @@ use crate::backend::scm::generate::virtual_service_name;
 use crate::backend::scm::sid::{Sid, copy_sid, is_whole_sid, sid_display};
 use crate::backend::scm::task_xml::builtin_sid;
 use crate::backend::scm::wide::wide_null;
+use crate::backend::scm::win32::win32_status;
 use crate::error::{BoxError, Error, PromptAbsence, PromptError, Result};
 use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
@@ -466,15 +467,6 @@ fn lookup_growing<T: Copy + Default>(
             }
             Err(err) => return Err(account_error(action(), err)),
         }
-    }
-}
-
-/// The result of a Win32 call whose return value is `0` on failure, with the thread's last error.
-fn win32_status(ok: i32) -> std::io::Result<()> {
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
     }
 }
 

@@ -18,6 +18,7 @@ use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 use super::interactive::Console;
 use super::password_line::{failed, read_password};
 use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest};
+use crate::backend::scm::win32::win32_status;
 use crate::error::{PromptError, escape};
 
 /// What the command has to ask on ([`Console::of`]).
@@ -97,12 +98,12 @@ impl Drop for RawMode<'_> {
 fn mode(console: BorrowedHandle<'_>) -> io::Result<CONSOLE_MODE> {
     let mut mode = 0;
     // SAFETY: `console` is open for the call; `mode` is a valid out-pointer.
-    done(unsafe { GetConsoleMode(console.as_raw_handle(), &mut mode) }).map(|()| mode)
+    win32_status(unsafe { GetConsoleMode(console.as_raw_handle(), &mut mode) }).map(|()| mode)
 }
 
 fn set_mode(console: BorrowedHandle<'_>, mode: CONSOLE_MODE) -> io::Result<()> {
     // SAFETY: `console` is open for the call.
-    done(unsafe { SetConsoleMode(console.as_raw_handle(), mode) })
+    win32_status(unsafe { SetConsoleMode(console.as_raw_handle(), mode) })
 }
 
 /// The Alt key, as `winuser.h` numbers it.
@@ -196,7 +197,7 @@ fn unit_of_raw(raw: u16, code_page: u32) -> io::Result<Option<u16>> {
                 units.len() as i32,
             )
         };
-        done(written).map(|()| (written == 1).then_some(units[0]))
+        win32_status(written).map(|()| (written == 1).then_some(units[0]))
     };
     let failed_with = |e: &io::Error, code: u32| e.raw_os_error() == Some(code as i32);
     // Without the first flag, bytes that are no character become a substitute one. The second gives a control character's
@@ -230,17 +231,9 @@ fn next_record(keys: BorrowedHandle<'_>) -> io::Result<INPUT_RECORD> {
     let mut read = 0;
     // SAFETY: `keys` is open for the call; `record` has room for the one record asked for, and `read` is a valid
     // out-pointer.
-    done(unsafe { ReadConsoleInputW(keys.as_raw_handle(), &mut record, 1, &mut read) })?;
+    win32_status(unsafe { ReadConsoleInputW(keys.as_raw_handle(), &mut record, 1, &mut read) })?;
     debug_assert_eq!(read, 1, "a read that succeeds gives a record");
     Ok(record)
-}
-
-/// The result of a console call, which returns `0` on failure, with the thread's last error.
-fn done(ok: i32) -> io::Result<()> {
-    match ok {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
-    }
 }
 
 #[cfg(test)]
