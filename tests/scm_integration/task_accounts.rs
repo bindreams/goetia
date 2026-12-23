@@ -231,7 +231,7 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
 
 /// Asserts that the task `id` is registered to run as the account of SID `sid` (`S-1-5-...`).
 #[track_caller]
-fn assert_principal(id: &Id, sid: &str) {
+pub(crate) fn assert_principal(id: &Id, sid: &str) {
     let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &format!(r"\Goetia\{id}"), "/xml"]).expect_ok();
     assert!(
         stored.stdout.contains(&format!("<UserId>{sid}</UserId>")),

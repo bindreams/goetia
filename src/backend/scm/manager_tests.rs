@@ -1832,6 +1832,36 @@ fn a_manager_with_nobody_to_ask_refuses_an_install_that_writes_ahead_of_its_lock
     }
 }
 
+/// An install that takes no lock (a `protocol: native` service's) neither reads nor asks ahead of itself: its write asks,
+/// with no lock held.
+#[skuld::test]
+fn an_install_that_takes_no_lock_leaves_the_ask_to_its_write() {
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "this test needs GOETIA_SERVICE_PASSWORD unset"
+    );
+    let prompt = identity::Stated::answering(vec![Ok("secret".to_owned())]);
+    let mgr = Scm::new().with_password_prompt(prompt.clone());
+    let mut reads = 0;
+    let writes = || {
+        reads += 1;
+        Ok(true)
+    };
+
+    let scope = mgr
+        .begin_install(
+            &daemon_spec(Restart::Never),
+            &service_of(Some(&own_account())),
+            writes,
+            &mut (),
+        )
+        .unwrap();
+
+    assert!(scope.is_none(), "no lock is taken");
+    assert_eq!(reads, 0);
+    assert_eq!(*prompt.asked.lock().unwrap(), Vec::<String>::new());
+}
+
 /// A host that could not be read is not "no shim": it is reported, and no process is held for it. A
 /// host that is not a shim file by name is neither held nor reported, and nothing of it is swept.
 #[skuld::test]

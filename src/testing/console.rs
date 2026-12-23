@@ -8,8 +8,8 @@ use std::os::windows::process::CommandExt as _;
 use std::process::Command;
 
 use windows_sys::Win32::System::Console::{
-    CAPSLOCK_ON, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED,
-    WriteConsoleInputW,
+    CAPSLOCK_ON, COORD, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
+    LEFT_CTRL_PRESSED, ReadConsoleOutputCharacterW, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -87,4 +87,23 @@ pub fn queue(keys: &File, records: &[INPUT_RECORD]) {
     };
     assert_ne!(ok, 0, "queue keys: {}", io::Error::last_os_error());
     assert_eq!(written as usize, records.len());
+}
+
+/// What the console `screen` shows in its first 8192 cells, row after row with nothing between them, so that a line which
+/// wrapped is whole.
+pub fn screen_text(screen: &File) -> String {
+    let mut cells = vec![0; 8192];
+    let mut read = 0;
+    // SAFETY: `screen` is open; `cells` holds the count passed beside it; `read` is a valid out-pointer.
+    let ok = unsafe {
+        ReadConsoleOutputCharacterW(
+            screen.as_raw_handle(),
+            cells.as_mut_ptr(),
+            cells.len() as u32,
+            COORD { X: 0, Y: 0 },
+            &mut read,
+        )
+    };
+    assert_ne!(ok, 0, "read the screen: {}", io::Error::last_os_error());
+    String::from_utf16_lossy(&cells[..read as usize])
 }

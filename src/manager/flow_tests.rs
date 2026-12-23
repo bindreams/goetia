@@ -234,6 +234,36 @@ fn an_install_that_fails_after_it_read_ahead_says_what_that_read_warned_of() {
     assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
 }
 
+/// An install whose read under the scope fails says what the read ahead of it warned of; one whose later read fails, after
+/// a write that raced, has said it by then. Either way once.
+#[skuld::test]
+fn an_install_whose_read_fails_says_once_what_an_earlier_read_warned_of() {
+    const WARNING: &str = "warning: the account could not be checked";
+    // The first read is the one ahead of the scope.
+    for (races, failing_read) in [(0, 2), (1, 3)] {
+        let fake = Fake::new();
+        fake.seed_installed_as("frpc", &mk_as("frpc", "svc"));
+        fake.seed_installed_warning("frpc", WARNING);
+        fake.seed_reads_ahead();
+        fake.seed_write_races("frpc", races);
+        fake.seed_install_read_fails("frpc", failing_read);
+        let mut err = Vec::new();
+
+        let failed = install_with(&fake, &mk("frpc"), false, &mut (), &mut err).unwrap_err();
+
+        assert!(
+            matches!(failed, Error::Undetermined { .. }),
+            "read {failing_read}: {failed:?}"
+        );
+        assert_eq!(fake.read_ahead(), [true], "read {failing_read}: it read ahead");
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            format!("{WARNING}\n"),
+            "read {failing_read}"
+        );
+    }
+}
+
 /// A preview says what its read of the installed definition warned of, once.
 #[skuld::test]
 fn a_preview_warns_once() {

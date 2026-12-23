@@ -201,6 +201,8 @@ struct Store {
     calls: Vec<(&'static str, String)>,
     /// The id of every `read_for_install`, kept apart from `calls`: a read is no request to the manager.
     install_reads: Vec<String>,
+    /// Which `read_for_install` of an id fails, if seeded, counted from 1: see [`Fake::seed_install_read_fails`].
+    install_read_fails: BTreeMap<String, usize>,
     /// Whether `begin_install` asks whether the install writes: see [`Fake::seed_reads_ahead`].
     reads_ahead: bool,
     /// What each of those asks was told.
@@ -562,6 +564,13 @@ impl Fake {
     /// What each install that [read ahead](Self::seed_reads_ahead) was told, in order.
     pub fn read_ahead(&self) -> Vec<bool> {
         self.state.lock().expect("Fake mutex poisoned").read_ahead.clone()
+    }
+
+    /// Test-only seeding: the `nth` read an install makes of `id`, counted from 1, fails, as when what is installed
+    /// becomes unreadable between the read ahead of the install's scope and the one under it.
+    pub fn seed_install_read_fails(&self, id: &str, nth: usize) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        state.install_read_fails.insert(id.to_string(), nth);
     }
 
     /// Test-only seeding: what `uninstall` of an id that is not installed cleans up (see
@@ -1051,8 +1060,13 @@ impl crate::backend::Backend for Fake {
     /// Recorded (see [`Fake::install_reads`]), then what `read` answers: the fake has one store.
     fn read_for_install(&self, spec: &DaemonSpec) -> Result<ReadOutcome<Artifact>> {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.install_reads.push(spec.common().id.as_str().to_string());
-        state.read(&spec.common().id)
+        let id = &spec.common().id;
+        state.install_reads.push(id.as_str().to_string());
+        let nth = state.install_reads.iter().filter(|read| *read == id.as_str()).count();
+        if state.install_read_fails.get(id.as_str()) == Some(&nth) {
+            return Err(Store::undetermined(id));
+        }
+        state.read(id)
     }
 
     fn installed(&self, snapshot: &Artifact) -> Result<InstalledDefinition<String>> {
