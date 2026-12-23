@@ -97,6 +97,18 @@ fn an_ask_that_waited_for_another_says_a_person_was_asked() {
     assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
 
+/// Whether the lock was free is how an ask knows that it did not wait for another, during which a person may have typed.
+#[skuld::test]
+fn the_lock_is_free_only_while_nobody_holds_it() {
+    let prompt = Remembered::new(Stated::answering(Vec::new()));
+    let held = prompt.free_memo().expect("nobody holds it");
+
+    assert!(prompt.free_memo().is_none());
+
+    drop(held);
+    assert!(prompt.free_memo().is_some());
+}
+
 /// Ctrl+D at the prompt fails the write that asked, and every later one for that account, as cancelled,
 /// asking nothing more; another account is still asked.
 #[skuld::test]

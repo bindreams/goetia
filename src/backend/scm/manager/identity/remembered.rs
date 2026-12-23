@@ -72,12 +72,16 @@ impl Remembered {
 
     /// The password of `request`'s account, or that a person was waited for.
     pub(in crate::backend::scm) fn ask(&self, request: &PasswordRequest<'_>) -> Result<Answer<String>, PromptError> {
-        let free = match self.memo.try_lock() {
+        self.ask_holding(self.free_memo(), request)
+    }
+
+    /// The lock, or `None` while another ask holds it.
+    fn free_memo(&self) -> Option<MutexGuard<'_, Memo>> {
+        match self.memo.try_lock() {
             Ok(memo) => Some(memo),
             Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
             Err(TryLockError::WouldBlock) => None,
-        };
-        self.ask_holding(free, request)
+        }
     }
 
     /// [`Self::ask`] with the lock if it was `free`; `None` waits for whoever holds it.
