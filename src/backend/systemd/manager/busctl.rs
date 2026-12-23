@@ -2,7 +2,7 @@
 //! microseconds.
 //!
 //! `systemctl show` prints `NextElapseUSecRealtime` as a date with whole seconds, and its
-//! `--timestamp=` does not cover a timer's properties (and needs a newer systemd than the floor).
+//! `--timestamp=` does not cover a timer's properties.
 //! The bus gives the number itself: `LoadUnit` answers the unit's object path, and the timer's
 //! property is read from it.
 

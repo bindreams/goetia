@@ -825,7 +825,7 @@ impl Systemctl {
     /// active timer is left alone: its stamp is the downtime catch-up. A timer stopped by hand keeps
     /// systemd's own memory, which clean does not reach.
     ///
-    /// Asks the gate before the `show`, which reads a property older systemd lacks. A timer file that
+    /// Asks the gate before the `show`, so an older systemd is refused by its version. A timer file that
     /// systemd reports not found is reloaded and asked about again: the callers hold a file on disk, and
     /// goetia can leave one written and not reloaded.
     pub(super) fn arm_timer(&self, id: &str, held: &mut Held) -> Result<()> {
@@ -972,10 +972,11 @@ impl Systemctl {
     }
 
     /// Whether the manager must `daemon-reload` to run `unit` as its file on disk says, for a unit goetia
-    /// finds installed. Measured on systemd 243, 249 and 255: a unit the manager holds loaded whose file
-    /// changed reads `NeedDaemonReload=yes` and starts the old text; one it holds a record of whose file
-    /// was written again reads `LoadState=not-found` (243) or `error` (249, 255) and does not start; one it
-    /// holds nothing of is loaded on demand. `masked` is the user's own act and is not reloaded for.
+    /// finds installed. Measured on systemd 255: a unit the manager holds loaded whose file changed reads
+    /// `NeedDaemonReload=yes` and starts the old text; one it holds a record of whose file was written
+    /// again reads `LoadState=error` and does not start; one it holds nothing of is loaded on demand.
+    /// `not-found`, a record with no file behind it, is reloaded for too. `masked` is the user's own act
+    /// and is not reloaded for.
     pub(super) fn needs_reload(&self, unit: &str) -> Result<bool> {
         let shown = self.show_properties(unit, &["LoadState", "NeedDaemonReload"])?;
         Ok(shown["NeedDaemonReload"] == "yes" || matches!(shown["LoadState"].as_str(), "not-found" | "error"))
@@ -1110,8 +1111,8 @@ pub(super) enum RunPhase {
     None,
     /// `activating`/`auto-restart`: a restart waiting for its delay. See rules 3 and 8 of the stand-in plan.
     PendingRestart,
-    /// `activating`/`auto-restart-queued` (systemd 254 and later): a restart whose start job is queued. A reload that
-    /// drops its unit file fails that job and leaves the unit in this state, not `failed`, until a stop. As
+    /// `activating`/`auto-restart-queued`: a restart whose start job is queued. A reload that drops its unit
+    /// file fails that job and leaves the unit in this state, not `failed`, until a stop. As
     /// [`RunPhase::PendingRestart`] for rules 3 and 8.
     QueuedRestart,
     /// Any other `activating`, the unknown sub-states included, the safe side; or `inactive` or `failed` with a job

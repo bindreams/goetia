@@ -200,9 +200,8 @@ pub(super) trait Journal: Send + Sync {
 
     /// The entries `matches` select, oldest first, as they are written: every one there is from the
     /// start of the boot (or, with `after`, from the entry after it), then each new one as it
-    /// arrives. A journal rotation while the `journalctl` starts loses none, from systemd 254.8 and 255.1
-    /// on: before them, `--after-cursor` can skip one entry. A rotation after the follower's first entry
-    /// can lose some: `journalctl` passes over an archived file that journald replaces while it opens it,
+    /// arrives. A journal rotation while the `journalctl` starts loses none, except that on systemd 255.0
+    /// `--after-cursor` can skip one entry. A rotation after the follower's first entry can lose some: `journalctl` passes over an archived file that journald replaces while it opens it,
     /// and may by then have read past that file's entries.
     ///
     /// It ends only when stopped ([`Follower::stop`]) or dropped; a query on `JOB_ID` is bound to the
@@ -221,8 +220,8 @@ pub(super) trait Journal: Send + Sync {
     /// before the call ([`Journal::sync`] is the caller's to have made). Draws a temp file as
     /// [`Journal::follow`] does.
     ///
-    /// "Every" holds across a journal rotation; with a `cursor`, from the versions of
-    /// [`Journal::follow`] on.
+    /// "Every" holds across a journal rotation; with a `cursor`, with the exception [`Journal::follow`]
+    /// names.
     fn read_after(
         &self,
         scope: Scope,

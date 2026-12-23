@@ -2132,8 +2132,8 @@ fn an_up_to_date_install_reloads_a_manager_that_holds_the_old_unit(#[fixture(sys
 }
 
 /// A manager that holds a record of a running unit whose file was removed and reloaded, and whose file is
-/// then written again with no reload, cannot start the unit (`LoadState` is `not-found` on systemd 243 and
-/// `error` on 249 and 255; `show` may already print the new `ExecStart`). The install that follows finds
+/// then written again with no reload, cannot start the unit (`LoadState` is `error`; `show` may already print
+/// the new `ExecStart`). The install that follows finds
 /// the files up to date, and reloads: a restart runs the unit as its file says.
 #[skuld::test]
 fn an_up_to_date_install_reloads_a_manager_that_holds_a_record_of_the_unit_without_a_file(
