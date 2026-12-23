@@ -514,7 +514,7 @@ impl Systemctl {
 
 /// Whose version [`Systemctl::supported`] judges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Source {
+enum Source {
     /// The running manager's `Version` property.
     Manager,
     /// `systemctl --version`: the client is installed apart from the running manager, and a newer
@@ -560,7 +560,7 @@ impl Systemctl {
 /// The major version in what `source` reported: the `Version` property (`257.13-1~deb13u1`,
 /// `252-78.el9`, `258~rc1`), or `systemctl --version`'s first line (`systemd 257 (...)`). `None` for
 /// anything else — escapes included, which a colour goetia failed to switch off would add.
-pub(crate) fn major(source: Source, reported: &str) -> Option<u32> {
+fn major(source: Source, reported: &str) -> Option<u32> {
     if reported.chars().any(char::is_control) {
         return None;
     }

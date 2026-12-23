@@ -2724,10 +2724,6 @@ folder need an elevated token (they make folders Administrators own). They chang
 temporary directory, so they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and
 they **fail** when the process is not elevated; `0` ignores them.
 
-On Linux, a test of a restart systemd has queued needs systemd 254 or later, which first queues one as
-`auto-restart-queued`: `GOETIA_TEST_QUEUED_RESTART` unset or `1` runs it, and it **fails** on an older systemd; `0`
-ignores it. It is in the `SYSTEMD` group too: `GOETIA_TEST_SYSTEMD=0` ignores it, and it needs that group's consent.
-
 ## License
 
 [Apache-2.0](LICENSE.md)

@@ -17,9 +17,7 @@ use crate::linux::{show_properties, unit_of};
 #[cfg(feature = "cli")]
 use crate::support::tasks::SelfUninstalling;
 use crate::support::tasks::{Held, id_of, sh};
-use crate::support::{
-    self, Group, SYSTEMD_RUNTIME_UNIT_DIR, SYSTEMD_UNIT_DIR, ServiceGuard, cmd, queued_restart, systemd_group, wait,
-};
+use crate::support::{self, Group, SYSTEMD_RUNTIME_UNIT_DIR, SYSTEMD_UNIT_DIR, ServiceGuard, cmd, systemd_group, wait};
 
 /// A daily schedule that does not come due while a test runs.
 const DAILY: &str = "0 3 * * *";
@@ -291,7 +289,7 @@ fn no_stop_on_a_service_waiting_to_be_restarted_signals_nothing_and_leaves_nothi
 /// and the uninstall stops it, which starts nothing, so nothing of the id is listed once it returns.
 #[skuld::test]
 fn no_stop_on_a_service_whose_restart_is_queued_starts_nothing_and_leaves_nothing_listed(
-    #[fixture(queued_restart)] _group: &Group,
+    #[fixture(systemd_group)] _group: &Group,
 ) {
     let id = support::random_test_id();
     let _guard = ServiceGuard::new(&id);
