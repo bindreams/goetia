@@ -263,7 +263,7 @@ pub fn task_run_times(id: &Id, from: SystemTime, to: SystemTime) -> Result<Vec<S
     }
     // Registered again as it stands, under whichever account the registration is for.
     let stored = stored_account(&registered)?;
-    let password = registration_password(id, &stored, &blob.spec)?;
+    let password = registration_password(&stored)?;
     let (StoredAccount::Blob(account) | StoredAccount::Principal(account)) = stored;
     let held = TaskXml::with_own_flag(&TaskXml::with_triggers(&registered.xml, &blob.spec)?, false)?;
     Com.register(&path, &held, &account, password.as_deref(), true)?;

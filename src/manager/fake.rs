@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use crate::backend::{
-    Decoded, InstalledDefinition, InstalledService, Marker, NativeRestart, OutputSource, ReadOutcome, RunHandle, Scan,
-    ScanEntry, Standing, Unnamed, WriteOutcome,
+    Decoded, EnableOutcome, InstalledDefinition, InstalledService, Marker, NativeRestart, OutputSource, ReadOutcome,
+    RunHandle, Scan, ScanEntry, Standing, Unnamed, WriteOutcome,
 };
 use crate::blob::{self, Blob};
 use crate::decide::{ExternalConfig, Outcome};
@@ -186,8 +186,9 @@ struct Store {
     taken_back: usize,
     /// Ids whose service is gone by the time it is regenerated against or its live state is queried.
     live_status_gone: BTreeSet<String>,
-    /// Text another process puts at an id just before this Fake's next write there, by id.
-    interlopers: BTreeMap<String, String>,
+    /// What another process does at an id just before this Fake's next write, `enable` or `disable` there, by id: the
+    /// text it puts there, or `None` for a removal.
+    interlopers: BTreeMap<String, Option<String>>,
     /// What the manager applies to an id from outside its artifact, by id; absent means none.
     externals: BTreeMap<String, ExternalConfig>,
     writes: usize,
@@ -614,7 +615,15 @@ impl Fake {
     /// it writes nothing and loses the race for real.
     pub fn seed_write_interloper(&self, id: &str, text: impl Into<String>) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.interlopers.insert(id.to_string(), text.into());
+        state.interlopers.insert(id.to_string(), Some(text.into()));
+    }
+
+    /// Test-only seeding: while the next `enable` or `disable` at `id` waits, another process replaces what is
+    /// there with `text`, or removes it (`None`), as when a person types the password of a Windows task's account.
+    /// That call changes nothing and answers `Raced`.
+    pub fn seed_enable_interloper(&self, id: &str, text: Option<String>) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        state.interlopers.insert(id.to_string(), text);
     }
 
     /// Test-only seeding: the manager applies `external` to `id` from outside its artifact, as
@@ -868,9 +877,39 @@ impl Store {
             id: id.as_str().to_string(),
         })
     }
+
+    /// What was seeded to happen at `id` ([`Store::interlopers`]) happens. Whether anything was.
+    fn interlope(&mut self, id: &str) -> bool {
+        match self.interlopers.remove(id) {
+            None => return false,
+            Some(None) => {
+                self.entries.remove(id);
+            }
+            Some(Some(text)) => {
+                let entry = Entry {
+                    text,
+                    enabled: self.entries.get(id).is_some_and(|entry| entry.enabled),
+                    state: State::Stopped,
+                    runs: Runs::default(),
+                };
+                self.entries.insert(id.to_string(), entry);
+            }
+        }
+        true
+    }
 }
 
 impl Fake {
+    /// `enable` and `disable`: `Raced` when something was seeded to happen meanwhile.
+    fn set_enabled(&self, snapshot: &Artifact, enabled: bool) -> Result<EnableOutcome> {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        if state.interlope(snapshot.id().as_str()) {
+            return Ok(EnableOutcome::Raced);
+        }
+        state.confirm(snapshot)?.enabled = enabled;
+        Ok(EnableOutcome::Done)
+    }
+
     /// [`Fake::seed_native_restart`]'s restart of a service the gate passed. Recorded as `restart`.
     fn restart_natively(&self, snapshot: Artifact) -> Result<()> {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
@@ -1045,17 +1084,7 @@ impl crate::backend::Backend for Fake {
         _reservation: &mut (),
     ) -> Result<WriteOutcome> {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
-        if let Some(text) = state.interlopers.remove(spec.common().id.as_str()) {
-            state.entries.insert(
-                spec.common().id.as_str().to_string(),
-                Entry {
-                    text,
-                    enabled: false,
-                    state: State::Stopped,
-                    runs: Runs::default(),
-                },
-            );
-        }
+        state.interlope(spec.common().id.as_str());
         state.writes += 1;
         scope.made |= state.write_makes.contains(spec.common().id.as_str());
         if let Some(left) = state.write_races.get_mut(spec.common().id.as_str())
@@ -1202,16 +1231,12 @@ impl crate::backend::Backend for Fake {
         }
     }
 
-    fn enable(&self, snapshot: Artifact, _reservation: &mut ()) -> Result<()> {
-        let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.confirm(&snapshot)?.enabled = true;
-        Ok(())
+    fn enable(&self, snapshot: Artifact, _reservation: &mut ()) -> Result<EnableOutcome> {
+        self.set_enabled(&snapshot, true)
     }
 
-    fn disable(&self, snapshot: Artifact) -> Result<()> {
-        let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.confirm(&snapshot)?.enabled = false;
-        Ok(())
+    fn disable(&self, snapshot: Artifact) -> Result<EnableOutcome> {
+        self.set_enabled(&snapshot, false)
     }
 
     fn start(&self, snapshot: Artifact, budget: Budget, _reservation: &mut ()) -> Result<()> {

@@ -43,28 +43,58 @@ impl PasswordPrompt for Stated {
 }
 
 /// Asks `prompt` for the password of `account`, whose SID is `sid`, for task `daemon`, as a write does.
-fn ask(prompt: &dyn PasswordPrompt, account: &str, sid: &Sid, daemon: &str) -> Result<String> {
+fn ask(prompt: &Remembered, account: &str, sid: &Sid, daemon: &str) -> Result<Answer<String>> {
     ask_for(prompt, account, sid, daemon, DaemonKind::Task)
 }
 
 /// [`ask`] for a daemon of `kind`.
-fn ask_for(prompt: &dyn PasswordPrompt, account: &str, sid: &Sid, daemon: &str, kind: DaemonKind) -> Result<String> {
+fn ask_for(prompt: &Remembered, account: &str, sid: &Sid, daemon: &str, kind: DaemonKind) -> Result<Answer<String>> {
     let unset = Err(std::env::VarError::NotPresent);
     password_from(unset, Ok(prompt), account, &id(daemon), kind, || Ok(sid.clone()))
 }
 
-/// Each account is asked for its own password, once: a later ask for it (another daemon, the install's write after
-/// its ask before the lock) takes its answer. Every spelling of an account has its SID, so it is one account.
+fn known(password: &str) -> Answer<String> {
+    Answer::Known(password.to_owned())
+}
+
+/// Each account is asked for its own password, once: the ask a person answers gives no password, and a later ask for
+/// the account (the write once it has read again, another daemon) has it. Every spelling of an account has its SID, so
+/// it is one account.
 #[skuld::test]
 fn each_account_is_asked_once_for_its_own_password() {
     let stated = Stated::answering(vec![Ok("alice's".to_owned()), Ok("bob's".to_owned())]);
     let prompt = Remembered::new(stated.clone());
 
-    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "alice's");
-    assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), "bob's");
-    assert_eq!(ask(&prompt, r".\alice", &alice(), "weekly").unwrap(), "alice's");
-    assert_eq!(ask(&prompt, r"HOST\bob", &bob(), "nightly").unwrap(), "bob's");
+    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), Answer::Asked);
+    assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), Answer::Asked);
+    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), known("alice's"));
+    assert_eq!(ask(&prompt, r".\alice", &alice(), "weekly").unwrap(), known("alice's"));
+    assert_eq!(ask(&prompt, r"HOST\bob", &bob(), "nightly").unwrap(), known("bob's"));
     assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob"]);
+}
+
+/// An ask that waited while a person answered another one (two threads share a manager) is as old as that one: it says
+/// that someone was asked, though the answer is there, and the next ask has it.
+#[skuld::test]
+fn an_ask_that_waited_for_another_says_a_person_was_asked() {
+    let stated = Stated::answering(vec![Ok("alice's".to_owned())]);
+    let prompt = Remembered::new(stated.clone());
+    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), Answer::Asked);
+    let request = PasswordRequest {
+        account: "alice",
+        sid: &alice(),
+        id: &id("weekly"),
+        kind: DaemonKind::Task,
+    };
+
+    let the_lock_was_not_free = None;
+    assert_eq!(
+        prompt.ask_holding(the_lock_was_not_free, &request).unwrap(),
+        Answer::Asked
+    );
+
+    assert_eq!(prompt.ask(&request).unwrap(), known("alice's"));
+    assert_eq!(*stated.asked.lock().unwrap(), ["alice"]);
 }
 
 /// Ctrl+D at the prompt fails the write that asked, and every later one for that account, as cancelled,
@@ -82,7 +112,7 @@ fn a_cancelled_prompt_fails_its_account_and_is_not_asked_again() {
         );
         assert!(!err.interrupted(), "a cancel stops nothing");
     }
-    assert_eq!(ask(&prompt, "bob", &bob(), "nightly").unwrap(), "bob's");
+    assert_eq!(ask(&prompt, "bob", &bob(), "nightly").unwrap(), Answer::Asked);
     assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob"]);
 }
 
@@ -122,7 +152,7 @@ fn a_failed_prompt_is_reported_with_its_cause_every_time() {
             )
         );
     }
-    assert_eq!(ask(&prompt, "bob", &bob(), "nightly").unwrap(), "bob's");
+    assert_eq!(ask(&prompt, "bob", &bob(), "nightly").unwrap(), Answer::Asked);
     assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob"]);
 }
 
@@ -157,13 +187,14 @@ fn a_forgotten_account_is_asked_again_and_the_others_are_not() {
         Ok("right".to_owned()),
     ]);
     let prompt = Remembered::new(stated.clone());
-    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), "typo");
-    assert_eq!(ask(&prompt, "bob", &bob(), "nightly").unwrap(), "bob's");
+    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), Answer::Asked);
+    assert_eq!(ask(&prompt, "alice", &alice(), "nightly").unwrap(), known("typo"));
+    assert_eq!(ask(&prompt, "bob", &bob(), "nightly").unwrap(), Answer::Asked);
 
     prompt.forget(&alice());
-    assert_eq!(ask(&prompt, r".\alice", &alice(), "weekly").unwrap(), "right");
-    assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), "right");
-    assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), "bob's");
+    assert_eq!(ask(&prompt, r".\alice", &alice(), "weekly").unwrap(), Answer::Asked);
+    assert_eq!(ask(&prompt, "alice", &alice(), "hourly").unwrap(), known("right"));
+    assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), known("bob's"));
     assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob", r".\alice"]);
 }
 
@@ -181,8 +212,10 @@ fn forgetting_every_answer_asks_each_account_again_but_an_interrupt_stays() {
     ask(&prompt, "bob", &bob(), "nightly").unwrap();
 
     prompt.forget_every();
-    assert_eq!(ask(&prompt, "alice", &alice(), "weekly").unwrap(), "alice's again");
-    assert_eq!(ask(&prompt, "bob", &bob(), "weekly").unwrap(), "bob's again");
+    for (account, sid, again) in [("alice", alice(), "alice's again"), ("bob", bob(), "bob's again")] {
+        assert_eq!(ask(&prompt, account, &sid, "weekly").unwrap(), Answer::Asked);
+        assert_eq!(ask(&prompt, account, &sid, "weekly").unwrap(), known(again));
+    }
     assert_eq!(*stated.asked.lock().unwrap(), ["alice", "bob", "alice", "bob"]);
 
     let stopped = Remembered::new(Stated::answering(vec![Err(PromptError::Interrupted)]));

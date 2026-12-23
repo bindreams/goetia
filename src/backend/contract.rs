@@ -212,10 +212,10 @@ pub(crate) trait Backend {
 
     /// See [`ServiceManager::enable`]. Draws nothing from `reservation`; it is handed one to share
     /// what the steps before it kept there (systemd's version gate).
-    fn enable(&self, snapshot: Self::Snapshot, reservation: &mut Self::Reservation) -> Result<()>;
+    fn enable(&self, snapshot: Self::Snapshot, reservation: &mut Self::Reservation) -> Result<EnableOutcome>;
 
     /// See [`ServiceManager::disable`].
-    fn disable(&self, snapshot: Self::Snapshot) -> Result<()>;
+    fn disable(&self, snapshot: Self::Snapshot) -> Result<EnableOutcome>;
 
     /// See [`ServiceManager::start`].
     fn start(&self, snapshot: Self::Snapshot, budget: Budget, reservation: &mut Self::Reservation) -> Result<()>;
@@ -432,13 +432,23 @@ pub(crate) struct InstalledDefinition<D> {
 #[derive(Debug)]
 pub(crate) enum WriteOutcome {
     Done,
-    /// Something changed at the id between `read` and the write, which therefore wrote nothing.
+    /// Something changed at the id between `read` and the write, or the write had to wait, so what was read may be
+    /// old. It wrote nothing.
     Raced,
     /// The write found, before changing anything, that something at the id is not the daemon's to
     /// replace, which `read` could not see: `install` ends with this refusal, and re-reads nothing.
     /// systemd's, and launchd's for a task's timer name that a stranger holds.
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     Refused(crate::decide::Outcome),
+}
+
+/// How a [`Backend::enable`] or a [`Backend::disable`] went.
+#[derive(Debug)]
+pub(crate) enum EnableOutcome {
+    Done,
+    /// As [`WriteOutcome::Raced`]: nothing was changed, and the id is to be read again.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Raced,
 }
 
 /// What [`Backend::scan`] enumerated.
@@ -489,14 +499,12 @@ impl<B: Backend> ServiceManager for B {
     }
 
     fn enable(&self, id: &Id) -> Result<()> {
-        let snapshot = flow::owned(self, id)?;
-        flow::require_armable(&snapshot)?;
         let mut reservation = flow::reserved(self, id, &[], Budget::Unbounded)?;
-        Backend::enable(self, snapshot, &mut reservation)
+        flow::enable(self, id, &mut reservation)
     }
 
     fn disable(&self, id: &Id) -> Result<()> {
-        Backend::disable(self, flow::owned(self, id)?)
+        flow::disable(self, id)
     }
 
     fn start(&self, id: &Id, budget: Budget) -> Result<Option<DaemonKind>> {
@@ -590,9 +598,7 @@ impl<B: Backend> Sequence for Reserved<'_, B> {
     }
 
     fn enable(&mut self, id: &Id) -> Result<()> {
-        let snapshot = flow::owned(self.backend, id)?;
-        flow::require_armable(&snapshot)?;
-        Backend::enable(self.backend, snapshot, &mut self.reservation)
+        flow::enable(self.backend, id, &mut self.reservation)
     }
 
     fn stop(&mut self, id: &Id, budget: Option<Budget>) -> Result<()> {

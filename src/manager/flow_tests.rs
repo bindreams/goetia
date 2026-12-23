@@ -863,7 +863,11 @@ fn every_verb_on_an_id_that_is_not_ours_reports_why_and_performs_nothing() {
         [("uninstall_absent", "nobody".to_string())],
         "no verb reached the backend but the absent id's cleanup, once"
     );
-    assert_eq!(fake.prepared(), [], "no verb reserved anything before the gate passed");
+    assert!(
+        fake.prepared().iter().all(|(steps, _)| steps.is_empty()),
+        "no verb reserved a step before the gate passed: {:?}",
+        fake.prepared()
+    );
     assert_eq!(fake.writes(), 0);
     let after = fake.preview_install(&mk("stranger")).unwrap();
     assert!(matches!(after, Outcome::RefuseForeign { .. }), "{after:?}");
@@ -1641,13 +1645,11 @@ fn enable_of_a_task_without_schedule_is_refused_before_any_backend_call() {
     let fake = Fake::new();
     fake.install(&an_unscheduled_task("nightly"), false).unwrap();
     let id = Id::try_from("nightly").unwrap();
-    let reservations = fake.prepared().len();
 
     let e = ServiceManager::enable(&fake, &id).expect_err("nothing to arm");
 
     assert_eq!(e.to_string(), NOTHING_TO_ARM);
     assert!(!enabled(&fake, "nightly"), "the backend was never asked");
-    assert_eq!(fake.prepared().len(), reservations);
 
     let mut sequence = fake.prepare(&[], Budget::DEFAULT).unwrap();
     let e = sequence.enable(&id).expect_err("nothing to arm");
@@ -1682,6 +1684,79 @@ fn enable_of_a_service_and_of_an_unusable_blob_is_not_judged_by_a_schedule() {
 
     assert!(fake.is_enabled("frpc"), "the service is enabled");
     assert!(fake.is_enabled("odd"), "the unusable blob is enabled");
+}
+
+/// One of the two ways to `enable`.
+type Enable = fn(&Fake, &Id) -> Result<()>;
+
+/// `enable` alone, and in a sequence.
+const ENABLES: [(&str, Enable); 2] = [
+    ("alone", |fake, id| ServiceManager::enable(fake, id)),
+    ("in a sequence", |fake, id| {
+        fake.prepare(&[], Budget::DEFAULT).unwrap().enable(id)
+    }),
+];
+
+/// A backend that had to wait for `enable` (a person types a password) says so, and the daemon is read and judged
+/// again: what was read before the wait decides nothing.
+#[skuld::test]
+fn an_enable_that_waited_goes_by_what_is_installed_after_the_wait() {
+    let id = Id::try_from("nightly").unwrap();
+    let changed = crate::testing::task(
+        "nightly",
+        vec![crate::spec::test_support::program("other")],
+        Some("0 4 * * *"),
+    );
+    let while_waiting = |text: Option<String>| {
+        let fake = Fake::new();
+        fake.install(&a_task("nightly"), false).unwrap();
+        fake.seed_enable_interloper("nightly", text);
+        fake
+    };
+    for (way, enable) in ENABLES {
+        let removed = enable(&while_waiting(None), &id).expect_err(way);
+        assert!(matches!(removed, Error::NotInstalled { .. }), "{way}: {removed:?}");
+
+        let fake = while_waiting(Some(generate(&an_unscheduled_task("nightly"))));
+        let unscheduled = enable(&fake, &id).expect_err(way);
+        assert_eq!(unscheduled.to_string(), NOTHING_TO_ARM, "{way}");
+        assert!(!enabled(&fake, "nightly"), "{way}");
+
+        let fake = while_waiting(Some(generate(&changed)));
+        enable(&fake, &id).expect(way);
+        assert!(enabled(&fake, "nightly"), "{way}");
+        assert_eq!(
+            fake.preview_install(&changed).unwrap(),
+            Outcome::UpToDate,
+            "{way}: the change is kept"
+        );
+    }
+}
+
+/// As [`an_enable_that_waited_goes_by_what_is_installed_after_the_wait`], for `disable`.
+#[skuld::test]
+fn a_disable_that_waited_goes_by_what_is_installed_after_the_wait() {
+    let id = Id::try_from("nightly").unwrap();
+    let unscheduled = an_unscheduled_task("nightly");
+    let while_waiting = |text: Option<String>| {
+        let fake = Fake::new();
+        fake.install(&a_task("nightly"), false).unwrap();
+        ServiceManager::enable(&fake, &id).unwrap();
+        fake.seed_enable_interloper("nightly", text);
+        fake
+    };
+
+    let removed = ServiceManager::disable(&while_waiting(None), &id).unwrap_err();
+    assert!(matches!(removed, Error::NotInstalled { .. }), "{removed:?}");
+
+    let fake = while_waiting(Some(generate(&unscheduled)));
+    ServiceManager::disable(&fake, &id).unwrap();
+    assert!(!enabled(&fake, "nightly"));
+    assert_eq!(
+        fake.preview_install(&unscheduled).unwrap(),
+        Outcome::UpToDate,
+        "the change is kept"
+    );
 }
 
 // The wait of a stop that names none ==================================================================================

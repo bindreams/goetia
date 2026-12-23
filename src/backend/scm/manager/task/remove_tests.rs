@@ -16,10 +16,11 @@ use super::super::support::{
 use super::*;
 use crate::backend::ReadOutcome;
 use crate::backend::kill::Waited;
+use crate::backend::scm::manager::Logon;
+use crate::backend::scm::manager::identity::DaemonAccount;
 use crate::backend::scm::manager::task::api::Registration;
 use crate::backend::scm::manager::task::fake::{Call, Fake};
 use crate::backend::scm::manager::task::live::Liveness;
-use crate::backend::scm::manager::task::write::Prepared;
 use crate::backend::scm::runs::RunOutcome;
 use crate::backend::scm::sid::system;
 use crate::backend::scm::test_support::{registered_task, task_host, task_spec, task_spec_as};
@@ -1690,13 +1691,12 @@ fn a_crash_between_removal_and_creation_reads_as_absent_and_install_finishes() {
         std::fs::write(crate::backend::scm::default_log::path_in(&logs, "nightly"), "").unwrap();
         (dir, runs)
     };
-    scm.task_write_with(&old, &new, None, &new_runs, &mut machine, |_| {
-        Ok(Prepared {
-            principal: system(),
-            password: None,
-        })
-    })
-    .unwrap();
+    let logon = Logon {
+        account: DaemonAccount::Service(system()),
+        password: None,
+    };
+    scm.task_write_with(&new, None, &new_runs, &mut machine, &logon, |_| Ok(()))
+        .unwrap();
 
     let calls = fake.calls();
     assert!(

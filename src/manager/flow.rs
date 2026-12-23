@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::backend::{
-    Backend, InstalledService, ReadOutcome, RunHandle, ScanEntry, Settle as _, Standing, WriteOutcome,
+    Backend, EnableOutcome, InstalledService, ReadOutcome, RunHandle, ScanEntry, Settle as _, Standing, WriteOutcome,
 };
 use crate::decide::{self, ExternalConfig, Outcome, Ownership};
 use crate::error::{Error, Reason, Result};
@@ -149,8 +149,8 @@ pub(crate) fn require_marked<S>(id: &Id, read: ReadOutcome<S>) -> Result<S> {
 
 /// The ownership gate of every verb but `install`: the id's snapshot if goetia's marker is on it,
 /// otherwise the error that says why not. A blob that will not decode still passes: the marker
-/// alone is proof of ownership, and `uninstall` is the way out of an unusable one. The blanket
-/// [`ServiceManager`](crate::manager::ServiceManager) impl is the only caller, so a verb that
+/// alone is proof of ownership, and `uninstall` is the way out of an unusable one. Only the blanket
+/// [`ServiceManager`](crate::manager::ServiceManager) impl and the flows it calls use it, so a verb that
 /// takes a snapshot has been gated.
 pub(crate) fn owned<B: Backend>(b: &B, id: &Id) -> Result<B::Snapshot> {
     require_marked(id, b.read(id)?)
@@ -218,7 +218,7 @@ fn install_with<B: Backend>(
         || plan(b, spec, &desired_text, force).map(|planned| disposition(&planned.outcome) == Disposition::Write);
     let mut scope = b.begin_install(spec, &desired, planned, reservation)?;
 
-    // No cap: `Raced` is a state change the backend detected, not a wait for time to pass.
+    // No cap: `Raced` is a state change the backend detected or a wait that has ended, not a wait for time to pass.
     loop {
         let (outcome, snapshot) = plan(b, spec, &desired_text, force)?.warned(err);
         match disposition(&outcome) {
@@ -323,6 +323,33 @@ fn plan<B: Backend>(b: &B, spec: &DaemonSpec, desired: &str, force: bool) -> Res
 pub(crate) fn preview<B: Backend>(b: &B, spec: &DaemonSpec) -> Result<Outcome> {
     let desired = b.render_for_install(spec)?.to_string();
     Ok(plan(b, spec, &desired, false)?.warned(&mut io::stderr()).0)
+}
+
+// enable and disable ==================================================================================================
+
+/// See [`ServiceManager::enable`](crate::manager::ServiceManager::enable). The id is read and judged again whenever the
+/// backend finds that what was read may be old.
+pub(crate) fn enable<B: Backend>(b: &B, id: &Id, reservation: &mut B::Reservation) -> Result<()> {
+    // No cap: as in `install_with`.
+    loop {
+        let snapshot = owned(b, id)?;
+        require_armable(&snapshot)?;
+        match b.enable(snapshot, reservation)? {
+            EnableOutcome::Done => return Ok(()),
+            EnableOutcome::Raced => {}
+        }
+    }
+}
+
+/// See [`ServiceManager::disable`](crate::manager::ServiceManager::disable). Reads again as [`enable`] does.
+pub(crate) fn disable<B: Backend>(b: &B, id: &Id) -> Result<()> {
+    // No cap: as in `install_with`.
+    loop {
+        match b.disable(owned(b, id)?)? {
+            EnableOutcome::Done => return Ok(()),
+            EnableOutcome::Raced => {}
+        }
+    }
 }
 
 // status and list =====================================================================================================
