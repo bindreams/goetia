@@ -3554,8 +3554,42 @@ fn arming_registers_the_users_sid_whatever_the_spec_wrote() {
             .unwrap();
 
         assert!(matches!(outcome, EnableOutcome::Done), "{outcome:?}");
-
         assert_registered_by_sid(&fake, &alice);
+        assert_eq!(registered_passwords(&fake), [Some("secret".to_owned())]);
+        fake.finish();
+    }
+}
+
+/// A user's task whose `LogonType` a hand edit took out is still a user's: `enable` and `disable` ask for the password
+/// and register the task with it, for the user.
+#[skuld::test]
+fn arming_a_users_task_whose_logon_type_was_edited_out_registers_the_user_with_the_password() {
+    for armed in [true, false] {
+        let (_, stored) = user_task(ALICE, ALICE, !armed);
+        let snapshot = edited(&stored, |registered| {
+            registered.xml = registered.xml.replace("<LogonType>Password</LogonType>", "");
+        });
+        assert_ne!(snapshot.registered(), stored.registered(), "the edit is made");
+        let fake = Fake::new();
+        fake.on_register(Ok(Registration::Created));
+        let (_dir, runs) = records();
+
+        scm(&fake)
+            .task_set_armed_with(&snapshot, armed, &runs, sid_of_account, |_, _| {
+                Ok(Answer::Known("secret".to_owned()))
+            })
+            .unwrap();
+
+        assert!(
+            registers_again_as(&fake.calls(), &TaskAccount::User(ALICE.to_owned())),
+            "armed {armed}: {:?}",
+            fake.calls()
+        );
+        assert_eq!(
+            registered_passwords(&fake),
+            [Some("secret".to_owned())],
+            "armed {armed}"
+        );
         fake.finish();
     }
 }

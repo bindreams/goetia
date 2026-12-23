@@ -2298,18 +2298,41 @@ fn begin_run_of_a_service_is_not_a_task() {
 #[skuld::test]
 fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
     use crate::backend::scm::sid::{sid_from_parts, system};
+    use identity::Written;
 
-    // `bob`'s lookup fails; `gone` names no account.
-    let lookup = |name: &str, _: Option<identity::Written<'_>>| match name {
-        "alice" | r".\alice" | r"HOST\alice" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1001])),
-        r".\carol" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1003])),
-        "LocalSystem" => Ok(system()),
-        r".\gone" => Err(Error::AccountLookup {
-            detail: "no such account".to_owned(),
-            source: None,
-        }),
-        r".\bob" => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
-        _ => panic!("`{name}` was looked up"),
+    const ALICE: &str = "S-1-5-21-1-2-3-1001";
+    const BOB: &str = "S-1-5-21-1-2-3-1002";
+    const NOBODY: &str = "S-1-5-21-1-2-3-999999";
+    let missing = || Error::AccountLookup {
+        detail: "no such account".to_owned(),
+        source: None,
+    };
+    let unanswered = || Error::os("look up", std::io::Error::other("no domain controller"));
+    let by_id = |sid: &str| User::Id(AccountId::Sid(sid.to_owned()));
+    // The name of the blob's account.
+    let resolve = |user: &User| match user {
+        User::Id(AccountId::Sid(sid)) => match sid.as_str() {
+            ALICE => Ok(crate::backend::Identity {
+                user: r"HOST\alice".to_owned(),
+            }),
+            BOB => Err(unanswered()),
+            NOBODY => Err(missing()),
+            _ => panic!("`{sid}` was resolved"),
+        },
+        _ => identity::resolve(user),
+    };
+    // The SID of an account: of the blob's by how its spec wrote it, of SCM's by the name alone.
+    let lookup = |name: &str, written: Option<Written<'_>>| match (name, written) {
+        (r".\alice", None)
+        | ("alice", Some(Written::Name("alice")))
+        | (r"HOST\alice", Some(Written::Name(r"HOST\alice") | Written::Sid(ALICE))) => {
+            Ok(sid_from_parts(5, &[21, 1, 2, 3, 1001]))
+        }
+        (r".\carol", None) => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1003])),
+        ("LocalSystem", None) => Ok(system()),
+        (r".\gone", None | Some(Written::Name(r".\gone"))) => Err(missing()),
+        (r".\bob", None | Some(Written::Name(r".\bob"))) => Err(unanswered()),
+        _ => panic!("`{name}`, written as {written:?}, was looked up"),
     };
     let named = |name: &str| User::Name(name.to_owned());
     let id = Id::try_from("frpc").unwrap();
@@ -2317,7 +2340,9 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
     for (live, user, shown) in [
         (Some(r".\alice"), named(r"HOST\alice"), Some(r"HOST\alice")),
         (Some(r".\alice"), named("alice"), Some("alice")),
+        (Some(r".\alice"), by_id(ALICE), Some(r"HOST\alice")),
         (Some(r".\carol"), named("alice"), Some(r".\carol")),
+        (Some(r".\carol"), by_id(ALICE), Some(r".\carol")),
         (Some(r".\alice"), User::Root, Some(r".\alice")),
         (None, named("alice"), None),
         (Some(r".\gone"), named("alice"), Some(r".\gone (no such account)")),
@@ -2328,13 +2353,9 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
         // Nor is one that differs in case alone: Windows' names have none.
         (Some(r"CORP\dave"), named(r"corp\DAVE"), Some(r"corp\DAVE")),
         // A `user.id` that names no account has no spelling: the regenerated definition reports it.
-        (
-            Some(r".\alice"),
-            User::Id(AccountId::Sid("S-1-5-21-1-2-3-999999".to_owned())),
-            Some(r".\alice"),
-        ),
+        (Some(r".\alice"), by_id(NOBODY), Some(r".\alice")),
     ] {
-        let account = shown_account(&id, live.map(str::to_owned), &user, identity::resolve, lookup).unwrap();
+        let account = shown_account(&id, live.map(str::to_owned), &user, resolve, lookup).unwrap();
         assert_eq!(account.as_deref(), shown, "{live:?} for {user:?}");
     }
 
@@ -2343,15 +2364,16 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
         (r".\bob", named("alice")),
         (r".\bob", User::Root),
         (r".\alice", named(r".\bob")),
+        (r".\alice", by_id(BOB)),
     ] {
-        let refused = shown_account(&id, Some(live.to_owned()), &user, identity::resolve, lookup)
+        let refused = shown_account(&id, Some(live.to_owned()), &user, resolve, lookup)
             .expect_err("an account that could not be checked is an error")
             .report()
             .to_string();
         assert!(
             refused.contains("check the account the service `frpc` is registered for")
                 && refused.contains("no domain controller"),
-            "{refused}"
+            "{live} for {user:?}: {refused}"
         );
     }
 }
