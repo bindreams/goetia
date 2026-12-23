@@ -666,7 +666,7 @@ fn scm_is_given_a_users_own_name_and_any_other_account_as_spelled() {
     assert_eq!(service.service_name(None), None);
 }
 
-// The name an account is looked up by ================================================================================
+// The name an account is looked up by =================================================================================
 
 /// `.\` is this machine, so what follows it is no account of a wider scope: `LocalService` is one of `NT AUTHORITY`.
 #[skuld::test]
