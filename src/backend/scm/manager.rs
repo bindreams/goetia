@@ -152,8 +152,8 @@ use crate::backend::scm::sid::Sid;
 use crate::backend::scm::wide::{units_until_nul, wide_null_cut};
 use crate::backend::scm::win32::winapi_io;
 use crate::backend::{
-    Backend, Decoded, EnableOutcome, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry, Settle,
-    Standing, Unnamed, WriteOutcome, leave_not_built,
+    Backend, Decoded, EnableOutcome, Identity, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry,
+    Settle, Standing, Unnamed, WriteOutcome, leave_not_built,
 };
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
@@ -562,9 +562,13 @@ impl Scm {
         )?;
         // A blob that does not decode has no account to compare.
         if let Ok(blob) = snapshot.blob() {
-            definition.account = shown_account(id, definition.account, &blob.spec.common().user, |name, written| {
-                identity::service_account_sid(Some(name), written)
-            })?;
+            definition.account = shown_account(
+                id,
+                definition.account,
+                &blob.spec.common().user,
+                identity::resolve,
+                |name, written| identity::service_account_sid(Some(name), written),
+            )?;
         }
         Ok(InstalledDefinition {
             definition,
@@ -1305,7 +1309,7 @@ fn read_live_registration(
 /// The account the installed definition of service `id` shows for `live`, the one SCM names. SCM stores `HOST\name` as
 /// `.\name`, so another text need not be another account: `live` and `user`, the blob's, are compared by SID
 /// ([`compared`](identity::compared), by `lookup`) when their texts differ in more than ASCII case, which Windows
-/// ignores in a name.
+/// ignores in a name. `resolve` gives the name of the blob's account ([`identity::resolve`]).
 /// - The same account shows as the blob spells it, as a definition regenerated from the blob does.
 /// - Another account shows by SCM's name, and one that no longer exists by that name marked so.
 /// - An account whose lookup failed otherwise is an error: whether it is the blob's is not known.
@@ -1315,9 +1319,10 @@ fn shown_account(
     id: &Id,
     live: Option<String>,
     user: &User,
+    resolve: impl FnOnce(&User) -> Result<Identity>,
     lookup: impl Fn(&str, Option<identity::Written<'_>>) -> Result<Sid>,
 ) -> Result<Option<String>> {
-    let Ok(identity) = identity::resolve(user) else {
+    let Ok(identity) = resolve(user) else {
         return Ok(live);
     };
     let spelled = generate::spelled_account(user, &identity);

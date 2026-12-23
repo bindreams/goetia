@@ -2334,7 +2334,7 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
             Some(r".\alice"),
         ),
     ] {
-        let account = shown_account(&id, live.map(str::to_owned), &user, lookup).unwrap();
+        let account = shown_account(&id, live.map(str::to_owned), &user, identity::resolve, lookup).unwrap();
         assert_eq!(account.as_deref(), shown, "{live:?} for {user:?}");
     }
 
@@ -2344,7 +2344,7 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
         (r".\bob", User::Root),
         (r".\alice", named(r".\bob")),
     ] {
-        let refused = shown_account(&id, Some(live.to_owned()), &user, lookup)
+        let refused = shown_account(&id, Some(live.to_owned()), &user, identity::resolve, lookup)
             .expect_err("an account that could not be checked is an error")
             .report()
             .to_string();
