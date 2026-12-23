@@ -17,10 +17,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::*;
 use crate::backend::scm::shim::acl::acl_tests::windows::junction;
 use crate::backend::scm::shim::acl::{Ace, CheckPermissions, Judged, ObjectSecurity, is_as_wanted, read_object};
-use crate::backend::scm::sid::{administrators, sid_from_parts, system};
+use crate::backend::scm::sid::{administrators, sid_display, sid_from_parts, system};
 use crate::backend::scm::test_support::{
-    Undeletable, delete_pending, directory_delete_pending, directory_held_open, directory_with_a_file,
-    make_mount_point, set_owner,
+    ADOPTED, Undeletable, delete_pending, directory_delete_pending, directory_held_open, directory_with_a_file,
+    make_mount_point, set_dacl, set_owner,
 };
 use crate::elevation::test_support::process_user_sid;
 use crate::testing::groups::{Group, scm_group};
@@ -2277,30 +2277,44 @@ fn the_directory_is_made_owned_by_administrators_with_a_protected_dacl_naming_th
     assert_eq!(entries_of(&runs.dir), dacl_for(process_user_sid()));
 }
 
-/// A directory another account made first (here the task's own) ends as one the install makes: its owner could give
-/// itself any permission back. What is in it stays.
+/// A directory that is there ends as one the install makes, whoever owns it (an owner could give itself any permission
+/// back) and wherever Administrators may at least change its permissions. What is in it stays.
 #[skuld::test]
 fn a_directory_another_account_owns_ends_as_one_an_install_makes(#[fixture(scm_group)] _group: &Group) {
-    let dir = tempfile::tempdir().unwrap();
-    let runs = Runs::of(dir.path(), &id());
-    let new = Runs::of(dir.path(), &Id::try_from("new").unwrap());
     let account = sid_from_parts(5, &[19]);
-    fs::create_dir_all(&runs.dir).unwrap();
-    fs::write(runs.dir.join("kept"), "a line").unwrap();
-    set_owner(&runs.dir, "S-1-5-19");
-    assert_eq!(
-        security_of(&runs.dir).owner,
-        account,
-        "the directory is another account's"
-    );
 
-    runs.ensure(std::slice::from_ref(&account)).unwrap();
+    let mut ended = Vec::new();
+    for (start, owner, sddl) in ADOPTED {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = Runs::of(dir.path(), &id());
+        fs::create_dir_all(&runs.dir).unwrap();
+        fs::write(runs.dir.join("kept"), "a line").unwrap();
+        set_owner(&runs.dir, owner);
+        if let Some(sddl) = sddl {
+            set_dacl(&Descriptor::from_sddl(sddl).unwrap(), &runs.dir).unwrap();
+        }
+        assert_eq!(sid_display(&security_of(&runs.dir).owner), owner, "{start}: its owner");
+        let end = runs
+            .ensure(std::slice::from_ref(&account))
+            .map(|()| {
+                let kept = fs::read_to_string(runs.dir.join("kept")).unwrap();
+                (security_of(&runs.dir).owner, entries_of(&runs.dir), kept)
+            })
+            .map_err(|e| e.report().to_string());
+        ended.push((start, end));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let new = Runs::of(dir.path(), &id());
+    fs::create_dir_all(new.dir.parent().unwrap()).unwrap();
     new.ensure(std::slice::from_ref(&account)).unwrap();
-
-    assert_eq!(security_of(&runs.dir).owner, administrators());
-    assert_eq!(security_of(&new.dir).owner, administrators());
-    assert_eq!(entries_of(&runs.dir), entries_of(&new.dir));
-    assert_eq!(fs::read_to_string(runs.dir.join("kept")).unwrap(), "a line");
+    let made = (
+        security_of(&new.dir).owner,
+        entries_of(&new.dir),
+        String::from("a line"),
+    );
+    assert_eq!(made.0, administrators());
+    assert_eq!(ended, ADOPTED.map(|(start, ..)| (start, Ok(made.clone()))));
 }
 
 #[skuld::test]

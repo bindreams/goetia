@@ -615,6 +615,24 @@ impl Drop for DirWatch {
     }
 }
 
+/// What an install may find where it keeps an object of goetia's, a file or a folder: the owner, and the protected DACL
+/// when it is not what the object inherits. An open for `WRITE_OWNER` is refused in the last two, where Administrators
+/// may still change the permissions: as the owner, or by the entry.
+#[cfg(windows)]
+pub(crate) const ADOPTED: [(&str, &str, Option<&str>); 3] = [
+    ("LocalService owns it", "S-1-5-19", None),
+    (
+        "Administrators own it, with Modify only",
+        "S-1-5-32-544",
+        Some("D:P(A;;0x1301bf;;;BA)"),
+    ),
+    (
+        "LocalService owns it, and Administrators may change the permissions and not the owner",
+        "S-1-5-19",
+        Some("D:P(A;;0x1701bf;;;BA)"),
+    ),
+];
+
 /// Makes the account `sid` (SDDL text) the owner of the existing file `path`, as `icacls /setowner` does, which
 /// takes the privilege an administrator needs for it. The test is elevated.
 #[cfg(windows)]

@@ -14,8 +14,8 @@ use crate::backend::scm::folder::logs_folder;
 use crate::backend::scm::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, is_as_wanted, read_path};
 use crate::backend::scm::sid::{sid_display, sid_from_parts};
 use crate::backend::scm::test_support::{
-    delete_pending, effective_rights, make_mount_point, permit_only, set_dacl, set_owner, set_reparse_point, short,
-    withdraw_append,
+    ADOPTED, delete_pending, effective_rights, make_mount_point, permit_only, set_dacl, set_owner, set_reparse_point,
+    short, withdraw_append,
 };
 use crate::elevation::test_support::{ThreadTokenReset, process_user_sid, restricted_token_copy};
 use crate::testing::groups::{Group, scm_group};
@@ -232,27 +232,42 @@ fn a_log_that_is_missing_is_made_even_when_the_install_keeps_what_is_there(#[fix
     assert_eq!(entries_of(&log), entries_wanted_for(&[old, new]));
 }
 
-/// A log whose owner is another account is Administrators' after the install, as the one the install made is: the
-/// owner has the right to change the permissions of its file, which the account must never be left with.
+/// A log that is there is Administrators' after the install, with the entries of one the install made, whoever owned it
+/// (the owner has the right to change the permissions of its file, which the account must never be left with) and
+/// wherever Administrators may at least change its permissions. What is in it is kept.
 #[skuld::test]
 fn the_owner_of_a_log_that_is_there_is_set_to_administrators(#[fixture(scm_group)] _group: &Group) {
-    let (dir, log) = program_data_with_logs();
-    fs::write(&log, "kept\n").unwrap();
-    let local_service = sid_from_parts(5, &[19]);
-    set_owner(&log, &sid_display(&local_service));
-    assert_eq!(
-        read_path(&log).unwrap().owner,
-        local_service,
-        "the file is another account's"
-    );
+    let account = sid_from_parts(5, &[19]);
 
-    ensure(dir.path(), &id(), &[local_service]).unwrap();
+    let mut ended = Vec::new();
+    for (start, owner, sddl) in ADOPTED {
+        let (dir, log) = program_data_with_logs();
+        fs::write(&log, "kept\n").unwrap();
+        set_owner(&log, owner);
+        if let Some(sddl) = sddl {
+            set_dacl(&Descriptor::from_sddl(sddl).unwrap(), &log).unwrap();
+        }
+        assert_eq!(
+            sid_display(&read_path(&log).unwrap().owner),
+            owner,
+            "{start}: its owner"
+        );
+        let end = ensure(dir.path(), &id(), std::slice::from_ref(&account))
+            .map(|outcome| {
+                let kept = fs::read_to_string(&log).unwrap();
+                (outcome, read_path(&log).unwrap().owner, entries_of(&log), kept)
+            })
+            .map_err(|e| e.report().to_string());
+        ended.push((start, end));
+    }
 
-    assert_eq!(
-        read_path(&log).unwrap().owner,
-        crate::backend::scm::sid::administrators()
+    let wanted = (
+        EnsureOutcome::Set,
+        crate::backend::scm::sid::administrators(),
+        entries_wanted_for(std::slice::from_ref(&account)),
+        String::from("kept\n"),
     );
-    assert_eq!(fs::metadata(&log).unwrap().len(), 5, "what is in the log is kept");
+    assert_eq!(ended, ADOPTED.map(|(start, ..)| (start, Ok(wanted.clone()))));
 }
 
 /// What each account can do to a log, as its permissions grant it and not as they are spelt: the account the daemon
