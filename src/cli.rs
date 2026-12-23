@@ -16,6 +16,9 @@
 //! registered to run: it is called only by `install --dry-run` of such a daemon,
 //! which has no manager to ask. Linux and macOS never call it.
 
+// The streams that call the decision come next.
+#[cfg_attr(not(test), expect(dead_code))]
+mod color;
 pub mod diff;
 pub mod disable;
 pub mod enable;
@@ -47,6 +50,7 @@ use clap::{Parser, Subcommand};
 
 /// What `dispatch`'s `is_elevated` should be for a real run, so a crate embedding the CLI needs no
 /// dependency of its own to supply it.
+pub use color::{ColorEnv, ColorWhen, Styling, color_when};
 pub use cosca::elevation::is_elevated;
 pub use exit::ExitCode;
 
@@ -124,6 +128,10 @@ pub struct Cli {
     /// read by `dispatch` yet. See `verbose`'s doc comment.
     #[arg(short = 'q', long = "quiet", global = true)]
     pub quiet: bool,
+    /// When to write in colour. With `auto`, a terminal gets colour; a non-empty `NO_COLOR` turns that off, and a
+    /// non-empty `FORCE_COLOR` gives colour to pipes and files too. `always` and `never` override both variables.
+    #[arg(long = color::COLOR_FLAG, global = true, value_enum, default_value_t, value_name = "WHEN")]
+    pub color: ColorWhen,
     #[command(subcommand)]
     pub command: Command,
 }
