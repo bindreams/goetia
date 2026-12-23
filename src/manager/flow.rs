@@ -214,7 +214,7 @@ fn install_with<B: Backend>(
     let desired = b.render_for_install(spec)?;
     let desired_text = desired.to_string();
     // Read ahead of the scope only if `begin_install` calls it. The read under the scope decides and warns; where the
-    // install fails before that one, the read ahead warns.
+    // install fails before that one has succeeded, the read ahead warns.
     // Only its warning is kept: a snapshot may hold what it read open, and the scope can take long to get.
     let mut ahead = None;
     let writes = || {
@@ -232,7 +232,15 @@ fn install_with<B: Backend>(
 
     // No cap: `Raced` is a state change the backend detected or a wait that has ended, not a wait for time to pass.
     loop {
-        let (outcome, snapshot) = plan(b, spec, &desired_text, force)?.warned(err);
+        let planned = match plan(b, spec, &desired_text, force) {
+            Ok(planned) => planned,
+            Err(e) => {
+                warn(ahead, err);
+                return Err(e);
+            }
+        };
+        ahead = None;
+        let (outcome, snapshot) = planned.warned(err);
         match disposition(&outcome) {
             Disposition::Write => {
                 let written = b.write(spec, &desired, &outcome, snapshot.as_ref(), &mut scope, reservation);
