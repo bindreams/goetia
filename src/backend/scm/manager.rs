@@ -216,7 +216,8 @@ impl Scm {
     /// [`Error::PasswordRequired`]. `prompt` is asked once per
     /// account, and again after Task Scheduler rejects the account's password ([`Error::TaskPasswordRejected`]) or SCM
     /// refuses a start of a service that runs as it ([`Error::ServiceLogonFailed`]); after a
-    /// [`Error::PromptInterrupted`], never again. The answers stay in memory for the manager's life,
+    /// [`Error::PromptInterrupted`], never again. Where threads share the manager, a refusal that comes late can make it
+    /// forget a newer answer, which is then asked for once more. The answers stay in memory for the manager's life,
     /// so a manager with a prompt is made for one command.
     pub fn with_password_prompt(self, prompt: impl PasswordPrompt + 'static) -> Self {
         Self {
@@ -626,6 +627,7 @@ impl Scm {
     /// the service is stopped and deleted the uninstall waits for that process and sweeps the folders
     /// the files can be in: see [`Scm::finish_uninstall`]. Anything else is [`uninstall_locked`] alone.
     fn service_uninstall(&self, snapshot: ScmSnapshot) -> Result<()> {
+        // An install of the id that this waits for stands if it changed the daemon's kind, as if it had run after.
         let plan = plan_uninstall(snapshot.blob(), InstallLock::acquire, || {
             snapshot
                 .config()

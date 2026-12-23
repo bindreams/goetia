@@ -128,8 +128,8 @@ pub trait PasswordPrompt: Send + Sync {
 /// Who answers for a password the variable does not give: a prompt, or why there is none.
 pub(in crate::backend::scm) type Prompt<'a> = std::result::Result<&'a Remembered, PromptAbsence>;
 
-/// What a write got that may take a person to give. Only [`Answer::Known`] carries it, so no write can act on what it
-/// read before it waited for a person.
+/// A value a write needs that a person may have to give. Only [`Answer::Known`] carries it, so `install`, `enable` and
+/// `disable` do not write from a read made before goetia waited for a person.
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::backend::scm) enum Answer<T> {
     /// Got without waiting for anyone.
@@ -183,8 +183,8 @@ pub(in crate::backend::scm) fn variable_password() -> Result<Option<String>> {
 /// Does nothing when the variable gives a password, or when `account` finds no user to ask for: a service account, or
 /// one the write refuses. Otherwise `writes` says whether the install writes, and only one that does goes on. A
 /// `writes` that fails counts as a write when somebody can be asked: it reads without the lock, and the read under
-/// it reports. When nobody can be, the install goes on, and that read decides. Fails, for an install that writes, when
-/// the lookup failed otherwise too, with a failed `writes` first ([`Error::Both`]).
+/// it reports. When nobody can be, the install goes on, and that read decides. An install that writes also fails
+/// when the lookup or the ask fails; a failed `writes` is reported first ([`Error::Both`]).
 pub(in crate::backend::scm) fn ask_ahead(
     prompt: Prompt<'_>,
     name: &str,

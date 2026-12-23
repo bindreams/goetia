@@ -445,8 +445,8 @@ fn help_and_version_still_exit_zero_on_stdout() {
 // The password of a real account ======================================================================================
 
 /// The binary installing a real user's service with `GOETIA_SERVICE_PASSWORD` unset, stdin not a console and stderr
-/// captured refuses it before anything is written, naming the remedies that work: the variable, and a console with
-/// stderr not redirected unless `--no-interactive` was given, which neither would change.
+/// captured refuses it before anything is written, naming the remedies that work: the variable and, without
+/// `--no-interactive`, a console with stderr not redirected.
 #[cfg(windows)]
 #[skuld::test]
 fn a_real_users_install_without_the_password_or_a_console_names_the_remedies_that_work(
