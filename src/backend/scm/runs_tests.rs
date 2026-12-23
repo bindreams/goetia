@@ -2503,6 +2503,42 @@ fn a_runs_folder_that_is_there_and_is_not_as_wanted_is_refused_and_left_alone(#[
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "nothing was made in it");
 }
 
+/// A `Goetia` that another account takes over while a missing `runs` is judged, and a `runs` that account makes then,
+/// are refused with what differs and the command, as when the install finds them so.
+#[skuld::test]
+fn a_folder_changed_while_runs_is_judged_is_refused_with_the_command(#[fixture(scm_group)] _group: &Group) {
+    const USERS: &str = "S-1-5-32-545";
+    for changed in ["Goetia", r"Goetia\runs"] {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = Runs::of(dir.path(), &id());
+        let changed = dir.path().join(changed);
+
+        let refused = runs
+            .roots(
+                |path| {
+                    if path != runs.root {
+                        return Ok(Judged::Unjudged);
+                    }
+                    if !changed.exists() {
+                        fs::create_dir(&changed).unwrap();
+                    }
+                    set_owner(&changed, USERS);
+                    enabled().judge(path)
+                },
+                Making::Make,
+            )
+            .unwrap_err();
+
+        assert!(
+            matches!(&refused, Error::FolderNotAsMade { path, .. } if path == &changed),
+            "{refused:?}"
+        );
+        let said = refused.report().to_string();
+        assert!(said.contains("  - owner: "), "{said}");
+        assert_eq!(crate::testing::printed_statements(&said).len(), 1, "{said}");
+    }
+}
+
 /// Making the folders names Administrators as their owner, which only an elevated token may.
 #[skuld::test]
 fn the_folders_are_made_as_wanted_and_a_second_call_adopts_them(#[fixture(scm_group)] _group: &Group) {

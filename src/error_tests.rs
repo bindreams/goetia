@@ -1367,14 +1367,15 @@ fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_c
          What differs:\n  - owner: a; goetia sets b\n  - missing: c\nAn older goetia may have made the folder this \
          way, or somebody changed it. First make sure the folder has not been tampered with: that it is still a folder \
          and not a link, and that nothing is in it that you do not expect. Then run this command in an elevated Command \
-         Prompt or PowerShell, and after it the goetia command again. The command gives the folder goetia's owner and \
+         Prompt or PowerShell. Until it is done, other accounts may still be able to change the folder, so look again \
+         after it, and only then run the goetia command again. The command gives the folder goetia's owner and \
          permissions, and keeps the logs and records in it:\n    mend /p"
     );
     assert!(std::error::Error::source(&e).is_none());
 }
 
 /// It does not say that the permissions are wrong: an account that is no administrator may not read those of a folder
-/// that is as goetia makes it.
+/// that is as goetia makes it. Nor that an older goetia may have left it so: none did.
 #[skuld::test]
 fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_the_command() {
     let e = Error::FolderNotAsMade {
@@ -1387,19 +1388,18 @@ fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_th
     assert_eq!(
         e.report().to_string(),
         "refusing /p: goetia may not read its owner and permissions (access denied), so goetia cannot vouch for it. \
-         What differs:\n  - its permissions do not let goetia read them or the owner, so goetia cannot say what else \
-         differs. A folder goetia made lets every administrator read them: if you did not run goetia as an \
-         administrator, do that first\nAn older goetia may have made the folder this way, or somebody changed it. \
-         First make sure the folder has not been tampered with: that it is still a folder and not a link, and that \
-         nothing is in it that you do not expect. Then run this command in an elevated Command Prompt or PowerShell, \
-         and after it the goetia command again. The command gives the folder goetia's owner and permissions, and keeps the \
-         logs and records in it:\n    mend /p"
+         A folder goetia made lets every administrator read them: if you did not run goetia as an administrator, do \
+         that first.\nOtherwise, make sure the folder has not been tampered with: that it is still a folder and not a \
+         link, and that nothing is in it that you do not expect. Then run this command in an elevated Command Prompt \
+         or PowerShell. Until it is done, other accounts may still be able to change the folder, so look again after \
+         it, and only then run the goetia command again. The command gives the folder goetia's owner and permissions, \
+         and keeps the logs and records in it:\n    mend /p"
     );
 }
 
 /// The sentence comes before the command, which ends the message, and only where the command has that effect.
 #[skuld::test]
-fn report_of_a_logs_folder_whose_command_takes_access_to_a_log_says_to_install_the_daemon_again() {
+fn report_of_a_folder_whose_command_takes_access_to_a_log_says_to_install_the_daemon_again() {
     let command = || "mend /p".to_string();
     let found = |takes_log_access| {
         [
@@ -1421,7 +1421,7 @@ fn report_of_a_logs_folder_whose_command_takes_access_to_a_log_says_to_install_t
     };
     for (takes, keeps) in found(true).into_iter().zip(found(false)) {
         let sentence = "A daemon that goetia 0.3 or older installed, and that runs as an account other than SYSTEM or \
-                        an administrator, cannot open its log in this folder after the command until you run \
+                        an administrator, cannot open its log in Goetia\\logs after the command until you run \
                         `goetia daemon install` for it again. ";
         let says = report(takes);
         assert!(
@@ -1439,12 +1439,11 @@ fn report_of_a_link_in_the_place_of_goetias_folder_names_the_path_and_the_way_ou
         path: PathBuf::from("/p"),
         found: Box::new(OwnFolderFound::NotAFolder),
     };
-    let text = e.report().to_string();
-    assert!(
-        text.starts_with("refusing /p: its owner or permissions are not those goetia gives the folder"),
-        "{text}"
+    assert_eq!(
+        e.report().to_string(),
+        "refusing /p: it is a link or not a folder, so goetia cannot vouch for it; delete the link or file itself, not \
+         what a link leads to, and run the command again: goetia makes the folder"
     );
-    assert!(text.ends_with("run the command again"), "{text}");
 }
 
 #[skuld::test]
