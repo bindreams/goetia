@@ -47,8 +47,8 @@ pub(super) const DEACTIVATED: &str = "7ad2d189f7e94e70a38c781354912448";
 
 // Match / Entry =======================================================================================================
 
-/// What `journalctl` is asked to read: one `FIELD=value` match. Only entries holding every match of
-/// a query are read.
+/// What `journalctl` is asked to read: one `FIELD=value` match. An entry is read when it holds, for each
+/// field a query matches on, one of the query's values: matches on one field are alternatives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Match {
     name: &'static str,
@@ -194,15 +194,20 @@ pub(super) enum Scope {
 /// The system journal, as the systemd backend reads it. `newest_first` is the manager's entries
 /// ([`Scope::Manager`]); `follow` and `read_after` take the [`Scope`] of what they read.
 pub(super) trait Journal: Send + Sync {
-    /// The entries holding every one of `matches`, newest first. `Err` where the journal cannot be
+    /// The entries `matches` select ([`Match`]), newest first. `Err` where the journal cannot be
     /// read at all, which is never an empty answer: a host with no journal files answers with none.
     fn newest_first(&self, matches: &[Match]) -> Result<Box<dyn Entries>>;
 
-    /// The entries holding `matches`, oldest first, as they are written: every one there is from the
+    /// The entries `matches` select, oldest first, as they are written: every one there is from the
     /// start of the boot (or, with `after`, from the entry after it), then each new one as it
-    /// arrives. It ends only when stopped ([`Follower::stop`]) or dropped; a query on `JOB_ID` is
-    /// bound to the current boot, since job numbers restart with it. The `journalctl` writes its
-    /// diagnostics to a temp file drawn from `draws`, which the caller made before it sent anything.
+    /// arrives. A journal rotation while the `journalctl` starts loses none, from systemd 254.8 and 255.1
+    /// on: before them, `--after-cursor` can skip one entry. A rotation after the follower's first entry
+    /// can lose some: `journalctl` passes over an archived file that journald replaces while it opens it,
+    /// and may by then have read past that file's entries.
+    ///
+    /// It ends only when stopped ([`Follower::stop`]) or dropped; a query on `JOB_ID` is bound to the
+    /// current boot, since job numbers restart with it. The `journalctl` writes its diagnostics to a temp
+    /// file drawn from `draws`, which the caller made before it sent anything.
     fn follow(
         &self,
         scope: Scope,
@@ -211,10 +216,13 @@ pub(super) trait Journal: Send + Sync {
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>>;
 
-    /// Every entry holding `matches` after `cursor` (from the start of the boot for a query on
+    /// Every entry `matches` select after `cursor` (from the start of the boot for a query on
     /// `JOB_ID`, and of the journal otherwise, with none), once the journal holds everything written
     /// before the call ([`Journal::sync`] is the caller's to have made). Draws a temp file as
     /// [`Journal::follow`] does.
+    ///
+    /// "Every" holds across a journal rotation; with a `cursor`, from the versions of
+    /// [`Journal::follow`] on.
     fn read_after(
         &self,
         scope: Scope,
@@ -242,7 +250,8 @@ pub(super) trait Entries: Send {
 /// The entries of a query that does not end on its own.
 pub(super) trait Follower: Entries {
     /// What ends this follower from any thread: after it, `next` gives what was already read and
-    /// then `None`. Idempotent.
+    /// then `None`. Where nothing was given yet and a rotation may have cut short what was read, it gives
+    /// `None` at once: a [`Journal::read_after`] from where the follower started has it all. Idempotent.
     fn stop(&self) -> Stop;
 }
 
@@ -262,6 +271,26 @@ pub(super) enum Ending {
     NoExit { result: String },
 }
 
+/// Reads how a run ended from an entry with the `MESSAGE_ID` it is listed under in [`TERMINAL`]; `None`
+/// for one that has that id and does not say it.
+type Decode = fn(&Entry) -> Option<Ending>;
+
+/// The entries that can say how a run ended, by `MESSAGE_ID`.
+const TERMINAL: [(&str, Decode); 3] = [
+    (MAIN_PROCESS_EXITED, main_process_ending),
+    (DEACTIVATED, |_| Some(Ending::Exit(Ok(Exit::Code(0))))),
+    (FAILED_WITH_RESULT, |entry| {
+        Some(Ending::NoExit {
+            result: entry.get("UNIT_RESULT").unwrap_or("unknown").to_string(),
+        })
+    }),
+];
+
+/// One match per `MESSAGE_ID` that [`ending_of`] reads: together, every entry that can say how a run ended.
+pub(super) fn terminal_matches() -> impl Iterator<Item = Match> {
+    TERMINAL.iter().map(|(id, _)| Match::new("MESSAGE_ID", *id))
+}
+
 /// How the run an entry belongs to ended, when `entry` is the entry that says so: `None` for any
 /// other entry. A run's terminal entry is the first of these for its invocation: "Main process
 /// exited" and "Deactivated successfully" come before "Failed with result" for a run that had a
@@ -276,16 +305,13 @@ pub(super) enum Ending {
 /// fields, and is told apart by `COMMAND`, which is `ExecStart` for the main process; a manager that
 /// does not write it is read as before. goetia's units have no control process.
 pub(super) fn ending_of(entry: &Entry) -> Option<Ending> {
-    match entry.get("MESSAGE_ID")? {
-        DEACTIVATED => Some(Ending::Exit(Ok(Exit::Code(0)))),
-        MAIN_PROCESS_EXITED if matches!(entry.get("COMMAND"), None | Some("ExecStart")) => {
-            Some(Ending::Exit(main_process_exit(entry)))
-        }
-        FAILED_WITH_RESULT => Some(Ending::NoExit {
-            result: entry.get("UNIT_RESULT").unwrap_or("unknown").to_string(),
-        }),
-        _ => None,
-    }
+    let id = entry.get("MESSAGE_ID")?;
+    let (_, decode) = TERMINAL.iter().find(|(terminal, _)| *terminal == id)?;
+    decode(entry)
+}
+
+fn main_process_ending(entry: &Entry) -> Option<Ending> {
+    matches!(entry.get("COMMAND"), None | Some("ExecStart")).then(|| Ending::Exit(main_process_exit(entry)))
 }
 
 fn main_process_exit(entry: &Entry) -> Result<Exit> {

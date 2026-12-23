@@ -1192,22 +1192,22 @@ fn a_running_systemd_that_cannot_be_asked_is_refused(#[fixture(systemd_group)] _
     assert!(!unit_path(guard.id()).exists(), "a refused install wrote the unit");
 }
 
-/// `goetia <args>` with a `systemctl` first on its `PATH` that appends every argv it is run with to
-/// `log`, one per line, and then runs the real one. Written by a child `sh`, as
+/// `goetia <args>` with a `program` first on its `PATH` that runs the shell code `before`, appends the argv
+/// it is run with to `log` in `dir`, one per line, and then runs the real one. Written by a child `sh`, as
 /// [`goetia_on_systemd`]'s stand-in is, and for the same reason.
 #[cfg(feature = "cli")]
-fn goetia_logging_systemctl(dir: &Path, args: &[&str]) -> std::process::Output {
+pub(crate) fn goetia_logging(dir: &Path, program: &str, before: &str, args: &[&str]) -> std::process::Output {
     let path = std::env::var("PATH").expect("PATH is set");
     let real = std::env::split_paths(&path)
-        .map(|dir| dir.join("systemctl"))
+        .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
-        .expect("systemctl on PATH");
+        .unwrap_or_else(|| panic!("no {program} on PATH"));
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\n{before}\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
         dir.join("log").display(),
         real.display()
     );
-    let stand_in = dir.join("systemctl");
+    let stand_in = dir.join(program);
     cmd::run(
         "/bin/sh",
         &[
@@ -1238,7 +1238,7 @@ fn the_version_gate_probes_once_per_daemon_per_verb(#[fixture(systemd_group)] _g
     let manifest = manifest.to_str().expect("utf-8 temp path");
     let probes = |args: &[&str]| {
         let dir = tempfile::tempdir().expect("tempdir");
-        let output = goetia_logging_systemctl(dir.path(), args);
+        let output = goetia_logging(dir.path(), "systemctl", "", args);
         assert_eq!(
             output.status.code(),
             Some(0),
