@@ -925,18 +925,13 @@ fn no_request_is_sent_before_the_manager_is_asked() {
 }
 
 /// The backstop: a `systemctl` past the gate that says it ignored what it was asked is refused on
-/// every path, and never read as a success: in every wording [`IGNORED`] lists, on either stream.
+/// every path, and never read as a success, on either stream.
 #[skuld::test]
 fn a_systemctl_that_ignored_the_request_is_refused_on_every_path() {
-    for (report, on_stderr) in [
-        ("Running in chroot, ignoring command '$1'", true),
-        ("Running in chroot, ignoring request: $1", true),
-        ("Running in chroot, ignoring request.", true),
-        ("Running in chroot, ignoring request.", false),
-    ] {
+    for on_stderr in [true, false] {
         for Way { name, gated, run } in every_path() {
             let verb = name.split(' ').next().unwrap();
-            let said = report.replace("$1", verb);
+            let said = format!("Running in chroot, ignoring command '{verb}'");
             let line = format!("{said}\n");
             let (stdout, stderr) = if on_stderr {
                 ("", line.as_str())
@@ -948,15 +943,14 @@ fn a_systemctl_that_ignored_the_request_is_refused_on_every_path() {
 
             let result = run(&on_booted(fake.clone()));
 
-            assert_no_manager(result, &said, &format!("{name} ({report:?}, stderr: {on_stderr})"));
+            assert_no_manager(result, &said, &format!("{name} (stderr: {on_stderr})"));
             fake.assert_spent(&name);
         }
     }
 }
 
 /// The real `systemctl`, offline, on every path `start` and `stop` take: an exit of `0` that asked
-/// nobody is the refusal, never read as started or stopped. It says so in 246's words and newer
-/// ones', or 242 to 245's.
+/// nobody is the refusal, never read as started or stopped.
 #[skuld::test]
 fn a_real_offline_systemctl_is_refused_on_every_path() {
     let offline = on_booted(Real::new(
@@ -975,12 +969,9 @@ fn a_real_offline_systemctl_is_refused_on_every_path() {
             assert!(matches!(e, Error::NoManager { .. }), "{verb} {budget:?}: {e:?}");
             let msg = e.to_string();
             assert!(
-                [
-                    format!("Running in chroot, ignoring command '{verb}'"),
-                    format!("Running in chroot, ignoring request: {verb}"),
-                ]
-                .iter()
-                .any(|said| msg.contains(&format!("`systemctl` said \"{said}\""))),
+                msg.contains(&format!(
+                    "`systemctl` said \"Running in chroot, ignoring command '{verb}'\""
+                )),
                 "{verb} {budget:?}: {msg}"
             );
         }
@@ -2063,9 +2054,8 @@ fn systemd_offline_is_evidence_only_when_true() {
 }
 
 /// The chroot `systemctl` itself detects — `/proc/1/root` against `/`, or the absence that leaves
-/// neither readable — as it reports it: `show` exits `0`, prints nothing, and says why on stderr,
-/// in 246's words and newer ones' (measured on 257), 242 to 245's, or those with no verb to name
-/// (see [`IGNORED`]). The gate refuses it, naming the report. A chroot the *environment* declares
+/// neither readable — as it reports it: `show` exits `0`, prints nothing, and says why on stderr
+/// ([`IGNORED`], measured on 257). The gate refuses it, naming the report. A chroot the *environment* declares
 /// is not among the causes: [`DENIED`] takes every such switch off the child.
 ///
 /// Five settings stop a real one reporting it, MEASURED in that chroot on 255 and 257:
@@ -2081,21 +2071,16 @@ fn systemd_offline_is_evidence_only_when_true() {
 /// `tests/systemd_integration/no_manager.rs`.
 #[skuld::test]
 fn a_chroot_systemctl_reports_is_refused_and_cannot_be_silenced() {
-    for notice in [
-        "Running in chroot, ignoring command 'show'",
-        "Running in chroot, ignoring request: show",
-        "Running in chroot, ignoring request.",
-    ] {
-        let script = format!(
-            "[ \"$1\" = show ] && {{ {ONLY_GOETIAS_OWN_SWITCHES} && echo \"{notice}\" >&2; exit 0; }}; \
-             echo 'systemd 257 (257)'"
-        );
-        assert_no_manager(
-            real_sh(&script, "systemctl").supported(&mut Held::default()),
-            notice,
-            notice,
-        );
-    }
+    let notice = "Running in chroot, ignoring command 'show'";
+    let script = format!(
+        "[ \"$1\" = show ] && {{ {ONLY_GOETIAS_OWN_SWITCHES} && echo \"{notice}\" >&2; exit 0; }}; \
+         echo 'systemd 257 (257)'"
+    );
+    assert_no_manager(
+        real_sh(&script, "systemctl").supported(&mut Held::default()),
+        notice,
+        notice,
+    );
 }
 
 /// What a `systemctl` goetia ran carries of [`DENIED`], as shell: [`ENVIRONMENT`]'s three names

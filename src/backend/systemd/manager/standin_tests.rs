@@ -1442,7 +1442,7 @@ fn uninstalling_an_absent_id_where_systemctl_says_it_asked_no_manager_is_not_ins
         let _left = Leftovers::new(&id);
         let fake = Fake::new([reply(
             &["show"],
-            exited(0, "", "Running in chroot, ignoring request: show\n"),
+            exited(0, "", "Running in chroot, ignoring command 'show'\n"),
         )]);
         let mgr = over(&fake);
 

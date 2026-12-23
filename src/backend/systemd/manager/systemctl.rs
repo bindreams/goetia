@@ -192,9 +192,9 @@ fn unran(purpose: Purpose, args: &[&str], error: ClientError) -> Error {
     }
 }
 
-/// What `systemctl` says when it asked no manager and did nothing, exiting `0`: its chroot report,
-/// worded by version. Matched as a substring of a line.
-const IGNORED: [&str; 2] = ["ignoring command", "ignoring request"];
+/// What `systemctl` says when it asked no manager and did nothing, exiting `0`: its chroot report.
+/// Matched as a substring of a line.
+const IGNORED: &str = "ignoring command";
 
 /// Every `systemctl` answer, checked before anything reads it as one: an answer saying it ignored
 /// what it was asked ([`IGNORED`]) is the refusal on every path, and never a success. The backstop
@@ -209,7 +209,7 @@ fn answered(stdout: &[u8], stderr: &[u8]) -> Result<()> {
     let ignored = |stream: &[u8]| {
         String::from_utf8_lossy(stream)
             .lines()
-            .find(|line| IGNORED.iter().any(|report| line.contains(report)))
+            .find(|line| line.contains(IGNORED))
             .map(|line| line.trim().to_string())
     };
     match ignored(stderr).or_else(|| ignored(stdout)) {
