@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use super::fake::Fake;
+use super::journalctl::unlisted_kind;
 use super::*;
 
 // Entries =============================================================================================================
@@ -820,13 +821,11 @@ fn a_read_over_journal_files_that_keep_their_names_is_asked_once() {
         std::fs::create_dir_all(persistent.join("machine")).expect("a directory");
         std::fs::write(persistent.join("machine/system.journal"), "").expect("a journal file");
         // Appended to, then replaced by another file of its name.
-        let script = format!(
-            r#"cd '{}' || exit 9
-echo call >> calls
-echo grown >> persistent/machine/system.journal
+        let script = counted(
+            dir.path(),
+            r#"echo grown >> persistent/machine/system.journal
 : > replacement; mv replacement persistent/machine/system.journal
-printf '{{"__CURSOR":"only"}}\n'"#,
-            dir.path().display()
+printf '{"__CURSOR":"only"}\n'"#,
         );
         let journal = sh_over(&script, &[&dir.path().join("absent"), &persistent]);
 
@@ -858,21 +857,65 @@ fn a_repeated_reads_error_has_none_of_the_dropped_reads_words() {
     );
 }
 
-/// A listing that fails, other than for a directory that is absent or that this account may not list:
-/// whether the names held still cannot be known.
+/// A script that runs `answer` in the directory `dir` and adds a line to `calls` there each time.
+fn counted(dir: &Path, answer: &str) -> String {
+    format!("cd '{}' || exit 9\necho call >> calls\n{answer}", dir.display())
+}
+
+/// `journalctl` reads what it can and says so itself when that leaves it nothing, so a path that goetia
+/// cannot list fails no read; listings that fail alike ask once.
 #[skuld::test]
-fn a_journal_directory_that_cannot_be_listed_is_the_error() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let not_a_directory = dir.path().join("journal");
-    std::fs::write(&not_a_directory, "").expect("a file");
-    let journal = sh_over(SECOND, &[&not_a_directory]);
-
+fn a_journal_directory_that_cannot_be_listed_does_not_fail_a_read() {
     for (what, read) in READS {
-        let e = read(&journal).expect_err(what);
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let not_a_directory = dir.path().join("journal");
+        std::fs::write(&not_a_directory, "").expect("a file");
+        let journal = sh_over(&counted(dir.path(), SECOND), &[&not_a_directory]);
 
-        assert!(
-            matches!(&e, Error::Os { path: Some(path), .. } if *path == not_a_directory),
-            "{what}: {e:?}"
-        );
+        let read = read(&journal).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read, ["second"], "{what}");
+        let calls = std::fs::read_to_string(dir.path().join("calls")).expect("the calls");
+        assert_eq!(calls, "call\n", "{what}");
+    }
+}
+
+/// What could not be listed is compared too: here no listing finds a journal file, and only that tells
+/// them apart.
+#[skuld::test]
+fn a_read_during_which_a_path_becomes_listable_is_asked_again() {
+    for (what, read) in READS {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let not_yet_a_directory = dir.path().join("journal");
+        std::fs::write(&not_yet_a_directory, "").expect("a file");
+        let first = r#"rm journal; mkdir journal; printf '{"__CURSOR":"first"}\n'"#;
+        let journal = sh_over(&first_then(dir.path(), first, SECOND), &[&not_yet_a_directory]);
+
+        let read = read(&journal).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read, ["second"], "{what}");
+    }
+}
+
+/// Running out of files or memory says nothing about the path, and could fail every later listing the
+/// same way: it is the error. Any other failure is what the listing found there.
+#[skuld::test]
+fn only_running_out_of_files_or_memory_fails_a_listing() {
+    for (errno, fails) in [
+        (libc::EMFILE, true),
+        (libc::ENFILE, true),
+        (libc::ENOMEM, true),
+        (libc::ELOOP, false),
+        (libc::EIO, false),
+    ] {
+        let kind = unlisted_kind(std::io::Error::from_raw_os_error(errno));
+
+        match kind {
+            Err(e) => assert!(fails && e.raw_os_error() == Some(errno), "errno {errno}: {e}"),
+            Ok(kind) => assert!(
+                !fails && kind == std::io::Error::from_raw_os_error(errno).kind(),
+                "errno {errno}: {kind:?}"
+            ),
+        }
     }
 }

@@ -142,6 +142,14 @@ fn paths_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
     }
 }
 
+/// The kind a path that could not be listed is kept with, or the error back where it is the answer.
+pub(super) fn unlisted_kind(error: io::Error) -> io::Result<io::ErrorKind> {
+    match error.kind() {
+        kind @ (io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => Ok(kind),
+        _ => Err(error),
+    }
+}
+
 /// A temp file for a `journalctl`'s diagnostics, made by the caller.
 fn diagnostics() -> Result<File> {
     tempfile::tempfile().map_err(|e| Error::os("make a file for `journalctl`'s diagnostics", e))
