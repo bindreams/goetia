@@ -67,7 +67,7 @@ default = ["cli"]
 # CLI-only deps (clap and output formatting) are optional behind this feature, so
 # `goetia = { version = "0.1", default-features = false }` stays a clean
 # library dependency (see the design spec's crate table, §1).
-cli = ["dep:clap", "dep:jiff"]
+cli = ["dep:anstyle", "dep:clap", "dep:jiff"]
 # Set only by a build that embeds the stock shim (`goetia::embed_shim!()` is `Some` under it). The
 # release workflow turns it on for the `goetia` binary, whose `stock_shim()` then embeds it rather
 # than reading `goetia-shim.exe` beside it; the library never reads it.
@@ -77,6 +77,8 @@ goetia-shim = []
 testing = ["dep:skuld"]
 
 [dependencies]
+# The styles of the labels on stderr (`cli::support`): the crate clap's own styles are of.
+anstyle = { version = "1.0.14", optional = true }
 base64 = "0.23"
 clap = { version = "4.6.6", features = ["derive"], optional = true }
 # The shim's process-tree containment, spawn, and waiting: `.contain()` is a

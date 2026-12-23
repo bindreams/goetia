@@ -1,6 +1,6 @@
 use super::{
-    UndeterminedEntry, print_undetermined_warnings, print_unusable_warnings, print_warnings, require_elevation,
-    state_str,
+    Label, UndeterminedEntry, print_labeled, print_undetermined_warnings, print_unusable_warnings, print_warnings,
+    require_elevation, state_str,
 };
 use crate::cli::Styling;
 use crate::error::{EscapedStream, Reason};
@@ -151,4 +151,44 @@ fn a_reason_wrapping_a_command_error_keeps_the_stderr_layout_of_the_report() {
 #[skuld::test]
 fn state_str_idle_is_idle() {
     assert_eq!(state_str(State::Idle), "idle");
+}
+
+/// `error:` is styled as clap styles its own, and the label of a warning differs from it. Fails if clap is built without
+/// its `color` feature, whose styles are then plain.
+#[skuld::test]
+fn each_label_has_its_word_and_colour() {
+    use anstyle::AnsiColor;
+    use clap::CommandFactory as _;
+
+    let error = AnsiColor::Red.on_default().bold();
+    assert_eq!(
+        *crate::cli::Cli::command().get_styles().get_error(),
+        error,
+        "clap's own"
+    );
+    for (label, word, style) in [
+        (Label::Error, "error", error),
+        (Label::Warning, "warning", AnsiColor::Yellow.on_default().bold()),
+    ] {
+        assert_eq!(label.word(), word);
+        assert_eq!(label.style(), style, "{word}");
+    }
+}
+
+/// The label and its colon are in colour, the message is not.
+#[skuld::test]
+fn a_label_is_styled_only_on_a_styled_stream() {
+    for (styling, line) in [
+        (Styling::Styled, "\x1b[1m\x1b[31merror:\x1b[0m frpc: a\\u{1b}b\n"),
+        (Styling::Plain, "error: frpc: a\\u{1b}b\n"),
+    ] {
+        let mut err = Vec::new();
+        print_labeled(
+            &mut EscapedStream::new(&mut err, styling),
+            Label::Error,
+            Some("frpc"),
+            |sink| std::fmt::Write::write_str(sink, "a\x1bb"),
+        );
+        assert_eq!(String::from_utf8(err).unwrap(), line, "{styling:?}");
+    }
 }

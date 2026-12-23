@@ -5,6 +5,9 @@ use std::fmt::{self, Write as _};
 use std::io::Write;
 use std::path::Path;
 
+use anstyle::{AnsiColor, Style};
+use clap::builder::Styles;
+
 use super::ExitCode;
 use crate::error::{Error, EscapedStream, Reason, Result, Sink, escape};
 use crate::manager::{Installed, ServiceManager, State, Status};
@@ -33,6 +36,14 @@ impl Label {
             Label::Warning => "warning",
         }
     }
+
+    pub(crate) fn style(self) -> Style {
+        match self {
+            // The one clap gives its own `error:`.
+            Label::Error => *Styles::styled().get_error(),
+            Label::Warning => AnsiColor::Yellow.on_default().bold(),
+        }
+    }
 }
 
 /// Writes one line to `to`: `scope: ` (when there is one), then `body`. The scope and what `body` writes
@@ -41,14 +52,15 @@ pub(crate) fn print_line(to: &mut dyn Write, scope: Option<&str>, body: impl FnO
     let _ = writeln!(to, "{}", render_line(scope, body));
 }
 
-/// [`print_line`] with `label: ` before it.
+/// [`print_line`] with `label: ` before it, in the label's style where `err` is styled.
 pub(crate) fn print_labeled(
     err: &mut EscapedStream<'_>,
     label: Label,
     scope: Option<&str>,
     body: impl FnOnce(&mut Sink) -> fmt::Result,
 ) {
-    let _ = writeln!(err, "{}: {}", label.word(), render_line(scope, body));
+    let line = format!(" {}\n", render_line(scope, body));
+    let _ = err.write_led(label.style(), &format!("{}:", label.word()), &line);
 }
 
 /// `scope: `, when there is one, and then what `body` writes, both escaped.

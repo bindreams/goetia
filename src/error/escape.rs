@@ -10,6 +10,9 @@ use std::fmt;
 use std::io;
 
 #[cfg(feature = "cli")]
+use anstyle::Style;
+
+#[cfg(feature = "cli")]
 use crate::cli::Styling;
 
 /// What is escaped: the controls (Cc: C0, DEL and C1), the line and paragraph separators, and the
@@ -58,6 +61,14 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
+/// `text` as [`write_escaped_keeping_layout`] writes it.
+#[cfg(feature = "cli")]
+fn escape_keeping_layout(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    write_escaped_keeping_layout(&mut out, text).expect("writing to a String cannot fail");
+    out
+}
+
 /// An [`io::Write`] that escapes everything written to `inner`, keeping layout as
 /// [`write_escaped_keeping_layout`] does: the backstop for any sink that forgets to escape.
 /// One-line messages still need the strict writer, since a line feed passes.
@@ -69,8 +80,6 @@ pub(crate) fn escape(text: &str) -> String {
 #[cfg(feature = "cli")]
 pub(crate) struct EscapedStream<'a> {
     inner: &'a mut dyn io::Write,
-    // Read by the styled labels, which come next.
-    #[expect(dead_code)]
     styling: Styling,
     held: Vec<u8>,
 }
@@ -83,6 +92,19 @@ impl<'a> EscapedStream<'a> {
             styling,
             held: Vec::new(),
         }
+    }
+
+    /// Writes `lead`, in `style` on a styled stream, and `rest` after it, both escaped, in one write of the inner
+    /// stream. A tail held for the next write is written before them, as when the stream is dropped.
+    pub(crate) fn write_led(&mut self, style: Style, lead: &str, rest: &str) -> io::Result<()> {
+        self.settle()?;
+        let (on, off) = match self.styling {
+            Styling::Plain => (String::new(), String::new()),
+            Styling::Styled => (style.render().to_string(), style.render_reset().to_string()),
+        };
+        let (lead, rest) = (escape_keeping_layout(lead), escape_keeping_layout(rest));
+        let line = format!("{on}{lead}{off}{rest}");
+        self.inner.write_all(line.as_bytes())
     }
 
     /// Writes `rest`, holding what only the next write can decide.
@@ -116,6 +138,15 @@ impl<'a> EscapedStream<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Writes what is held, now that nothing continues it.
+    fn settle(&mut self) -> io::Result<()> {
+        match std::mem::take(&mut self.held).as_slice() {
+            b"" => Ok(()),
+            b"\r" => self.put("\r"),
+            _ => self.put("\u{fffd}"),
+        }
     }
 
     fn put(&mut self, text: &str) -> io::Result<()> {
@@ -154,10 +185,7 @@ impl io::Write for EscapedStream<'_> {
 #[cfg(feature = "cli")]
 impl Drop for EscapedStream<'_> {
     fn drop(&mut self) {
-        if !self.held.is_empty() {
-            let tail = if self.held == b"\r" { "\r" } else { "\u{fffd}" };
-            let _ = self.put(tail);
-        }
+        let _ = self.settle();
     }
 }
 
