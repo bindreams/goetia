@@ -116,9 +116,9 @@ pub(in crate::backend::systemd::manager) fn gate_passes() -> Vec<Entry> {
     ]
 }
 
-/// The version gate's two probes, refusing: systemd 241 is older than the floor.
+/// The version gate's two probes, refusing: systemd 254 is older than the floor.
 pub(in crate::backend::systemd::manager) fn gate_refuses() -> Vec<Entry> {
-    two_versions("241", "241")
+    two_versions("254", "254")
 }
 
 /// A fake that passes the version gate, and then answers `rest`.
@@ -925,18 +925,13 @@ fn no_request_is_sent_before_the_manager_is_asked() {
 }
 
 /// The backstop: a `systemctl` past the gate that says it ignored what it was asked is refused on
-/// every path, and never read as a success: in every wording [`IGNORED`] lists, on either stream.
+/// every path, and never read as a success, on either stream.
 #[skuld::test]
 fn a_systemctl_that_ignored_the_request_is_refused_on_every_path() {
-    for (report, on_stderr) in [
-        ("Running in chroot, ignoring command '$1'", true),
-        ("Running in chroot, ignoring request: $1", true),
-        ("Running in chroot, ignoring request.", true),
-        ("Running in chroot, ignoring request.", false),
-    ] {
+    for on_stderr in [true, false] {
         for Way { name, gated, run } in every_path() {
             let verb = name.split(' ').next().unwrap();
-            let said = report.replace("$1", verb);
+            let said = format!("Running in chroot, ignoring command '{verb}'");
             let line = format!("{said}\n");
             let (stdout, stderr) = if on_stderr {
                 ("", line.as_str())
@@ -948,15 +943,14 @@ fn a_systemctl_that_ignored_the_request_is_refused_on_every_path() {
 
             let result = run(&on_booted(fake.clone()));
 
-            assert_no_manager(result, &said, &format!("{name} ({report:?}, stderr: {on_stderr})"));
+            assert_no_manager(result, &said, &format!("{name} (stderr: {on_stderr})"));
             fake.assert_spent(&name);
         }
     }
 }
 
 /// The real `systemctl`, offline, on every path `start` and `stop` take: an exit of `0` that asked
-/// nobody is the refusal, never read as started or stopped. It says so in 246's words and newer
-/// ones', or 242 to 245's.
+/// nobody is the refusal, never read as started or stopped.
 #[skuld::test]
 fn a_real_offline_systemctl_is_refused_on_every_path() {
     let offline = on_booted(Real::new(
@@ -975,12 +969,9 @@ fn a_real_offline_systemctl_is_refused_on_every_path() {
             assert!(matches!(e, Error::NoManager { .. }), "{verb} {budget:?}: {e:?}");
             let msg = e.to_string();
             assert!(
-                [
-                    format!("Running in chroot, ignoring command '{verb}'"),
-                    format!("Running in chroot, ignoring request: {verb}"),
-                ]
-                .iter()
-                .any(|said| msg.contains(&format!("`systemctl` said \"{said}\""))),
+                msg.contains(&format!(
+                    "`systemctl` said \"Running in chroot, ignoring command '{verb}'\""
+                )),
                 "{verb} {budget:?}: {msg}"
             );
         }
@@ -1443,7 +1434,7 @@ fn task_state_table() {
 
 /// The one read `uninstall` decides from. `inactive` and `failed` are no run, unless a job is pending for the unit
 /// (a start job queued and not yet running reads `inactive`), which is a run in its start job; `activating` with
-/// `SubState=auto-restart` is a restart waiting on its delay, and with `auto-restart-queued` (systemd 254 and later)
+/// `SubState=auto-restart` is a restart waiting on its delay, and with `auto-restart-queued`
 /// a restart whose job is queued; every other `activating`, a sub-state goetia does not know included, is a run in
 /// its start job, the safe side. Every other state, the ones goetia does not know included, is a run. The unit's own
 /// words for the two stop settings and the file it was loaded from come back as they were printed.
@@ -1694,17 +1685,14 @@ fn verdicted(source: Source, reported: &str) -> Result<()> {
 /// The `Version` property as distributions set it, measured with `systemctl --version`, whose
 /// parenthesised part is the same `GIT_VERSION` string (identical on this host's systemd 257).
 #[skuld::test]
-fn a_running_systemd_243_or_newer_is_supported() {
+fn a_running_systemd_255_or_newer_is_supported() {
     for version in [
-        "243",
-        "257.13-1~deb13u1",   // Debian 13
-        "252.39-1~deb12u2",   // Debian 12
-        "255.4-1ubuntu8.17",  // Ubuntu 24.04
-        "249.11-0ubuntu3.22", // Ubuntu 22.04
-        "256.17-1.fc41",      // Fedora 41
-        "252-78.el9",         // CentOS Stream 9
-        "261.3-1-arch",       // Arch
-        "261.2",              // openSUSE Tumbleweed
+        "255",
+        "255.4-1ubuntu8.17", // Ubuntu 24.04
+        "256.17-1.fc41",     // Fedora 41
+        "257.13-1~deb13u1",  // Debian 13
+        "261.3-1-arch",      // Arch
+        "261.2",             // openSUSE Tumbleweed
         "258~rc1",
         "v257-rc1-15-g1234567",
     ] {
@@ -1713,9 +1701,9 @@ fn a_running_systemd_243_or_newer_is_supported() {
 }
 
 #[skuld::test]
-fn a_client_243_or_newer_is_supported() {
+fn a_client_255_or_newer_is_supported() {
     for version in [
-        "systemd 243 (243)",
+        "systemd 255 (255.4-1ubuntu8.17)",
         "systemd 257 (257.13-1~deb13u1)",
         "systemd 258~rc1 (258~rc1-1)",
     ] {
@@ -1723,61 +1711,23 @@ fn a_client_243_or_newer_is_supported() {
     }
 }
 
-/// systemd 240 and 241 parse `Type=exec`; only `--show-transaction` is missing, and the refusal
-/// must say that and that they lack `clean` of a timer, and not `Type=exec`.
+/// The refusal is one sentence: whose version was read, that version, and the one goetia needs.
 #[skuld::test]
-fn systemd_240_and_241_are_refused_for_show_transaction_and_clean() {
-    for (source, version, reported) in [
-        (Source::Manager, "241.7-1", "241"),
-        (Source::Manager, "240", "240"),
-        (Source::Client, "systemd 241 (241)", "241"),
+fn an_older_systemd_is_refused_with_the_version_found_and_the_one_needed() {
+    for (source, version, found) in [
+        (Source::Manager, "254.5-1", "the running systemd is 254"),
+        (Source::Manager, "252.39-1~deb12u2", "the running systemd is 252"), // Debian 12
+        (Source::Manager, "249.11-0ubuntu3.22", "the running systemd is 249"), // Ubuntu 22.04
+        (Source::Manager, "252-78.el9", "the running systemd is 252"),       // CentOS Stream 9
+        (Source::Client, "systemd 254 (254.5-1)", "the `systemctl` client is 254"),
     ] {
         let msg = verdicted(source, version).expect_err(version).to_string();
-        assert!(msg.contains("requires systemd 243 or newer"), "{msg}");
-        assert!(msg.contains(&format!(" {reported}")), "{msg}");
-        assert!(msg.contains("--show-transaction"), "{msg}");
-        assert!(msg.contains("clean"), "{msg}");
-        assert!(!msg.contains("Type=exec"), "{version} parses Type=exec: {msg}");
+        assert_eq!(
+            msg,
+            format!("goetia requires systemd 255 or newer, but {found}."),
+            "{version:?}"
+        );
     }
-}
-
-/// systemd 242 has `--show-transaction` and parses `Type=exec`; it has no `clean` of a timer's
-/// stamp, and the refusal says that and nothing more.
-#[skuld::test]
-fn systemd_242_is_refused_for_clean_alone() {
-    for (source, version, reported) in [
-        (Source::Manager, "242.1-1", "242"),
-        (Source::Client, "systemd 242 (242)", "242"),
-    ] {
-        let msg = verdicted(source, version).expect_err(version).to_string();
-        assert!(msg.contains("requires systemd 243 or newer"), "{msg}");
-        assert!(msg.contains(&format!(" {reported}")), "{msg}");
-        assert!(msg.contains("clean"), "{msg}");
-        assert!(!msg.contains("--show-transaction"), "{version} has it: {msg}");
-        assert!(!msg.contains("Type=exec"), "{version} parses Type=exec: {msg}");
-    }
-}
-
-/// Before 240 both reasons apply to the running systemd. The client parses no units, so
-/// `--show-transaction` is its only reason.
-#[skuld::test]
-fn systemd_older_than_240_is_refused_for_both_reasons() {
-    let msg = verdicted(Source::Manager, "239-41.el8").unwrap_err().to_string();
-    assert!(msg.contains("requires systemd 243 or newer"), "{msg}");
-    assert!(msg.contains("--show-transaction"), "{msg}");
-    assert!(msg.contains("Type=simple"), "{msg}");
-    let msg = verdicted(Source::Client, "systemd 237").unwrap_err().to_string();
-    assert!(msg.contains("--show-transaction"), "{msg}");
-    assert!(!msg.contains("Type=simple"), "{msg}");
-}
-
-/// The refusal names whose version it read.
-#[skuld::test]
-fn a_refusal_names_whose_version_it_read() {
-    let manager = verdicted(Source::Manager, "241").unwrap_err().to_string();
-    assert!(manager.contains("The running systemd is 241"), "{manager}");
-    let client = verdicted(Source::Client, "systemd 241 (241)").unwrap_err().to_string();
-    assert!(client.contains("The `systemctl` client is 241"), "{client}");
 }
 
 /// A version goetia cannot read is not a version it can vouch for — and not one it may call old.
@@ -1797,7 +1747,7 @@ fn an_unreadable_version_is_refused_without_calling_it_old() {
     ] {
         let msg = verdicted(source, version).expect_err(version).to_string();
         assert!(msg.contains("cannot read the version"), "{version:?}: {msg}");
-        for claim in ["older", "before", "Type=simple", "cannot answer", "does not accept"] {
+        for claim in ["older", "before", "running systemd is ", "client is "] {
             assert!(!msg.contains(claim), "{version:?} is not known to be old: {msg}");
         }
     }
@@ -1833,7 +1783,7 @@ fn the_gate_is_asked_once_per_reservation() {
 /// A refusal is not remembered: the next step asks again.
 #[skuld::test]
 fn a_refused_gate_is_asked_again() {
-    let fake = Fake::new(two_versions("241", "257").into_iter().chain(gate_passes()));
+    let fake = Fake::new(two_versions("254", "257").into_iter().chain(gate_passes()));
     let systemctl = on_booted(fake.clone());
     let mut held = Held::default();
 
@@ -1887,24 +1837,24 @@ fn refused(manager: &str, client: &str) -> String {
         .to_string()
 }
 
-/// Both must be 243 or newer: the running systemd parses `Type=exec`, answers the job and cleans a
-/// timer, and the client parses `--show-transaction` and has `clean`, so neither rescues the other.
-/// The refusal names whichever failed, with its version, and both when both did.
+/// Both must be 255 or newer: neither rescues the other. The refusal names whichever failed, with its
+/// version, and both when both did.
 #[skuld::test]
-fn both_the_running_systemd_and_the_client_must_be_243_or_newer() {
-    assert!(supported_by(two_versions("257", "257")).is_ok());
+fn both_the_running_systemd_and_the_client_must_be_255_or_newer() {
+    assert!(supported_by(two_versions("255", "255")).is_ok());
 
-    let old_client = refused("257", "241");
-    assert!(old_client.contains("The `systemctl` client is 241"), "{old_client}");
+    let old_client = refused("257", "254");
+    assert!(old_client.contains("the `systemctl` client is 254"), "{old_client}");
     assert!(!old_client.contains("running systemd is"), "{old_client}");
 
-    let old_manager = refused("241", "257");
-    assert!(old_manager.contains("The running systemd is 241"), "{old_manager}");
+    let old_manager = refused("254", "257");
+    assert!(old_manager.contains("the running systemd is 254"), "{old_manager}");
     assert!(!old_manager.contains("client is"), "{old_manager}");
 
-    let both = refused("239", "241");
-    assert!(both.contains("The running systemd is 239"), "{both}");
-    assert!(both.contains("The `systemctl` client is 241"), "{both}");
+    assert_eq!(
+        refused("249", "252"),
+        "goetia requires systemd 255 or newer, but the running systemd is 249 and the `systemctl` client is 252."
+    );
 }
 
 /// A client that cannot say its version cannot be vouched for, whatever the manager says.
@@ -2104,9 +2054,8 @@ fn systemd_offline_is_evidence_only_when_true() {
 }
 
 /// The chroot `systemctl` itself detects — `/proc/1/root` against `/`, or the absence that leaves
-/// neither readable — as it reports it: `show` exits `0`, prints nothing, and says why on stderr,
-/// in 246's words and newer ones' (measured on 257), 242 to 245's, or those with no verb to name
-/// (see [`IGNORED`]). The gate refuses it, naming the report. A chroot the *environment* declares
+/// neither readable — as it reports it: `show` exits `0`, prints nothing, and says why on stderr
+/// ([`IGNORED`], measured on 257). The gate refuses it, naming the report. A chroot the *environment* declares
 /// is not among the causes: [`DENIED`] takes every such switch off the child.
 ///
 /// Five settings stop a real one reporting it, MEASURED in that chroot on 255 and 257:
@@ -2122,21 +2071,16 @@ fn systemd_offline_is_evidence_only_when_true() {
 /// `tests/systemd_integration/no_manager.rs`.
 #[skuld::test]
 fn a_chroot_systemctl_reports_is_refused_and_cannot_be_silenced() {
-    for notice in [
-        "Running in chroot, ignoring command 'show'",
-        "Running in chroot, ignoring request: show",
-        "Running in chroot, ignoring request.",
-    ] {
-        let script = format!(
-            "[ \"$1\" = show ] && {{ {ONLY_GOETIAS_OWN_SWITCHES} && echo \"{notice}\" >&2; exit 0; }}; \
-             echo 'systemd 257 (257)'"
-        );
-        assert_no_manager(
-            real_sh(&script, "systemctl").supported(&mut Held::default()),
-            notice,
-            notice,
-        );
-    }
+    let notice = "Running in chroot, ignoring command 'show'";
+    let script = format!(
+        "[ \"$1\" = show ] && {{ {ONLY_GOETIAS_OWN_SWITCHES} && echo \"{notice}\" >&2; exit 0; }}; \
+         echo 'systemd 257 (257)'"
+    );
+    assert_no_manager(
+        real_sh(&script, "systemctl").supported(&mut Held::default()),
+        notice,
+        notice,
+    );
 }
 
 /// What a `systemctl` goetia ran carries of [`DENIED`], as shell: [`ENVIRONMENT`]'s three names
@@ -2207,7 +2151,7 @@ fn any_other_failure_to_ask_the_manager_is_a_refusal() {
         "{msg}"
     );
     assert!(msg.contains("Connection timed out"), "{msg}");
-    assert!(msg.contains("cannot tell whether the running systemd is 243+"), "{msg}");
+    assert!(msg.contains("cannot tell whether the running systemd is 255+"), "{msg}");
 
     let silent = reply(&["show"], exited(0, "", ""));
     let msg = supported_by([version(), silent]).unwrap_err().to_string();

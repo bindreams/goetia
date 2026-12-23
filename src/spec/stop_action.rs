@@ -250,7 +250,7 @@ const NATIVE_SIGNALS: [&str; 27] = [
 ];
 
 /// systemd's `signal_from_string` takes `RTMIN+n` and `RTMAX-n` for `0 <= n <= SIGRTMAX - SIGRTMIN`
-/// (its comment, "RTMIN+n (0 <= n <= SIGRTMAX-SIGRTMIN)", is the same in v242, v255 and main), which is
+/// (its comment, "RTMIN+n (0 <= n <= SIGRTMAX-SIGRTMIN)", is the same in v255 and main), which is
 /// 30 on glibc (`SIGRTMIN` 34, `SIGRTMAX` 64). A libc with another `SIGRTMIN` has another range, which
 /// is systemd's to refuse at install.
 const MAX_RT_OFFSET: u8 = 30;
