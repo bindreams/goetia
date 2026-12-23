@@ -22,12 +22,22 @@
 //! `<exe> --goetia-task-as <verb> <id> <account-name> <shim> <command>...`
 //!
 //! The same for the verbs of a task of a local user that read the password: `verb` is `install` (a task
-//! that runs `<command>` on `tasks::SCHEDULE`, through the shim at `<shim>`), `enable` or `disable`.
+//! that runs `<command>` on `tasks::SCHEDULE`, through the shim at `<shim>`), `install-force` (the same,
+//! forced), `enable` or `disable`.
 //! `uninstall` needs no password, so a test makes it in its own process.
+//!
+//! `<exe> --goetia-typed <text> <program> <arg>...`
+//!
+//! Runs `<program>` on this process's console with `<text>`, Enter and Ctrl+C typed on it, and exits as it does. The
+//! test starts the helper on a console of its own. `on_its_own_console` would run the calling test again, and a
+//! serial test's second run waits for the first to end.
+
+use std::process::Command;
 
 use goetia::backend::scm::manager::Scm;
 use goetia::manager::ServiceManager as _;
 use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, ServiceFields, ServiceSpec, User};
+use goetia::testing::console::{ctrl_c, key, open, queue, screen_text};
 
 use crate::support::windows_tasks::task_spec;
 use crate::tasks::SCHEDULE;
@@ -35,12 +45,14 @@ use crate::{common, support};
 
 pub const INSTALL_AS: &str = "--goetia-install-as";
 pub const TASK_AS: &str = "--goetia-task-as";
+pub const TYPED: &str = "--goetia-typed";
 
 pub fn run_if_requested() -> bool {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some(INSTALL_AS) => install_service_as(&args),
         Some(TASK_AS) => task_verb_as(&args[2..]),
+        Some(TYPED) => run_typed(&args[2..]),
         _ => false,
     }
 }
@@ -74,6 +86,27 @@ fn task_verb_as(args: &[String]) -> ! {
         "disable" => finish(mgr.disable(&id)),
         other => panic!("`{TASK_AS}` has no verb `{other}`"),
     }
+}
+
+fn run_typed(args: &[String]) -> ! {
+    let [text, program, args @ ..] = args else {
+        panic!("`{TYPED}` takes a text, a program and its arguments");
+    };
+    let (keys, screen) = (open("CONIN$"), open("CONOUT$"));
+    let mut events: Vec<_> = text.encode_utf16().map(|unit| key(true, 1, 0, unit, 0)).collect();
+    // Enter. The Ctrl+C after it ends a second ask, which would wait for good.
+    events.extend([key(true, 1, 0x0D, 0x0D, 0), ctrl_c()]);
+    queue(&keys, &events);
+
+    let status = Command::new(program)
+        .args(args)
+        .stdin(keys)
+        .stderr(screen.try_clone().expect("the console's screen"))
+        .status()
+        .unwrap_or_else(|e| panic!("spawn {program}: {e}"));
+
+    eprintln!("on the console: {}", screen_text(&screen).trim_end());
+    std::process::exit(status.code().expect("a Windows process has an exit code"));
 }
 
 fn install_service_as(args: &[String]) -> ! {

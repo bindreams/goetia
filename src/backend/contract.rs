@@ -73,11 +73,16 @@ pub(crate) trait Backend {
     /// writes nothing for an install that cannot be rendered. `desired` is that render: what a
     /// backend places for the install (SCM's service host) must be what `desired` names.
     /// `reservation` is the install's own, which a backend may keep an answer in for the steps that
-    /// follow (systemd's version gate).
+    /// follow (systemd's version gate). `writes` says whether the install would write the definition,
+    /// from a read of what is installed made when it is called, outside the scope: a backend calls it
+    /// only when it must know before taking the scope (SCM, to ask for a password before the install
+    /// lock), since it costs that read. A change racing the install can make the read under the scope
+    /// find otherwise.
     fn begin_install(
         &self,
         spec: &DaemonSpec,
         desired: &Self::Definition,
+        writes: impl FnOnce() -> Result<bool>,
         reservation: &mut Self::Reservation,
     ) -> Result<Self::InstallScope>;
 
@@ -207,10 +212,10 @@ pub(crate) trait Backend {
 
     /// See [`ServiceManager::enable`]. Draws nothing from `reservation`; it is handed one to share
     /// what the steps before it kept there (systemd's version gate).
-    fn enable(&self, snapshot: Self::Snapshot, reservation: &mut Self::Reservation) -> Result<()>;
+    fn enable(&self, snapshot: Self::Snapshot, reservation: &mut Self::Reservation) -> Result<EnableOutcome>;
 
     /// See [`ServiceManager::disable`].
-    fn disable(&self, snapshot: Self::Snapshot) -> Result<()>;
+    fn disable(&self, snapshot: Self::Snapshot) -> Result<EnableOutcome>;
 
     /// See [`ServiceManager::start`].
     fn start(&self, snapshot: Self::Snapshot, budget: Budget, reservation: &mut Self::Reservation) -> Result<()>;
@@ -418,19 +423,32 @@ impl<S> ScanEntry<S> {
 pub(crate) struct InstalledDefinition<D> {
     pub definition: D,
     pub external: ExternalConfig,
+    /// A line for the person about what the read could not check. The caller says it, not the backend: an install reads
+    /// more than once and chooses which reads to report.
+    pub warning: Option<String>,
 }
 
 /// How a [`Backend::write`] went.
 #[derive(Debug)]
 pub(crate) enum WriteOutcome {
     Done,
-    /// Something changed at the id between `read` and the write, which therefore wrote nothing.
+    /// Something changed at the id between `read` and the write, or the write waited for a person or for the install
+    /// lock, so what was read may be old. It wrote nothing.
     Raced,
     /// The write found, before changing anything, that something at the id is not the daemon's to
     /// replace, which `read` could not see: `install` ends with this refusal, and re-reads nothing.
     /// systemd's, and launchd's for a task's timer name that a stranger holds.
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     Refused(crate::decide::Outcome),
+}
+
+/// How a [`Backend::enable`] or a [`Backend::disable`] went.
+#[derive(Debug)]
+pub(crate) enum EnableOutcome {
+    Done,
+    /// As [`WriteOutcome::Raced`]: nothing was changed, and the id is to be read again.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Raced,
 }
 
 /// What [`Backend::scan`] enumerated.
@@ -481,14 +499,12 @@ impl<B: Backend> ServiceManager for B {
     }
 
     fn enable(&self, id: &Id) -> Result<()> {
-        let snapshot = flow::owned(self, id)?;
-        flow::require_armable(&snapshot)?;
         let mut reservation = flow::reserved(self, id, &[], Budget::Unbounded)?;
-        Backend::enable(self, snapshot, &mut reservation)
+        flow::enable(self, id, &mut reservation)
     }
 
     fn disable(&self, id: &Id) -> Result<()> {
-        Backend::disable(self, flow::owned(self, id)?)
+        flow::disable(self, id)
     }
 
     fn start(&self, id: &Id, budget: Budget) -> Result<Option<DaemonKind>> {
@@ -582,9 +598,7 @@ impl<B: Backend> Sequence for Reserved<'_, B> {
     }
 
     fn enable(&mut self, id: &Id) -> Result<()> {
-        let snapshot = flow::owned(self.backend, id)?;
-        flow::require_armable(&snapshot)?;
-        Backend::enable(self.backend, snapshot, &mut self.reservation)
+        flow::enable(self.backend, id, &mut self.reservation)
     }
 
     fn stop(&mut self, id: &Id, budget: Option<Budget>) -> Result<()> {
