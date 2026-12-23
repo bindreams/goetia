@@ -1580,7 +1580,7 @@ with, and an install that finds the service up to date writes none, so uninstall
 again to give it the right one.
 `install` asks only when it will change the daemon, and while holding no lock, so no other goetia command
 waits while you type. It reads what is installed first: a daemon
-that is up to date, or a conflict without `--force`, asks nothing, and a read that fails asks. If
+that is up to date, or a conflict without `--force`, asks nothing. When it cannot tell, it may ask. If
 something else changes the daemon between that read and the install's own, and the install then has to
 change it, it asks at that point, which may be while it holds the machine's install lock. Every goetia
 command that takes that lock waits until you answer: installs of tasks and `protocol: plain` services, a
