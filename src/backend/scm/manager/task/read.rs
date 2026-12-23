@@ -14,7 +14,9 @@ use super::status::{run_state, task_status};
 use super::{TaskApi, TaskPath};
 use crate::backend::scm::generate::{self, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
-use crate::backend::scm::manager::identity::Written;
+use crate::backend::scm::manager::identity::{
+    AccountMatch, Written, compared, known_account, unchecked_warning, unmapped,
+};
 use crate::backend::scm::manager::{Scm, ScmSnapshot, WindowsSnapshot, identity, open_refused, written_user};
 use crate::backend::scm::sid::{Sid, sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token, account_of, extract_from_data};
@@ -23,7 +25,7 @@ use crate::blob::Blob;
 use crate::decide::ExternalConfig;
 use crate::error::{Error, Reason, Result};
 use crate::manager::{Installed, State, Status};
-use crate::spec::{DaemonSpec, Id};
+use crate::spec::{DaemonKind, DaemonSpec, Id};
 
 /// What `read` saw of a task goetia marked: its stored definition, as Task Scheduler gave it.
 pub(crate) struct TaskSnapshot {
@@ -115,7 +117,12 @@ impl TaskSnapshot {
         let Some(text) = principal_text(principal) else {
             return Ok((blob, Ok(Some(NO_PRINCIPAL.to_owned()))));
         };
-        Ok((blob, compared(&text, &name, written_user(&common.user), lookup)))
+        let compared = compared(&text, &name, written_user(&common.user), lookup).map(|found| match found {
+            AccountMatch::Same => None,
+            AccountMatch::Other(registered) => Some(sid_display(&registered)),
+            AccountMatch::Missing => Some(unmapped(&text)),
+        });
+        Ok((blob, compared))
     }
 
     /// Whether the task has triggers and is itself enabled.
@@ -150,46 +157,8 @@ fn classify(registered: Registered) -> ReadOutcome<Unnamed<Registered>> {
     ReadOutcome::Marked(Unnamed { blob, body: registered })
 }
 
-/// The SID a principal lookup found, `None` when the system says no such account exists: not known to be
-/// any account being installed. Any other failure of the lookup is the error.
-pub(super) fn known_account(lookup: Result<Sid>) -> Result<Option<Sid>> {
-    match lookup {
-        Ok(sid) => Ok(Some(sid)),
-        Err(Error::AccountLookup { .. }) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// [`TaskSnapshot::other_account`] of the principal `text` and the blob's account `name`, written as `written`.
-fn compared(
-    text: &str,
-    name: &str,
-    written: Option<Written<'_>>,
-    lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
-) -> Result<Option<String>> {
-    let Some(registered) = known_account(lookup(text, None))? else {
-        return Ok(Some(unmapped(text)));
-    };
-    let named = known_account(lookup(name, written))?;
-    Ok((named.as_ref() != Some(&registered)).then(|| sid_display(&registered)))
-}
-
-/// The line that says the account the task `id` is registered for could not be checked, `failed` being why.
-fn unchecked_warning(id: &Id, failed: &Error) -> String {
-    format!(
-        "warning: the account the task `{id}` is registered for could not be checked, so it is taken to be the one \
-         its user names: {}",
-        failed.report()
-    )
-}
-
 /// What [`TaskSnapshot::other_account`] says of a registration with no principal.
 pub(super) const NO_PRINCIPAL: &str = "<none>";
-
-/// What [`TaskSnapshot::other_account`] says of a principal whose text `text` names no account.
-fn unmapped(text: &str) -> String {
-    format!("{text} (no such account)")
-}
 
 /// The system's account lookup for [`TaskSnapshot::other_account`]. With `written` (the blob's user as its spec
 /// wrote it) it resolves as an install does for each form: a `user.id` is the SID its string spells, with no
@@ -255,7 +224,7 @@ impl Scm {
         })?;
         let (registered, warning) = match compared {
             Ok(registered) => (registered, None),
-            Err(e) => (None, Some(unchecked_warning(&snapshot.id, &e))),
+            Err(e) => (None, Some(unchecked_warning(DaemonKind::Task, &snapshot.id, &e))),
         };
         if let Some(shown) = registered {
             definition = definition.shown_for(shown);

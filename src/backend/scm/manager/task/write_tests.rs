@@ -106,7 +106,7 @@ fn register_call(
 ) -> Call {
     Call::Register {
         path: PATH.to_owned(),
-        xml: definition(spec).to_xml(armed, token),
+        xml: definition(spec).to_xml(&who, armed, token),
         who,
         password: password.map(str::to_owned),
         update,

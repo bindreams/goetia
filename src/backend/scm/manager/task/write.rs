@@ -402,12 +402,13 @@ impl Scm {
             Registering::Create { armed } => (armed, Token::fresh(), false),
             Registering::Update { armed, token } => (armed, token.unwrap_or_else(Token::fresh), true),
         };
+        let account = definition.account();
         let registered = self
             .tasks
             .register(
                 &TaskPath::of(id),
-                &definition.to_xml(armed, &token),
-                &definition.account(),
+                &definition.to_xml(&account, armed, &token),
+                &account,
                 prepared.password.as_deref(),
                 update,
             )
@@ -755,8 +756,8 @@ impl Scm {
             &mut System,
             || service_gate(definition, written, Password::Read(&password)),
             |gated| {
-                apply_gated(definition, gated.password, true, false)?;
-                make_default_log(spec, &gated.account, &[], Step::Narrow)?;
+                apply_gated(definition, &gated.account, gated.password, true, false)?;
+                make_default_log(spec, gated.account.sid(), &[], Step::Narrow)?;
                 Ok(WriteOutcome::Done)
             },
         )?;

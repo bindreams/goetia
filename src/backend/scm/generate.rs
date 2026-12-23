@@ -304,23 +304,7 @@ fn build(
         }
     };
 
-    // `User::Root` is a universal token every backend maps for itself
-    // (`User=0` on systemd, `root` on launchd); SCM's mapping is
-    // `LocalSystem`, expressed here as `None` rather than the literal
-    // string, so `Display` controls its own spelling. Every other variant
-    // was already resolved to a platform account name upstream (a
-    // `LookupAccountSid` call for `User::Id(Sid)` is I/O, which this
-    // function must not do) — `id.user` carries that resolved name, which
-    // `canonical_account` then canonicalises. `User::Root` must never
-    // reach `canonical_account`: `identity::resolve(&User::Root)` returns
-    // an empty `Identity::user`, and `canonical_account("")` is
-    // deliberately `Some(LocalSystem)` (`None`) too — see its doc comment
-    // — so this arm keeps that row unreachable from an authored spec
-    // rather than merely coincidentally correct.
-    let account = match &s.common.user {
-        User::Root => None,
-        _ => canonical_account(&id.user),
-    };
+    let account = spelled_account(&s.common.user, id);
 
     let mut parameters = BTreeMap::new();
     parameters.insert(FIELD_MARKER.to_string(), blob::MARKER.to_string());
@@ -446,6 +430,29 @@ pub fn format_environment_lines(env: &BTreeMap<String, String>) -> Vec<String> {
 }
 
 // Account canonicalisation ============================================================================================
+
+/// How a service's definition spells the account of `user`, whose identity is `id`
+/// ([`ScmRegistration::account`]).
+///
+/// `User::Root` is a universal token every backend maps for itself
+/// (`User=0` on systemd, `root` on launchd); SCM's mapping is
+/// `LocalSystem`, expressed here as `None` rather than the literal
+/// string, so `Display` controls its own spelling. Every other variant
+/// was already resolved to a platform account name upstream (a
+/// `LookupAccountSid` call for `User::Id(Sid)` is I/O, which this
+/// function must not do) — `id.user` carries that resolved name, which
+/// `canonical_account` then canonicalises. `User::Root` must never
+/// reach `canonical_account`: `identity::resolve(&User::Root)` returns
+/// an empty `Identity::user`, and `canonical_account("")` is
+/// deliberately `Some(LocalSystem)` (`None`) too — see its doc comment
+/// — so this arm keeps that row unreachable from an authored spec
+/// rather than merely coincidentally correct.
+pub(crate) fn spelled_account(user: &User, id: &Identity) -> Option<String> {
+    match user {
+        User::Root => None,
+        _ => canonical_account(&id.user),
+    }
+}
 
 /// The account SCM should be given for `resolved`, canonicalised.
 /// `None` means LocalSystem: the `ServiceInfo` default, and how

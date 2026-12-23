@@ -125,10 +125,10 @@ fn alices_sid() -> Sid {
 }
 
 /// Alice, as the lookup of a user account finds her.
-fn alice() -> UserSid {
-    UserSid {
+fn alice() -> UserAccount {
+    UserAccount {
         sid: alices_sid(),
-        account: "alice".to_owned(),
+        name: "alice".to_owned(),
     }
 }
 
@@ -572,7 +572,7 @@ fn the_account_this_test_runs_as_is_accepted_if_it_is_a_user_and_refused_if_it_i
     if kind == SidTypeUser {
         let user = result.expect("a user account is accepted");
         assert_eq!(user.sid, token_sid);
-        assert_eq!(user.account, name);
+        assert_eq!(user.name, name);
     } else {
         let err = result.expect_err("not a user account");
         assert!(err.to_string().contains("is not a user account"), "{err}");
@@ -704,6 +704,32 @@ fn an_input_code_is_an_account_lookup_and_any_other_code_is_an_os_failure() {
         std::io::Error::from_raw_os_error(ERROR_NOT_ENOUGH_MEMORY as i32),
     );
     assert!(matches!(err, Error::Os { .. }), "{err:?}");
+}
+
+// known_account =======================================================================================================
+
+/// Only an account the system says does not exist is "no account known": any other failure of the lookup (a
+/// transient RPC or domain-controller error) is the error, so that it is no licence to take the registration for another account's.
+#[skuld::test]
+fn a_failed_lookup_is_no_account_only_when_the_account_does_not_exist() {
+    let sid = system();
+    assert_eq!(known_account(Ok(sid.clone())).unwrap(), Some(sid));
+
+    let none_mapped = Error::AccountLookup {
+        detail: "cannot resolve SID for account `gone`".to_owned(),
+        source: None,
+    };
+    assert_eq!(known_account::<Sid>(Err(none_mapped)).unwrap(), None);
+
+    let transient = Error::os(
+        "resolve SID for account `alice`",
+        std::io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32),
+    );
+    let failed = known_account::<Sid>(Err(transient)).unwrap_err();
+    assert!(
+        std::error::Error::source(&failed).is_some(),
+        "the lookup's own error is kept: {failed:?}"
+    );
 }
 
 // service_account_sid =================================================================================================

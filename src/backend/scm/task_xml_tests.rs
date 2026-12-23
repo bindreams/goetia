@@ -57,6 +57,11 @@ fn built(spec: &DaemonSpec) -> TaskXml {
     definition(spec, host()).unwrap()
 }
 
+/// The XML of `task` registered as its account is spelled.
+fn own_xml(task: &TaskXml, armed: bool, token: &Token) -> String {
+    task.to_xml(&task.account(), armed, token)
+}
+
 fn invalid_message(error: Error) -> String {
     match error {
         Error::Invalid { message, .. } => message,
@@ -178,9 +183,7 @@ fn arguments_end_with_the_flag_the_id_and_the_token() {
         "ünï",
     ];
     let exe = abs("Program Files/Goetia/goetia-shim.exe");
-    let xml = definition(&spec(), host_at(&exe, &args))
-        .unwrap()
-        .to_xml(true, &token());
+    let xml = own_xml(&definition(&spec(), host_at(&exe, &args)).unwrap(), true, &token());
     let document = Document::parse(&xml).unwrap();
 
     assert_eq!(names_under(&document, "Task/Actions"), ["Exec"], "one action");
@@ -238,7 +241,7 @@ fn the_token_is_32_hex_digits_and_two_fresh_ones_differ() {
 fn token_of_reads_the_token_the_xml_carries() {
     let spec = spec();
     assert_eq!(
-        TaskXml::token_of(&built(&spec).to_xml(true, &token()), ID).unwrap(),
+        TaskXml::token_of(&own_xml(&built(&spec), true, &token()), ID).unwrap(),
         Some(token())
     );
     assert_eq!(
@@ -252,7 +255,7 @@ fn token_of_reads_the_token_the_xml_carries() {
 fn stored_agrees_with_principal_has_triggers_and_token_of() {
     let spec = spec();
     for armed in [true, false] {
-        let xml = built(&spec).to_xml(armed, &token());
+        let xml = own_xml(&built(&spec), armed, &token());
         let stored = TaskXml::stored(&xml, ID).unwrap();
         assert_eq!(stored.has_triggers, TaskXml::has_triggers(&xml));
         assert_eq!(stored.has_triggers, armed);
@@ -310,7 +313,7 @@ fn a_percent_in_the_host_exe_or_arguments_is_refused_naming_the_limit() {
 
 #[skuld::test]
 fn the_blob_is_a_top_level_data_element_with_lf_only() {
-    let xml = built(&spec()).to_xml(true, &token());
+    let xml = own_xml(&built(&spec()), true, &token());
     let document = Document::parse(&xml).unwrap();
 
     let data = at(&document, "Task/Data").expect("`Data` is a child of `Task`");
@@ -324,7 +327,7 @@ fn the_blob_is_a_top_level_data_element_with_lf_only() {
 #[skuld::test]
 fn the_blob_round_trips_through_extract_from_data() {
     let spec = spec();
-    let xml = built(&spec).to_xml(true, &token());
+    let xml = own_xml(&built(&spec), true, &token());
     let document = Document::parse(&xml).unwrap();
     let data = at(&document, "Task/Data").unwrap();
 
@@ -352,7 +355,7 @@ fn data_that_is_not_goetias_is_foreign_and_a_marker_with_a_broken_blob_is_an_err
 #[skuld::test]
 fn the_never_trigger_is_a_one_time_trigger_at_the_fixed_past_boundary() {
     let spec = spec_of(User::Root, Some("0 0 30 2 *"));
-    let xml = built(&spec).to_xml(true, &token());
+    let xml = own_xml(&built(&spec), true, &token());
     let document = Document::parse(&xml).unwrap();
 
     assert_eq!(names_under(&document, "Task/Triggers"), ["TimeTrigger"]);
@@ -365,7 +368,7 @@ fn the_never_trigger_is_a_one_time_trigger_at_the_fixed_past_boundary() {
 
 #[skuld::test]
 fn the_design_settings_are_written() {
-    let xml = built(&spec()).to_xml(true, &token());
+    let xml = own_xml(&built(&spec()), true, &token());
     let document = Document::parse(&xml).unwrap();
 
     for (path, value) in [
@@ -389,7 +392,11 @@ fn the_design_settings_are_written() {
 
 #[skuld::test]
 fn a_trigger_is_written_with_local_time_and_no_zone() {
-    let xml = built(&spec_of(User::Root, Some("15,30,45 9 * 3-5 1-5"))).to_xml(true, &token());
+    let xml = own_xml(
+        &built(&spec_of(User::Root, Some("15,30,45 9 * 3-5 1-5"))),
+        true,
+        &token(),
+    );
     let document = Document::parse(&xml).unwrap();
 
     let trigger = "Task/Triggers/CalendarTrigger";
@@ -450,7 +457,7 @@ fn each_account_maps_to_its_principal() {
     ];
     for (user, sid) in services {
         let task = built(&spec_of(user.clone(), Some(SCHEDULE)));
-        let xml = task.to_xml(true, &token());
+        let xml = own_xml(&task, true, &token());
         let document = Document::parse(&xml).unwrap();
         assert_eq!(
             at(&document, "Task/Principals/Principal/UserId").as_deref(),
@@ -465,7 +472,7 @@ fn each_account_maps_to_its_principal() {
     }
 
     let task = built(&spec_of(User::Name("alice".into()), Some(SCHEDULE)));
-    let xml = task.to_xml(true, &token());
+    let xml = own_xml(&task, true, &token());
     let document = Document::parse(&xml).unwrap();
     assert_eq!(
         at(&document, "Task/Principals/Principal/UserId").as_deref(),
@@ -548,7 +555,7 @@ fn parse_of_task_scheduler_normalised_xml_is_the_definition() {
         let desired = built(&spec);
         // The readback differs from what was written in every way M4 measured; only the triggers are
         // taken from what was written, since a literal for each shape would restate the writer.
-        let written = desired.to_xml(true, &token());
+        let written = own_xml(&desired, true, &token());
         let triggers = {
             let document = Document::parse(&written).unwrap();
             node_at(&document, "Task/Triggers").map(|node| written[node.range()].to_owned())
@@ -618,13 +625,17 @@ fn the_account_is_the_blobs_and_never_read_from_the_principal() {
 /// `uninstall` that disarms it first): a password logon is a user's, anything else a service account.
 #[skuld::test]
 fn a_stored_principal_names_the_account_to_register_again_as() {
-    let service = built(&spec()).to_xml(true, &token());
+    let service = own_xml(&built(&spec()), true, &token());
     assert_eq!(
         TaskXml::principal(&service).unwrap(),
         Some(TaskAccount::Service("S-1-5-18".to_owned()))
     );
 
-    let user = built(&spec_of(User::Name("alice".into()), Some(SCHEDULE))).to_xml(true, &token());
+    let user = own_xml(
+        &built(&spec_of(User::Name("alice".into()), Some(SCHEDULE))),
+        true,
+        &token(),
+    );
     assert_eq!(
         TaskXml::principal(&user).unwrap(),
         Some(TaskAccount::User("alice".to_owned()))
@@ -648,10 +659,10 @@ fn a_readback_is_a_fixed_point() {
     let spec = spec();
     let first = TaskXml::parse(&readback(&spec, &host(), DAILY_AT_0330), &data_of(&spec)).unwrap();
     // Rendered with a trigger the readback dropped the flag of, then read again.
-    let again = TaskXml::parse(&first.to_xml(true, &token()), &data_of(&spec)).unwrap();
+    let again = TaskXml::parse(&own_xml(&first, true, &token()), &data_of(&spec)).unwrap();
     assert_eq!(first, again);
     assert_eq!(first.to_string(), again.to_string());
-    let disarmed = TaskXml::parse(&first.to_xml(false, &token()), &data_of(&spec)).unwrap();
+    let disarmed = TaskXml::parse(&own_xml(&first, false, &token()), &data_of(&spec)).unwrap();
     assert_eq!(first, disarmed, "a disarmed task reads as the definition it would arm");
 }
 
@@ -1001,7 +1012,7 @@ fn a_disarmed_task_reads_as_the_definition_it_would_arm() {
 
     let installed = TaskXml::parse(&disarmed_xml, &data_of(&spec)).unwrap();
     assert_eq!(installed.to_string(), desired.to_string());
-    let from_to_xml = TaskXml::parse(&desired.to_xml(false, &token()), &data_of(&spec)).unwrap();
+    let from_to_xml = TaskXml::parse(&own_xml(&desired, false, &token()), &data_of(&spec)).unwrap();
     assert_eq!(from_to_xml.to_string(), desired.to_string());
 
     let moved = spec_of(User::Root, Some("0 4 * * *"));
@@ -1020,8 +1031,8 @@ fn a_disarmed_task_reads_as_the_definition_it_would_arm() {
 #[skuld::test]
 fn to_xml_writes_triggers_only_when_armed() {
     let desired = built(&spec());
-    let armed = desired.to_xml(true, &token());
-    let disarmed = desired.to_xml(false, &token());
+    let armed = own_xml(&desired, true, &token());
+    let disarmed = own_xml(&desired, false, &token());
     assert!(has_triggers_element(&armed));
     assert!(TaskXml::armed(&armed));
     assert!(!has_triggers_element(&disarmed), "{disarmed}");
@@ -1048,7 +1059,7 @@ fn a_task_with_no_schedule_has_no_triggers_and_is_never_armed() {
     let spec = spec_of(User::Root, None);
     let task = built(&spec);
     for armed in [true, false] {
-        let xml = task.to_xml(armed, &token());
+        let xml = own_xml(&task, armed, &token());
         let document = Document::parse(&xml).unwrap();
         assert!(
             node_at(&document, "Task/Triggers").is_none_or(|node| node.children().all(|child| !child.is_element())),
@@ -1123,7 +1134,7 @@ fn a_repetition_trigger_reads_back_in_task_schedulers_order() {
 fn a_lone_zero_trigger_and_a_repetition_in_one_hour_read_back_unchanged() {
     let spec = spec_of(User::Root, Some("*/15 9 * * *"));
     let task = built(&spec);
-    let xml = task.to_xml(true, &token());
+    let xml = own_xml(&task, true, &token());
     let document = Document::parse(&xml).unwrap();
     assert_eq!(
         names_under(&document, "Task/Triggers"),
@@ -1157,9 +1168,9 @@ fn a_lone_zero_trigger_and_a_repetition_in_one_hour_read_back_unchanged() {
 fn a_schedule_that_never_fires_has_a_trigger_and_can_be_armed() {
     let spec = spec_of(User::Root, Some("0 0 31 4,6 *"));
     let task = built(&spec);
-    assert!(!TaskXml::armed(&task.to_xml(false, &token())));
-    assert!(TaskXml::armed(&task.to_xml(true, &token())));
-    let armed = TaskXml::with_triggers(&task.to_xml(false, &token()), &spec).unwrap();
+    assert!(!TaskXml::armed(&own_xml(&task, false, &token())));
+    assert!(TaskXml::armed(&own_xml(&task, true, &token())));
+    let armed = TaskXml::with_triggers(&own_xml(&task, false, &token()), &spec).unwrap();
     assert!(TaskXml::armed(&armed));
 }
 

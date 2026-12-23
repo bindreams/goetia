@@ -81,7 +81,7 @@ fn create_maps_no_account_to_null_for_local_system() {
     // `CreateServiceW(NULL)` means LocalSystem -- `windows-service` passes
     // `account_name: None` through as null, which is exactly what's wanted
     // here. `current_start_type: None` signals "create".
-    let info = service_info(&dummy_reg(None), None, None);
+    let info = service_info(&dummy_reg(None), None, None, None);
     assert_eq!(info.account_name, None);
     assert_eq!(info.start_type, ServiceStartType::OnDemand);
 }
@@ -91,14 +91,14 @@ fn update_spells_out_local_system_explicitly() {
     // `ChangeServiceConfigW(NULL)` means "leave the account unchanged", not
     // LocalSystem -- see `service_info`'s doc comment. A desired
     // `LocalSystem` on the update path must therefore be the literal string.
-    let info = service_info(&dummy_reg(None), None, Some(ServiceStartType::OnDemand));
+    let info = service_info(&dummy_reg(None), None, None, Some(ServiceStartType::OnDemand));
     assert_eq!(info.account_name.as_deref(), Some(std::ffi::OsStr::new("LocalSystem")));
 }
 
 #[skuld::test]
 fn a_real_account_is_passed_through_on_both_paths() {
     for current_start_type in [None, Some(ServiceStartType::OnDemand)] {
-        let info = service_info(&dummy_reg(Some(r".\svc-account")), None, current_start_type);
+        let info = service_info(&dummy_reg(None), Some(r".\svc-account"), None, current_start_type);
         assert_eq!(
             info.account_name.as_deref(),
             Some(std::ffi::OsStr::new(r".\svc-account")),
@@ -109,19 +109,19 @@ fn a_real_account_is_passed_through_on_both_paths() {
 
 #[skuld::test]
 fn password_is_only_attached_when_given() {
-    let with_password = service_info(&dummy_reg(Some("svc")), Some("hunter2".to_string()), None);
+    let with_password = service_info(&dummy_reg(None), Some("svc"), Some("hunter2".to_string()), None);
     assert_eq!(
         with_password.account_password.as_deref(),
         Some(std::ffi::OsStr::new("hunter2"))
     );
 
-    let without_password = service_info(&dummy_reg(Some("svc")), None, None);
+    let without_password = service_info(&dummy_reg(None), Some("svc"), None, None);
     assert_eq!(without_password.account_password, None);
 }
 
 #[skuld::test]
 fn create_always_uses_demand_start() {
-    let info = service_info(&dummy_reg(None), None, None);
+    let info = service_info(&dummy_reg(None), None, None, None);
     assert_eq!(info.start_type, ServiceStartType::OnDemand);
 }
 
@@ -133,7 +133,7 @@ fn update_preserves_whatever_start_type_is_already_live() {
     // `SERVICE_NO_CHANGE`, so `service_info` must restate whatever
     // `current_start_type` already says.
     for start_type in [ServiceStartType::OnDemand, ServiceStartType::AutoStart] {
-        let info = service_info(&dummy_reg(None), None, Some(start_type));
+        let info = service_info(&dummy_reg(None), None, None, Some(start_type));
         assert_eq!(info.start_type, start_type);
     }
 }

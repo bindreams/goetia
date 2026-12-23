@@ -258,10 +258,11 @@ impl TaskXml {
         !self.triggers.is_empty()
     }
 
-    /// The XML to register. The triggers are written only when `armed`, which is the installation's
+    /// The XML to register the task as `account`, which is the definition's own account ([`TaskXml::account`]) as the
+    /// registration names it. The triggers are written only when `armed`, which is the installation's
     /// state and no part of the definition: an install over a disarmed task keeps it without any.
     /// `token` is the registration's, the action's last argument.
-    pub(crate) fn to_xml(&self, armed: bool, token: &Token) -> String {
+    pub(crate) fn to_xml(&self, account: &TaskAccount, armed: bool, token: &Token) -> String {
         let mut out = String::new();
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n");
         out.push_str("<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">");
@@ -269,7 +270,7 @@ impl TaskXml {
             "<RegistrationInfo><Description>{}</Description></RegistrationInfo>",
             xml_escape(&self.name)
         ));
-        let (user, logon) = match &self.account {
+        let (user, logon) = match account {
             TaskAccount::Service(name) => (name, ""),
             TaskAccount::User(name) => (name, "<LogonType>Password</LogonType>"),
         };

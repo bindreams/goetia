@@ -98,7 +98,7 @@ pub(crate) fn registered_task_with(
 ) -> crate::backend::scm::manager::task::api::Registered {
     let definition = crate::backend::scm::task_xml::TaskXml::new(spec, task_host()).unwrap();
     crate::backend::scm::manager::task::api::Registered {
-        xml: definition.to_xml(armed, token),
+        xml: definition.to_xml(&definition.account(), armed, token),
         data: crate::blob::metadata_text(spec),
         enabled: Some(true),
     }
