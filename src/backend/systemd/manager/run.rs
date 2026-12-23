@@ -34,9 +34,9 @@
 //!   identical: journald can store a line twice across a rotation, indexed under some fields only
 //!   (knowledge base: "journald can store a stdout line twice across a journal file rotation"), so a
 //!   `_STREAM_ID=` rest would show a copy or not by where the follower stopped. Neither loses a line to
-//!   a rotation while its `journalctl` starts; on systemd 255.0 either can skip one, rotation or not.
-//!   A follower that has already printed can lose lines to a later rotation, and the rest, read after
-//!   the last line shown, does not have them. [`Journal::follow`] states both.
+//!   a rotation: the follower is checked throughout ([`RotationCheck`]), so the last line shown has none
+//!   missing before it, and the rest is what comes after it. On systemd 255.0 either can skip one,
+//!   rotation or not ([`Journal::follow`]).
 //! - journald's rate limit can drop the marker, and systemd 255.0 can skip it. Then, and only after
 //!   the terminal entry, the sync and one more read of the unit's lines, the run shows a note, and its
 //!   exit is still the run's.
@@ -564,7 +564,7 @@ impl JournalOutput {
             Scope::Output,
             &query,
             cursor.as_ref(),
-            RotationCheck::AtStart,
+            RotationCheck::Throughout,
             &mut draws,
         )?;
         // Closed when the live read is over, which releases the thread that waits for the run's end.

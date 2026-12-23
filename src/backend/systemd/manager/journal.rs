@@ -191,12 +191,14 @@ pub(super) enum Scope {
     Output,
 }
 
-/// When a follower checks what it has read against the journal's files, a rotation having replaced some.
+/// When a follower makes sure that no rotation had its `journalctl` pass over entries: a rotation renames
+/// or replaces a file, and the `journalctl` can go on to newer entries without having read all of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RotationCheck {
-    /// At its first entry.
+    /// Before its first entry only. For a query whose answer no newer entry can overtake: later entries
+    /// can be missing.
     AtStart,
-    /// At every entry.
+    /// Before every entry, each of which must have a cursor. None is missing before one that is given.
     Throughout,
 }
 
@@ -209,12 +211,15 @@ pub(super) trait Journal: Send + Sync {
 
     /// The entries `matches` select, oldest first, as they are written: every one there is from the
     /// start of the boot (or, with `after`, from the entry after it), then each new one as it
-    /// arrives. A journal rotation while the `journalctl` starts loses none. A rotation after the
-    /// follower's first entry can lose some: `journalctl` passes over an archived file that journald
-    /// replaces while it opens it, and may by then have read past that file's entries.
+    /// arrives. A journal rotation while the `journalctl` starts loses none. With
+    /// [`RotationCheck::Throughout`] no later rotation does either. With [`RotationCheck::AtStart`] a
+    /// later one can: `journalctl` passes over an archived file that journald replaces while it opens it,
+    /// and may by then have read past that file's entries. `matches` must then be a query whose answer no
+    /// newer entry can overtake.
     ///
     /// On systemd 255.0, rotation or not, the first entry after `after` is skipped when `matches` do not
-    /// select the entry `after` names.
+    /// select the entry `after` names. So is one after a rotation under [`RotationCheck::Throughout`],
+    /// when journald has already deleted the last entry given.
     ///
     /// It ends only when stopped ([`Follower::stop`]) or dropped; a query on `JOB_ID` is bound to the
     /// current boot, since job numbers restart with it. The `journalctl` writes its diagnostics to a temp
@@ -262,8 +267,9 @@ pub(super) trait Entries: Send {
 /// The entries of a query that does not end on its own.
 pub(super) trait Follower: Entries {
     /// What ends this follower from any thread: after it, `next` gives what was already read and
-    /// then `None`. Where nothing was given yet and a rotation may have cut short what was read, it gives
-    /// `None` at once: a [`Journal::read_after`] from where the follower started has it all. Idempotent.
+    /// then `None`. Where a rotation may have cut short what was read, it gives `None` at once: a
+    /// [`Journal::read_after`] after the last entry given (from where the follower started, with none)
+    /// has it all. Idempotent.
     fn stop(&self) -> Stop;
 }
 
