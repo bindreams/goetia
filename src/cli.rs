@@ -135,7 +135,7 @@ impl Cli {
         self.interactive_on(password::console())
     }
 
-    /// Whether this command asks on `console` (`interactive` reads it on Windows, the one platform that asks).
+    /// Whether this command asks on `console`.
     pub fn interactive_on(&self, console: interactive::Console) -> interactive::Asking {
         let Command::Daemon(cmd) = &self.command;
         match cmd {

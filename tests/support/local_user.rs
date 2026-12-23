@@ -75,8 +75,7 @@ impl Drop for LocalUserGuard {
 
 /// A prompt that answers [`LocalUserGuard::PASSWORD`] (after the answers [`Self::answering_first`] states) and records
 /// each ask in a call list, such as a `FakeProvider`'s, so the list shows when it was asked among the install's
-/// steps: as [`Self::ASK`], or as [`Self::ASK_UNDER_LOCK`] when the asking thread holds the install lock. The manager
-/// asks it once per account.
+/// steps: as [`Self::ASK`], or as [`Self::ASK_UNDER_LOCK`] when the asking thread holds the install lock.
 pub struct RecordingPrompt {
     calls: Arc<Mutex<Vec<&'static str>>>,
     /// The SID of the account of each ask, in order.

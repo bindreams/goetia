@@ -231,7 +231,7 @@ fn a_task_whose_user_was_created_again_conflicts_naming_the_old_sid_and_a_forced
 
 /// Asserts that the task `id` is registered to run as the account of SID `sid` (`S-1-5-...`).
 #[track_caller]
-fn assert_principal(id: &Id, sid: &str) {
+pub(crate) fn assert_principal(id: &Id, sid: &str) {
     let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &format!(r"\Goetia\{id}"), "/xml"]).expect_ok();
     assert!(
         stored.stdout.contains(&format!("<UserId>{sid}</UserId>")),
@@ -483,7 +483,8 @@ fn a_start_that_refuses_the_password_has_it_asked_again(user: &LocalUserGuard, s
 }
 
 /// An install that changes a real user's daemon from a service into a task, and back, asks for the password of the kind
-/// it installs, once and without the install lock, and registers the daemon to run as the user.
+/// it installs, once and without the install lock, and registers the daemon to run as the user. So for a
+/// `protocol: native` service, whose install takes that lock only to remove the task.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_real_users_daemon_changes_its_kind_through_the_prompt(#[fixture(scm_group)] _group: &Group) {
     assert!(
@@ -497,19 +498,22 @@ fn a_real_users_daemon_changes_its_kind_through_the_prompt(#[fixture(scm_group)]
     let _guard = ServiceGuard::new(id.as_str());
     let command = vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()];
     let base = support::base_fields(id.as_str(), command.clone());
-    let service = ServiceSpec::new(ServiceFields {
-        common: DaemonFields {
-            user: User::Name(format!(r".\{}", user.name())),
-            ..base.common
-        },
-        protocol: Protocol::Plain,
-        ..base
-    })
-    .map(DaemonSpec::from)
-    .expect("a valid service");
+    let service = |protocol| {
+        ServiceSpec::new(ServiceFields {
+            common: DaemonFields {
+                user: User::Name(format!(r".\{}", user.name())),
+                ..base.common.clone()
+            },
+            protocol,
+            ..base.clone()
+        })
+        .map(DaemonSpec::from)
+        .expect("a valid service")
+    };
+    let (plain, native) = (service(Protocol::Plain), service(Protocol::Native));
     let task = task_spec(id, command, Some(SCHEDULE), User::Name(user.name().to_owned()), None);
 
-    for spec in [&service, &task, &service] {
+    for spec in [&plain, &task, &native, &task, &plain] {
         let kind = spec.kind();
         let calls = Arc::default();
         let prompt = RecordingPrompt::new(&calls);

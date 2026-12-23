@@ -192,9 +192,9 @@ fn unran(purpose: Purpose, args: &[&str], error: ClientError) -> Error {
     }
 }
 
-/// What `systemctl` says when it asked no manager and did nothing, exiting `0`: its chroot report,
-/// worded by version. Matched as a substring of a line.
-const IGNORED: [&str; 2] = ["ignoring command", "ignoring request"];
+/// What `systemctl` says when it asked no manager and did nothing, exiting `0`: its chroot report.
+/// Matched as a substring of a line.
+const IGNORED: &str = "ignoring command";
 
 /// Every `systemctl` answer, checked before anything reads it as one: an answer saying it ignored
 /// what it was asked ([`IGNORED`]) is the refusal on every path, and never a success. The backstop
@@ -209,7 +209,7 @@ fn answered(stdout: &[u8], stderr: &[u8]) -> Result<()> {
     let ignored = |stream: &[u8]| {
         String::from_utf8_lossy(stream)
             .lines()
-            .find(|line| IGNORED.iter().any(|report| line.contains(report)))
+            .find(|line| line.contains(IGNORED))
             .map(|line| line.trim().to_string())
     };
     match ignored(stderr).or_else(|| ignored(stdout)) {
@@ -500,9 +500,7 @@ impl Systemctl {
 // The version gate ====================================================================================================
 
 /// Refuse a systemd older than [`SYSTEMD_FLOOR`]. Asked before goetia writes a unit, and by
-/// [`Systemctl::door`] before every request: an older systemd does not reject `Type=exec` but logs that it
-/// cannot parse it and runs the unit as `Type=simple`, silently losing the failed-exec detection
-/// the directive is there for.
+/// [`Systemctl::door`] before every request.
 impl Systemctl {
     pub(super) fn require_supported(&self, held: &mut Held) -> Result<()> {
         if held.gate_passed {
@@ -516,12 +514,10 @@ impl Systemctl {
 
 /// Whose version [`Systemctl::supported`] judges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Source {
-    /// The running manager's `Version` property. PID 1 is what parses `Type=exec` and answers
-    /// `--show-transaction`'s `EnqueueUnitJob`.
+enum Source {
+    /// The running manager's `Version` property.
     Manager,
-    /// `systemctl --version`: the client is what parses the `--show-transaction` option, and a
-    /// newer manager does not rescue an older client.
+    /// `systemctl --version`: a newer running manager does not make an older client newer.
     Client,
 }
 
@@ -563,7 +559,7 @@ impl Systemctl {
 /// The major version in what `source` reported: the `Version` property (`257.13-1~deb13u1`,
 /// `252-78.el9`, `258~rc1`), or `systemctl --version`'s first line (`systemd 257 (...)`). `None` for
 /// anything else — escapes included, which a colour goetia failed to switch off would add.
-pub(crate) fn major(source: Source, reported: &str) -> Option<u32> {
+fn major(source: Source, reported: &str) -> Option<u32> {
     if reported.chars().any(char::is_control) {
         return None;
     }
@@ -828,7 +824,7 @@ impl Systemctl {
     /// active timer is left alone: its stamp is the downtime catch-up. A timer stopped by hand keeps
     /// systemd's own memory, which clean does not reach.
     ///
-    /// Asks the gate before the `show`, which reads a property older systemd lacks. A timer file that
+    /// Asks the gate before the `show`, so an older systemd is refused by its version. A timer file that
     /// systemd reports not found is reloaded and asked about again: the callers hold a file on disk, and
     /// goetia can leave one written and not reloaded.
     pub(super) fn arm_timer(&self, id: &str, held: &mut Held) -> Result<()> {
@@ -975,10 +971,11 @@ impl Systemctl {
     }
 
     /// Whether the manager must `daemon-reload` to run `unit` as its file on disk says, for a unit goetia
-    /// finds installed. Measured on systemd 243, 249 and 255: a unit the manager holds loaded whose file
-    /// changed reads `NeedDaemonReload=yes` and starts the old text; one it holds a record of whose file
-    /// was written again reads `LoadState=not-found` (243) or `error` (249, 255) and does not start; one it
-    /// holds nothing of is loaded on demand. `masked` is the user's own act and is not reloaded for.
+    /// finds installed. Measured on systemd 255: a unit the manager holds loaded whose file changed reads
+    /// `NeedDaemonReload=yes` and starts the old text; one it holds a record of whose file was written
+    /// again reads `LoadState=error` and does not start; one it holds nothing of is loaded on demand.
+    /// `not-found`, a record with no file behind it, is reloaded for too. `masked` is the user's own act
+    /// and is not reloaded for.
     pub(super) fn needs_reload(&self, unit: &str) -> Result<bool> {
         let shown = self.show_properties(unit, &["LoadState", "NeedDaemonReload"])?;
         Ok(shown["NeedDaemonReload"] == "yes" || matches!(shown["LoadState"].as_str(), "not-found" | "error"))
@@ -1113,8 +1110,8 @@ pub(super) enum RunPhase {
     None,
     /// `activating`/`auto-restart`: a restart waiting for its delay. See rules 3 and 8 of the stand-in plan.
     PendingRestart,
-    /// `activating`/`auto-restart-queued` (systemd 254 and later): a restart whose start job is queued. A reload that
-    /// drops its unit file fails that job and leaves the unit in this state, not `failed`, until a stop. As
+    /// `activating`/`auto-restart-queued`: a restart whose start job is queued. A reload that drops its unit
+    /// file fails that job and leaves the unit in this state, not `failed`, until a stop. As
     /// [`RunPhase::PendingRestart`] for rules 3 and 8.
     QueuedRestart,
     /// Any other `activating`, the unknown sub-states included, the safe side; or `inactive` or `failed` with a job

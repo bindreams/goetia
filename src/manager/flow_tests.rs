@@ -215,6 +215,70 @@ fn an_install_that_read_ahead_warns_once() {
     assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
 }
 
+/// An install that fails after it read ahead never makes the read that decides, so what the read ahead warned of is
+/// said with the failure, which it may explain.
+#[skuld::test]
+fn an_install_that_fails_after_it_read_ahead_says_what_that_read_warned_of() {
+    const WARNING: &str = "warning: the account could not be checked";
+    let fake = Fake::new();
+    fake.seed_installed_as("frpc", &mk_as("frpc", "svc"));
+    fake.seed_installed_warning("frpc", WARNING);
+    fake.seed_reads_ahead();
+    fake.seed_no_manager();
+    let mut err = Vec::new();
+
+    let failed = install_with(&fake, &mk("frpc"), false, &mut (), &mut err).unwrap_err();
+
+    assert!(matches!(failed, Error::NoManager { .. }), "{failed:?}");
+    assert_eq!(fake.read_ahead(), [true], "it read ahead");
+    assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
+}
+
+/// An install whose read under the scope fails says what the read ahead of it warned of; one whose later read fails, after
+/// a write that raced, has said it by then. Either way once.
+#[skuld::test]
+fn an_install_whose_read_fails_says_once_what_an_earlier_read_warned_of() {
+    const WARNING: &str = "warning: the account could not be checked";
+    // The first read is the one ahead of the scope.
+    for (races, failing_read) in [(0, 2), (1, 3)] {
+        let fake = Fake::new();
+        fake.seed_installed_as("frpc", &mk_as("frpc", "svc"));
+        fake.seed_installed_warning("frpc", WARNING);
+        fake.seed_reads_ahead();
+        fake.seed_write_races("frpc", races);
+        fake.seed_install_read_fails("frpc", failing_read);
+        let mut err = Vec::new();
+
+        let failed = install_with(&fake, &mk("frpc"), false, &mut (), &mut err).unwrap_err();
+
+        assert!(
+            matches!(failed, Error::Undetermined { .. }),
+            "read {failing_read}: {failed:?}"
+        );
+        assert_eq!(fake.read_ahead(), [true], "read {failing_read}: it read ahead");
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            format!("{WARNING}\n"),
+            "read {failing_read}"
+        );
+    }
+}
+
+/// A preview says what its read of the installed definition warned of, once.
+#[skuld::test]
+fn a_preview_warns_once() {
+    const WARNING: &str = "warning: the account could not be checked";
+    let fake = Fake::new();
+    fake.seed_installed_as("frpc", &mk_as("frpc", "svc"));
+    fake.seed_installed_warning("frpc", WARNING);
+    let mut err = Vec::new();
+
+    let outcome = preview_with(&fake, &mk("frpc"), &mut err).unwrap();
+
+    assert!(matches!(outcome, Outcome::Update { .. }), "{outcome:?}");
+    assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
+}
+
 /// The write must notice the id changed since it was read. A flow that retried the write with the
 /// stale read would overwrite what appeared.
 #[skuld::test]
@@ -844,7 +908,11 @@ fn every_verb_on_an_id_that_is_not_ours_reports_why_and_performs_nothing() {
         [("uninstall_absent", "nobody".to_string())],
         "no verb reached the backend but the absent id's cleanup, once"
     );
-    assert_eq!(fake.prepared(), [], "no verb reserved anything before the gate passed");
+    assert!(
+        fake.prepared().iter().all(|(steps, _)| steps.is_empty()),
+        "no verb reserved a step before the gate passed: {:?}",
+        fake.prepared()
+    );
     assert_eq!(fake.writes(), 0);
     let after = fake.preview_install(&mk("stranger")).unwrap();
     assert!(matches!(after, Outcome::RefuseForeign { .. }), "{after:?}");
@@ -1622,13 +1690,11 @@ fn enable_of_a_task_without_schedule_is_refused_before_any_backend_call() {
     let fake = Fake::new();
     fake.install(&an_unscheduled_task("nightly"), false).unwrap();
     let id = Id::try_from("nightly").unwrap();
-    let reservations = fake.prepared().len();
 
     let e = ServiceManager::enable(&fake, &id).expect_err("nothing to arm");
 
     assert_eq!(e.to_string(), NOTHING_TO_ARM);
     assert!(!enabled(&fake, "nightly"), "the backend was never asked");
-    assert_eq!(fake.prepared().len(), reservations);
 
     let mut sequence = fake.prepare(&[], Budget::DEFAULT).unwrap();
     let e = sequence.enable(&id).expect_err("nothing to arm");
@@ -1663,6 +1729,79 @@ fn enable_of_a_service_and_of_an_unusable_blob_is_not_judged_by_a_schedule() {
 
     assert!(fake.is_enabled("frpc"), "the service is enabled");
     assert!(fake.is_enabled("odd"), "the unusable blob is enabled");
+}
+
+/// One of the two ways to `enable`.
+type Enable = fn(&Fake, &Id) -> Result<()>;
+
+/// `enable` alone, and in a sequence.
+const ENABLES: [(&str, Enable); 2] = [
+    ("alone", |fake, id| ServiceManager::enable(fake, id)),
+    ("in a sequence", |fake, id| {
+        fake.prepare(&[], Budget::DEFAULT).unwrap().enable(id)
+    }),
+];
+
+/// A backend that had to wait for `enable` (a person types a password) says so, and the daemon is read and judged
+/// again: what was read before the wait decides nothing.
+#[skuld::test]
+fn an_enable_that_waited_goes_by_what_is_installed_after_the_wait() {
+    let id = Id::try_from("nightly").unwrap();
+    let changed = crate::testing::task(
+        "nightly",
+        vec![crate::spec::test_support::program("other")],
+        Some("0 4 * * *"),
+    );
+    let while_waiting = |text: Option<String>| {
+        let fake = Fake::new();
+        fake.install(&a_task("nightly"), false).unwrap();
+        fake.seed_enable_interloper("nightly", text);
+        fake
+    };
+    for (way, enable) in ENABLES {
+        let removed = enable(&while_waiting(None), &id).expect_err(way);
+        assert!(matches!(removed, Error::NotInstalled { .. }), "{way}: {removed:?}");
+
+        let fake = while_waiting(Some(generate(&an_unscheduled_task("nightly"))));
+        let unscheduled = enable(&fake, &id).expect_err(way);
+        assert_eq!(unscheduled.to_string(), NOTHING_TO_ARM, "{way}");
+        assert!(!enabled(&fake, "nightly"), "{way}");
+
+        let fake = while_waiting(Some(generate(&changed)));
+        enable(&fake, &id).expect(way);
+        assert!(enabled(&fake, "nightly"), "{way}");
+        assert_eq!(
+            fake.preview_install(&changed).unwrap(),
+            Outcome::UpToDate,
+            "{way}: the change is kept"
+        );
+    }
+}
+
+/// As [`an_enable_that_waited_goes_by_what_is_installed_after_the_wait`], for `disable`.
+#[skuld::test]
+fn a_disable_that_waited_goes_by_what_is_installed_after_the_wait() {
+    let id = Id::try_from("nightly").unwrap();
+    let unscheduled = an_unscheduled_task("nightly");
+    let while_waiting = |text: Option<String>| {
+        let fake = Fake::new();
+        fake.install(&a_task("nightly"), false).unwrap();
+        ServiceManager::enable(&fake, &id).unwrap();
+        fake.seed_enable_interloper("nightly", text);
+        fake
+    };
+
+    let removed = ServiceManager::disable(&while_waiting(None), &id).unwrap_err();
+    assert!(matches!(removed, Error::NotInstalled { .. }), "{removed:?}");
+
+    let fake = while_waiting(Some(generate(&unscheduled)));
+    ServiceManager::disable(&fake, &id).unwrap();
+    assert!(!enabled(&fake, "nightly"));
+    assert_eq!(
+        fake.preview_install(&unscheduled).unwrap(),
+        Outcome::UpToDate,
+        "the change is kept"
+    );
 }
 
 // The wait of a stop that names none ==================================================================================

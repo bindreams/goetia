@@ -4,16 +4,23 @@
 //! The facts it rests on were measured (see the knowledge base). In short:
 //!
 //! - The start request's job number finds the run: the "Starting" entry with that `JOB_ID` has its
-//!   `INVOCATION_ID` and cursor. A job that ends with a result and no Starting entry never began a
-//!   run, and its entries carry the *previous* run's invocation, which is never used
-//!   ([`Error::RunNotStarted`]). A job canceled before it ran writes no entry at all: its end is that
-//!   the manager no longer holds it (`systemctl list-jobs`), looked for while the entries are
-//!   followed; `busctl` cannot hear the manager's `JobRemoved`, which is sent only to a client that
-//!   subscribed. A job that ends with nothing in the journal is indeterminate, since a canceled job
-//!   and a journal that keeps no manager messages look the same ([`Error::RequestInDoubt`]).
-//! - The exit is the first terminal entry ([`ending_of`]) of that invocation after the cursor. One that
+//!   `INVOCATION_ID`. A job that ends with a result and no Starting entry never began a run, and its
+//!   entries carry the *previous* run's invocation, which is never used ([`Error::RunNotStarted`]).
+//!   A job canceled before it ran writes no entry at all: its end is that the manager no longer holds
+//!   it (`systemctl list-jobs`), looked for while the entries are followed; `busctl` cannot hear the
+//!   manager's `JobRemoved`, which is sent only to a client that subscribed. A job that ends with
+//!   nothing in the journal is indeterminate, since a canceled job and a journal that keeps no manager
+//!   messages look the same ([`Error::RequestInDoubt`]).
+//! - The exit is the first terminal entry ([`ending_of`]) of that invocation. No other run has its id,
+//!   and what else carries it (a later start that was refused) comes after the run's own end. One that
 //!   is "Failed with result" with no exit before it is a run whose exit is not established
 //!   ([`Error::RunUnrecorded`]).
+//! - The exit's query names the `MESSAGE_ID`s of the Starting entry and the terminal ones, and must match
+//!   nothing more. A follower can pass over entries in a file journald replaces ([`Journal::follow`]), but
+//!   only by going on to a newer entry that its query matches: one that is not terminal would leave the
+//!   wait with no end to find. "Failed with result" is the one terminal entry that follows an exit, so when
+//!   it comes first the journal is read once more, from its start. The Starting entry is there to be the
+//!   follower's first output, which is when its start is checked against a rotation.
 //! - Output is the run's stream. A task's `sh` wrapper prints `goetia-run <INVOCATION_ID>` first
 //!   (`RUN_MARKER`), and that line and every line of the program share one `_STREAM_ID`, which no
 //!   other run's lines carry, and which every stdout line has (`_SYSTEMD_INVOCATION_ID` is missing
@@ -26,9 +33,13 @@
 //!   after the last line of the stream shown. Follower and rest share [`stdout_query`] and must stay
 //!   identical: journald can store a line twice across a rotation, indexed under some fields only
 //!   (knowledge base: "journald can store a stdout line twice across a journal file rotation"), so a
-//!   `_STREAM_ID=` rest would show a copy or not by where the follower stopped.
-//! - journald's rate limit can drop the marker. Then, and only after the terminal entry, the sync
-//!   and one more read of the unit's lines, the run shows a note, and its exit is still the run's.
+//!   `_STREAM_ID=` rest would show a copy or not by where the follower stopped. Neither loses a line to
+//!   a rotation while its `journalctl` starts; on systemd 255.0 either can skip one, rotation or not.
+//!   A follower that has already printed can lose lines to a later rotation, and the rest, read after
+//!   the last line shown, does not have them. [`Journal::follow`] states both.
+//! - journald's rate limit can drop the marker, and systemd 255.0 can skip it. Then, and only after
+//!   the terminal entry, the sync and one more read of the unit's lines, the run shows a note, and its
+//!   exit is still the run's.
 //! - A task with a `logs` file writes the marker there too, as the first line of each run. The file
 //!   is shown from the length it had before the request, from our marker to the next run's
 //!   ([`OutputSource::LogFile`]'s `marker`), so a run a timer starts right after ours is not shown. A
@@ -44,7 +55,9 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
-use super::journal::{Cursor, Ending, Entry, Follower, Journal, Match, STARTING, Scope, Stop, ending_of, lacks};
+use super::journal::{
+    Cursor, Ending, Entry, Follower, Journal, Match, STARTING, Scope, Stop, ending_of, lacks, terminal_matches,
+};
 use super::systemctl::{Held, Systemctl};
 use super::task::Fragment;
 use super::{Systemd, UnitKind, unit_name};
@@ -101,13 +114,12 @@ impl Systemd {
             watcher: spares.job,
             systemctl: Arc::clone(&self.systemctl),
         };
-        let (invocation, start) =
+        let invocation =
             find_start(self.journal.as_ref(), &id, &unit, job, ending).map_err(|e| after_the_request(&unit, e))?;
         Ok(Run {
             id,
             unit,
             invocation,
-            start,
             output_from,
             logs,
             draws: spares.exit,
@@ -122,14 +134,15 @@ impl Systemd {
 /// Made by `begin_run` itself, not drawn from `Held`: `Step::Start` reserves nothing for a journal.
 /// What a run needs once its request is sent is made before it, since a request whose follow-up could
 /// not be made must not be sent: the temp files each `journalctl` writes its diagnostics to, and the
-/// threads that end a follower. A `journalctl` child cannot be made ahead and is spawned afterwards
-/// (its failure is [`Error::RequestInDoubt`]).
+/// threads that end a follower. A `journalctl` child cannot be made ahead and is spawned afterwards, and
+/// the journal's files are listed then to check its start (a failure of either is
+/// [`Error::RequestInDoubt`]).
 struct Spares {
     /// For the follower that finds the run's Starting entry and the read after it.
     start: Reservation,
     /// The thread that ends that follower when the start job is gone.
     job: Standby<JobWatch>,
-    /// For the follower that waits for the run's terminal entry.
+    /// For the follower that waits for the run's terminal entry and the read after it.
     exit: Reservation,
     /// For a run whose output is in the journal, which is one with no `logs` file.
     output: Option<OutputSpares>,
@@ -152,7 +165,7 @@ impl Spares {
         Ok(Spares {
             start: Reservation::make(0, 2).map_err(failed)?,
             job: Standby::new("goetia run start job", watch_job).map_err(failed)?,
-            exit: Reservation::make(0, 1).map_err(failed)?,
+            exit: Reservation::make(0, 2).map_err(failed)?,
             output: if journal_output {
                 Some(OutputSpares {
                     draws: Reservation::make(0, 2).map_err(failed)?,
@@ -250,13 +263,12 @@ struct JobEnding<'a> {
 const NO_RECORD: &str = "the start request's job ended with no record of a run in the journal: it was canceled \
      before it ran, or this journal keeps no service-manager messages";
 
-/// What an entry of the start job says: the invocation and cursor of the run it began (its Starting
-/// entry), or [`Error::RunNotStarted`] for the end of a job that never began one; `None` for any
-/// other.
-fn started_by(entry: &Entry, id: &Id) -> Result<Option<(String, Cursor)>> {
+/// What an entry of the start job says: the invocation of the run it began (its Starting entry), or
+/// [`Error::RunNotStarted`] for the end of a job that never began one; `None` for any other.
+fn started_by(entry: &Entry, id: &Id) -> Result<Option<String>> {
     if entry.get("MESSAGE_ID") == Some(STARTING) {
         let invocation = entry.get("INVOCATION_ID").ok_or_else(|| lacks("an invocation id"))?;
-        return Ok(Some((invocation.to_string(), entry.cursor()?)));
+        return Ok(Some(invocation.to_string()));
     }
     if let Some(result) = entry.get("JOB_RESULT") {
         let message = entry
@@ -271,14 +283,14 @@ fn started_by(entry: &Entry, id: &Id) -> Result<Option<(String, Cursor)>> {
     Ok(None)
 }
 
-/// The invocation and cursor of the run job `job` of `unit` began, from the first entry of the job
-/// that says anything about it: its Starting entry, or the end of a job that never began a run.
+/// The invocation of the run job `job` of `unit` began, from the first entry of the job that says
+/// anything about it: its Starting entry, or the end of a job that never began a run.
 ///
 /// A job canceled before it ran (by a `stop`, say) writes neither: its end is that the manager no
 /// longer holds it. The watcher thread looks for that while the entries are followed, and ends the
 /// follower when it is gone; the journal is then synced and read once more, since entries written
 /// before the job ended may not be stored yet, and a job with none after that was canceled.
-fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobEnding<'_>) -> Result<(String, Cursor)> {
+fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobEnding<'_>) -> Result<String> {
     let JobEnding {
         draws,
         watcher,
@@ -340,7 +352,7 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobE
 }
 
 /// The first entry of `follower` that [`started_by`] reads, or `None` when the follower ends first.
-fn first_of_the_job(follower: &mut dyn Follower, id: &Id) -> Result<Option<(String, Cursor)>> {
+fn first_of_the_job(follower: &mut dyn Follower, id: &Id) -> Result<Option<String>> {
     while let Some(entry) = follower.next()? {
         if let Some(started) = started_by(&entry, id)? {
             return Ok(Some(started));
@@ -371,8 +383,6 @@ pub(crate) struct Run {
     unit: String,
     /// The run's `INVOCATION_ID`, from its Starting entry.
     invocation: String,
-    /// The cursor of that entry: the run's exit is after it.
-    start: Cursor,
     /// Where the journal ended before the request: the run's output is after it. `None` for a journal
     /// that had no entry.
     output_from: Option<Cursor>,
@@ -423,13 +433,13 @@ impl RunHandle for Run {
         }
     }
 
-    /// Follows the manager's entries about the unit after the run's start to the run's terminal entry,
-    /// and decodes the exit from it. The follower is dropped when it returns.
+    /// Follows the manager's entries of the run to its terminal entry, and decodes the exit from it. A
+    /// "Failed with result" that comes first has the journal read once more for an exit before it.
     ///
-    /// [`Error::RunUnrecorded`] for a terminal entry that does not say how the run ended, and for a
-    /// "Failed with result" with no exit before it. Any
-    /// other failure (the follower could not be made, failed or ended) loses track of the run, which
-    /// may still be going: it is [`Error::RequestInDoubt`].
+    /// [`Error::RunUnrecorded`] for a terminal entry that does not say how the run ended, for a "Failed
+    /// with result" with no exit before it in the journal, and where that read failed. Any other failure
+    /// (the follower could not be made, failed or ended) loses track of the run, which may still be going:
+    /// it is [`Error::RequestInDoubt`].
     fn wait(mut self) -> Result<Exit> {
         self.exit()
     }
@@ -437,52 +447,86 @@ impl RunHandle for Run {
 
 impl Run {
     fn exit(&mut self) -> Result<Exit> {
+        let query = exit_query(&self.unit, &self.invocation);
+        let result = match self.followed_ending(&query)? {
+            Ending::Exit(exit) => return self.established(exit),
+            Ending::NoExit { result } => result,
+        };
+        // No sync: the manager sent an exit before the "Failed with result" just read, so it is stored.
+        let entries = self
+            .journal
+            .read_after(Scope::Manager, &query, None, &mut self.draws)
+            .map_err(|e| {
+                let unread = "the journal could not be read again for the run's exit";
+                self.unrecorded(format!("systemd failed the unit as `{result}`, and {unread}"), Some(e))
+            })?;
+        match entries.iter().find_map(ending_of) {
+            Some(Ending::Exit(exit)) => self.established(exit),
+            Some(Ending::NoExit { .. }) | None => Err(self.unrecorded(
+                format!("systemd failed the unit as `{result}` and recorded no exit for the run"),
+                None,
+            )),
+        }
+    }
+
+    /// The first terminal entry a follower of `query` gives. The follower is dropped when it returns.
+    fn followed_ending(&mut self, query: &[Match]) -> Result<Ending> {
         let lost = |e| after_the_request(&self.unit, e);
         let mut follower = self
             .journal
-            .follow(
-                Scope::Manager,
-                &[Match::new("UNIT", self.unit.as_str())],
-                Some(&self.start),
-                &mut self.draws,
-            )
+            .follow(Scope::Manager, query, None, &mut self.draws)
             .map_err(lost)?;
         loop {
             let Some(entry) = follower.next().map_err(lost)? else {
                 return Err(lost(lacks("the run's terminal entry: the journal ended")));
             };
-            if entry.get("INVOCATION_ID") != Some(self.invocation.as_str()) {
-                continue;
-            }
-            match ending_of(&entry) {
-                None => {}
-                Some(Ending::Exit(exit)) => {
-                    return exit.map_err(|e| Error::RunUnrecorded {
-                        id: self.id.to_string(),
-                        reason: "its exit entry in the journal does not say how it ended".to_string(),
-                        source: Some(Box::new(e)),
-                    });
-                }
-                Some(Ending::NoExit { result }) => {
-                    return Err(Error::RunUnrecorded {
-                        id: self.id.to_string(),
-                        reason: format!("systemd failed the unit as `{result}` and recorded no exit for the run"),
-                        source: None,
-                    });
-                }
+            if let Some(ending) = ending_of(&entry) {
+                return Ok(ending);
             }
         }
     }
+
+    /// What an exit entry gave: the exit, or [`Error::RunUnrecorded`] where it does not say how the run ended.
+    fn established(&self, exit: Result<Exit>) -> Result<Exit> {
+        exit.map_err(|e| {
+            self.unrecorded(
+                "its exit entry in the journal does not say how it ended".to_string(),
+                Some(e),
+            )
+        })
+    }
+
+    fn unrecorded(&self, reason: String, source: Option<Error>) -> Error {
+        Error::RunUnrecorded {
+            id: self.id.to_string(),
+            reason,
+            source: source.map(Box::new),
+        }
+    }
+}
+
+/// The entries of the run of `invocation` that the wait for its exit reads: its Starting entry and its
+/// terminal ones, and no other (see the module doc).
+fn exit_query(unit: &str, invocation: &str) -> Vec<Match> {
+    [
+        Match::new("UNIT", unit),
+        Match::new("INVOCATION_ID", invocation),
+        Match::new("MESSAGE_ID", STARTING),
+    ]
+    .into_iter()
+    .chain(terminal_matches())
+    .collect()
 }
 
 // Output ==============================================================================================================
 
 /// What `stream` writes when the run's marker never reached the journal: the run's lines cannot be
 /// told from another run's, so none is shown.
-const NO_MARKER: &str = "note: the marker line of this run is not in the journal, so its output is not shown: \
-     journald drops a unit's lines above its rate limit (`RateLimitBurst` per `RateLimitIntervalSec`, per \
-     unit). To lift the limit for the whole host, set `RateLimitBurst=0` under `[Journal]` in a \
-     journald.conf.d drop-in and restart systemd-journald\n";
+const NO_MARKER: &str = "note: the marker line of this run is not in the journal, so its output is not shown. \
+     On systemd 255.0 `journalctl` can skip it: update to 255.1 or newer. On any version journald drops a \
+     unit's lines above its rate limit (`RateLimitBurst` per `RateLimitIntervalSec`, per unit): to lift the \
+     limit for the whole host, set `RateLimitBurst=0` under `[Journal]` in a journald.conf.d drop-in and \
+     restart systemd-journald\n";
 
 /// Where a run's output is in the journal: the lines of the stream its marker line is in, which is
 /// found among the unit's stdout lines after where the journal ended before the run was requested.
@@ -502,9 +546,9 @@ impl JournalOutput {
     /// each line of the stream as it is written, then, once the follower is stopped and the journal
     /// synced, the stream's lines it had not yet delivered. The marker line is not shown.
     ///
-    /// A run whose marker is not in the journal after all that (journald's rate limit dropped it)
-    /// shows a note instead of lines ([`NO_MARKER`]); that is no failure. Any other failure ends the
-    /// stream and is returned.
+    /// A run whose marker is not in the journal after all that (journald's rate limit dropped it, or
+    /// systemd 255.0 skipped it) shows a note instead of lines ([`NO_MARKER`]); that is no failure. Any
+    /// other failure ends the stream and is returned.
     pub(crate) fn stream(self, out: &mut dyn Write, ended: &Receiver<()>, exit_recorded: &AtomicBool) -> Result<()> {
         let JournalOutput {
             unit,

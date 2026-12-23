@@ -186,7 +186,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             absence: PromptAbsence::NoPrompt,
         },
         Error::UnsupportedManager {
-            client: VersionReading::Major(241),
+            client: VersionReading::Major(254),
             manager: VersionReading::Unreadable(String::new()),
         },
         Error::NotEnqueued {
@@ -231,6 +231,10 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             task: String::new(),
             folder: String::new(),
             source: Box::new(std::io::Error::other("x")),
+        },
+        Error::TaskContradiction {
+            task: String::new(),
+            update: true,
         },
         Error::ShimMarkerMissing { path: PathBuf::new() },
         Error::ShimNotEmbedded,
@@ -896,6 +900,26 @@ fn report_of_a_command_that_could_not_run_prints_its_cause_once() {
 }
 
 #[skuld::test]
+fn report_of_a_task_contradiction_states_both_answers() {
+    let report = |update| {
+        Error::TaskContradiction {
+            task: "t".to_string(),
+            update,
+        }
+        .report()
+        .to_string()
+    };
+    assert_eq!(
+        report(true),
+        "Task Scheduler shows the task `t`, but says it does not exist when asked to update it: re-run the command"
+    );
+    assert_eq!(
+        report(false),
+        "Task Scheduler says there is no task `t`, but says there is one when asked to create it: re-run the command"
+    );
+}
+
+#[skuld::test]
 fn report_of_a_concurrent_change_names_where_it_was_read() {
     assert_eq!(
         Error::ConcurrentChange { id: id(), path: None }.report().to_string(),
@@ -1062,8 +1086,9 @@ fn report_of_a_missing_password() {
 }
 
 /// A command that did not ask says how to be asked, where it can be: without `--no-interactive` on a console, from a
-/// console when stdin is none, without redirecting stderr when stdin is a console and stderr no terminal, and both
-/// when neither is. Told not to with no console, only the variable can give the password.
+/// console when stdin is none, without redirecting stderr when stdin is a console and stderr no terminal, both when
+/// neither is, and in a console window or with `--interactive` when the console has no window. Told not to with no
+/// console, only the variable can give the password.
 #[skuld::test]
 fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
     for (absence, remedy) in [
@@ -1085,6 +1110,11 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
             PromptAbsence::NoConsoleAndStderrRedirected,
             "set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console without redirecting \
              stderr to be asked for it",
+        ),
+        (
+            PromptAbsence::NoConsoleWindow,
+            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it in a console window, or with \
+             `--interactive`, to be asked for it",
         ),
         (
             PromptAbsence::DeclinedWithoutConsole,

@@ -1,9 +1,9 @@
 //! The write half of the task side: installing a task, changing a daemon between a service and a task,
 //! and `enable` and `disable`.
 //!
-//! Everything a write needs is acquired before the first request to Task Scheduler: the account, the
-//! password and the logon right of a real user, the event source, and the record directory with its
-//! permissions. A failure of any is a failure with nothing sent.
+//! Everything a write needs is acquired before the first request to Task Scheduler: the account and the
+//! password of a real user ([`Scm::logon`]), its logon right, the event source, and the record directory with
+//! its permissions. A failure of any is a failure with nothing sent.
 //!
 //! An account change checks what it can before it deletes the old task ([`Scm::task_register_again`]). What can
 //! still fail after the delete (a permissions write, a link made at `runs\<id>` by the old account during the
@@ -28,29 +28,20 @@ use crate::backend::scm::default_log::{self, Naming, Step};
 use crate::backend::scm::folder::{FolderOutcome, program_data};
 use crate::backend::scm::generate::{self, ScmRegistration, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
-use crate::backend::scm::manager::identity::{self, DaemonAccount, Right, Written};
+use crate::backend::scm::manager::identity::{self, Answer, DaemonAccount, Right, Written};
 use crate::backend::scm::manager::{
-    Password, Scm, ScmSnapshot, accounts_kept_before_change, apply_gated, make_default_log, registered_account_sid,
-    registry, service_gate, written_user,
+    Logon, Scm, ScmSnapshot, accounts_kept_before_change, apply_gated, make_default_log, prepare,
+    registered_account_sid, written_user,
 };
 use crate::backend::scm::runs::{Runs, unfinished_change};
 use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, Judged};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::sid::{Sid, distinct, sid_from_parts, try_sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token};
-use crate::backend::{Identity, InstalledService, WriteOutcome};
+use crate::backend::{EnableOutcome, Identity, InstalledService, WriteOutcome};
 use crate::error::{Error, Result};
-use crate::manager::flow::{require_armable, require_marked};
 use crate::manager::{RunInFlight, State};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
-
-/// What the machine holds for a task's account once an install has seen to it.
-pub(super) struct Prepared {
-    /// The account the task, and so its shim, runs as: the record directory names it.
-    pub principal: Sid,
-    /// What a registration logs on with: a real user's password.
-    pub password: Option<String>,
-}
 
 /// The SID of one of the three well-known accounts a task can run as without a password
 /// (`TaskAccount::Service`).
@@ -68,7 +59,7 @@ pub(super) fn well_known_sid(sid: &str) -> Result<Sid> {
     }
 }
 
-/// The account a task runs as, found by lookup alone: what [`prepare`] grants rights to and the check of its own
+/// The account a task runs as, found by lookup alone: what it logs on as and what the check of its own
 /// `logs:` trusts.
 pub(in crate::backend::scm) fn task_account(
     account: &TaskAccount,
@@ -80,33 +71,22 @@ pub(in crate::backend::scm) fn task_account(
     }
 }
 
-/// The password a registration of a task that runs as `account` logs on with: a real user's, which
-/// `read` gives for the user's name ([`Scm::password`]); never any for a service account, so that a value
-/// left over from installing another daemon cannot reach a built-in account, which Windows refuses one for.
-pub(super) fn password_of(account: &TaskAccount, read: impl FnOnce(&str) -> Result<String>) -> Result<Option<String>> {
+/// The password task `id`, registered as `stored`, is registered again with, for the test helper: a real user's, from
+/// the variable alone.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn registration_password(stored: &StoredAccount) -> Result<Option<String>> {
+    let (StoredAccount::Blob(account) | StoredAccount::Principal(account)) = stored;
     match account {
         TaskAccount::Service(_) => Ok(None),
-        TaskAccount::User(name) => read(name).map(Some),
+        TaskAccount::User(name) => match identity::variable_password()? {
+            Some(password) => Ok(Some(password)),
+            None => Err(Error::PasswordRequired {
+                account: name.clone(),
+                kind: DaemonKind::Task,
+                absence: crate::error::PromptAbsence::NoPrompt,
+            }),
+        },
     }
-}
-
-/// [`password_of`] for task `id` registered as `stored`, whose blob holds `spec`, with the variable alone, for the
-/// test helper. Nothing is asked, so the account is never looked up.
-#[cfg(any(test, feature = "testing"))]
-pub(crate) fn registration_password(id: &Id, stored: &StoredAccount, spec: &DaemonSpec) -> Result<Option<String>> {
-    let (account, written) = match stored {
-        StoredAccount::Blob(account) => (account, written_user(&spec.common().user)),
-        StoredAccount::Principal(account) => (account, None),
-    };
-    password_of(account, |name| {
-        identity::password(
-            Err(crate::error::PromptAbsence::NoPrompt),
-            name,
-            id,
-            DaemonKind::Task,
-            || sid_of_account(name, written),
-        )
-    })
 }
 
 /// The record directory of task `id` under `program_data`, with the folders above it seen to
@@ -122,31 +102,6 @@ fn runs_in(program_data: &Path, id: &Id, folders: &FolderCheck) -> Result<Runs> 
 /// keeps them safe.
 fn runs_for_write(id: &Id) -> Result<Runs> {
     runs_in(&program_data()?, id, &FolderCheck::new(CheckPermissions::Enable))
-}
-
-/// What an install of a task needs of the machine before it writes anything. For a real user: the
-/// account is refused unless it is a user (the right would reach every account in a group), the
-/// password is read, and `SeBatchLogonRight` is granted to the SID that check found (without
-/// it a first start starts nothing and raises nothing). For every account, the `Goetia` event source, which
-/// the shim logs to and which only an elevated process can register.
-pub(super) fn prepare(account: &TaskAccount, written: Option<Written<'_>>, reads: Password<'_>) -> Result<Prepared> {
-    let found = task_account(account, written)?;
-    let password = match &found {
-        DaemonAccount::Service(_) => None,
-        DaemonAccount::User(user) => {
-            let password = match reads {
-                Password::Read(read) => password_of(account, |name| read(name, user.sid()))?,
-                Password::Unneeded => None,
-            };
-            identity::grant_logon_right(user, Right::Batch)?;
-            password
-        }
-    };
-    registry::register_event_source()?;
-    Ok(Prepared {
-        principal: found.sid().clone(),
-        password,
-    })
 }
 
 /// The account a stored task is registered as, and which of its two sources said so.
@@ -195,34 +150,32 @@ impl Scm {
         generate::install_registration(spec, &Identity { user: String::new() }, &|| self.provider()?.preview())
     }
 
-    /// Writes the task `spec` is: a create when nothing is installed, otherwise an update of
+    /// Writes the task `definition` is, to log on as `logon`: a create when nothing is installed, otherwise an update of
     /// `snapshot`'s task, armed when it has triggers, whatever its own flag (a create is disarmed); every
     /// registration writes the flag true. Only a forced install or one that finds the blob stale reaches an
     /// update over a task whose own flag is off: the flag is one of the compared settings, so a plain install
     /// of it is a conflict. A task installed over one of another account is registered again instead
-    /// ([`Self::task_write_with`]). Write [`Self::task_write_with`] over the machine's own record directory,
-    /// processes and account.
+    /// ([`Self::task_write_with`]). Write [`Self::task_write_with`] over the machine's own record directory and
+    /// processes.
     ///
     /// **A limit, stated:** a task whose `runs\<id>` directory is gone or unusable starts no program: its
     /// shim cannot pin the records, logs their path and ends as a shim failure. Any install makes the
     /// directory again.
     pub(in crate::backend::scm) fn task_write(
         &self,
-        spec: &DaemonSpec,
         definition: &TaskXml,
         snapshot: Option<&TaskSnapshot>,
+        logon: &Logon,
     ) -> Result<WriteOutcome> {
-        let runs = runs_for_write(&spec.common().id)?;
-        let password = self.password_reader(&spec.common().id, DaemonKind::Task);
-        self.task_write_with(spec, definition, snapshot, &runs, &mut System, |account| {
-            prepare(account, written_user(&spec.common().user), Password::Read(&password))
+        let runs = runs_for_write(definition.id())?;
+        self.task_write_with(definition, snapshot, &runs, &mut System, logon, |account| {
+            prepare(account, Right::Batch)
         })
     }
 
     /// [`Self::task_write`] with the record directory `runs`, `processes` (which judge the old task's
-    /// run) and `prepare`, which sees to what the machine must hold for the account. `prepare` comes
-    /// before the first request to Task Scheduler. [`WriteOutcome::Raced`] when the task existed for a
-    /// create or was gone for an update.
+    /// run) and `prepare`, which sees to what the machine must hold for the account ([`prepare`]). `prepare` comes
+    /// before the first request to Task Scheduler. [`WriteOutcome::Raced`] as [`Self::register_over`] answers it.
     ///
     /// An account is the same when the stored principal's SID is the new account's, and then the task is
     /// updated in place under the registration's own token (see [`Self::task_register`]). When the account
@@ -240,14 +193,14 @@ impl Scm {
     /// account.
     pub(super) fn task_write_with<P: Processes>(
         &self,
-        spec: &DaemonSpec,
         definition: &TaskXml,
         snapshot: Option<&TaskSnapshot>,
         runs: &Runs,
         processes: &mut P,
-        prepare: impl FnOnce(&TaskAccount) -> Result<Prepared>,
+        logon: &Logon,
+        prepare: impl FnOnce(&DaemonAccount) -> Result<()>,
     ) -> Result<WriteOutcome> {
-        let id = &spec.common().id;
+        let id = definition.id();
         if snapshot.is_none() {
             refuse_held_records(id, runs)?;
         }
@@ -255,19 +208,20 @@ impl Scm {
         let stored = snapshot
             .map(|old| old.stored().map(|stored| (old, stored)))
             .transpose()?;
-        let prepared = prepare(&definition.account())?;
+        prepare(&logon.account)?;
         let registering = match stored {
-            Some((old, stored)) if stored.principal.as_ref() != Some(&prepared.principal) => {
-                return self.task_register_again(old, &stored, definition, runs, processes, &prepared);
+            Some((old, stored)) if stored.principal.as_ref() != Some(logon.account.sid()) => {
+                return self.task_register_again(old, &stored, definition, runs, processes, logon);
             }
-            Some((_, stored)) => Registering::Update {
+            Some((old, stored)) => Registering::Update {
+                seen: old.registered(),
                 armed: stored.has_triggers,
                 token: stored.token,
             },
             None => Registering::Create { armed: false },
         };
-        task_records(id, runs, &prepared.principal, &[])?;
-        self.task_register(id, definition, &prepared, registering)
+        task_records(id, runs, logon.account.sid(), &[])?;
+        self.task_register(id, definition, logon, registering)
     }
 
     /// The account change of [`Self::task_write_with`]. First the records and the default log are checked for
@@ -302,7 +256,7 @@ impl Scm {
         definition: &TaskXml,
         runs: &Runs,
         processes: &mut P,
-        prepared: &Prepared,
+        logon: &Logon,
     ) -> Result<WriteOutcome> {
         let id = old.id();
         let path = TaskPath::of(id);
@@ -320,11 +274,11 @@ impl Scm {
             });
         }
         // No run of the old account can be left (it held a pin or was listed).
-        let created = task_records(id, runs, &prepared.principal, &[]).and_then(|()| {
+        let created = task_records(id, runs, logon.account.sid(), &[]).and_then(|()| {
             let registering = Registering::Create {
                 armed: stored.has_triggers,
             };
-            self.task_register(id, definition, prepared, registering)
+            self.task_register(id, definition, logon, registering)
         });
         created.map_err(|e| Error::Step {
             what: removed_and_not_recreated(id, stored.has_triggers && definition.has_schedule()),
@@ -398,33 +352,55 @@ impl Scm {
         &self,
         id: &Id,
         definition: &TaskXml,
-        prepared: &Prepared,
-        registering: Registering,
+        logon: &Logon,
+        registering: Registering<'_>,
     ) -> Result<WriteOutcome> {
-        let (armed, token, update) = match registering {
-            Registering::Create { armed } => (armed, Token::fresh(), false),
-            Registering::Update { armed, token } => (armed, token.unwrap_or_else(Token::fresh), true),
+        let (armed, token, seen) = match registering {
+            Registering::Create { armed } => (armed, Token::fresh(), None),
+            Registering::Update { seen, armed, token } => (armed, token.unwrap_or_else(Token::fresh), Some(seen)),
         };
-        let account = registered_as(definition.account(), &prepared.principal)?;
+        let account = registered_as(definition.account(), logon.account.sid())?;
         let registered = self
-            .tasks
-            .register(
+            .register_over(
                 &TaskPath::of(id),
                 &definition.to_xml(&account, armed, &token),
                 &account,
-                prepared.password.as_deref(),
-                update,
+                logon.password.as_deref(),
+                seen,
             )
-            .map_err(|e| self.forgetting_rejected(e, || Ok(prepared.principal.clone())))?;
+            .map_err(|e| self.forgetting_rejected(e, || Ok(logon.account.sid().clone())))?;
         Ok(match registered {
             Registration::Created => WriteOutcome::Done,
             Registration::Raced => WriteOutcome::Raced,
         })
     }
+
+    /// [`TaskApi::register`](super::api::TaskApi::register) over `seen`, the task as it was read: an update of it, or
+    /// with `None` a create. [`Registration::Raced`] is returned only if the task then reads otherwise than `seen`, for
+    /// the caller to go by. A task that still reads as `seen` is [`Error::TaskContradiction`]: nothing suggests another
+    /// try would end differently.
+    fn register_over(
+        &self,
+        path: &TaskPath,
+        xml: &str,
+        who: &TaskAccount,
+        password: Option<&str>,
+        seen: Option<&Registered>,
+    ) -> Result<Registration> {
+        let update = seen.is_some();
+        let registered = self.tasks.register(path, xml, who, password, update)?;
+        if registered == Registration::Raced && self.tasks.get(path)?.as_ref() == seen {
+            return Err(Error::TaskContradiction {
+                task: path.as_str().to_owned(),
+                update,
+            });
+        }
+        Ok(registered)
+    }
 }
 
-/// `account`, the definition's, as a registration names it: a user by the SID `principal` that [`prepare`] found, since
-/// Task Scheduler does not take every spelling of a name (`.\name`); any other account is a SID already.
+/// `account`, the definition's, as a registration names it: a user by the SID `principal` that [`Scm::logon`] found,
+/// since Task Scheduler does not take every spelling of a name (`.\name`); any other account is a SID already.
 fn registered_as(account: TaskAccount, principal: &[u8]) -> Result<TaskAccount> {
     match account {
         TaskAccount::Service(_) => Ok(account),
@@ -439,12 +415,16 @@ fn registered_as(account: TaskAccount, principal: &[u8]) -> Result<TaskAccount> 
 }
 
 /// What [`Scm::task_register`] registers.
-enum Registering {
+enum Registering<'a> {
     /// A new registration of the task, armed or not, under a fresh token.
     Create { armed: bool },
-    /// The stored task written again in place: armed when it has triggers (`armed`), under its own `token`; or,
-    /// where it has none (a hand edit), a fresh one.
-    Update { armed: bool, token: Option<Token> },
+    /// The stored task, `seen`, written again in place: armed when it has triggers (`armed`), under its own `token`;
+    /// or, where it has none (a hand edit), a fresh one.
+    Update {
+        seen: &'a Registered,
+        armed: bool,
+        token: Option<Token>,
+    },
 }
 
 /// The record directory of `id` with permissions that name `accounts`. Nothing is read back.
@@ -555,63 +535,51 @@ fn kept_service_account(old: &ScmSnapshot) -> Result<Option<Sid>> {
     registered_account_sid(old.config()?)
 }
 
-/// What an install that finds the task `installed` up to date makes again if it is gone ([`task_beside_with`]),
-/// under the machine's `%ProgramData%`: the folders above the record directory are always judged, as a write
-/// does ([`runs_for_write`]).
-pub(in crate::backend::scm) fn task_beside(
-    spec: &DaemonSpec,
-    definition: &TaskXml,
-    installed: &TaskSnapshot,
-) -> Result<()> {
+/// What an install that finds the task `installed`, which runs as `account`, up to date makes again if it is gone
+/// ([`task_beside_with`]), under the machine's `%ProgramData%`: the folders above the record directory are always
+/// judged, as a write does ([`runs_for_write`]).
+pub(in crate::backend::scm) fn task_beside(installed: &TaskSnapshot, account: &DaemonAccount) -> Result<()> {
     task_beside_with(
         &program_data()?,
         &FolderCheck::new(CheckPermissions::Enable),
-        spec,
-        definition,
-        installed,
-        prepare,
+        installed.id(),
+        account,
+        |account| prepare(account, Right::Batch),
     )
 }
 
-/// What a write of the task `installed` makes besides its registration, made again: the folders above the record
-/// directory under `program_data` (`folders` judges them: [`runs_in`]), what the machine must hold for the account
-/// `definition` registers (`prepare`, with [`Password::Unneeded`]: the event source and a real user's logon right,
-/// but no password, for the task is not registered again), the record directory with the marker a dead uninstall
-/// left cleared ([`Runs::ensure`]), and the default log ([`task_records`]). They name the account `prepare` found
-/// alone. The record directory is not made by `runs_in`, but the folders above it may be; a refusal there comes
-/// before anything the account needs (the logon right, the event source, the records, the log). Moving the task to
-/// another account is a write's job, which finds the task registered as another.
+/// What a write of task `id` makes besides its registration, made again: the folders above the record directory
+/// under `program_data` (`folders` judges them: [`runs_in`]), what the machine must hold for `account` (`prepare`: see
+/// [`prepare`]), the record directory with the marker a dead uninstall left cleared ([`Runs::ensure`]), and the default
+/// log ([`task_records`]), which name `account` alone. The record directory is not made by `runs_in`, but the folders
+/// above it may be; a refusal there comes before anything the account needs (the logon right, the event source, the
+/// records, the log). Moving the task to another account is a write's job, which finds the task registered as another.
 fn task_beside_with(
     program_data: &Path,
     folders: &FolderCheck,
-    spec: &DaemonSpec,
-    definition: &TaskXml,
-    installed: &TaskSnapshot,
-    prepare: impl FnOnce(&TaskAccount, Option<Written<'_>>, Password<'_>) -> Result<Prepared>,
+    id: &Id,
+    account: &DaemonAccount,
+    prepare: impl FnOnce(&DaemonAccount) -> Result<()>,
 ) -> Result<()> {
-    let runs = runs_in(program_data, installed.id(), folders)?;
-    let prepared = prepare(
-        &definition.account(),
-        written_user(&spec.common().user),
-        Password::Unneeded,
-    )?;
-    task_records(installed.id(), &runs, &prepared.principal, &[])
+    let runs = runs_in(program_data, id, folders)?;
+    prepare(account)?;
+    task_records(id, &runs, account.sid(), &[])
 }
 
 // Enable and disable ==================================================================================================
 
 impl Scm {
-    pub(in crate::backend::scm) fn task_enable(&self, snapshot: &TaskSnapshot) -> Result<()> {
+    pub(in crate::backend::scm) fn task_enable(&self, snapshot: &TaskSnapshot) -> Result<EnableOutcome> {
         self.task_set_armed(snapshot, true)
     }
 
-    pub(in crate::backend::scm) fn task_disable(&self, snapshot: &TaskSnapshot) -> Result<()> {
+    pub(in crate::backend::scm) fn task_disable(&self, snapshot: &TaskSnapshot) -> Result<EnableOutcome> {
         self.task_set_armed(snapshot, false)
     }
 
     /// [`Self::task_set_armed_with`] over the machine's records and account lookup, with the manager's password,
     /// asked by the SID the account resolves to as [`TaskSnapshot::other_account`] resolves it.
-    fn task_set_armed(&self, snapshot: &TaskSnapshot, armed: bool) -> Result<()> {
+    fn task_set_armed(&self, snapshot: &TaskSnapshot, armed: bool) -> Result<EnableOutcome> {
         let runs = Runs::of(&program_data()?, snapshot.id());
         self.task_set_armed_with(snapshot, armed, &runs, sid_of_account, |account, written| {
             self.password(snapshot.id(), DaemonKind::Task, account, || {
@@ -621,61 +589,54 @@ impl Scm {
     }
 
     /// Registers `snapshot`'s task again armed or not, and nothing else changed ([`armed_registration`]).
-    /// `password` reads the real user's password for the user's name and how the blob's spec wrote it (`None` for a
-    /// principal), which is asked before anything is sent; `lookup` finds an account's SID.
+    /// `password` gets the real user's password for the user's name and how the blob's spec wrote it (`None` for a
+    /// principal), before anything is sent; `lookup` finds an account's SID. Refused first under the removal's
+    /// marker ([`unfinished_change`]), before the password is asked for.
     ///
-    /// Refused first under the removal's marker ([`unfinished_change`]), before the password is asked for. A person
-    /// may take a while to type it, so after a password is read the marker is looked for again and the task read
-    /// again: one that changed meanwhile is built again from the new read, and its account's password read again,
-    /// which a prompt that answered the account already gives without asking. A task gone meanwhile is
-    /// [`Error::NotInstalled`].
+    /// [`EnableOutcome::Raced`], with nothing changed, when a person had to be waited for ([`Answer::Asked`]: the
+    /// marker and the task are old by now), or as [`Self::register_over`] answers it.
     pub(super) fn task_set_armed_with(
         &self,
         snapshot: &TaskSnapshot,
         armed: bool,
         runs: &Runs,
         lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
-        mut password: impl FnMut(&str, Option<Written<'_>>) -> Result<String>,
-    ) -> Result<()> {
+        password: impl FnOnce(&str, Option<Written<'_>>) -> Result<Answer<String>>,
+    ) -> Result<EnableOutcome> {
         let id = snapshot.id();
         let verb = if armed { "enable" } else { "disable" };
-        let mut reread: Option<TaskSnapshot> = None;
-        // No cap: each turn follows a change to the task, not a wait for time to pass.
-        loop {
-            let current = reread.as_ref().unwrap_or(snapshot);
-            refuse_under_marker(runs, verb, id)?;
-            let Arming {
-                xml,
-                principal,
-                account,
-                written,
-            } = armed_registration(current, armed, verb, &lookup)?;
-            let password = password_of(&account, |name| password(name, written))?;
-            if password.is_some() {
-                refuse_under_marker(runs, verb, id)?;
-                let again = require_marked(id, self.task_read(id)?)?;
-                if again.registered() != current.registered() {
-                    if armed {
-                        require_armable(&again)?;
-                    }
-                    reread = Some(again);
-                    continue;
-                }
-            }
-            let registered = self
-                .tasks
-                .register(&TaskPath::of(id), &xml, &principal, password.as_deref(), true)
-                .map_err(|e| {
-                    self.forgetting_rejected(e, || {
-                        let (TaskAccount::User(name) | TaskAccount::Service(name)) = &account;
-                        lookup(name, written)
-                    })
-                })?;
-            return match registered {
-                Registration::Created => Ok(()),
-                Registration::Raced => Err(Error::NotInstalled { id: id.to_string() }),
-            };
-        }
+        refuse_under_marker(runs, verb, id)?;
+        let Arming {
+            xml,
+            principal,
+            account,
+            written,
+        } = armed_registration(snapshot, armed, verb, &lookup)?;
+        let password = match &account {
+            TaskAccount::Service(_) => None,
+            TaskAccount::User(name) => match password(name, written)? {
+                Answer::Known(password) => Some(password),
+                Answer::Asked => return Ok(EnableOutcome::Raced),
+            },
+        };
+        let registered = self
+            .register_over(
+                &TaskPath::of(id),
+                &xml,
+                &principal,
+                password.as_deref(),
+                Some(snapshot.registered()),
+            )
+            .map_err(|e| {
+                self.forgetting_rejected(e, || {
+                    let (TaskAccount::User(name) | TaskAccount::Service(name)) = &account;
+                    lookup(name, written)
+                })
+            })?;
+        Ok(match registered {
+            Registration::Created => EnableOutcome::Done,
+            Registration::Raced => EnableOutcome::Raced,
+        })
     }
 }
 
@@ -760,35 +721,37 @@ fn armed_registration<'s>(
 // Retype ==============================================================================================================
 
 impl Scm {
-    /// An install that changes a task into a service: the task is refused while it runs; everything the
-    /// service needs is acquired; the task is removed; the service is created. A start the user makes
-    /// between the check and the removal is the user's own action, and a crash between the removal and
-    /// the creation leaves nothing at the id, which an install that runs again creates.
+    /// An install that changes a task into a service, which logs on as `logon`: the task is refused while it runs;
+    /// what the machine must hold for the service is seen to; the task is removed; the service is created. A start
+    /// the user makes between the check and the removal is the user's own action, and a crash between the removal
+    /// and the creation leaves nothing at the id, which an install that runs again creates.
     ///
     /// The install lock is held from here to the end of the install, as the removal and the sweep after
     /// the creation need it: a service that runs the shim host holds it already, and a native one,
-    /// whose install takes none, takes it here.
+    /// whose install takes none, takes it here. That may wait for another command, so `old` may be old:
+    /// [`WriteOutcome::Raced`], with the lock held for the next try.
     pub(in crate::backend::scm) fn retype_to_service(
         &self,
         spec: &DaemonSpec,
         definition: &ScmRegistration,
         old: &TaskSnapshot,
         scope: &mut Option<InstallLock>,
+        logon: Logon,
     ) -> Result<WriteOutcome> {
         if scope.is_none() {
             *scope = Some(InstallLock::acquire()?);
+            return Ok(WriteOutcome::Raced);
         }
         let runs = Runs::of(&program_data()?, old.id());
-        let written = written_user(&spec.common().user);
-        let password = self.password_reader(&spec.common().id, DaemonKind::Service);
+        let Logon { account, password } = logon;
         let wrote = self.retype_to_service_with(
             old,
             &runs,
             &mut System,
-            || service_gate(definition, written, Password::Read(&password)),
-            |gated| {
-                apply_gated(definition, &gated.account, gated.password, true, false)?;
-                make_default_log(spec, gated.account.sid(), &[], Step::Narrow)?;
+            || prepare(&account, Right::Service),
+            || {
+                apply_gated(definition, &account, password, true, false)?;
+                make_default_log(spec, account.sid(), &[], Step::Narrow)?;
                 Ok(WriteOutcome::Done)
             },
         )?;
@@ -797,22 +760,22 @@ impl Scm {
     }
 
     /// [`Self::retype_to_service`] over `processes` and the record directory `runs`, with `gate`, which
-    /// acquires what the service needs and says what its creation takes, and `create`, which creates it.
+    /// sees to what the machine must hold for the service, and `create`, which creates it.
     /// The order is the contract: refuse a task that runs, then `gate`, then the removal, then `create`;
     /// a failure of any step leaves the task as the steps before it left it, and a refusal or a failed
     /// `gate` leaves it untouched.
-    pub(super) fn retype_to_service_with<P: Processes, G>(
+    pub(super) fn retype_to_service_with<P: Processes>(
         &self,
         old: &TaskSnapshot,
         runs: &Runs,
         processes: &mut P,
-        gate: impl FnOnce() -> Result<G>,
-        create: impl FnOnce(G) -> Result<WriteOutcome>,
+        gate: impl FnOnce() -> Result<()>,
+        create: impl FnOnce() -> Result<WriteOutcome>,
     ) -> Result<WriteOutcome> {
         self.refuse_running_task_with(old, |pid| processes.alive(pid))?;
-        let gated = gate()?;
+        gate()?;
         self.task_remove_with(old, runs, RunInFlight::Stop, processes)?;
-        create(gated)
+        create()
     }
 
     /// Refuses a retype of `old`, a task, while it runs: [`Error::RetypeRunning`]. `alive` judges the
@@ -825,23 +788,23 @@ impl Scm {
         refuse_running(old.id(), DaemonKind::Task, self.task_state_with(old, alive)?)
     }
 
-    /// See [`Self::retype_to_service`]; the steps are [`Self::retype_to_task_with`]'s. The task's install holds the
-    /// lock already.
+    /// The change of the service `old` into the task `definition`, which logs on as `logon`. See
+    /// [`Self::retype_to_service`]; the steps are [`Self::retype_to_task_with`]'s. The task's install holds the lock
+    /// already.
     pub(in crate::backend::scm) fn retype_to_task(
         &self,
-        spec: &DaemonSpec,
         definition: &TaskXml,
         old: &ScmSnapshot,
         scope: &mut Option<InstallLock>,
+        logon: &Logon,
     ) -> Result<WriteOutcome> {
         debug_assert!(scope.is_some(), "a task's install holds the install lock");
-        let runs = runs_for_write(&spec.common().id)?;
-        let password = self.password_reader(&spec.common().id, DaemonKind::Task);
+        let runs = runs_for_write(definition.id())?;
         let wrote = self.retype_to_task_with(
-            spec,
             definition,
             &runs,
-            |account| prepare(account, written_user(&spec.common().user), Password::Read(&password)),
+            logon,
+            |account| prepare(account, Right::Batch),
             || {
                 refuse_running(
                     old.id(),
@@ -872,24 +835,23 @@ impl Scm {
     /// failed preparation or a failed log leaves the service as it was.
     pub(super) fn retype_to_task_with(
         &self,
-        spec: &DaemonSpec,
         definition: &TaskXml,
         runs: &Runs,
-        prepare: impl FnOnce(&TaskAccount) -> Result<Prepared>,
+        logon: &Logon,
+        prepare: impl FnOnce(&DaemonAccount) -> Result<()>,
         inspect: impl FnOnce() -> Result<Option<Sid>>,
         retire: impl FnOnce() -> Result<()>,
     ) -> Result<WriteOutcome> {
-        let id = &spec.common().id;
-        let service = inspect()?;
+        let id = definition.id();
+        let service = accounts_kept_before_change(true, logon.account.sid(), inspect)?;
         refuse_held_records(id, runs)?;
-        let prepared = prepare(&definition.account())?;
-        let service = accounts_kept_before_change(true, &prepared.principal, || Ok(service))?;
-        task_records(id, runs, &prepared.principal, service.as_slice())?;
+        prepare(&logon.account)?;
+        task_records(id, runs, logon.account.sid(), service.as_slice())?;
         retire()?;
-        let wrote = self.task_register(id, definition, &prepared, Registering::Create { armed: false })?;
+        let wrote = self.task_register(id, definition, logon, Registering::Create { armed: false })?;
         // Any other end than a landed registration leaves the log named wide; the next install corrects it.
         if matches!(wrote, WriteOutcome::Done) && service.is_some() {
-            let alone = std::slice::from_ref(&prepared.principal);
+            let alone = std::slice::from_ref(logon.account.sid());
             default_log::ensure(runs.program_data(), id, &Naming::alike(alone))?;
         }
         Ok(wrote)

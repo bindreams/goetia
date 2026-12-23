@@ -35,6 +35,7 @@ use crate::backend::scm::generate::virtual_service_name;
 use crate::backend::scm::sid::{Sid, copy_sid, is_whole_sid, sid_display};
 use crate::backend::scm::task_xml::builtin_sid;
 use crate::backend::scm::wide::wide_null;
+use crate::backend::scm::win32::win32_status;
 use crate::error::{BoxError, Error, PromptAbsence, PromptError, Result};
 use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
@@ -120,16 +121,27 @@ pub struct PasswordRequest<'a> {
 pub trait PasswordPrompt: Send + Sync {
     /// The password of `request.account`, asked before anything of the daemon is written. If the person stops the
     /// prompt, returns [`PromptError::Cancelled`] to leave this account without a password and go on, or
-    /// [`PromptError::Interrupted`] to stop the whole command. An interrupt wins: a prompt that also fails reports the
-    /// failure itself and returns `Interrupted`.
+    /// [`PromptError::Interrupted`] to stop the whole command. An interrupt wins: a prompt that also fails returns
+    /// `Interrupted`.
     fn ask(&self, request: &PasswordRequest<'_>) -> std::result::Result<String, PromptError>;
 }
 
 /// Who answers for a password the variable does not give: a prompt, or why there is none.
-pub(in crate::backend::scm) type Prompt<'a> = std::result::Result<&'a dyn PasswordPrompt, PromptAbsence>;
+pub(in crate::backend::scm) type Prompt<'a> = std::result::Result<&'a Remembered, PromptAbsence>;
+
+/// A value a write needs that a person may have to give. Only [`Answer::Known`] carries it, so `install`, `enable` and
+/// `disable` do not write from a read made before goetia waited for a person.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::backend::scm) enum Answer<T> {
+    /// Got without waiting for anyone.
+    Known(T),
+    /// A person was asked and answered. What was read before may be old: read again, and ask again, which is then
+    /// [`Answer::Known`].
+    Asked,
+}
 
 /// Asks `prompt` for `request`, with its error as this account's.
-fn ask(prompt: &dyn PasswordPrompt, request: &PasswordRequest<'_>) -> Result<String> {
+fn ask(prompt: &Remembered, request: &PasswordRequest<'_>) -> Result<Answer<String>> {
     prompt.ask(request).map_err(|e| {
         let (account, kind) = (request.account.to_owned(), request.kind);
         match e {
@@ -142,9 +154,9 @@ fn ask(prompt: &dyn PasswordPrompt, request: &PasswordRequest<'_>) -> Result<Str
 
 /// The password of real user `account`, which daemon `id` of `kind` runs as: `GOETIA_SERVICE_PASSWORD`, read fresh
 /// at every write so a rotated password takes effect without a process restart, else `prompt`'s answer, asked with
-/// the account's SID, which `sid` gives and is called for only then. [`Error::PasswordRequired`] when neither gives
-/// one. A password is never read from `goetia.yaml`, and built-in and virtual accounts are never given one: the
-/// caller does not ask for theirs.
+/// the account's SID, which `sid` gives and is called for only then. [`Answer::Asked`] when that waited for a person;
+/// the variable never does. [`Error::PasswordRequired`] when neither gives one. A password is never read from
+/// `goetia.yaml`, and built-in and virtual accounts are never given one: the caller does not ask for theirs.
 ///
 /// A variable that is set but not valid Unicode (Windows variables are UTF-16 and can carry unpaired
 /// surrogates) is [`Error::InvalidPassword`], and nothing is asked: it is set, and downgrading it to "no
@@ -155,20 +167,27 @@ pub(in crate::backend::scm) fn password(
     id: &Id,
     kind: DaemonKind,
     sid: impl FnOnce() -> Result<Sid>,
-) -> Result<String> {
+) -> Result<Answer<String>> {
     password_from(std::env::var(PASSWORD_VARIABLE), prompt, account, id, kind, sid)
 }
 
-/// Asks `prompt` for the password of `name`, the account daemon `id` of `kind` runs as, ahead of an install, as
-/// [`password`] would, so that the install's writes take the answer again without asking.
+/// The password `GOETIA_SERVICE_PASSWORD` holds, or `None` when it is unset.
+#[cfg(any(test, feature = "testing"))]
+pub(in crate::backend::scm) fn variable_password() -> Result<Option<String>> {
+    variable_from(std::env::var(PASSWORD_VARIABLE))
+}
+
+/// Sees to it, ahead of an install, that its writes will have the password of `name`, the account daemon `id` of `kind`
+/// runs as: asks `prompt` for it as [`password`] would, so that they take the answer again without asking, and fails as
+/// [`password`] would when nothing gives one.
 ///
-/// Does nothing when the variable is set. Otherwise `account` looks the account up, and only for a user does `writes`
-/// say whether the install writes: the prompt is asked for a user when it does. An account the lookup refuses (none by
-/// that name, no user) is reported by the write, which refuses it too. A `writes` that fails counts as a write: it
-/// reads without the lock, and the read under it reports. Fails, for an install that writes, when the lookup failed
-/// otherwise or the prompt does, with a failed `writes` first ([`Error::Both`]).
-pub(crate) fn ask_ahead(
-    prompt: &dyn PasswordPrompt,
+/// Does nothing when the variable gives a password, or when `account` finds no user to ask for: a service account, or
+/// one the write refuses. Otherwise `writes` says whether the install writes, and only one that does goes on. A
+/// `writes` that fails counts as a write when somebody can be asked: it reads without the lock, and the read under
+/// it reports. When nobody can be, the install goes on, and that read decides. An install that writes also fails
+/// when the lookup or the ask fails; a failed `writes` is reported first ([`Error::Both`]).
+pub(in crate::backend::scm) fn ask_ahead(
+    prompt: Prompt<'_>,
     name: &str,
     id: &Id,
     kind: DaemonKind,
@@ -188,6 +207,18 @@ pub(crate) fn ask_ahead(
 
 const PASSWORD_VARIABLE: &str = "GOETIA_SERVICE_PASSWORD";
 
+/// The password the variable's lookup `var` gives, or `None` when it is unset.
+fn variable_from(var: std::result::Result<String, std::env::VarError>) -> Result<Option<String>> {
+    match var {
+        Ok(password) => Ok(Some(password)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        // The `VarError` is not the source: its `Display` quotes the value, which is the password.
+        Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidPassword {
+            variable: PASSWORD_VARIABLE.to_string(),
+        }),
+    }
+}
+
 /// [`password`] over the variable's lookup `var`.
 fn password_from(
     var: std::result::Result<String, std::env::VarError>,
@@ -196,28 +227,24 @@ fn password_from(
     id: &Id,
     kind: DaemonKind,
     sid: impl FnOnce() -> Result<Sid>,
-) -> Result<String> {
-    match var {
-        Ok(v) => Ok(v),
-        Err(std::env::VarError::NotPresent) => match prompt {
-            Ok(prompt) => ask(
-                prompt,
-                &PasswordRequest {
-                    account,
-                    sid: &sid()?,
-                    id,
-                    kind,
-                },
-            ),
-            Err(absence) => Err(Error::PasswordRequired {
-                account: account.to_owned(),
+) -> Result<Answer<String>> {
+    if let Some(password) = variable_from(var)? {
+        return Ok(Answer::Known(password));
+    }
+    match prompt {
+        Ok(prompt) => ask(
+            prompt,
+            &PasswordRequest {
+                account,
+                sid: &sid()?,
+                id,
                 kind,
-                absence,
-            }),
-        },
-        // The `VarError` is not the source: its `Display` quotes the value, which is the password.
-        Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidPassword {
-            variable: PASSWORD_VARIABLE.to_string(),
+            },
+        ),
+        Err(absence) => Err(Error::PasswordRequired {
+            account: account.to_owned(),
+            kind,
+            absence,
         }),
     }
 }
@@ -225,15 +252,15 @@ fn password_from(
 /// [`ask_ahead`] over the variable's lookup `var`.
 fn ask_ahead_from(
     var: std::result::Result<String, std::env::VarError>,
-    prompt: &dyn PasswordPrompt,
+    prompt: Prompt<'_>,
     name: &str,
     id: &Id,
     kind: DaemonKind,
     account: impl FnOnce() -> Result<DaemonAccount>,
     writes: impl FnOnce() -> Result<bool>,
 ) -> Result<()> {
-    // Nothing would be asked, so nothing is read.
-    if !matches!(var, Err(std::env::VarError::NotPresent)) {
+    // The writes have their password, so nothing is read.
+    if var.is_ok() {
         return Ok(());
     }
     let user = match account() {
@@ -243,24 +270,16 @@ fn ask_ahead_from(
         // under the lock.
         Err(e) => Err(e),
     };
+    let can_ask = prompt.is_ok() && matches!(var, Err(std::env::VarError::NotPresent));
     // Read without the lock, so another install may be mid-change: an error asks, and the read under the lock
     // decides and reports.
     let read = match writes() {
         Ok(false) => return Ok(()),
         Ok(true) => None,
+        Err(_) if !can_ask => return Ok(()),
         Err(e) => Some(e),
     };
-    let asked = user.and_then(|user| {
-        ask(
-            prompt,
-            &PasswordRequest {
-                account: name,
-                sid: user.sid(),
-                id,
-                kind,
-            },
-        )
-    });
+    let asked = user.and_then(|user| password_from(var, prompt, name, id, kind, || Ok(user.sid().clone())));
     // The read's failure is why this asked, and may be why the lookup or the ask failed too.
     asked.map(drop).map_err(|e| match read {
         Some(read) => Error::Both {
@@ -322,11 +341,12 @@ pub(in crate::backend::scm) fn sid_of_principal(principal: &str) -> Result<Sid> 
 }
 
 /// The SID of the account a service registered as `account`
-/// ([`ScmRegistration::account`](crate::backend::scm::generate::ScmRegistration::account)) runs as: `None` is LocalSystem and a recognised built-in is its well-known SID, neither of which
-/// `LookupAccountNameW` resolves by the spelling a definition has; a virtual account (`NT SERVICE\<name>`) is
-/// [`virtual_account_sid`], whether or not the service exists; any other account is looked up. A
-/// `written` `user.id` is the SID the spec gave, which the logon gate used too: the name it resolves to is not
-/// looked up. A real user's SID is the one [`require_user_account`] found, which the caller keeps.
+/// ([`ScmRegistration::account`](crate::backend::scm::generate::ScmRegistration::account)) runs as: `None` is
+/// LocalSystem and a recognised built-in is its well-known SID, neither of which `LookupAccountNameW` resolves by the
+/// spelling a definition has; a virtual account (`NT SERVICE\<name>`) is [`virtual_account_sid`], whether or not the
+/// service exists; any other account is looked up. A `written` `user.id` is the SID the spec gave, which
+/// [`require_user_account`] uses too: the name it resolves to is not looked up. A real user's SID is the one
+/// [`require_user_account`] found, which the caller keeps.
 pub(crate) fn service_account_sid(account: Option<&str>, written: Option<Written>) -> Result<Sid> {
     if let Some(Written::Sid(sid)) = written {
         return sid_from_string(sid, Some("user.id"));
@@ -449,15 +469,6 @@ fn lookup_growing<T: Copy + Default>(
             }
             Err(err) => return Err(account_error(action(), err)),
         }
-    }
-}
-
-/// The result of a Win32 call whose return value is `0` on failure, with the thread's last error.
-fn win32_status(ok: i32) -> std::io::Result<()> {
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
     }
 }
 
