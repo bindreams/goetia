@@ -907,7 +907,8 @@ fn install_refuses_a_host_named_by_a_relative_path(#[fixture(scm_group)] _group:
 /// The password of a real account is asked before the install takes the install lock, for a service and a task alike,
 /// so no install on the machine waits while a person types: the asking thread does not hold it, and the prompt is asked
 /// before the provider's `sweep`, the first call an install makes of it under the lock. The provider then provides a
-/// host the render does not name, which fails the install before anything is registered.
+/// host the render does not name, which fails the install before anything is registered. With nobody to ask, the install
+/// is refused at that point: nothing is swept or provided for it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn the_password_is_asked_before_the_install_lock_is_taken(#[fixture(scm_group)] _group: &Group) {
     use goetia::spec::{DaemonFields, TaskFields, TaskSpec};
@@ -951,6 +952,11 @@ fn the_password_is_asked_before_the_install_lock_is_taken(#[fixture(scm_group)] 
             "{}",
             spec.kind()
         );
+
+        let (provider, calls) = FakeProvider::new(command(&rendered), command(&provided));
+        let refused = Scm::with_shim(provider, CheckPermissions::Disable).install(&spec, false);
+        assert!(matches!(refused, Err(Error::PasswordRequired { .. })), "{refused:?}");
+        assert_eq!(*calls.lock().unwrap(), ["preview"], "{}: nobody to ask", spec.kind());
     }
 }
 

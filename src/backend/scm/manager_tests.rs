@@ -1791,16 +1791,18 @@ fn a_hosted_install_asks_outside_the_install_lock() {
     }
 }
 
-/// A manager with nobody to ask reads nothing ahead of an install, and its write is refused for want of the password,
-/// naming why nobody was asked.
+/// With nobody to ask, an install that would write a real user's daemon is refused ahead of its lock, naming why nobody
+/// was asked; one that would write nothing needs no password.
 #[skuld::test]
-fn a_manager_with_nobody_to_ask_reads_nothing_ahead_and_its_write_requires_the_password() {
+fn a_manager_with_nobody_to_ask_refuses_an_install_that_writes_ahead_of_its_lock() {
     assert!(
         std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
         "this test needs GOETIA_SERVICE_PASSWORD unset"
     );
-    let id = Id::try_from("frpc").unwrap();
-    let task = crate::backend::scm::test_support::task_spec_as(User::Name("alice".to_owned()), None);
+    let name = identity::account_name_of_sid(&crate::elevation::test_support::process_user_sid())
+        .expect("the account this test runs as has a name");
+    identity::require_user_account(&name, None).expect("precondition: this test runs as a user");
+    let task = crate::backend::scm::test_support::task_spec_as(User::Name(name.clone()), None);
     let desired = WindowsDefinition::Task(
         crate::backend::scm::task_xml::TaskXml::new(&task, crate::backend::scm::test_support::task_host()).unwrap(),
     );
@@ -1813,16 +1815,12 @@ fn a_manager_with_nobody_to_ask_reads_nothing_ahead_and_its_write_requires_the_p
         PromptAbsence::DeclinedWithoutConsole,
     ] {
         let mgr = Scm::new().without_password_prompt(absence);
-        mgr.ask_ahead(&task, &desired, || panic!("read ahead with nobody to ask"))
-            .unwrap();
 
-        let refused = mgr
-            .password(&id, DaemonKind::Task, "alice", || {
-                panic!("looked up a SID with nobody to ask")
-            })
-            .unwrap_err();
+        mgr.ask_ahead(&task, &desired, || Ok(false)).unwrap();
+        let refused = mgr.ask_ahead(&task, &desired, || Ok(true)).expect_err("no password");
+
         assert!(
-            matches!(&refused, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: a } if account == "alice" && *a == absence),
+            matches!(&refused, Error::PasswordRequired { account, kind: DaemonKind::Task, absence: a } if *account == name && *a == absence),
             "{refused:?}"
         );
     }

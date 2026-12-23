@@ -215,6 +215,25 @@ fn an_install_that_read_ahead_warns_once() {
     assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
 }
 
+/// An install that fails after it read ahead never makes the read that decides, so what the read ahead warned of is
+/// said with the failure, which it may explain.
+#[skuld::test]
+fn an_install_that_fails_after_it_read_ahead_says_what_that_read_warned_of() {
+    const WARNING: &str = "warning: the account could not be checked";
+    let fake = Fake::new();
+    fake.seed_installed_as("frpc", &mk_as("frpc", "svc"));
+    fake.seed_installed_warning("frpc", WARNING);
+    fake.seed_reads_ahead();
+    fake.seed_no_manager();
+    let mut err = Vec::new();
+
+    let failed = install_with(&fake, &mk("frpc"), false, &mut (), &mut err).unwrap_err();
+
+    assert!(matches!(failed, Error::NoManager { .. }), "{failed:?}");
+    assert_eq!(fake.read_ahead(), [true], "it read ahead");
+    assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
+}
+
 /// The write must notice the id changed since it was read. A flow that retried the write with the
 /// stale read would overwrite what appeared.
 #[skuld::test]
