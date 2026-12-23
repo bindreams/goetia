@@ -77,7 +77,7 @@ mod journal;
 mod kill;
 mod run;
 mod standin;
-pub(crate) mod systemctl;
+mod systemctl;
 mod task;
 mod write;
 

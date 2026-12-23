@@ -319,7 +319,7 @@ struct Running {
 /// that are older than one it has already read. It writes nothing before it has opened every file (and,
 /// following, set its watches and listed them again), so [`Lines::check`] asks again, with no cap, until
 /// the [`Listing`] is the same before the query and at its first output or end. That is from the source of
-/// systemd 243, 255, 255.4 and 259.
+/// systemd 255, 255.4 and 259.
 struct Lines {
     query: Query,
     running: Arc<Mutex<Running>>,

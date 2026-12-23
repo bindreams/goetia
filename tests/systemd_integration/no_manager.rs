@@ -21,31 +21,20 @@ use crate::support::{self, Group, ServiceGuard, systemd_group};
 enum NoManager {
     /// `SYSTEMD_OFFLINE=1`, systemd's own offline switch, which goetia reads itself.
     Offline,
-    /// A `systemctl` that reports a chroot in these words, and only its report says so: a stand-in
+    /// A `systemctl` that reports a chroot ([`REPORT`]), and only its report says so: a stand-in
     /// first on `PATH` ([`stand_in`]). `SYSTEMD_OFFLINE=1` would make a real one report on every
     /// supported systemd, but it cannot serve here: goetia reads it itself and refuses with
     /// [`NoManager::Offline`]'s evidence before it spawns anything, which is the case above.
-    Reported(&'static str),
+    Reported,
     /// `/run/systemd/system` hidden under a tmpfs in a private mount namespace: a system systemd
     /// did not boot.
     Unbooted,
 }
 
-/// What `systemctl` in a chroot says for a verb, `$1`, it ignored: 246 and newer, 242 to 245, and
-/// every version with no verb to name (systemd's `verbs.c` and `systemctl.c`).
-const REPORTS: [&str; 3] = [
-    "Running in chroot, ignoring command '$1'",
-    "Running in chroot, ignoring request: $1",
-    "Running in chroot, ignoring request.",
-];
+/// What `systemctl` in a chroot says for a verb, `$1`, it ignored (systemd's `verbs.c`).
+const REPORT: &str = "Running in chroot, ignoring command '$1'";
 
-const EVERY_WAY: [NoManager; 5] = [
-    NoManager::Offline,
-    NoManager::Reported(REPORTS[0]),
-    NoManager::Reported(REPORTS[1]),
-    NoManager::Reported(REPORTS[2]),
-    NoManager::Unbooted,
-];
+const EVERY_WAY: [NoManager; 3] = [NoManager::Offline, NoManager::Reported, NoManager::Unbooted];
 
 /// How the refusal starts, before its evidence.
 const REFUSAL: &str = "goetia does not manage systemd here (";
@@ -57,7 +46,7 @@ impl NoManager {
     fn evidence(self) -> String {
         match self {
             NoManager::Offline => "`SYSTEMD_OFFLINE=1` is set".to_string(),
-            NoManager::Reported(report) => format!("`systemctl` said \"{}\"", report.replace("$1", "show")),
+            NoManager::Reported => format!("`systemctl` said \"{}\"", REPORT.replace("$1", "show")),
             NoManager::Unbooted => {
                 "`/run/systemd/system`, which systemd makes when it boots a system, does not exist here".to_string()
             }
@@ -75,8 +64,8 @@ impl NoManager {
                 cmd.env("SYSTEMD_OFFLINE", "1");
                 cmd
             }
-            NoManager::Reported(report) => {
-                let dir = stand_in(report);
+            NoManager::Reported => {
+                let dir = stand_in(REPORT);
                 let mut cmd = Command::new(goetia);
                 cmd.env("PATH", path_first(dir.path()));
                 // Inherited by goetia, and by every `systemctl` it does not clear them from: three

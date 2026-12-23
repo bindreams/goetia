@@ -663,7 +663,7 @@ fn an_installed_id_is_refused_by_the_gate_before_anything_is_removed(#[fixture(s
                 .uninstall_units(snapshot, in_flight, &mut held(&mgr))
                 .expect_err("the gate refuses");
 
-            assert!(e.to_string().contains("systemd 243 or newer"), "{in_flight:?}: {e}");
+            assert!(e.to_string().contains("systemd 255 or newer"), "{in_flight:?}: {e}");
             assert!(
                 calls_of(&fake).is_empty(),
                 "{in_flight:?}: nothing but the gate is asked: {:?}",
@@ -698,7 +698,7 @@ fn a_standin_is_not_removed_before_the_gate_is_passed(#[fixture(systemd_group)] 
         let e = uninstall_absent(&mgr, &id, in_flight).expect_err("the gate refuses");
 
         assert!(
-            e.to_string().contains("systemd 243 or newer"),
+            e.to_string().contains("systemd 255 or newer"),
             "sweep, {in_flight:?}: {e}"
         );
         assert_eq!(calls_of(&fake), [read_call(&id)], "sweep, {in_flight:?}");
@@ -715,7 +715,7 @@ fn a_standin_is_not_removed_before_the_gate_is_passed(#[fixture(systemd_group)] 
         .release_standin(&id, false, &mut held(&mgr))
         .expect_err("the gate refuses");
 
-    assert!(e.to_string().contains("systemd 243 or newer"), "install: {e}");
+    assert!(e.to_string().contains("systemd 255 or newer"), "install: {e}");
     assert_eq!(calls_of(&fake), [read_call(&id)], "install");
     assert_eq!(standin_text(&id), Some(default_standin(&id)), "install");
 }
@@ -1442,7 +1442,7 @@ fn uninstalling_an_absent_id_where_systemctl_says_it_asked_no_manager_is_not_ins
         let _left = Leftovers::new(&id);
         let fake = Fake::new([reply(
             &["show"],
-            exited(0, "", "Running in chroot, ignoring request: show\n"),
+            exited(0, "", "Running in chroot, ignoring command 'show'\n"),
         )]);
         let mgr = over(&fake);
 

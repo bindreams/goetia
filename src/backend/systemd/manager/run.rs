@@ -34,11 +34,12 @@
 //!   identical: journald can store a line twice across a rotation, indexed under some fields only
 //!   (knowledge base: "journald can store a stdout line twice across a journal file rotation"), so a
 //!   `_STREAM_ID=` rest would show a copy or not by where the follower stopped. Neither loses a line to
-//!   a rotation while its `journalctl` starts. A follower that has already printed can lose lines to a
-//!   later rotation ([`Journal::follow`]), and the rest, read after the last line shown, does not have
-//!   them.
-//! - journald's rate limit can drop the marker. Then, and only after the terminal entry, the sync
-//!   and one more read of the unit's lines, the run shows a note, and its exit is still the run's.
+//!   a rotation while its `journalctl` starts; on systemd 255.0 either can skip one, rotation or not.
+//!   A follower that has already printed can lose lines to a later rotation, and the rest, read after
+//!   the last line shown, does not have them. [`Journal::follow`] states both.
+//! - journald's rate limit can drop the marker, and systemd 255.0 can skip it. Then, and only after
+//!   the terminal entry, the sync and one more read of the unit's lines, the run shows a note, and its
+//!   exit is still the run's.
 //! - A task with a `logs` file writes the marker there too, as the first line of each run. The file
 //!   is shown from the length it had before the request, from our marker to the next run's
 //!   ([`OutputSource::LogFile`]'s `marker`), so a run a timer starts right after ours is not shown. A
@@ -521,10 +522,11 @@ fn exit_query(unit: &str, invocation: &str) -> Vec<Match> {
 
 /// What `stream` writes when the run's marker never reached the journal: the run's lines cannot be
 /// told from another run's, so none is shown.
-const NO_MARKER: &str = "note: the marker line of this run is not in the journal, so its output is not shown: \
-     journald drops a unit's lines above its rate limit (`RateLimitBurst` per `RateLimitIntervalSec`, per \
-     unit). To lift the limit for the whole host, set `RateLimitBurst=0` under `[Journal]` in a \
-     journald.conf.d drop-in and restart systemd-journald\n";
+const NO_MARKER: &str = "note: the marker line of this run is not in the journal, so its output is not shown. \
+     On systemd 255.0 `journalctl` can skip it: update to 255.1 or newer. On any version journald drops a \
+     unit's lines above its rate limit (`RateLimitBurst` per `RateLimitIntervalSec`, per unit): to lift the \
+     limit for the whole host, set `RateLimitBurst=0` under `[Journal]` in a journald.conf.d drop-in and \
+     restart systemd-journald\n";
 
 /// Where a run's output is in the journal: the lines of the stream its marker line is in, which is
 /// found among the unit's stdout lines after where the journal ended before the run was requested.
@@ -544,9 +546,9 @@ impl JournalOutput {
     /// each line of the stream as it is written, then, once the follower is stopped and the journal
     /// synced, the stream's lines it had not yet delivered. The marker line is not shown.
     ///
-    /// A run whose marker is not in the journal after all that (journald's rate limit dropped it)
-    /// shows a note instead of lines ([`NO_MARKER`]); that is no failure. Any other failure ends the
-    /// stream and is returned.
+    /// A run whose marker is not in the journal after all that (journald's rate limit dropped it, or
+    /// systemd 255.0 skipped it) shows a note instead of lines ([`NO_MARKER`]); that is no failure. Any
+    /// other failure ends the stream and is returned.
     pub(crate) fn stream(self, out: &mut dyn Write, ended: &Receiver<()>, exit_recorded: &AtomicBool) -> Result<()> {
         let JournalOutput {
             unit,
