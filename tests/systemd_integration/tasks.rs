@@ -1421,8 +1421,8 @@ stderr:
     );
 }
 
-/// A directory in journald's that an account may not list holds no file its `journalctl`, run as that
-/// account, would read: a task's status is still read from the files it may.
+/// A journal directory the account may not list does not stop `status`: its `journalctl` would read no
+/// file there either.
 #[cfg(feature = "cli")]
 #[skuld::test]
 fn status_of_a_task_is_read_past_a_journal_directory_the_account_may_not_list(
@@ -1468,6 +1468,68 @@ fn status_of_a_task_is_read_past_a_journal_directory_the_account_may_not_list(
     assert_eq!(last_result, serde_json::json!({"code": 3}));
     assert!(last_run.is_string(), "no last run: {last_run}");
     assert_eq!((last_result, last_run), status("root"));
+}
+
+/// A name that appears in either of journald's directories while the real `journalctl` opens its files has
+/// goetia ask again, for a follower as for a read that ends, and the answers are still right. Not every
+/// query is counted: one whose follower is stopped first is asked once.
+#[cfg(feature = "cli")]
+#[skuld::test(labels = [JOURNALD_CONFIG], serial = JOURNALD_CONFIG)]
+fn a_journal_file_that_appears_during_a_read_has_it_asked_again(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    Systemd::new()
+        .install(&task(&id, sh("echo one; echo two; exit 3"), None), false)
+        .expect("install");
+
+    for root in ["/run/log/journal", "/var/log/journal"] {
+        let root = Path::new(root);
+        let _root = create_root(root);
+        // No machine id, so `journalctl` itself passes it by.
+        let below = root.join(support::random_test_id());
+        let _below = DirGuard::new(below.clone());
+        fs::create_dir(&below).expect("a directory in the journal's");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("log");
+        // A new name for the first call of each query.
+        let before = format!(
+            "grep -Fxq -e \"$*\" '{}' 2>/dev/null || : > '{}'/$$.journal",
+            log.display(),
+            below.display()
+        );
+        let goetia = |args: &[&str]| crate::linux::goetia_logging(dir.path(), "journalctl", &before, args);
+
+        let run = goetia(&["daemon", "run", &id]);
+        let status = goetia(&["daemon", "status", "--json", &id]);
+
+        let context = format!("{}: {}", root.display(), String::from_utf8_lossy(&run.stderr));
+        assert_eq!(run.status.code(), Some(3), "{context}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "one\ntwo\n", "{context}");
+        let report: serde_json::Value = serde_json::from_slice(&status.stdout).expect("the report is JSON");
+        assert_eq!(
+            report["daemons"][0]["last-result"],
+            serde_json::json!({"code": 3}),
+            "{}",
+            root.display()
+        );
+        let log = fs::read_to_string(&log).expect("read the log");
+        let follows = |query: &str| query.contains(" -f ");
+        let asked = |of: &dyn Fn(&str) -> bool| log.lines().filter(|query| of(query)).count();
+        for (what, times) in [
+            ("where the journal ends", asked(&|query| query.ends_with(" -n 1"))),
+            (
+                "the run's exit",
+                asked(&|query| follows(query) && query.contains("--system") && query.contains("--after-cursor")),
+            ),
+            (
+                "the rest of the output",
+                asked(&|query| !follows(query) && query.ends_with(" _TRANSPORT=stdout")),
+            ),
+            ("status", asked(&|query| query.contains(" -r "))),
+        ] {
+            assert!(times >= 2, "{}: {what}: asked {times} times:\n{log}", root.display());
+        }
+    }
 }
 
 // An uninstall leaves no failed unit listed ===========================================================================
