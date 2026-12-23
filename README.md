@@ -1534,8 +1534,9 @@ service whose account Windows names differently from the `user:` it was installe
 exits `4`, and `install` is refused, with `--force` too. With `user: {id: ...}` both fail with exit code
 `1`, because goetia needs the account's name first. Try again when the account can be looked up. To move the
 service to another account before that, `uninstall` it and install it again. If Windows answers instead that
-there is no such account, goetia takes its word, and the service shows as a conflict. goetia has not been
-tested on a machine that is joined to a domain.
+there is no such account, goetia takes its word: a service installed with a name shows as a conflict, and for
+one installed with `user: {id: ...}` `diff` and `install` fail. goetia has not been tested on a machine that is
+joined to a domain.
 
 goetia never reads a password from `goetia.yaml`. The password comes from the first of:
 
