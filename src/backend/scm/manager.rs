@@ -1322,7 +1322,11 @@ fn shown_account(
     resolve: impl FnOnce(&User) -> Result<Identity>,
     lookup: impl Fn(&str, Option<identity::Written<'_>>) -> Result<Sid>,
 ) -> Result<Option<String>> {
-    let Ok(identity) = resolve(user) else {
+    let unchecked = |e| Error::Step {
+        what: format!("check the account the service `{id}` is registered for"),
+        source: Box::new(e),
+    };
+    let Some(identity) = identity::known_account(resolve(user)).map_err(unchecked)? else {
         return Ok(live);
     };
     let spelled = generate::spelled_account(user, &identity);
@@ -1330,15 +1334,12 @@ fn shown_account(
     if registered.eq_ignore_ascii_case(named) {
         return Ok(spelled);
     }
-    match identity::compared(registered, named, written_user(user), lookup) {
-        Ok(identity::AccountMatch::Same) => Ok(spelled),
-        Ok(identity::AccountMatch::Other(_)) => Ok(live),
-        Ok(identity::AccountMatch::Missing) => Ok(Some(identity::unmapped(registered))),
-        Err(e) => Err(Error::Step {
-            what: format!("check the account the service `{id}` is registered for"),
-            source: Box::new(e),
-        }),
-    }
+    let found = identity::compared(registered, named, written_user(user), lookup).map_err(unchecked)?;
+    Ok(match found {
+        identity::AccountMatch::Same => spelled,
+        identity::AccountMatch::Other(_) => live,
+        identity::AccountMatch::Missing => Some(identity::unmapped(registered)),
+    })
 }
 
 /// The name of a definition's account ([`ScmRegistration::account`]).
