@@ -5,11 +5,12 @@
 //!
 //! - The start request's job number finds the run: the "Starting" entry with that `JOB_ID` has its
 //!   `INVOCATION_ID`. A job that ends with a result and no Starting entry never began a run, and its
-//!   entries carry the *previous* run's invocation, which is never used ([`Error::RunNotStarted`]). A job canceled before it ran writes no entry at all: its end is that
-//!   the manager no longer holds it (`systemctl list-jobs`), looked for while the entries are
-//!   followed; `busctl` cannot hear the manager's `JobRemoved`, which is sent only to a client that
-//!   subscribed. A job that ends with nothing in the journal is indeterminate, since a canceled job
-//!   and a journal that keeps no manager messages look the same ([`Error::RequestInDoubt`]).
+//!   entries carry the *previous* run's invocation, which is never used ([`Error::RunNotStarted`]).
+//!   A job canceled before it ran writes no entry at all: its end is that the manager no longer holds
+//!   it (`systemctl list-jobs`), looked for while the entries are followed; `busctl` cannot hear the
+//!   manager's `JobRemoved`, which is sent only to a client that subscribed. A job that ends with
+//!   nothing in the journal is indeterminate, since a canceled job and a journal that keeps no manager
+//!   messages look the same ([`Error::RequestInDoubt`]).
 //! - The exit is the first terminal entry ([`ending_of`]) of that invocation. No other run has its id,
 //!   and what else carries it (a later start that was refused) comes after the run's own end. One that
 //!   is "Failed with result" with no exit before it is a run whose exit is not established
