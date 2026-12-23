@@ -10,26 +10,17 @@ use crate::error::PromptError;
 /// Enter submits; an empty line is refused and asked again. Backspace deletes a character (`Ctrl+Backspace` too).
 /// Ctrl+C interrupts; Ctrl+D and Esc cancel. Every other control character is ignored, and so is half a surrogate pair.
 /// Each character shows as a `*`. A failure of `read` or `write` fails the ask, except beside an interrupt.
+/// However the ask ends, `write` is given the end of the line, so what is written next starts one.
 pub(super) fn read_password(
     message: &str,
     mut read: impl FnMut() -> io::Result<u16>,
     mut write: impl FnMut(&str) -> io::Result<()>,
 ) -> Result<String, PromptError> {
     let mut password = String::new();
-    let ended = loop {
-        show(&mut write, &format!("{message} "))?;
-        match read_line(&mut read, &mut write, &mut password)? {
-            End::Submitted if password.is_empty() => {
-                // A stray Enter would register a daemon whose every logon fails. `GOETIA_SERVICE_PASSWORD` set to an
-                // empty value gives the empty password.
-                show(&mut write, "\r\na password is required\r\n")?;
-            }
-            ended => break ended,
-        }
-    };
+    let ended = read_lines(message, &mut read, &mut write, &mut password);
     let closed = show(&mut write, "\r\n");
-    match ended {
-        // A failed `closed` is dropped: stderr is what failed, so there is nowhere to report it.
+    // A failed `closed` is dropped beside a failure or an interrupt: that is what the command reports.
+    match ended? {
         End::Interrupted => Err(PromptError::Interrupted),
         End::Cancelled => closed.and(Err(PromptError::Cancelled)),
         End::Submitted => closed.map(|()| password),
@@ -41,6 +32,26 @@ enum End {
     Submitted,
     Cancelled,
     Interrupted,
+}
+
+/// Shows `message` and types a line into `password`, again while the line submitted is empty.
+fn read_lines(
+    message: &str,
+    read: &mut impl FnMut() -> io::Result<u16>,
+    write: &mut impl FnMut(&str) -> io::Result<()>,
+    password: &mut String,
+) -> Result<End, PromptError> {
+    loop {
+        show(write, &format!("{message} "))?;
+        match read_line(read, write, password)? {
+            End::Submitted if password.is_empty() => {
+                // A stray Enter would register a daemon whose every logon fails. `GOETIA_SERVICE_PASSWORD` set to an
+                // empty value gives the empty password.
+                show(write, "\r\na password is required\r\n")?;
+            }
+            ended => return Ok(ended),
+        }
+    }
 }
 
 /// Types into `password` until a key ends the line.
