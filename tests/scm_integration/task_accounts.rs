@@ -1168,8 +1168,8 @@ fn an_account_change_during_a_pending_start_leaves_both_accounts_in_the_log_unti
         .unwrap_or_else(|e| panic!("install as LocalService: {}", e.report()));
     assert_eq!(accounts_of_default_log(id), std::slice::from_ref(&local_service));
 
-    // `StartService` returns once the service reports `RUNNING`, which the parked process does not do until it
-    // is released.
+    // On a thread, so that the test reaches the parked process whenever `StartService` returns, which may be before the
+    // service reports `RUNNING`.
     let name = id.to_string();
     let start = std::thread::spawn(move || {
         let scm = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).expect("open SCM");
@@ -1204,18 +1204,14 @@ fn an_account_change_during_a_pending_start_leaves_both_accounts_in_the_log_unti
         "a shim launched as the old account may still be about to open the log"
     );
 
-    // Releasing the process lets it register its handler and report `RUNNING`, which ends the start.
+    // Releasing the process lets it register its handler and report `RUNNING`.
     connection.shutdown(Shutdown::Write).expect("release the process");
     parked.disarm();
     start
         .join()
         .expect("the start thread")
         .unwrap_or_else(|e| panic!("the released service starts: {e}"));
-    assert_eq!(
-        mgr.status(id).expect("status").common().state,
-        State::Running,
-        "the start has ended"
-    );
+    support::scm_wait::wait_for_running(&mut support::scm_wait::open(id.as_str()), id.as_str());
 
     let again = mgr
         .install(&as_account("NetworkService"), false)
