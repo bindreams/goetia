@@ -119,8 +119,8 @@ pub struct PasswordRequest<'a> {
 pub trait PasswordPrompt: Send + Sync {
     /// The password of `request.account`, asked before anything of the daemon is written. If the person stops the
     /// prompt, returns [`PromptError::Cancelled`] to leave this account without a password and go on, or
-    /// [`PromptError::Interrupted`] to stop the whole command. An interrupt wins: a prompt that also fails reports the
-    /// failure itself and returns `Interrupted`.
+    /// [`PromptError::Interrupted`] to stop the whole command. An interrupt wins: a prompt that also fails returns
+    /// `Interrupted`.
     fn ask(&self, request: &PasswordRequest<'_>) -> std::result::Result<String, PromptError>;
 }
 

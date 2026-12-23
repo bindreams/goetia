@@ -29,6 +29,7 @@ pub(super) fn read_password(
     };
     let closed = show(&mut write, "\r\n");
     match ended {
+        // A failed `closed` is dropped: stderr is what failed, so there is nowhere to report it.
         End::Interrupted => Err(PromptError::Interrupted),
         End::Cancelled => closed.and(Err(PromptError::Cancelled)),
         End::Submitted => closed.map(|()| password),
