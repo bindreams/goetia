@@ -124,7 +124,8 @@ pub(crate) fn set_dacl(
 }
 
 /// A file or folder whose DACL is the protected one in `sddl` until this is dropped, when one that gives its owner
-/// (this account, or Administrators when elevated) full control is set, so that the test's directory can be removed.
+/// and Administrators full control is set, so that the test's directory can be removed: this account owns it, or is
+/// elevated.
 /// The handle that does both is opened, not following a link, before the DACL is narrowed, so the restore needs
 /// nothing the narrowed DACL grants.
 #[cfg(windows)]
@@ -159,7 +160,7 @@ impl Drop for NarrowedDacl {
         use crate::testing::cleanup;
 
         cleanup::warn_left_behind(cleanup::retrying(|| {
-            match Descriptor::from_sddl("D:P(A;OICI;FA;;;OW)").map(|full| full.set_dacl_of(&self.0)) {
+            match Descriptor::from_sddl("D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;BA)").map(|full| full.set_dacl_of(&self.0)) {
                 Ok(Ok(())) => None,
                 failed => Some(format!("restore the permissions of a test file or folder: {failed:?}")),
             }

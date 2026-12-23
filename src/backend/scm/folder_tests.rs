@@ -287,10 +287,19 @@ fn locate_error_names_the_folder() {
 // the command a refusal prints ========================================================================================
 
 const USERS: &str = "S-1-5-32-545";
+const SYSTEM: &str = "S-1-5-18";
 
 /// The parts of a refusal of goetia's own folder that are there whatever differs.
 const TAMPERED: &str = "make sure the folder has not been tampered with";
 const OLDER: &str = "An older goetia may have made the folder this way, or somebody changed it.";
+
+/// What a refusal lists of a folder whose permissions the test's account may not read.
+const MAY_NOT_BE_READ: &str = "  - its permissions do not let goetia read them or the owner, so goetia cannot say \
+     what else differs. A folder goetia made lets every administrator read them: if you did not run goetia as an \
+     administrator, do that first";
+
+/// Permissions that let Administrators and the owner read the attributes, and not the owner or the permissions.
+const NOT_READABLE: &str = "D:P(A;OICI;FA;;;SY)(A;;0x80;;;BA)(A;;0x80;;;OW)";
 
 fn name(authority: u8, subauthorities: &[u32]) -> String {
     account_name(&sid_from_parts(authority, subauthorities))
@@ -418,6 +427,9 @@ fn starts() -> Vec<Start> {
     let inherits =
         "  - inheritance is on: the folder takes permissions from the folder it is in; goetia turns that off";
     let owned_by_users = format!("  - owner: {users}; goetia sets {administrators}");
+    let only_reads =
+        |name: &str| format!("  - should not be there: {name} allowed: read permissions (this folder only)");
+    let (administrators_only_read, owner_only_reads) = (only_reads(&administrators), only_reads(&name(3, &[4])));
     let users_modify = format!("  - should not be there: {users} allowed: modify {all}");
     let no_everyone = format!("  - missing: {everyone} allowed: read and execute {all}");
     vec![
@@ -508,7 +520,7 @@ fn starts() -> Vec<Start> {
                 set_owner(goetia, USERS);
                 Some(NarrowedDacl::new(goetia, "D:P(A;OICI;FA;;;BU)(A;;RC;;;BA)"))
             },
-            said: vec![owned_by_users.clone()],
+            said: vec![owned_by_users.clone(), administrators_only_read.clone()],
         },
         Start {
             name: "administrators and the owner can only read the permissions",
@@ -517,7 +529,48 @@ fn starts() -> Vec<Start> {
                 set_owner(goetia, USERS);
                 Some(NarrowedDacl::new(goetia, "D:P(A;OICI;FA;;;SY)(A;;RC;;;BA)(A;;RC;;;OW)"))
             },
-            said: vec![owned_by_users],
+            said: vec![owned_by_users.clone(), administrators_only_read, owner_only_reads],
+        },
+        Start {
+            name: "SYSTEM's alone",
+            inheriting: false,
+            change: |goetia| {
+                set_owner(goetia, SYSTEM);
+                Some(NarrowedDacl::new(goetia, "D:P(A;OICI;FA;;;SY)"))
+            },
+            said: vec![MAY_NOT_BE_READ.to_string()],
+        },
+        Start {
+            name: "administrators and the owner, another account, may not read the permissions",
+            inheriting: false,
+            change: |goetia| {
+                set_owner(goetia, USERS);
+                Some(NarrowedDacl::new(goetia, NOT_READABLE))
+            },
+            said: vec![MAY_NOT_BE_READ.to_string()],
+        },
+        Start {
+            name: "administrators, who own it, may not read the permissions",
+            inheriting: false,
+            change: |goetia| Some(NarrowedDacl::new(goetia, NOT_READABLE)),
+            said: vec![MAY_NOT_BE_READ.to_string()],
+        },
+        Start {
+            name: "another owner and an entry of a kind goetia does not know",
+            inheriting: false,
+            change: |goetia| {
+                set_owner(goetia, USERS);
+                // An entry for one property of a directory service's object: type 5.
+                Some(NarrowedDacl::new(
+                    goetia,
+                    "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;WD)\
+                     (OA;;FR;bf967aba-0de6-11d0-a285-00aa003049e2;;BU)",
+                ))
+            },
+            said: vec![
+                owned_by_users,
+                "  - should not be there: an entry of a kind goetia does not know (type 5)".to_string(),
+            ],
         },
     ]
 }
@@ -625,29 +678,81 @@ fn a_link_or_a_file_in_the_folders_place_is_refused_with_no_command() {
     assert!(printed_statements(&said).is_empty(), "a file: {said}");
 }
 
+/// A link or a file is told from a folder where its permissions may not be read too.
+#[skuld::test]
+fn a_link_or_a_file_whose_permissions_may_not_be_read_is_refused_with_no_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let goetia = goetia_folder(dir.path());
+    let target = tempfile::tempdir().unwrap();
+    crate::backend::scm::shim::acl::acl_tests::windows::junction(&goetia, target.path());
+
+    let unreadable = NarrowedDacl::new(&goetia, NOT_READABLE);
+    let said = refusal(dir.path());
+    assert!(printed_statements(&said).is_empty(), "a link: {said}");
+    assert!(said.contains("delete the folder"), "a link: {said}");
+    drop(unreadable);
+    fs::remove_dir(&goetia).unwrap();
+
+    fs::write(&goetia, "").unwrap();
+    let _unreadable = NarrowedDacl::new(&goetia, NOT_READABLE);
+    let said = refusal(dir.path());
+    assert!(printed_statements(&said).is_empty(), "a file: {said}");
+    assert!(said.contains("delete the folder"), "a file: {said}");
+}
+
+/// The refusal of `Goetia\<changed>` that `change` changes after it was found as made, while `Goetia\<judged>` is
+/// judged. An empty name is `Goetia` itself.
+fn refusal_of_a_folder_changed_while_judged(
+    program_data: &Path,
+    (judged, changed): (&str, &str),
+    change: impl Fn(&Path),
+) -> String {
+    make_goetia_folders(program_data, |_| Ok(Judged::Unjudged)).unwrap();
+    // `components` drops the separator that joining an empty name leaves.
+    let under = |name: &str| -> std::path::PathBuf { goetia_folder(program_data).join(name).components().collect() };
+    let (judged, changed) = (under(judged), under(changed));
+
+    let refused = make_goetia_folders(program_data, |path| {
+        if path != judged {
+            return Ok(Judged::Unjudged);
+        }
+        change(&changed);
+        enabled().judge(path)
+    })
+    .unwrap_err();
+
+    let said = refused.report().to_string();
+    assert!(said.contains(&format!("refusing {}:", changed.display())), "{said}");
+    assert_eq!(printed_statements(&said).len(), 1, "{said}");
+    said
+}
+
+const JUDGED_AND_CHANGED: [(&str, &str); 3] = [("", ""), ("logs", ""), ("logs", "logs")];
+
 /// A folder of goetia's that another account takes over after it was found as made, while it or one in it is judged,
 /// is refused with what differs and the command too.
 #[skuld::test]
 fn a_folder_changed_while_it_is_judged_is_refused_with_the_command(#[fixture(scm_group)] _group: &Group) {
-    for (judged, changed) in [("", ""), ("logs", ""), ("logs", "logs")] {
+    for folders in JUDGED_AND_CHANGED {
         let dir = tempfile::tempdir().unwrap();
-        make_goetia_folders(dir.path(), |_| Ok(Judged::Unjudged)).unwrap();
-        // `components` drops the separator that joining an empty name leaves.
-        let under = |name: &str| -> std::path::PathBuf { goetia_folder(dir.path()).join(name).components().collect() };
-        let (judged, changed) = (under(judged), under(changed));
 
-        let refused = make_goetia_folders(dir.path(), |path| {
-            if path != judged {
-                return Ok(Judged::Unjudged);
-            }
-            set_owner(&changed, USERS);
-            enabled().judge(path)
-        })
-        .unwrap_err();
+        let said = refusal_of_a_folder_changed_while_judged(dir.path(), folders, |changed| set_owner(changed, USERS));
 
-        let said = refused.report().to_string();
-        assert!(said.contains(&format!("refusing {}:", changed.display())), "{said}");
         assert!(said.contains(&format!("  - owner: {};", users())), "{said}");
-        assert_eq!(printed_statements(&said).len(), 1, "{said}");
+    }
+}
+
+/// So is one whose permissions may no longer be read.
+#[skuld::test]
+fn a_folder_made_unreadable_while_it_is_judged_is_refused_with_the_command(#[fixture(scm_group)] _group: &Group) {
+    for folders in JUDGED_AND_CHANGED {
+        let dir = tempfile::tempdir().unwrap();
+        let narrowed = RefCell::new(None);
+
+        let said = refusal_of_a_folder_changed_while_judged(dir.path(), folders, |changed| {
+            *narrowed.borrow_mut() = Some(NarrowedDacl::new(changed, NOT_READABLE));
+        });
+
+        assert!(said.lines().any(|line| line == MAY_NOT_BE_READ), "{said}");
     }
 }
