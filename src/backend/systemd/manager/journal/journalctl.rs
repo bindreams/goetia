@@ -1,9 +1,10 @@
 //! The real journal: `journalctl`, run once per query, with the environment every `systemctl` of
 //! goetia's gets (no `SYSTEMD_*` of the caller's).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _};
+use std::os::unix::fs::DirEntryExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -119,17 +120,22 @@ impl Query {
 /// What [`journal_files`] found, compared whole.
 #[derive(Default, PartialEq)]
 struct Listing {
-    /// The paths of the journal's files (`*.journal`, `*.journal~`).
-    files: BTreeSet<PathBuf>,
+    /// The journal's files (`*.journal`, `*.journal~`), each with its inode number: journald rewrites an
+    /// archived file under the same name.
+    files: BTreeMap<PathBuf, u64>,
     /// The paths that could not be listed, each with why.
     unlisted: BTreeMap<PathBuf, io::ErrorKind>,
 }
 
 impl Listing {
-    /// The paths in `directory`; none where it cannot be listed, which is kept in `unlisted`.
-    fn paths_in(&mut self, directory: &Path) -> Result<Vec<PathBuf>> {
-        let listed: io::Result<Vec<PathBuf>> = std::fs::read_dir(directory)
-            .and_then(|entries| entries.map(|entry| entry.map(|entry| entry.path())).collect());
+    /// The paths in `directory`, each with its inode number; none where it cannot be listed, which is kept
+    /// in `unlisted`.
+    fn paths_in(&mut self, directory: &Path) -> Result<Vec<(PathBuf, u64)>> {
+        let listed: io::Result<Vec<(PathBuf, u64)>> = std::fs::read_dir(directory).and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| (entry.path(), entry.ino())))
+                .collect()
+        });
         match listed {
             Ok(paths) => Ok(paths),
             Err(e) => {
@@ -154,13 +160,15 @@ fn journal_files(directories: &[PathBuf]) -> Result<Listing> {
     };
     let mut listing = Listing::default();
     for directory in directories {
-        for path in listing.paths_in(directory)? {
+        for (path, inode) in listing.paths_in(directory)? {
             if is_journal(&path) {
-                listing.files.insert(path);
+                listing.files.insert(path, inode);
                 continue;
             }
             let below = listing.paths_in(&path)?;
-            listing.files.extend(below.into_iter().filter(is_journal));
+            listing
+                .files
+                .extend(below.into_iter().filter(|(path, _)| is_journal(path)));
         }
     }
     Ok(listing)
@@ -306,11 +314,11 @@ struct Running {
 
 /// The lines `journalctl -o json` writes, one entry each.
 ///
-/// `journalctl` lists the journal's files, then opens each by name, and leaves out one journald renames in
-/// between, possibly with exit 0. A follower opens it later, and still skips the entries in it that are
-/// older than one it has already read. It writes nothing before it has opened every file (and, following,
-/// set its watches and listed them again), so [`Lines::check`] asks again, with no cap, until the
-/// [`Listing`] is the same before the query and at its first output or end. That is from the source of
+/// `journalctl` lists the journal's files, then opens each by name, and leaves out one journald renames or
+/// replaces in between, possibly with exit 0. A follower opens it later, and still skips the entries in it
+/// that are older than one it has already read. It writes nothing before it has opened every file (and,
+/// following, set its watches and listed them again), so [`Lines::check`] asks again, with no cap, until
+/// the [`Listing`] is the same before the query and at its first output or end. That is from the source of
 /// systemd 243, 255, 255.4 and 259.
 struct Lines {
     query: Query,
