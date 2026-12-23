@@ -242,6 +242,10 @@ impl TaskXml {
         self.account.clone()
     }
 
+    pub(crate) fn id(&self) -> &Id {
+        &self.id
+    }
+
     /// The definition as read of a task registered for `registered`, which is not the blob's account (the account
     /// was deleted and created again, say). [`TaskXml::parse`] reads the account from the blob alone; the caller
     /// that has looked the registration's principal up says what it is for, and [`Display`](fmt::Display) shows

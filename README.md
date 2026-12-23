@@ -874,8 +874,8 @@ All under `goetia daemon`, as for a service:
   ones, or the ones the schedule compiles to). A task with no
   schedule has nothing to arm: `enable` is refused, naming the missing
   schedule, and its `enabled` is always `false`. On Windows, `enable` and
-  `disable` of a task that runs as a real user need `GOETIA_SERVICE_PASSWORD`
-  (see [Task accounts on Windows](#task-accounts-on-windows)). Arming makes up
+  `disable` of a task that runs as a real user need the user's password
+  (see [Passwords of Windows accounts](#passwords-of-windows-accounts)). Arming makes up
   no run (see catch-up, above).
 - **`disable`** disarms it. A run in flight carries on. On Windows it removes
   the task's triggers, which also stops a repetition in progress; a trigger
@@ -1217,8 +1217,8 @@ in 48 can be refused. The way out is to split the schedule across two tasks.
 ### Task accounts on Windows
 
 A task runs as SYSTEM, LocalService or NetworkService, or as a real user. A real
-user's task logs on with a password read from `GOETIA_SERVICE_PASSWORD`, as a
-service's does, and `install` grants the account `SeBatchLogonRight`; a virtual
+user's task logs on with the user's password, as a service's does (see
+[Passwords of Windows accounts](#passwords-of-windows-accounts)), and `install` grants the account `SeBatchLogonRight`; a virtual
 account (`NT SERVICE\...`) is refused for a task (Task Scheduler cannot run one).
 `enable` and `disable` of such a task re-register it and need the password;
 `uninstall` never does, so a task whose account was deleted or whose password
@@ -1236,7 +1236,7 @@ starts nothing and raises nothing.
   while the change, or an `uninstall`, is under way does not run, even when the
   change is then refused. If the change fails after the old task was removed,
   nothing is installed at the id: install again, and `enable` it if it was
-  armed. A wrong `GOETIA_SERVICE_PASSWORD` fails that way: Task Scheduler
+  armed. A wrong password fails that way: Task Scheduler
   checks it only when it registers the new task.
 - A task whose user was deleted and created again keeps the old account's SID,
   so `install` shows it as a conflict naming that SID; `install --force` (with
@@ -1244,7 +1244,8 @@ starts nothing and raises nothing.
   or renamed shows the same conflict, and `install --force` then works only
   with a `user:` that exists (moving the task to another account takes
   `--force` too). `enable` and `disable` refuse until then. While the account
-  cannot be looked up (an unreachable domain), the check is skipped.
+  cannot be looked up (an unreachable domain), a command that only reads the
+  task skips the check, with a warning, and `enable` and `disable` fail.
 - An install or an `uninstall` that did not finish can leave the task switched
   off and its run records closed: nothing starts it, and `start`, `run`,
   `enable`, `disable`, and a `stop` that finds a run to wait for fail saying
@@ -1514,6 +1515,79 @@ as it was.
 
 Installing a manifest of the other type over an installed daemon removes the old
 one first (see [Tasks](#ids-are-one-namespace)).
+
+## Passwords of Windows accounts
+
+A daemon that runs as a real Windows user logs on with the user's password; one that runs as SYSTEM,
+LocalService, NetworkService or a virtual account (`NT SERVICE\...`) needs none and is never given one.
+goetia needs the password to install such a daemon, and to `enable` and `disable` such a task, which
+registers it again. It never reads a password from `goetia.yaml`. The password comes from the first of:
+
+1. `GOETIA_SERVICE_PASSWORD`, when it is set. An empty value is the empty password, and a value that is
+   not valid Unicode fails the command.
+2. A prompt on the console, when the command asks (below). It names the account and the daemon, and
+   draws one `*` for each character typed; Backspace deletes one. When the stars run onto a second row
+   of the window, Backspace still deletes, but the stars on the row above stay: hold it until everything
+   is deleted and type the password again, or cancel and rerun the command. An empty line is refused with
+   "a password is required" and asked again. Ctrl+D or Esc cancels the prompt; Ctrl+C stops the command.
+   Ctrl+Break ends goetia at once and leaves the console in the prompt's mode, so what you type next may
+   not show: open a new console.
+3. Neither: the command fails before it changes that daemon, naming the account.
+
+cmd and Windows PowerShell 5.1 cannot give a variable an empty value: `set GOETIA_SERVICE_PASSWORD=`
+and `$env:GOETIA_SERVICE_PASSWORD = ''` remove it. PowerShell 7.6 and Git Bash can. In PowerShell the value
+stays set for the rest of the session, so remove it after the command:
+
+```powershell
+$env:GOETIA_SERVICE_PASSWORD = ''   # PowerShell 7.6 (pwsh)
+goetia daemon install -f goetia.yaml
+Remove-Item Env:GOETIA_SERVICE_PASSWORD
+```
+
+```bash
+GOETIA_SERVICE_PASSWORD= goetia daemon install -f goetia.yaml   # Git Bash
+```
+
+```console
+$ goetia daemon install -f goetia.yaml
+Password of task account `alice` for `nightly`: ***
+```
+
+`install`, `enable` and `disable` take `--interactive` and `--no-interactive`. A command asks only when
+stdin is a console and stderr a terminal (the prompt reads the console's keys and is drawn on stderr), and
+then unless `--no-interactive`. On a console with no window, which some programs give the commands they start,
+it asks only with `--interactive`. A scheduled task, a service or a hidden window can have a console that
+nobody sees, and goetia waits there for an answer. Set `GOETIA_SERVICE_PASSWORD` or pass `--no-interactive`.
+mintty and other MSYS terminals give goetia a console unless their pseudo console is off
+(`MSYS=disable_pcon`), when they hand it a pipe instead. With stdin redirected away from the console (such a
+pipe included) or stderr redirected, nothing is asked, whatever the flags. A command that needs a password and
+does not ask fails and says to set the variable or, without `--no-interactive`, what would let it ask (run from
+a console, without redirecting stderr, or both; on a console with no window, run in a console window or with
+`--interactive`).
+On Linux and macOS nothing is asked and the flags change nothing.
+
+Each account is asked once per command, and its answer goes to every daemon and every write of the
+command that runs as it: `install --enable` of a task asks once, and `enable` of two tasks that run as
+different users asks for each user's password. `alice`, `.\alice` and `HOST\alice` are one account. A
+password Task Scheduler refuses as wrong fails that task. SCM does not check a service's password when the
+service is installed: a wrong one fails every start of the service, `install --start`'s included. Each
+time Task Scheduler refuses a task's password, or a service cannot start because its account could not log
+on, goetia forgets the password typed at the prompt for that account, and the next daemon of the command that
+needs the account's password asks for it again (`start` and `restart` ask for none). When goetia cannot tell
+which account refused, it forgets every account's answer. A service keeps the password it was installed
+with, and an install that finds the service up to date writes none, so uninstall the service and install it
+again to give it the right one.
+`install` asks only when it will change the daemon, and while holding no lock, so no other goetia command
+waits while you type. It reads what is installed first: a daemon
+that is up to date, or a conflict without `--force`, asks nothing. When it cannot tell, it may ask. If
+something else changes the daemon between that read and the install's own, and the install then has to
+change it, it asks at that point, which may be while it holds the machine's install lock. Every goetia
+command that takes that lock waits until you answer: installs of tasks and `protocol: plain` services, a
+`protocol: native` service that replaces a task, and uninstalls. Once you have answered, `install`, `enable`
+and `disable` read what is installed again before they change it. After a cancelled prompt, every daemon
+of the command that runs as that account fails with nothing of it changed. After Ctrl+C, the daemon that asked
+fails with nothing of it changed and the command stops: the daemons after it are not tried, `install --enable
+--start` does not start, and the command exits `0xC000013A`, as a console process ended by Ctrl+C does.
 
 ## The service host on Windows
 
@@ -2320,15 +2394,16 @@ Two rules come before the numbers:
    `grep` has distinguished "no match" from "could not read the file" since
    v7 Unix.
 
-| Code  | Name          | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Anchored to                                                                                               |
-| ----- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `0`   | success       | The state is as asked, or the question was fully answered.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | —                                                                                                         |
-| `1`   | error         | An operation was attempted and failed, or was refused outright. `kill` of a daemon with no process is this: nothing was killed.                                                                                                                                                                                                                                                                                                                                                                                                                                       | —                                                                                                         |
-| `2`   | usage         | The command line was rejected before anything ran — by clap, or by one of `dispatch`'s refusals (`--json` on a subcommand that does not implement it; a wait flag on an `install` with no `--start`).                                                                                                                                                                                                                                                                                                                                                                 | clap's own default: the same code bash and argparse use for "the parser, not the program, rejected this". |
-| `3`   | drift         | A determinate "installed state differs from the manifest" answer. Only `diff` returns it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Nothing; app-specific.                                                                                    |
-| `4`   | indeterminate | A question goetia could not answer about an id: its state, whether it is occupied at all, or the outcome of a request goetia did not wait out — it stopped waiting, never waited, or lost track of it — or whether a request reached the manager at all, when goetia lost the tool carrying it after it may have started; or whether a start the manager accepted took effect, when its state then read back as not established; or, on launchd, which definition a job loaded during `install` holds, or what took a plist's place after `install` booted out a job. | The LSB init-script convention's "service status unknown".                                                |
-| `5`   | conflict      | An installed artifact was modified outside goetia and `--force` was not given. See below: `--force` is not always the remedy.                                                                                                                                                                                                                                                                                                                                                                                                                                         | Nothing; app-specific — which is why `5` is the code that moved rather than usage errors.                 |
-| `run` | the run's own | `daemon run` of a task, once the run has ended: the program's exit code, or `128` plus the signal that ended it. A program's `1` and `4` and goetia's own are indistinguishable. When goetia could not run the task, or could not tell how the run ended, it exits `1` or `4` as above. Outside the precedence below.                                                                                                                                                                                                                                                 | The program's own status.                                                                                 |
+| Code         | Name          | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Anchored to                                                                                               |
+| ------------ | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `0`          | success       | The state is as asked, or the question was fully answered.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | —                                                                                                         |
+| `1`          | error         | An operation was attempted and failed, or was refused outright. `kill` of a daemon with no process is this: nothing was killed.                                                                                                                                                                                                                                                                                                                                                                                                                                       | —                                                                                                         |
+| `2`          | usage         | The command line was rejected before anything ran — by clap, or by one of `dispatch`'s refusals (`--json` on a subcommand that does not implement it; a wait flag on an `install` with no `--start`).                                                                                                                                                                                                                                                                                                                                                                 | clap's own default: the same code bash and argparse use for "the parser, not the program, rejected this". |
+| `3`          | drift         | A determinate "installed state differs from the manifest" answer. Only `diff` returns it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Nothing; app-specific.                                                                                    |
+| `4`          | indeterminate | A question goetia could not answer about an id: its state, whether it is occupied at all, or the outcome of a request goetia did not wait out — it stopped waiting, never waited, or lost track of it — or whether a request reached the manager at all, when goetia lost the tool carrying it after it may have started; or whether a start the manager accepted took effect, when its state then read back as not established; or, on launchd, which definition a job loaded during `install` holds, or what took a plist's place after `install` booted out a job. | The LSB init-script convention's "service status unknown".                                                |
+| `5`          | conflict      | An installed artifact was modified outside goetia and `--force` was not given. See below: `--force` is not always the remedy.                                                                                                                                                                                                                                                                                                                                                                                                                                         | Nothing; app-specific — which is why `5` is the code that moved rather than usage errors.                 |
+| `0xC000013A` | interrupted   | Windows only: a person pressed Ctrl+C at a password prompt, and the command stopped. cmd shows it as `-1073741510`.                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `STATUS_CONTROL_C_EXIT`, the exit code of a console process ended by Ctrl+C.                              |
+| `run`        | the run's own | `daemon run` of a task, once the run has ended: the program's exit code, or `128` plus the signal that ended it. A program's `1` and `4` and goetia's own are indistinguishable. When goetia could not run the task, or could not tell how the run ended, it exits `1` or `4` as above. Outside the precedence below.                                                                                                                                                                                                                                                 | The program's own status.                                                                                 |
 
 `2` and `4` are the two that must not be renumbered for tidiness: both are
 tied to a convention outside goetia.
@@ -2338,7 +2413,7 @@ tied to a convention outside goetia.
 When more than one outcome applies in the same run, the winner is:
 
 ```
-1 > 4 > 5 > 3 > 0
+0xC000013A > 1 > 4 > 5 > 3 > 0
 ```
 
 **This is a rule about which outcome wins, not an ordering of the

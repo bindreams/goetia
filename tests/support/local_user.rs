@@ -1,6 +1,12 @@
 //! A local account a test creates and removes.
 
-use super::{cleanup, cmd};
+use std::sync::{Arc, Mutex};
+
+use goetia::backend::scm::manager::{PasswordPrompt, PasswordRequest};
+use goetia::error::PromptError;
+use goetia::spec::DaemonKind;
+
+use super::{cleanup, cmd, install_lock};
 
 /// A local account, deleted on drop.
 pub struct LocalUserGuard {
@@ -28,7 +34,7 @@ impl LocalUserGuard {
         &self.name
     }
 
-    fn sid(&self) -> Vec<u8> {
+    pub fn sid(&self) -> Vec<u8> {
         goetia::testing::sid_for_account_name(&self.name)
             .unwrap_or_else(|e| panic!("resolve the SID of `{}`: {}", self.name, e.report()))
     }
@@ -53,5 +59,78 @@ impl Drop for LocalUserGuard {
             &[&["user", &self.name, "/delete"]],
             |run| run.stderr.contains("2221"),
         ));
+    }
+}
+
+/// A prompt that answers [`LocalUserGuard::PASSWORD`] (after the answers [`Self::answering_first`] states) and records
+/// each ask in a call list, such as a `FakeProvider`'s, so the list shows when it was asked among the install's
+/// steps: as [`Self::ASK`], or as [`Self::ASK_UNDER_LOCK`] when the asking thread holds the install lock.
+pub struct RecordingPrompt {
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    /// The SID of the account of each ask, in order.
+    asked: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The kind of the daemon of each ask, in order.
+    kinds: Arc<Mutex<Vec<DaemonKind>>>,
+    /// The answers given before [`LocalUserGuard::PASSWORD`], in order.
+    first: Mutex<Vec<&'static str>>,
+}
+
+impl RecordingPrompt {
+    pub const ASK: &'static str = "ask";
+    pub const ASK_UNDER_LOCK: &'static str = "ask under the install lock";
+
+    pub fn new(calls: &Arc<Mutex<Vec<&'static str>>>) -> Self {
+        Self {
+            calls: Arc::clone(calls),
+            asked: Arc::default(),
+            kinds: Arc::default(),
+            first: Mutex::default(),
+        }
+    }
+
+    /// This prompt, giving `answers` before [`LocalUserGuard::PASSWORD`].
+    pub fn answering_first(self, answers: &[&'static str]) -> Self {
+        Self {
+            first: Mutex::new(answers.to_vec()),
+            ..self
+        }
+    }
+
+    /// The SIDs of the accounts of its asks, in order; it outlives the prompt the manager holds.
+    pub fn asked(&self) -> Arc<Mutex<Vec<Vec<u8>>>> {
+        Arc::clone(&self.asked)
+    }
+
+    /// The kinds of the daemons of its asks, as [`Self::asked`] gives the accounts.
+    pub fn kinds(&self) -> Arc<Mutex<Vec<DaemonKind>>> {
+        Arc::clone(&self.kinds)
+    }
+}
+
+impl PasswordPrompt for RecordingPrompt {
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String, PromptError> {
+        self.asked.lock().unwrap().push(request.sid.to_vec());
+        self.kinds.lock().unwrap().push(request.kind);
+        let call = match install_lock::held_by_this_thread() {
+            true => Self::ASK_UNDER_LOCK,
+            false => Self::ASK,
+        };
+        self.calls.lock().unwrap().push(call);
+        let mut first = self.first.lock().unwrap();
+        let answer = if first.is_empty() {
+            LocalUserGuard::PASSWORD
+        } else {
+            first.remove(0)
+        };
+        Ok(answer.to_owned())
+    }
+}
+
+/// A prompt no test expects to be asked.
+pub struct NeverAsked;
+
+impl PasswordPrompt for NeverAsked {
+    fn ask(&self, request: &PasswordRequest<'_>) -> Result<String, PromptError> {
+        panic!("the password of `{}` was asked for", request.account)
     }
 }

@@ -5,7 +5,7 @@ fn exit_codes_combine_by_precedence() {
     use ExitCode::*;
 
     assert!(
-        [Success, Drift, Conflict, Indeterminate, Error, Usage]
+        [Success, Drift, Conflict, Indeterminate, Error, Interrupted, Usage]
             .windows(2)
             .all(|w| w[0] < w[1])
     );
@@ -20,6 +20,11 @@ fn exit_code_numbers_are_the_documented_ones() {
         (ExitCode::Drift, 3),
         (ExitCode::Indeterminate, 4),
         (ExitCode::Conflict, 5),
+        // A console's Ctrl+C: STATUS_CONTROL_C_EXIT on Windows, 128 plus SIGINT elsewhere.
+        (
+            ExitCode::Interrupted,
+            if cfg!(windows) { 0xC000_013A_u32 as i32 } else { 130 },
+        ),
     ] {
         assert_eq!(code.code(), number, "{code:?}");
     }
@@ -37,6 +42,23 @@ fn of_maps_an_error_by_whether_it_left_the_outcome_open() {
 
     assert_eq!(ExitCode::of(&in_doubt), ExitCode::Indeterminate);
     assert_eq!(ExitCode::of(&failed), ExitCode::Error);
+}
+
+/// A person who stopped the command at a password prompt is told apart from a failure, wherever the error that says
+/// so is carried.
+#[skuld::test]
+fn of_maps_an_interrupted_prompt_to_interrupted() {
+    let interrupted = || crate::Error::PromptInterrupted {
+        account: "alice".to_owned(),
+        kind: crate::spec::DaemonKind::Task,
+    };
+    let carried = crate::Error::Step {
+        what: "enable `x`".to_owned(),
+        source: Box::new(interrupted()),
+    };
+
+    assert_eq!(ExitCode::of(&interrupted()), ExitCode::Interrupted);
+    assert_eq!(ExitCode::of(&carried), ExitCode::Interrupted);
 }
 
 #[skuld::test]

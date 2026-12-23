@@ -599,7 +599,14 @@ fn up_to_date_in(fake: &Fake, spec: &DaemonSpec, scope: &mut CreatedDirs) -> Res
     let mgr = over(fake.clone());
     let definition = units_of(spec);
     let mut held = Backend::reserve(&mgr, &[Step::Install], Budget::DEFAULT).expect("reserve");
-    Backend::begin_install(&mgr, spec, &definition, &mut held).expect("begin");
+    Backend::begin_install(
+        &mgr,
+        spec,
+        &definition,
+        || -> Result<bool> { panic!("an install that asks nothing read ahead") },
+        &mut held,
+    )
+    .expect("begin");
     mgr.ensure_beside(spec, &definition, &fragment(spec), scope, &mut held)
 }
 

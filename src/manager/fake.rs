@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use crate::backend::{
-    Decoded, InstalledDefinition, InstalledService, Marker, NativeRestart, OutputSource, ReadOutcome, RunHandle, Scan,
-    ScanEntry, Standing, Unnamed, WriteOutcome,
+    Decoded, EnableOutcome, InstalledDefinition, InstalledService, Marker, NativeRestart, OutputSource, ReadOutcome,
+    RunHandle, Scan, ScanEntry, Standing, Unnamed, WriteOutcome,
 };
 use crate::blob::{self, Blob};
 use crate::decide::{ExternalConfig, Outcome};
@@ -186,8 +186,9 @@ struct Store {
     taken_back: usize,
     /// Ids whose service is gone by the time it is regenerated against or its live state is queried.
     live_status_gone: BTreeSet<String>,
-    /// Text another process puts at an id just before this Fake's next write there, by id.
-    interlopers: BTreeMap<String, String>,
+    /// What another process does at an id just before this Fake's next write, `enable` or `disable` there, by id: the
+    /// text it puts there, or `None` for a removal.
+    interlopers: BTreeMap<String, Option<String>>,
     /// What the manager applies to an id from outside its artifact, by id; absent means none.
     externals: BTreeMap<String, ExternalConfig>,
     writes: usize,
@@ -200,6 +201,14 @@ struct Store {
     calls: Vec<(&'static str, String)>,
     /// The id of every `read_for_install`, kept apart from `calls`: a read is no request to the manager.
     install_reads: Vec<String>,
+    /// Which `read_for_install` of an id fails, if seeded, counted from 1: see [`Fake::seed_install_read_fails`].
+    install_read_fails: BTreeMap<String, usize>,
+    /// Whether `begin_install` asks whether the install writes: see [`Fake::seed_reads_ahead`].
+    reads_ahead: bool,
+    /// What each of those asks was told.
+    read_ahead: Vec<bool>,
+    /// What `installed` warns of at an id, if seeded: see [`Fake::seed_installed_warning`].
+    installed_warnings: BTreeMap<String, String>,
     prepared: Vec<(Vec<Step>, Budget)>,
     /// What a run of each task does, by id; absent means a clean exit and no output.
     run_scripts: BTreeMap<String, RunScript>,
@@ -539,6 +548,31 @@ impl Fake {
         state.installed_fails.insert(id.to_string(), Failure(Arc::new(error)));
     }
 
+    /// Test-only seeding: reading back what is installed at `id` warns with `line`, as a Windows task's does when
+    /// the account it is registered for cannot be looked up.
+    pub fn seed_installed_warning(&self, id: &str, line: &str) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        state.installed_warnings.insert(id.to_string(), line.to_string());
+    }
+
+    /// Test-only seeding: `begin_install` asks whether the install writes, as SCM's does to ask for a password
+    /// before its lock.
+    pub fn seed_reads_ahead(&self) {
+        self.state.lock().expect("Fake mutex poisoned").reads_ahead = true;
+    }
+
+    /// What each install that [read ahead](Self::seed_reads_ahead) was told, in order.
+    pub fn read_ahead(&self) -> Vec<bool> {
+        self.state.lock().expect("Fake mutex poisoned").read_ahead.clone()
+    }
+
+    /// Test-only seeding: the `nth` read an install makes of `id`, counted from 1, fails, as when what is installed
+    /// becomes unreadable between the read ahead of the install's scope and the one under it.
+    pub fn seed_install_read_fails(&self, id: &str, nth: usize) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        state.install_read_fails.insert(id.to_string(), nth);
+    }
+
     /// Test-only seeding: what `uninstall` of an id that is not installed cleans up (see
     /// `Backend::uninstall_absent`) fails with what `error` makes, as a backend's sweep does for a file
     /// it cannot delete.
@@ -590,7 +624,15 @@ impl Fake {
     /// it writes nothing and loses the race for real.
     pub fn seed_write_interloper(&self, id: &str, text: impl Into<String>) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.interlopers.insert(id.to_string(), text.into());
+        state.interlopers.insert(id.to_string(), Some(text.into()));
+    }
+
+    /// Test-only seeding: while the next `enable` or `disable` at `id` waits, another process replaces what is
+    /// there with `text`, or removes it (`None`), as when a person types the password of a Windows task's account.
+    /// That call changes nothing and answers `Raced`.
+    pub fn seed_enable_interloper(&self, id: &str, text: Option<String>) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        state.interlopers.insert(id.to_string(), text);
     }
 
     /// Test-only seeding: the manager applies `external` to `id` from outside its artifact, as
@@ -844,9 +886,39 @@ impl Store {
             id: id.as_str().to_string(),
         })
     }
+
+    /// What was seeded to happen at `id` ([`Store::interlopers`]) happens. Whether anything was.
+    fn interlope(&mut self, id: &str) -> bool {
+        match self.interlopers.remove(id) {
+            None => return false,
+            Some(None) => {
+                self.entries.remove(id);
+            }
+            Some(Some(text)) => {
+                let entry = Entry {
+                    text,
+                    enabled: self.entries.get(id).is_some_and(|entry| entry.enabled),
+                    state: State::Stopped,
+                    runs: Runs::default(),
+                };
+                self.entries.insert(id.to_string(), entry);
+            }
+        }
+        true
+    }
 }
 
 impl Fake {
+    /// `enable` and `disable`: `Raced` when something was seeded to happen meanwhile.
+    fn set_enabled(&self, snapshot: &Artifact, enabled: bool) -> Result<EnableOutcome> {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        if state.interlope(snapshot.id().as_str()) {
+            return Ok(EnableOutcome::Raced);
+        }
+        state.confirm(snapshot)?.enabled = enabled;
+        Ok(EnableOutcome::Done)
+    }
+
     /// [`Fake::seed_native_restart`]'s restart of a service the gate passed. Recorded as `restart`.
     fn restart_natively(&self, snapshot: Artifact) -> Result<()> {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
@@ -907,7 +979,19 @@ impl crate::backend::Backend for Fake {
     }
 
     /// An opaque id, then no manager. Before `read`, which has no way to say a manager is missing.
-    fn begin_install(&self, spec: &DaemonSpec, _desired: &String, _reservation: &mut ()) -> Result<FakeScope> {
+    fn begin_install(
+        &self,
+        spec: &DaemonSpec,
+        _desired: &String,
+        writes: impl FnOnce() -> Result<bool>,
+        _reservation: &mut (),
+    ) -> Result<FakeScope> {
+        // Not under the mutex: `writes` reads through this fake.
+        let reads_ahead = self.state.lock().expect("Fake mutex poisoned").reads_ahead;
+        if reads_ahead {
+            let writes = writes()?;
+            self.state.lock().expect("Fake mutex poisoned").read_ahead.push(writes);
+        }
         let state = self.state.lock().expect("Fake mutex poisoned");
         if state.opaque.contains(spec.common().id.as_str()) {
             return Err(Store::undetermined(&spec.common().id));
@@ -976,8 +1060,13 @@ impl crate::backend::Backend for Fake {
     /// Recorded (see [`Fake::install_reads`]), then what `read` answers: the fake has one store.
     fn read_for_install(&self, spec: &DaemonSpec) -> Result<ReadOutcome<Artifact>> {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.install_reads.push(spec.common().id.as_str().to_string());
-        state.read(&spec.common().id)
+        let id = &spec.common().id;
+        state.install_reads.push(id.as_str().to_string());
+        let nth = state.install_reads.iter().filter(|read| *read == id.as_str()).count();
+        if state.install_read_fails.get(id.as_str()) == Some(&nth) {
+            return Err(Store::undetermined(id));
+        }
+        state.read(id)
     }
 
     fn installed(&self, snapshot: &Artifact) -> Result<InstalledDefinition<String>> {
@@ -993,6 +1082,7 @@ impl crate::backend::Backend for Fake {
                 .get(id.as_str())
                 .cloned()
                 .unwrap_or(ExternalConfig::Absent),
+            warning: state.installed_warnings.get(id.as_str()).cloned(),
         })
     }
 
@@ -1008,17 +1098,7 @@ impl crate::backend::Backend for Fake {
         _reservation: &mut (),
     ) -> Result<WriteOutcome> {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
-        if let Some(text) = state.interlopers.remove(spec.common().id.as_str()) {
-            state.entries.insert(
-                spec.common().id.as_str().to_string(),
-                Entry {
-                    text,
-                    enabled: false,
-                    state: State::Stopped,
-                    runs: Runs::default(),
-                },
-            );
-        }
+        state.interlope(spec.common().id.as_str());
         state.writes += 1;
         scope.made |= state.write_makes.contains(spec.common().id.as_str());
         if let Some(left) = state.write_races.get_mut(spec.common().id.as_str())
@@ -1165,16 +1245,12 @@ impl crate::backend::Backend for Fake {
         }
     }
 
-    fn enable(&self, snapshot: Artifact, _reservation: &mut ()) -> Result<()> {
-        let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.confirm(&snapshot)?.enabled = true;
-        Ok(())
+    fn enable(&self, snapshot: Artifact, _reservation: &mut ()) -> Result<EnableOutcome> {
+        self.set_enabled(&snapshot, true)
     }
 
-    fn disable(&self, snapshot: Artifact) -> Result<()> {
-        let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.confirm(&snapshot)?.enabled = false;
-        Ok(())
+    fn disable(&self, snapshot: Artifact) -> Result<EnableOutcome> {
+        self.set_enabled(&snapshot, false)
     }
 
     fn start(&self, snapshot: Artifact, budget: Budget, _reservation: &mut ()) -> Result<()> {

@@ -1304,7 +1304,7 @@ fn real_account_gets_service_logon_right(#[fixture(scm_group)] _group: &Group) {
 
     // The real proof: the service can actually reach RUNNING under this
     // account. Without `SeServiceLogonRight`, `StartServiceW` fails with
-    // error 1069 (`ERROR_LOGON_FAILURE`) — `start` uses a real
+    // error 1069 (`ERROR_SERVICE_LOGON_FAILED`) — `start` uses a real
     // `NotifyServiceStatusChangeW` wait (`scm_wait`), so this either
     // observes RUNNING or fails immediately, never hanging on a poll.
     let mgr = Scm::new();
