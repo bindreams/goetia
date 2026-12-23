@@ -547,9 +547,11 @@ impl JournalOutput {
     /// each line of the stream as it is written, then, once the follower is stopped and the journal
     /// synced, the stream's lines it had not yet delivered. The marker line is not shown.
     ///
-    /// A run whose marker is not in the journal after all that (journald's rate limit dropped it, or
-    /// systemd 255.0 skipped it) shows a note instead of lines ([`NO_MARKER`]); that is no failure. Any
-    /// other failure ends the stream and is returned.
+    /// A live read that fails is no failure of the stream: a note says so at once, and the rest of the
+    /// output is shown when the run has ended. Nor is a run whose marker is not in the journal after all
+    /// that (journald's rate limit dropped it, or systemd 255.0 skipped it), which shows a note instead of
+    /// lines ([`NO_MARKER`]). Any other failure ends the stream and is returned: of the read at the end, of
+    /// a write to `out`, or an entry that does not say what goetia needs of it.
     pub(crate) fn stream(self, out: &mut dyn Write, ended: &Receiver<()>, exit_recorded: &AtomicBool) -> Result<()> {
         let JournalOutput {
             unit,
@@ -560,41 +562,24 @@ impl JournalOutput {
             watcher,
         } = self;
         let query = stdout_query(&unit);
-        let mut follower = journal.follow(
+        let mut selection = Selection::new(&invocation);
+        let follower = journal.follow(
             Scope::Output,
             &query,
             cursor.as_ref(),
             RotationCheck::Throughout,
             &mut draws,
-        )?;
-        // Closed when the live read is over, which releases the thread that waits for the run's end.
-        let (finished, watching) = crossbeam_channel::bounded::<()>(0);
-        let (done, watcher_done) = crossbeam_channel::bounded::<()>(0);
-        // Nothing but the watcher wakes a read blocked on the follower, so with no watcher there is
-        // no read: the follower is dropped on this return, which ends its `journalctl`.
-        if watcher
-            .hand(Watch {
-                ended: ended.clone(),
-                finished: watching,
-                stop: follower.stop(),
-                done,
-            })
-            .is_err()
-        {
-            return Err(Error::os(
-                "follow the run's output",
-                std::io::Error::other("the thread that ends the read when the run ends is gone"),
-            ));
+        );
+        if let LiveOutcome::ReadFailed(e) = live(&mut selection, follower, watcher, out, ended)? {
+            let note = format!(
+                "note: the run's output can no longer be shown as it is written ({}); the rest is shown when the \
+                 run ends\n",
+                e.report()
+            );
+            output::show(out, note.as_bytes())?;
         }
-
-        let mut selection = Selection::new(&invocation);
-        let live = live(&mut selection, follower.as_mut(), out);
-        drop(finished);
-        // Nothing is sent: the watcher closes this when it holds no more of the follower, so that the
-        // child is gone when the follower is dropped below.
-        while watcher_done.recv().is_ok() {}
-        drop(follower);
-        live?;
+        // Closed, never sent on. Already closed where the live read ended with the run.
+        while ended.recv().is_ok() {}
         rest(
             journal.as_ref(),
             &query,
@@ -602,6 +587,7 @@ impl JournalOutput {
             selection,
             &mut draws,
             out,
+            // Stored before `ended` is closed.
             exit_recorded.load(Ordering::SeqCst),
         )
     }
@@ -651,16 +637,70 @@ impl Selection {
     }
 }
 
-/// Writes each line of the run the follower delivers, until it ends (it was stopped).
-fn live(selection: &mut Selection, follower: &mut dyn Follower, out: &mut dyn Write) -> Result<()> {
-    while let Some(entry) = follower.next()? {
+/// How the live read of a run's output went.
+enum LiveOutcome {
+    /// The run ended, and the follower was stopped.
+    Ended,
+    /// The journal could not be followed, from the start or any further.
+    ReadFailed(Error),
+}
+
+/// Writes each line of the run that `follower`, as [`Journal::follow`] answered, delivers, until `ended`
+/// is closed or the follower fails. `Err` is a failure of `out`, or an entry `selection` cannot take.
+/// The follower's `journalctl` is gone when this returns.
+fn live(
+    selection: &mut Selection,
+    follower: Result<Box<dyn Follower>>,
+    watcher: Standby<Watch>,
+    out: &mut dyn Write,
+    ended: &Receiver<()>,
+) -> Result<LiveOutcome> {
+    let mut follower = match follower {
+        Ok(follower) => follower,
+        Err(e) => return Ok(LiveOutcome::ReadFailed(e)),
+    };
+    // Closed when the live read is over, which releases the thread that waits for the run's end.
+    let (finished, watching) = crossbeam_channel::bounded::<()>(0);
+    let (done, watcher_done) = crossbeam_channel::bounded::<()>(0);
+    // Nothing but the watcher wakes a read blocked on the follower, so with no watcher there is
+    // no read.
+    if watcher
+        .hand(Watch {
+            ended: ended.clone(),
+            finished: watching,
+            stop: follower.stop(),
+            done,
+        })
+        .is_err()
+    {
+        return Ok(LiveOutcome::ReadFailed(Error::os(
+            "follow the run's output",
+            std::io::Error::other("the thread that ends the read when the run ends is gone"),
+        )));
+    }
+
+    let shown = show_followed(selection, follower.as_mut(), out);
+    drop(finished);
+    // Nothing is sent: the watcher closes this when it holds no more of the follower, so that the
+    // child is gone when the follower is dropped on return.
+    while watcher_done.recv().is_ok() {}
+    shown
+}
+
+/// Writes each line of the run the follower delivers, until it ends (it was stopped) or fails.
+fn show_followed(selection: &mut Selection, follower: &mut dyn Follower, out: &mut dyn Write) -> Result<LiveOutcome> {
+    loop {
+        let entry = match follower.next() {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return Ok(LiveOutcome::Ended),
+            Err(e) => return Ok(LiveOutcome::ReadFailed(e)),
+        };
         let mut line = Vec::new();
         selection.take(&entry, &mut line)?;
         if !line.is_empty() {
             output::show(out, &line)?;
         }
     }
-    Ok(())
 }
 
 /// What the run wrote that the follower had not delivered, after the journal is synced: `query`'s
