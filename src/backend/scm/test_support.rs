@@ -236,7 +236,7 @@ fn set_entries(path: &std::path::Path, entries: &[(&str, &str)]) {
         .collect();
     let descriptor = crate::backend::scm::shim::acl::Descriptor::from_sddl(&format!("D:P{sddl}")).unwrap();
     let (file, made) = descriptor
-        .open_always_for_dacl(path, false)
+        .open_always_for_dacl(path)
         .unwrap_or_else(|e| panic!("open {} to set {sddl}: {e}", path.display()));
     assert!(!made, "{} was not there", path.display());
     descriptor.set_dacl_of(&file).unwrap();

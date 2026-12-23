@@ -7,8 +7,8 @@
 //! takes to make it a mount point to any folder (measured on windows-2022 and windows-2025); no permission
 //! closes that, since an account that writes records needs the right (`Descriptor::for_runs`). What the
 //! elevated side does to the directory is therefore done through one handle, opened without following a
-//! link and refused when it shows one ([`Dir::open`]); a removal alone takes a link and deletes it
-//! ([`Dir::open_even_if_link`]).
+//! link and refused when it shows one ([`Dir::open`]), or through one opened from that handle ([`open_again`]); a
+//! removal alone takes a link and deletes it ([`Dir::open_even_if_link`]).
 //!
 //! Measured: a handle held while the account makes the directory a mount point stays on the directory
 //! itself. Its listing is empty and every open relative to it, a create too, fails with
@@ -46,7 +46,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileDispositionInfoEx,
     FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
+    READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::RtlFreeUnicodeString;
@@ -104,10 +104,10 @@ impl Dir {
         Self::open_with(path, ACCESS)?.not_a_link()
     }
 
-    /// [`Dir::open`] of a task's records directory, for a handle that will also write its permissions and, with
-    /// `owner`, its owner. A link is [`Error::RecordsDirLink`].
-    pub(super) fn open_for_dacl(path: &Path, owner: bool) -> crate::error::Result<Dir> {
-        let access = ACCESS | WRITE_DAC | READ_CONTROL | if owner { WRITE_OWNER } else { 0 };
+    /// Opens a task's records directory for [`Descriptor::apply_to`] and nothing else: the handle can read and change
+    /// its permissions and tell a link, not list it or open what is in it. A link is [`Error::RecordsDirLink`].
+    pub(super) fn open_for_dacl(path: &Path) -> crate::error::Result<Dir> {
+        let access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
         let dir = Self::open_with(path, access).map_err(|e| Error::os_at("open", path, e))?;
         if dir.link {
             return Err(dir.link_refusal());
@@ -470,6 +470,27 @@ fn open_for_alone(path: &Path, access: u32, options: u32) -> io::Result<File> {
     nt_create(null_mut(), &name.0, access, SHARE_ALL, FILE_OPEN, options, None).map_err(io_error)
 }
 
+/// Opens the file or folder that `file` is open on again, for `access` alone, shared for everything: the same object,
+/// wherever its path leads by now. `NtCreateFile` and not `ReOpenFile`, which is access denied for a folder (measured).
+pub(in crate::backend::scm) fn open_again(file: &File, access: u32) -> io::Result<File> {
+    // An empty name, relative to a handle, is what the handle is open on.
+    let name = UNICODE_STRING {
+        Length: 0,
+        MaximumLength: 0,
+        Buffer: null_mut(),
+    };
+    nt_create(
+        file.as_raw_handle() as HANDLE,
+        &name,
+        access,
+        SHARE_ALL,
+        FILE_OPEN,
+        FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
+        None,
+    )
+    .map_err(io_error)
+}
+
 /// A path in the form `NtCreateFile` takes, as `RtlDosPathNameToNtPathName_U_WithStatus` allocated it, freed on drop.
 struct NtPath(UNICODE_STRING);
 
@@ -480,7 +501,7 @@ impl Drop for NtPath {
     }
 }
 
-/// `NtCreateFile` of `name`, relative to the directory `root` or, when it is null, a full NT path. See
+/// `NtCreateFile` of `name`, relative to what `root` is open on or, when it is null, a full NT path. See
 /// [`Dir::open_in`] for the rest; nothing is added to `options`.
 fn nt_create(
     root: HANDLE,
