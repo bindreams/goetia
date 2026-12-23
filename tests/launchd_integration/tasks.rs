@@ -14,7 +14,7 @@ use std::io::{BufRead as _, BufReader};
 #[cfg(feature = "cli")]
 use std::os::unix::fs::PermissionsExt as _;
 #[cfg(feature = "cli")]
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -32,6 +32,8 @@ use crate::launchd::{
     timer_enabled_path, timer_staging_path,
 };
 use crate::support::cron_oracle::assert_next_run_strict;
+#[cfg(feature = "cli")]
+use crate::support::tasks::ChildGuard;
 use crate::support::tasks::{
     Held, Lines, assert_same_text, id_of, run_task, sh, status_with_result, task_status, with_logs,
 };
@@ -75,18 +77,6 @@ struct StopOnDrop(Id);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         drop(Launchd::new().stop(&self.0, Some(Budget::Unbounded)));
-    }
-}
-
-/// Kills and reaps a child process on drop.
-#[cfg(feature = "cli")]
-struct ChildGuard(Child);
-
-#[cfg(feature = "cli")]
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        drop(self.0.kill());
-        drop(self.0.wait());
     }
 }
 

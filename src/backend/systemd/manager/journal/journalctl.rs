@@ -8,7 +8,7 @@ use std::os::unix::fs::DirEntryExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::{Cursor, Entries, Entry, Follower, Journal, Match, Scope, Stop};
+use super::{Cursor, Entries, Entry, Follower, Journal, Match, RotationCheck, Scope, Stop};
 use crate::backend::bounded::{self, Finished, Reservation};
 use crate::backend::client::{Client as _, ClientError, Real, Wait};
 use crate::backend::systemd::manager::systemctl::environment;
@@ -49,10 +49,11 @@ impl Journalctl {
     }
 
     /// A `journalctl` with `arguments`, started, its output read by the caller and its diagnostics written to
-    /// `stderr`. `follows`: the query does not end on its own.
-    fn query(&self, arguments: Vec<String>, follows: bool, stderr: File) -> Result<Lines> {
+    /// `stderr`.
+    fn query(&self, arguments: Arguments, kind: QueryKind, stderr: File) -> Result<Lines> {
         let query = Query {
-            argv: self.program.iter().cloned().chain(arguments).collect(),
+            program: self.program.clone(),
+            arguments,
             directories: self.directories.clone(),
             stderr,
         };
@@ -61,16 +62,49 @@ impl Journalctl {
             query,
             running: Arc::new(Mutex::new(Running { child, stopped: false })),
             lines: stdout,
-            unchecked: Some(before),
-            follows,
+            before,
+            checked: Checked::Nothing,
+            kind,
             ended: false,
         })
     }
 }
 
+/// Whether a query ends on its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueryKind {
+    /// It ends once it has given what the journal holds.
+    Read,
+    /// It ends only when stopped.
+    Follow(RotationCheck),
+}
+
+struct Arguments {
+    options: Vec<String>,
+    /// The entry it reads after (`--after-cursor`).
+    after: Option<Cursor>,
+    matches: Vec<String>,
+}
+
+impl Arguments {
+    fn to_vec(&self) -> Vec<String> {
+        let after = self
+            .after
+            .iter()
+            .map(|cursor| format!("--after-cursor={}", cursor.as_str()));
+        self.options
+            .iter()
+            .cloned()
+            .chain(after)
+            .chain(self.matches.iter().cloned())
+            .collect()
+    }
+}
+
 /// What it takes to run one query's `journalctl`, as often as it has to be asked.
 struct Query {
-    argv: Vec<String>,
+    program: Vec<String>,
+    arguments: Arguments,
     /// Where the journal's files are.
     directories: Vec<PathBuf>,
     /// What the `journalctl` wrote on stderr, which is only read for the error of a failed exit.
@@ -85,15 +119,23 @@ struct Started {
     stdout: BufReader<cosca::PipeReader>,
 }
 
+/// What a pipe holds: one read takes all that is waiting.
+const PIPE_SIZE: usize = 64 * 1024;
+
 impl Query {
+    fn argv(&self) -> Vec<String> {
+        self.program.iter().cloned().chain(self.arguments.to_vec()).collect()
+    }
+
     fn command(&self) -> String {
-        self.argv.join(" ")
+        self.argv().join(" ")
     }
 
     fn start(&self) -> Result<Started> {
         let spawn_failed = |e: cosca::error::Error| Error::spawn(self.command(), e);
         let before = journal_files(&self.directories)?;
-        let argv: Vec<&str> = self.argv.iter().map(String::as_str).collect();
+        let argv = self.argv();
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         let diagnostics = self
             .stderr
             .try_clone()
@@ -112,7 +154,7 @@ impl Query {
         Ok(Started {
             before,
             child: Arc::new(child),
-            stdout: BufReader::new(stdout),
+            stdout: BufReader::with_capacity(PIPE_SIZE, stdout),
         })
     }
 }
@@ -201,30 +243,34 @@ fn drawn(draws: &mut Reservation) -> Result<File> {
 /// an entry with any `MESSAGE_ID` and `UNIT`.
 const FROM_PID_1: &str = "_PID=1";
 
-/// `COMMON`, then `--system` for the [`Scope::Manager`] (the one place the scope is spelled), then
-/// `options`, then `matches`, then [`FROM_PID_1`] for the [`Scope::Manager`].
-fn arguments(scope: Scope, options: &[String], matches: &[Match]) -> Vec<String> {
+/// The arguments of a query; the one place the scope is spelled.
+fn arguments(scope: Scope, options: &[&str], after: Option<&Cursor>, matches: &[Match]) -> Arguments {
     let manager = scope == Scope::Manager;
-    COMMON
-        .iter()
-        .map(|argument| argument.to_string())
-        .chain(manager.then(|| "--system".to_string()))
-        .chain(options.iter().cloned())
-        .chain(matches.iter().map(Match::argument))
-        .chain(manager.then(|| FROM_PID_1.to_string()))
-        .collect()
-}
-
-fn options(of: &[&str]) -> Vec<String> {
-    of.iter().map(|option| option.to_string()).collect()
+    Arguments {
+        options: COMMON
+            .iter()
+            .copied()
+            .chain(manager.then_some("--system"))
+            .chain(options.iter().copied())
+            // Job numbers restart with each boot.
+            .chain(matches.iter().any(|m| m.is("JOB_ID")).then_some("-b"))
+            .map(str::to_string)
+            .collect(),
+        after: after.cloned(),
+        matches: matches
+            .iter()
+            .map(Match::argument)
+            .chain(manager.then(|| FROM_PID_1.to_string()))
+            .collect(),
+    }
 }
 
 impl Journal for Journalctl {
     fn newest_first(&self, matches: &[Match]) -> Result<Box<dyn Entries>> {
         // The newest-first read is `status`'s, which draws on no reservation.
         Ok(Box::new(self.query(
-            arguments(Scope::Manager, &options(&["-r"]), matches),
-            false,
+            arguments(Scope::Manager, &["-r"], None, matches),
+            QueryKind::Read,
             diagnostics()?,
         )?))
     }
@@ -234,19 +280,12 @@ impl Journal for Journalctl {
         scope: Scope,
         matches: &[Match],
         after: Option<&Cursor>,
+        check: RotationCheck,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
-        let mut chosen = options(&["-f", "-n", "all"]);
-        // Job numbers restart with each boot.
-        if matches.iter().any(|m| m.is("JOB_ID")) {
-            chosen.push("-b".to_string());
-        }
-        if let Some(cursor) = after {
-            chosen.push(format!("--after-cursor={}", cursor.as_str()));
-        }
         Ok(Box::new(self.query(
-            arguments(scope, &chosen, matches),
-            true,
+            arguments(scope, &["-f", "-n", "all"], after, matches),
+            QueryKind::Follow(check),
             drawn(draws)?,
         )?))
     }
@@ -257,28 +296,19 @@ impl Journal for Journalctl {
         matches: &[Match],
         cursor: Option<&Cursor>,
         draws: &mut Reservation,
-    ) -> Result<Vec<Entry>> {
-        let mut chosen = Vec::new();
-        // Job numbers restart with each boot.
-        if matches.iter().any(|m| m.is("JOB_ID")) {
-            chosen.push("-b".to_string());
-        }
-        if let Some(cursor) = cursor {
-            chosen.push(format!("--after-cursor={}", cursor.as_str()));
-        }
-        let mut lines = self.query(arguments(scope, &chosen, matches), false, drawn(draws)?)?;
-        let mut all = Vec::new();
-        while let Some(entry) = lines.next()? {
-            all.push(entry);
-        }
-        Ok(all)
+    ) -> Result<Box<dyn Entries>> {
+        Ok(Box::new(self.query(
+            arguments(scope, &[], cursor, matches),
+            QueryKind::Read,
+            drawn(draws)?,
+        )?))
     }
 
     fn tail(&self) -> Result<Option<Cursor>> {
         // Before any request: a failure here sends nothing, so it draws on no reservation.
         let mut lines = self.query(
-            arguments(Scope::Output, &options(&["-n", "1"]), &[]),
-            false,
+            arguments(Scope::Output, &["-n", "1"], None, &[]),
+            QueryKind::Read,
             diagnostics()?,
         )?;
         lines.next()?.map(|entry| entry.cursor()).transpose()
@@ -312,23 +342,38 @@ struct Running {
     stopped: bool,
 }
 
+/// How much of what was read from the `journalctl` that runs now needs no further listing of the files.
+#[derive(Clone, Copy)]
+enum Checked {
+    Nothing,
+    /// The first bytes of the buffer, this many: what had been read when the files were last listed.
+    Buffered(usize),
+    Everything,
+}
+
 /// The lines `journalctl -o json` writes, one entry each.
 ///
 /// `journalctl` lists the journal's files, then opens each by name, and leaves out one journald renames or
 /// replaces in between, possibly with exit 0. A follower opens it later, and still skips the entries in it
 /// that are older than one it has already read. It writes nothing before it has opened every file (and,
-/// following, set its watches and listed them again), so [`Lines::check`] asks again, with no cap, until
-/// the [`Listing`] is the same before the query and at its first output or end. That is from the source of
-/// systemd 255, 255.4 and 259.
+/// following, set its watches and listed them again), so the first line, or the end of an output with none,
+/// is kept only if the [`Listing`] is the same as before the query. Otherwise the query is asked again,
+/// with no cap. That is from the source of systemd 255, 255.4 and 259.
+///
+/// A follower goes on opening files as journald rotates them, and can leave one out in the same way, so
+/// under [`RotationCheck::Throughout`] this holds for every line: one is given only if the files, listed
+/// after it was read, are still those before the query. It rests on the kernel: a listing waits for a
+/// rename in progress in its directory, so one made after `journalctl` found the old file gone has the new
+/// one. The query is asked again after the last entry given.
 struct Lines {
     query: Query,
     running: Arc<Mutex<Running>>,
     /// The output of the `journalctl` that runs now.
     lines: BufReader<cosca::PipeReader>,
-    /// The journal's files before that `journalctl` was started, until its output has passed the check.
-    unchecked: Option<Listing>,
-    /// The query does not end on its own: its output ending is a failure unless it was stopped.
-    follows: bool,
+    /// The journal's files before that `journalctl` was started.
+    before: Listing,
+    checked: Checked,
+    kind: QueryKind,
     ended: bool,
 }
 
@@ -337,23 +382,17 @@ impl Entries for Lines {
         if self.ended {
             return Ok(None);
         }
-        let checked = self.check();
-        // Output that did not pass is never handed out, whatever kept it from passing.
-        self.ended = !matches!(checked, Ok(true));
-        if !checked? {
+        let line = self.next_line();
+        // Output that did not pass the check is never handed out, whatever kept it from passing.
+        self.ended = !matches!(line, Ok(Some(_)));
+        let Some(line) = line? else {
             return Ok(None);
+        };
+        let entry = Entry::parse(&line)?;
+        if self.kind == QueryKind::Follow(RotationCheck::Throughout) {
+            self.query.arguments.after = Some(entry.cursor()?);
         }
-        let mut line = Vec::new();
-        self.lines
-            .read_until(b'\n', &mut line)
-            .map_err(|e| Error::os("read from `journalctl`", e))?;
-        // A line the child did not finish (it was killed mid-write) is no entry: the exit status
-        // below says whether that was a failure.
-        if line.ends_with(b"\n") {
-            return Entry::parse(&line).map(Some);
-        }
-        self.ended = true;
-        self.finish()
+        Ok(Some(entry))
     }
 }
 
@@ -363,38 +402,84 @@ impl Follower for Lines {
         Arc::new(move || {
             let mut running = running.lock().unwrap();
             running.stopped = true;
-            // A child that cannot be signalled has exited: it is ours, held by its pidfd.
+            // It fails only where `pidfd_send_signal` is refused, a call goetia requires, and not for a child
+            // that has exited.
             _ = running.child.kill();
         })
     }
 }
 
 impl Lines {
-    /// Asks until the journal's files held still while `journalctl` opened them. `false` where a [`Stop`]
-    /// came first and there is nothing to hand out: no output, or output that failed the check.
-    fn check(&mut self) -> Result<bool> {
-        while let Some(before) = self.unchecked.take() {
-            let has_output = self.wait_for_output()?;
-            if !has_output && self.running.lock().unwrap().stopped {
-                return Ok(false);
+    /// The next whole line that passed the check, or `None` at the end: the output's own, or a [`Stop`]'s,
+    /// which leaves out what did not pass.
+    fn next_line(&mut self) -> Result<Option<Vec<u8>>> {
+        let mut line = Vec::new();
+        loop {
+            let buffered = self.fill()?;
+            let at_the_end = buffered.is_empty();
+            let end = buffered
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map(|newline| newline + 1);
+            if end.is_none() && !at_the_end {
+                self.take_into(&mut line, self.lines.buffer().len());
+                continue;
             }
-            if journal_files(&self.query.directories)? != before && !self.restart()? {
-                return Ok(false);
+            if !self.is_checked(end) {
+                if at_the_end && self.running.lock().unwrap().stopped {
+                    return Ok(None);
+                }
+                if journal_files(&self.query.directories)? != self.before {
+                    if !self.restart()? {
+                        return Ok(None);
+                    }
+                    line.clear();
+                    continue;
+                }
+                self.checked = match self.kind {
+                    QueryKind::Follow(RotationCheck::Throughout) => Checked::Buffered(self.lines.buffer().len()),
+                    QueryKind::Follow(RotationCheck::AtStart) | QueryKind::Read => Checked::Everything,
+                };
             }
+            let Some(end) = end else {
+                // A line the child did not finish (it was killed mid-write) is no entry: the exit status
+                // says whether that was a failure.
+                self.finish()?;
+                return Ok(None);
+            };
+            self.take_into(&mut line, end);
+            return Ok(Some(line));
         }
-        Ok(true)
     }
 
-    /// Waits until the child has written something (`true`) or its output is at its end. Takes nothing
-    /// from the entries.
-    fn wait_for_output(&mut self) -> Result<bool> {
-        loop {
-            match self.lines.fill_buf() {
-                Ok(output) => return Ok(!output.is_empty()),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(Error::os("read from `journalctl`", e)),
+    /// Whether the line that ends at `end` in the buffer needs no listing. The output's end (`None`) needs
+    /// one only where no line has passed: nothing is given there.
+    fn is_checked(&self, end: Option<usize>) -> bool {
+        match self.checked {
+            Checked::Nothing => false,
+            Checked::Buffered(bytes) => end.is_none_or(|end| end <= bytes),
+            Checked::Everything => true,
+        }
+    }
+
+    /// Moves the first `bytes` of the buffer to the end of `line`.
+    fn take_into(&mut self, line: &mut Vec<u8>, bytes: usize) {
+        line.extend_from_slice(&self.lines.buffer()[..bytes]);
+        self.lines.consume(bytes);
+        if let Checked::Buffered(checked) = &mut self.checked {
+            // The start of a line can be taken before the listing that is made once its end is read.
+            *checked = checked.saturating_sub(bytes);
+        }
+    }
+
+    /// What was read and not yet taken, waiting for output where there is none; empty at its end.
+    fn fill(&mut self) -> Result<&[u8]> {
+        while let Err(e) = self.lines.fill_buf() {
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(Error::os("read from `journalctl`", e));
             }
         }
+        Ok(self.lines.buffer())
     }
 
     /// Ends the `journalctl` that runs and starts another in its place, unchecked, or `false` where a
@@ -418,7 +503,8 @@ impl Lines {
         let Started { before, child, stdout } = self.query.start()?;
         running.child = child;
         self.lines = stdout;
-        self.unchecked = Some(before);
+        self.before = before;
+        self.checked = Checked::Nothing;
         Ok(true)
     }
 
@@ -429,20 +515,20 @@ impl Lines {
 
     /// The output is at its end: it was stopped, or `journalctl` ended `Ok`, or failed with what it
     /// said.
-    fn finish(&mut self) -> Result<Option<Entry>> {
+    fn finish(&mut self) -> Result<()> {
         let command = self.query.command();
         let status = self.child().wait().map_err(|e| Error::spawn(command.clone(), e))?;
         if self.running.lock().unwrap().stopped {
-            return Ok(None);
+            return Ok(());
         }
         if status.success() {
-            if self.follows {
+            if self.kind != QueryKind::Read {
                 return Err(Error::os(
                     "follow the journal",
                     std::io::Error::other(format!("`{command}` ended on its own")),
                 ));
             }
-            return Ok(None);
+            return Ok(());
         }
         let mut said = Vec::new();
         // The child has exited, so what it wrote is whole.
