@@ -57,7 +57,7 @@ pub(in crate::backend::systemd::manager) struct Fake {
     unreadable: bool,
     /// `tail` fails.
     tail_fails: bool,
-    /// The read fails after the entries.
+    /// A `newest_first` fails after the entries, and every `read_after` fails.
     then_fails: bool,
     sync_fails: bool,
     state: Arc<Mutex<State>>,
@@ -91,7 +91,8 @@ impl Fake {
         self
     }
 
-    /// A journal whose read fails once it has given every entry.
+    /// A journal whose `newest_first` fails once it has given every entry, and whose `read_after`, which
+    /// gives every entry or none, fails.
     pub(in crate::backend::systemd::manager) fn then_fails(mut self) -> Fake {
         self.then_fails = true;
         self
@@ -223,6 +224,10 @@ impl Fake {
             .collect()
     }
 
+    fn failed() -> Error {
+        Error::os("read the journal", std::io::Error::other("it failed"))
+    }
+
     fn unread() -> Error {
         Error::os("read the journal", std::io::Error::other("no journal"))
     }
@@ -303,6 +308,9 @@ impl Journal for Fake {
         if self.unreadable {
             return Err(Fake::unread());
         }
+        if self.then_fails {
+            return Err(Fake::failed());
+        }
         let entries = self.state.lock().unwrap().after.pop_front().unwrap_or_default();
         Ok(self.seen(entries, matches))
     }
@@ -340,7 +348,7 @@ impl Entries for Scripted {
                 self.state.lock().unwrap().read += 1;
                 Ok(Some(entry))
             }
-            None if self.then_fails => Err(Error::os("read the journal", std::io::Error::other("it failed"))),
+            None if self.then_fails => Err(Fake::failed()),
             None => Ok(None),
         }
     }

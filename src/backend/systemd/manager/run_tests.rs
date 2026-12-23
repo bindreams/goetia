@@ -265,15 +265,15 @@ fn a_reservation_that_cannot_be_made_sends_nothing() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let log = dir.path().join("job.log");
     // A run with its output in the journal needs two files for the follower that finds its start and
-    // the read after it, one for the one that waits for its exit, the output's two, and a thread each
-    // for the start job and the output. One with a `logs` file needs the first three files and the
-    // start job's thread.
+    // the read after it, two for the one that waits for its exit and the read after that, the output's
+    // two, and a thread each for the start job and the output. One with a `logs` file needs the first
+    // four files and the start job's thread.
     for (what, spec, files_allowed, threads_allowed) in [
         ("no file", task_spec("x", "/bin/a", None), 0, 9),
-        ("four of five files", task_spec("x", "/bin/a", None), 4, 9),
+        ("five of six files", task_spec("x", "/bin/a", None), 5, 9),
         ("no thread", task_spec("x", "/bin/a", None), 9, 0),
         ("one of two threads", task_spec("x", "/bin/a", None), 9, 1),
-        ("two of three files, with logs", logged_task(&log), 2, 9),
+        ("three of four files, with logs", logged_task(&log), 3, 9),
         ("no thread, with logs", logged_task(&log), 9, 0),
     ] {
         let _files = files::temp_files(files_allowed);
@@ -293,8 +293,8 @@ fn a_reservation_that_cannot_be_made_sends_nothing() {
     }
 
     for (what, spec, files_allowed, threads_allowed) in [
-        ("journal output", task_spec("x", "/bin/a", None), 5, 2),
-        ("logs", logged_task(&log), 3, 1),
+        ("journal output", task_spec("x", "/bin/a", None), 6, 2),
+        ("logs", logged_task(&log), 4, 1),
     ] {
         let _files = files::temp_files(files_allowed);
         let _threads = threads::threads(threads_allowed);
@@ -539,8 +539,23 @@ fn the_first_terminal_entry_ends_the_wait_and_a_failure_before_any_exit_is_an_un
     }
 }
 
+/// What the wait asks for: of the entries of the run, its Starting entry and those that can say how it ended.
+fn exit_query() -> Vec<String> {
+    [
+        "UNIT=x.service".to_string(),
+        "INVOCATION_ID=inv".to_string(),
+        format!("MESSAGE_ID={STARTING}"),
+        format!("MESSAGE_ID={MAIN_PROCESS_EXITED}"),
+        format!("MESSAGE_ID={DEACTIVATED}"),
+        format!("MESSAGE_ID={FAILED_WITH_RESULT}"),
+    ]
+    .to_vec()
+}
+
+/// An entry the query does not match cannot take a follower past the exit, and "Failed with result", which
+/// it does match, has the journal read once more.
 #[skuld::test]
-fn wait_follows_the_units_entries_of_the_runs_invocation() {
+fn wait_follows_only_the_runs_starting_and_terminal_entries() {
     let journal = running(vec![deactivated("inv")]);
     let run = begun(&journal);
 
@@ -548,9 +563,64 @@ fn wait_follows_the_units_entries_of_the_runs_invocation() {
 
     assert_eq!(
         journal.followed()[1],
-        (call(&["UNIT=x.service", "INVOCATION_ID=inv"]), None),
-        "the manager's entries about the unit in this run, from the start of the boot"
+        (exit_query(), None),
+        "from the start of the journal"
     );
+    assert_eq!(journal.read_after_calls(), [], "an exit needs no second read");
+}
+
+/// A follower can pass over the exit entry in a file journald replaces and give the "Failed with result"
+/// after it. The exit is then in the journal, and a read from its start has it.
+#[skuld::test]
+fn an_exit_the_follower_passed_over_is_read_once_the_unit_is_seen_to_have_failed() {
+    let failed = || failed_with("inv", "exit-code");
+    let no_exit = "systemd failed the unit as `exit-code` and recorded no exit for the run";
+    let unread = "systemd failed the unit as `exit-code`, and the journal could not be read again for the run's exit";
+    for (what, read, expected) in [
+        (
+            "the exit, then the failure",
+            Some(vec![
+                starting(7, "inv", "c1"),
+                main_exited("inv", "exited", "3"),
+                failed(),
+            ]),
+            Ok(Exit::Code(3)),
+        ),
+        (
+            "a success, then the failure",
+            Some(vec![starting(7, "inv", "c1"), deactivated("inv"), failed()]),
+            Ok(Exit::Code(0)),
+        ),
+        (
+            "the failure alone",
+            Some(vec![starting(7, "inv", "c1"), failed()]),
+            Err((no_exit, None)),
+        ),
+        ("nothing", Some(Vec::new()), Err((no_exit, None))),
+        ("an error", None, Err((unread, Some("it failed")))),
+    ] {
+        let journal = running(vec![starting(7, "inv", "c1"), failed()]);
+        let journal = match read {
+            Some(entries) => journal.then_reads(entries),
+            None => journal.then_fails(),
+        };
+
+        let exit = begun(&journal).wait();
+
+        match (exit, expected) {
+            (Ok(exit), Ok(expected)) => assert_eq!(exit, expected, "{what}"),
+            (Err(Error::RunUnrecorded { id, reason, source }), Err((expected, cause))) => {
+                assert_eq!((id.as_str(), reason.as_str()), ("x", expected), "{what}");
+                let source = source.map(|source| source.report().to_string());
+                assert_eq!(source.is_some(), cause.is_some(), "{what}: {source:?}");
+                assert!(source.unwrap_or_default().contains(cause.unwrap_or_default()), "{what}");
+            }
+            (other, expected) => panic!("{what}: {other:?}, expected {expected:?}"),
+        }
+        assert_eq!(journal.read_after_calls(), [(exit_query(), None)], "{what}: one read");
+        assert_eq!(journal.scopes().last(), Some(&("read_after", Scope::Manager)), "{what}");
+        assert_eq!(journal.syncs(), 0, "{what}");
+    }
 }
 
 /// A wait that lost the run (the follower ended, could not be made, failed) does not know the run
