@@ -9,8 +9,12 @@
 
 use std::fs;
 #[cfg(feature = "cli")]
+use std::io::{BufRead as _, BufReader};
+#[cfg(feature = "cli")]
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "cli")]
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +39,8 @@ use crate::linux::{
 use crate::support::cleanup::DirGuard;
 use crate::support::cleanup::{remove_or_warn, warn_left_behind};
 use crate::support::cron_oracle::assert_next_run;
+#[cfg(feature = "cli")]
+use crate::support::tasks::{ChildGuard, mkfifo};
 use crate::support::tasks::{
     Held, Lines, assert_same_text, id_of, run_task, sh, status_with_result, task_status, with_logs,
 };
@@ -1497,7 +1503,11 @@ fn a_journal_file_that_appears_during_a_read_has_it_asked_again(#[fixture(system
             log.display(),
             below.display()
         );
-        let goetia = |args: &[&str]| crate::linux::goetia_logging(dir.path(), "journalctl", &before, args);
+        let goetia = |args: &[&str]| {
+            crate::linux::goetia_logging(dir.path(), "journalctl", &before, args)
+                .output()
+                .expect("spawn goetia")
+        };
 
         let run = goetia(&["daemon", "run", &id]);
         let status = goetia(&["daemon", "status", "--json", &id]);
@@ -1530,6 +1540,52 @@ fn a_journal_file_that_appears_during_a_read_has_it_asked_again(#[fixture(system
             assert!(times >= 2, "{}: {what}: asked {times} times:\n{log}", root.display());
         }
     }
+}
+
+/// A rotation during a run neither loses, repeats nor reorders a line of its output. The program waits after
+/// the first line and again after the third, so what it prints behind the rotation is shown while it runs.
+#[cfg(feature = "cli")]
+#[skuld::test(labels = [JOURNALD_CONFIG], serial = JOURNALD_CONFIG)]
+fn a_run_shown_across_a_rotation_has_each_line_once_and_in_order(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hold = dir.path().join("hold");
+    mkfifo(&hold);
+    let script = format!(
+        "echo one; read line < '{hold}'; echo two; echo three; read line < '{hold}'; echo four; exit 3",
+        hold = hold.display()
+    );
+    Systemd::new()
+        .install(&task(&id, sh(&script), None), false)
+        .expect("install");
+    // Returns once the program waits.
+    let release = || drop(fs::OpenOptions::new().write(true).open(&hold).expect("open the hold"));
+
+    let mut goetia = ChildGuard(
+        crate::linux::goetia_logging(dir.path(), "journalctl", "", &["daemon", "run", &id])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn goetia"),
+    );
+    let mut shown = BufReader::new(goetia.0.stdout.take().expect("goetia's stdout")).lines();
+    let mut next = || shown.next().expect("goetia ended early").expect("read goetia's stdout");
+    assert_eq!(next(), "one");
+    cmd::run("journalctl", &["--rotate"]).expect_ok();
+    release();
+    assert_eq!([next(), next()], ["two", "three"]);
+    release();
+
+    let rest: Vec<String> = shown.map(|line| line.expect("read goetia's stdout")).collect();
+    assert_eq!(rest, ["four"]);
+    assert_eq!(goetia.0.wait().expect("wait for goetia").code(), Some(3));
+    let log = fs::read_to_string(dir.path().join("log")).expect("read the log");
+    let follows = log
+        .lines()
+        .filter(|query| query.contains(" -f ") && query.ends_with(" _TRANSPORT=stdout"))
+        .count();
+    assert!(follows >= 2, "the output was followed {follows} times:\n{log}");
 }
 
 // An uninstall leaves no failed unit listed ===========================================================================

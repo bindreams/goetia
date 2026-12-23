@@ -1337,6 +1337,26 @@ fn what_a_failed_live_read_did_not_show_is_shown_when_the_run_ends() {
     assert_eq!(log.lock().unwrap()[1..], ["sync", "read_after"]);
 }
 
+/// A piece of a line ends where the program's text did, so a note behind it would read as the program's.
+#[skuld::test]
+fn the_note_for_a_failed_live_read_starts_a_line_of_its_own() {
+    for how in ["line-max", "nul"] {
+        let journal = JournalFake::new(Vec::new())
+            .follows_then_fails(vec![marker("c2", "s1", "inv"), broken("c3", "s1", "one", how)])
+            .then_reads(vec![line("c4", "s1", "two")]);
+
+        let (result, out) = shown_after_the_end(&journal);
+
+        result.expect("the output is whole");
+        let piece = if how == "nul" { "one\0" } else { "one" };
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{piece}\n{}two\n", not_live(NO_FOLLOWER)),
+            "{how}"
+        );
+    }
+}
+
 #[skuld::test]
 fn a_follower_that_cannot_start_leaves_the_output_to_the_last_read() {
     let journal = JournalFake::new(Vec::new()).follow_fails().then_reads(vec![

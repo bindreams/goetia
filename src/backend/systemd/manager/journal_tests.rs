@@ -712,21 +712,31 @@ fn a_stopped_follower_ends_with_no_error_and_leaves_no_child() {
 /// A follow does not end: a `journalctl` that exited by itself has lost the journal.
 #[skuld::test]
 fn a_follower_that_ends_on_its_own_is_the_error() {
-    let journal = sh(r#"printf '{"N":"1"}\n'"#);
-    let mut follower = journal
-        .follow(
-            Scope::Manager,
-            &[Match::new("UNIT", "x.service")],
-            None,
-            RotationCheck::AtStart,
-            &mut one(),
-        )
-        .expect("spawn");
+    for (ends, said) in [
+        ("exit 0", "ended on its own"),
+        ("echo 'Bad message' >&2; exit 1", "Bad message"),
+    ] {
+        for check in [RotationCheck::AtStart, RotationCheck::Throughout] {
+            let journal = sh(&format!(r#"printf '{{"__CURSOR":"only"}}\n'; {ends}"#));
+            let mut follower = journal
+                .follow(
+                    Scope::Manager,
+                    &[Match::new("UNIT", "x.service")],
+                    None,
+                    check,
+                    &mut one(),
+                )
+                .expect("spawn");
 
-    assert!(follower.next().expect("the entry").is_some());
-    let e = follower.next().expect_err("it ended");
+            assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("only"));
+            let Err(e) = follower.next() else {
+                panic!("{ends}, {check:?}: no error");
+            };
 
-    assert!(e.report().to_string().contains("ended on its own"), "{e}");
+            let report = e.report().to_string();
+            assert!(report.contains(said), "{ends}, {check:?}: {report}");
+        }
+    }
 }
 
 // A rotation during a read ============================================================================================
@@ -1202,6 +1212,49 @@ exec sleep 100000"#;
     writeln!(gate).expect("open the gate");
 
     assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("again"));
+}
+
+/// A line that takes more than one read is given whole where the files are the same: one whose beginning
+/// came with the line before it, and one longer than a read can be.
+#[skuld::test]
+fn a_line_that_takes_several_reads_is_given_whole() {
+    let long = 3 * 64 * 1024;
+    for (what, beginning, end, length) in [
+        (
+            "cut in two",
+            r#"{"__CURSOR":"second","MESSAGE":"be"#,
+            r#"printf 'fore"}\n'"#.to_string(),
+            "before".len(),
+        ),
+        (
+            "longer than a read",
+            "",
+            format!(
+                r#"printf '{{"__CURSOR":"second","MESSAGE":"'; head -c {long} /dev/zero | tr '\0' x; printf '"}}\n'"#
+            ),
+            long,
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let script = counted(
+            dir.path(),
+            &format!(
+                r#"printf '{{"__CURSOR":"first"}}\n{beginning}'
+read -r line < gate
+{end}
+exec sleep 100000"#
+            ),
+        );
+        let (mut follower, mut gate) = followed_throughout(dir.path(), &script);
+        assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("first"), "{what}");
+
+        writeln!(gate).expect("open the gate");
+
+        let entry = follower.next().expect("no error").expect("an entry");
+        assert_eq!(entry.get("__CURSOR"), Some("second"), "{what}");
+        assert_eq!(entry.bytes("MESSAGE").map(<[u8]>::len), Some(length), "{what}");
+        assert_eq!(calls(dir.path()), 1, "{what}");
+    }
 }
 
 /// The entry is left to the read its caller makes after the last one given.
