@@ -467,6 +467,7 @@ impl Lines {
         line.extend_from_slice(&self.lines.buffer()[..bytes]);
         self.lines.consume(bytes);
         if let Checked::Buffered(checked) = &mut self.checked {
+            // The start of a line can be taken before the listing that is made once its end is read.
             *checked = checked.saturating_sub(bytes);
         }
     }
