@@ -215,7 +215,8 @@ impl Scm {
     /// lock. Every goetia command that takes that lock (an install of a task or a `protocol: plain` service, a
     /// `protocol: native` service that replaces a task, an uninstall) waits while a prompt is open under it.
     /// Once a person has answered, a write reads what is installed again before it changes anything.
-    /// A manager with no prompt refuses such a write with [`Error::PasswordRequired`]. `prompt` is asked once per
+    /// A manager with no prompt refuses an install that will write, or an `enable` or `disable`, with
+    /// [`Error::PasswordRequired`]. `prompt` is asked once per
     /// account, and again after Task Scheduler rejects the account's password ([`Error::TaskPasswordRejected`]) or SCM
     /// refuses a start of a service that runs as it ([`Error::ServiceLogonFailed`]); after a
     /// [`Error::PromptInterrupted`], never again. The answers stay in memory for the manager's life, so a manager with
@@ -294,18 +295,15 @@ impl Scm {
 
     /// Asks the prompt for the password of the account an install of `spec` as `desired` registers, before the install
     /// lock, when [`identity::ask_ahead`] says to, so that no install waits while a person types; the writes ask again
-    /// and get the same answer. Nothing is looked up or read without a prompt.
+    /// and get the same answer. An install that writes and has no way to get the password fails here.
     fn ask_ahead(
         &self,
         spec: &DaemonSpec,
         desired: &WindowsDefinition,
         writes: impl FnOnce() -> Result<bool>,
     ) -> Result<()> {
-        let Ok(prompt) = &self.prompt else {
-            return Ok(());
-        };
         identity::ask_ahead(
-            prompt,
+            self.prompt.as_ref().map_err(|absence| *absence),
             &registered_name(desired),
             &spec.common().id,
             spec.kind(),

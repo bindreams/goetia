@@ -175,16 +175,17 @@ pub(in crate::backend::scm) fn variable_password() -> Result<Option<String>> {
     variable_from(std::env::var(PASSWORD_VARIABLE))
 }
 
-/// Asks `prompt` for the password of `name`, the account daemon `id` of `kind` runs as, ahead of an install, as
-/// [`password`] would, so that the install's writes take the answer again without asking.
+/// Sees to it, ahead of an install, that its writes will have the password of `name`, the account daemon `id` of `kind`
+/// runs as: asks `prompt` for it as [`password`] would, so that they take the answer again without asking, and fails as
+/// [`password`] would when nothing gives one.
 ///
-/// Does nothing when the variable is set. Otherwise `account` looks the account up, and only for a user does `writes`
-/// say whether the install writes: the prompt is asked for a user when it does. An account the lookup refuses (none by
-/// that name, no user) is reported by the write, which refuses it too. A `writes` that fails counts as a write: it
-/// reads without the lock, and the read under it reports. Fails, for an install that writes, when the lookup failed
-/// otherwise or the prompt does, with a failed `writes` first ([`Error::Both`]).
+/// Does nothing when the variable gives a password, or when `account` finds no user to ask for: a service account, or
+/// one the write refuses. Otherwise `writes` says whether the install writes, and only one that does goes on. A
+/// `writes` that fails counts as a write when somebody can be asked: it reads without the lock, and the read under
+/// it reports. When nobody can be, the install goes on, and that read decides. Fails, for an install that writes, when
+/// the lookup failed otherwise too, with a failed `writes` first ([`Error::Both`]).
 pub(in crate::backend::scm) fn ask_ahead(
-    prompt: &Remembered,
+    prompt: Prompt<'_>,
     name: &str,
     id: &Id,
     kind: DaemonKind,
@@ -249,15 +250,15 @@ fn password_from(
 /// [`ask_ahead`] over the variable's lookup `var`.
 fn ask_ahead_from(
     var: std::result::Result<String, std::env::VarError>,
-    prompt: &Remembered,
+    prompt: Prompt<'_>,
     name: &str,
     id: &Id,
     kind: DaemonKind,
     account: impl FnOnce() -> Result<DaemonAccount>,
     writes: impl FnOnce() -> Result<bool>,
 ) -> Result<()> {
-    // Nothing would be asked, so nothing is read.
-    if !matches!(var, Err(std::env::VarError::NotPresent)) {
+    // The writes have their password, so nothing is read.
+    if var.is_ok() {
         return Ok(());
     }
     let user = match account() {
@@ -267,24 +268,16 @@ fn ask_ahead_from(
         // under the lock.
         Err(e) => Err(e),
     };
+    let can_ask = prompt.is_ok() && matches!(var, Err(std::env::VarError::NotPresent));
     // Read without the lock, so another install may be mid-change: an error asks, and the read under the lock
     // decides and reports.
     let read = match writes() {
         Ok(false) => return Ok(()),
         Ok(true) => None,
+        Err(_) if !can_ask => return Ok(()),
         Err(e) => Some(e),
     };
-    let asked = user.and_then(|user| {
-        ask(
-            prompt,
-            &PasswordRequest {
-                account: name,
-                sid: user.sid(),
-                id,
-                kind,
-            },
-        )
-    });
+    let asked = user.and_then(|user| password_from(var, prompt, name, id, kind, || Ok(user.sid().clone())));
     // The read's failure is why this asked, and may be why the lookup or the ask failed too.
     asked.map(drop).map_err(|e| match read {
         Some(read) => Error::Both {

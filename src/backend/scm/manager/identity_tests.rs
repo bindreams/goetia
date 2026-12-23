@@ -299,40 +299,59 @@ enum Lookup {
     Fails,
 }
 
-/// [`ask_ahead`]'s contract, case by case: what is looked up, planned and asked, and when the install fails.
+/// How [`ask_ahead`] ends.
+#[derive(Debug, PartialEq)]
+enum End {
+    GoesOn,
+    /// [`Error::PasswordRequired`], with why nobody was asked.
+    Required(PromptAbsence),
+    /// [`Error::InvalidPassword`].
+    Invalid,
+    /// Any other error.
+    Fails,
+}
+
+/// [`ask_ahead`]'s contract, case by case: what is looked up, planned and asked, and how it ends.
 #[skuld::test]
-fn ahead_of_an_install_the_prompt_is_asked_only_for_a_users_write() {
+fn ahead_of_an_install_a_users_write_has_its_password_or_fails() {
+    use End::{Fails, GoesOn, Invalid, Required};
     let unset = || Err(std::env::VarError::NotPresent);
+    let garbled = || Err(not_unicode());
     let set = || Ok("hunter2".to_owned());
-    let typed = Reply::Typed("typed");
+    let typed = Ok(Reply::Typed("typed"));
+    let (nobody, declined) = (Err(PromptAbsence::NoConsole), Err(PromptAbsence::Declined));
     let (writes, user) = (Plan::Writes, Lookup::User);
-    // (variable, prompt, lookup, plan, looked up, planned, asked, fails)
-    for (case, (var, answer, lookup, plan, looked_up, planned, asked, fails)) in [
-        (set(), typed, user, writes, false, false, false, false),
-        (Err(not_unicode()), typed, user, writes, false, false, false, false),
-        (unset(), typed, Lookup::Service, writes, true, false, false, false),
-        (unset(), typed, Lookup::NoUser, writes, true, false, false, false),
-        (unset(), typed, user, Plan::WritesNothing, true, true, false, false),
+    let nothing = Plan::WritesNothing;
+    // (variable, prompt, lookup, plan, looked up, planned, asked, end)
+    #[rustfmt::skip]
+    let cases = [
+        (set(), typed, user, writes, false, false, false, GoesOn),
+        (set(), nobody, user, writes, false, false, false, GoesOn),
+        (garbled(), typed, user, writes, true, true, false, Invalid),
+        (garbled(), typed, user, nothing, true, true, false, GoesOn),
+        (garbled(), typed, user, Plan::Fails, true, true, false, GoesOn),
+        (garbled(), nobody, user, writes, true, true, false, Invalid),
+        (garbled(), typed, Lookup::Service, writes, true, false, false, GoesOn),
+        (unset(), typed, Lookup::Service, writes, true, false, false, GoesOn),
+        (unset(), typed, Lookup::NoUser, writes, true, false, false, GoesOn),
+        (unset(), typed, user, nothing, true, true, false, GoesOn),
         // An install that writes nothing needs no account, so it does not fail for one that cannot be looked up.
-        (
-            unset(),
-            typed,
-            Lookup::Fails,
-            Plan::WritesNothing,
-            true,
-            true,
-            false,
-            false,
-        ),
-        (unset(), typed, Lookup::Fails, writes, true, true, false, true),
-        (unset(), typed, user, Plan::Fails, true, true, true, false),
-        (unset(), typed, user, writes, true, true, true, false),
-        (unset(), Reply::Failed, user, writes, true, true, true, true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let prompt = Stated::new(answer);
+        (unset(), typed, Lookup::Fails, nothing, true, true, false, GoesOn),
+        (unset(), typed, Lookup::Fails, writes, true, true, false, Fails),
+        (unset(), typed, user, Plan::Fails, true, true, true, GoesOn),
+        (unset(), typed, user, writes, true, true, true, GoesOn),
+        (unset(), Ok(Reply::Failed), user, writes, true, true, true, Fails),
+        (unset(), nobody, user, writes, true, true, false, Required(PromptAbsence::NoConsole)),
+        (unset(), declined, user, writes, true, true, false, Required(PromptAbsence::Declined)),
+        (unset(), nobody, user, nothing, true, true, false, GoesOn),
+        (unset(), nobody, user, Plan::Fails, true, true, false, GoesOn),
+        (unset(), nobody, Lookup::Service, writes, true, false, false, GoesOn),
+        (unset(), nobody, Lookup::NoUser, writes, true, false, false, GoesOn),
+    ];
+    for (case, (var, prompt, lookup, plan, looked_up, planned, asked, end)) in cases.into_iter().enumerate() {
+        let stated = prompt.map(Stated::new);
+        let remembered = stated.as_ref().map(Stated::remembered);
+        let prompt = remembered.as_ref().map_err(|absence| **absence);
         let (plans, lookups) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
         let plan = || {
             plans.set(plans.get() + 1);
@@ -354,21 +373,19 @@ fn ahead_of_an_install_the_prompt_is_asked_only_for_a_users_write() {
                 Lookup::Fails => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
             }
         };
-        let ahead = ask_ahead_from(
-            var,
-            &prompt.remembered(),
-            "alice",
-            &nightly(),
-            DaemonKind::Task,
-            lookup,
-            plan,
-        );
-        assert_eq!(ahead.is_err(), fails, "case {case}: {ahead:?}");
+        let ahead = ask_ahead_from(var, prompt, "alice", &nightly(), DaemonKind::Task, lookup, plan);
+        let ended = match &ahead {
+            Ok(()) => GoesOn,
+            Err(Error::PasswordRequired { absence, .. }) => Required(*absence),
+            Err(Error::InvalidPassword { .. }) => Invalid,
+            Err(_) => Fails,
+        };
+        assert_eq!(ended, end, "case {case}: {ahead:?}");
         assert_eq!(lookups.get(), usize::from(looked_up), "case {case}: looked up");
         assert_eq!(plans.get(), usize::from(planned), "case {case}: planned");
         let expected = if asked { vec![asked_for_alice()] } else { vec![] };
         assert_eq!(
-            prompt.asked(),
+            stated.map_or_else(|_| vec![], |stated| stated.asked()),
             expected,
             "case {case}: asked by the SID the lookup found"
         );
@@ -397,7 +414,7 @@ fn a_failed_read_ahead_is_reported_with_the_lookup_or_ask_that_then_failed() {
         };
         let err = ask_ahead_from(
             Err(std::env::VarError::NotPresent),
-            &prompt.remembered(),
+            Ok(&prompt.remembered()),
             "alice",
             &nightly(),
             DaemonKind::Task,

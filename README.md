@@ -1535,7 +1535,7 @@ registers it again. It never reads a password from `goetia.yaml`. The password c
    of the window, Backspace still deletes, but the stars on the row above stay: hold it until everything
    is deleted and type the password again, or cancel and rerun the command. An empty line is refused with
    "a password is required" and asked again. Ctrl+D or Esc cancels the prompt; Ctrl+C stops the command.
-3. Neither: the command fails before it changes anything, naming the account.
+3. Neither: the command fails before it changes that daemon, naming the account.
 
 cmd and Windows PowerShell 5.1 cannot give a variable an empty value: `set GOETIA_SERVICE_PASSWORD=`
 and `$env:GOETIA_SERVICE_PASSWORD = ''` remove it. PowerShell 7.6 and Git Bash can. In PowerShell the value

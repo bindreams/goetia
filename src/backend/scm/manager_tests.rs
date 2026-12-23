@@ -1806,8 +1806,7 @@ fn a_manager_with_nobody_to_ask_refuses_an_install_that_writes_ahead_of_its_lock
         std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
         "this test needs GOETIA_SERVICE_PASSWORD unset"
     );
-    let name = identity::account_name_of_sid(&crate::elevation::test_support::process_user_sid())
-        .expect("the account this test runs as has a name");
+    let name = own_account();
     identity::require_user_account(&name, None).expect("precondition: this test runs as a user");
     let task = crate::backend::scm::test_support::task_spec_as(User::Name(name.clone()), None);
     let desired = WindowsDefinition::Task(
