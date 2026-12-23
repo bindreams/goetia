@@ -1699,7 +1699,9 @@ refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gi
 
 A link or a file in the place of one of these folders is refused without a command,
 whatever its owner and permissions: delete the link or file itself, not what a link leads
-to, and `install` makes the folder.
+to, and `install` makes the folder. If it was in the place of `Goetia` or `Goetia\runs`,
+then run `install` for every task again: goetia keeps each task's run records in a folder in
+`Goetia\runs` that only the install of that task makes.
 
 ### Shipping the shim from a library
 

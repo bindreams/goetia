@@ -2,27 +2,25 @@
 //! are asked for, never built from an environment variable a process may have changed.
 
 use std::ffi::OsString;
-use std::fs::Metadata;
 use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
-use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
-use super::dir::open_to_read_permissions;
+use super::dir::{ParentDir, open_to_read_permissions};
+use super::link::reparse_tag;
 use super::shim::acl::{
-    Descriptor, Judged, account_name, differences, display_path, file_owner, files_inherit_otherwise, is_as_wanted,
-    is_trusted, is_unreadable, missing_components, open_unfollowed, read_permissions, require_acls_under,
+    Descriptor, Judged, account_name, appeared, differences, display_path, file_owner, files_inherit_otherwise,
+    is_as_wanted, is_trusted, is_unreadable, missing_components, open_unfollowed, read_permissions, require_acls_under,
     restoring_command,
 };
 use super::sid::administrators;
 use super::wide::units_until_nul;
-use crate::error::{Error, OwnFolderFound, Result};
+use crate::error::{Error, OwnFolderFound, OwnFolderKind, Result};
 
 /// The machine's `%ProgramData%`: where goetia keeps what its services and tasks write (the shim's
 /// log, the run records). The one answer to the question; nothing else reads the environment for it.
@@ -89,11 +87,11 @@ impl OwnFolder {
 ///
 /// Each folder is judged by `judge` before it is made and after, so that what a folder inherits from
 /// its ancestors is judged once it is there, and what it is left as is judged whichever step found
-/// it. A missing folder is made in the folder that judgement judged ([`Judged`]); one that appears while its parent is
-/// judged is held to how it is made, and one that appears after that (as it is made) is refused, never adopted. One
-/// that is there is held to how it is made before it is judged, so that one made otherwise (an older goetia's) is
-/// refused as not as made, not for the rights it holds. Call it from every elevated write that registers a
-/// shim.
+/// it. A missing `Goetia` is made in the folder that judgement judged ([`Judged`]), and a missing `logs` in `Goetia`
+/// itself, never through a link ([`ensure_as_made`]). One that appears while its parent is judged is held to how it is
+/// made, and one that appears after that (as it is made) is refused, never adopted. One that is there is held to how it
+/// is made before it is judged, so that one made otherwise (an older goetia's) is refused as not as made, not for the
+/// rights it holds. Call it from every elevated write that registers a shim.
 pub(crate) fn make_goetia_folders(program_data: &Path, judge: impl Fn(&Path) -> Result<Judged>) -> Result<()> {
     goetia_folders(program_data, judge, Making::Make).map(drop)
 }
@@ -147,10 +145,12 @@ pub(crate) fn ownership(folder: &Path) -> Result<FolderOwnership> {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(FolderOwnership::Foreign),
         Err(e) => return Err(Error::os_at("read the owner of", folder, e)),
     };
-    let metadata = file
+    let reparse = reparse_tag(&file).map_err(|e| Error::os_at("read the type of", folder, e))?;
+    let directory = file
         .metadata()
-        .map_err(|e| Error::os_at("read the type of", folder, e))?;
-    if !is_plain_directory(&metadata) || !is_trusted(&file_owner(&file, folder)?) {
+        .map_err(|e| Error::os_at("read the type of", folder, e))?
+        .is_dir();
+    if reparse.is_some() || !directory || !is_trusted(&file_owner(&file, folder)?) {
         return Ok(FolderOwnership::Foreign);
     }
     Ok(FolderOwnership::Goetias)
@@ -187,9 +187,11 @@ fn judged(
 /// goetia makes it (owner, protection and entries) or it is refused ([`Error::FolderNotAsMade`]). A folder
 /// is never repaired or adopted, and one that appears after it was found missing is refused. A missing folder is
 /// judged by `judge` first ([`judge_own`]), which judges the folder it is made in, so that nothing is made under a
-/// folder that does not pass, and it is made in that folder as judged ([`Judged`]); one that appears while it is judged
-/// is held to how goetia makes it. Under [`Making::Nothing`] a folder that is missing is [`FolderOutcome::Absent`]:
-/// none is judged or made.
+/// folder that does not pass; one that appears while it is judged is held to how goetia makes it. `Goetia` is made in
+/// that folder as judged ([`Judged`]). `logs` and `runs` are made in `Goetia` opened without following a link, and a
+/// link there is [`Error::OwnFolderLink`]: an account with a handle from before `Goetia` was goetia's can make it one
+/// while it is empty, and the judgement passes where the link leads. Under [`Making::Nothing`] a folder that is missing
+/// is [`FolderOutcome::Absent`]: none is judged or made.
 pub(crate) fn ensure_as_made(
     program_data: &Path,
     own: OwnFolder,
@@ -209,7 +211,16 @@ pub(crate) fn ensure_as_made(
     if missing.is_empty() {
         return held_as_made(program_data, own);
     }
-    own.descriptor()?.create_each(&missing, &parent)?;
+    let descriptor = own.descriptor()?;
+    match own {
+        OwnFolder::Goetia => descriptor.create_each(&missing, &parent)?,
+        OwnFolder::Logs | OwnFolder::Runs => {
+            let name = folder.file_name().expect("`logs` and `runs` are names in `Goetia`");
+            ParentDir::open_own(&goetia_folder(program_data), OwnFolderKind::Goetia)?
+                .create(name, &descriptor)
+                .map_err(appeared)?;
+        }
+    }
     Ok(FolderOutcome::Present)
 }
 
@@ -256,8 +267,14 @@ fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
         }
         Err(e) => return Err(Error::os_at("read the permissions of", &folder, e)),
     };
-    let found = if !is_plain_directory(&metadata) {
-        OwnFolderFound::NotAFolder
+    // A folder whose reparse tag is no link's (`link::is_name_surrogate`) is a directory to `is_dir`.
+    let found = if !metadata.is_dir() {
+        OwnFolderFound::NotAFolder {
+            holds_records: match own {
+                OwnFolder::Goetia | OwnFolder::Runs => true,
+                OwnFolder::Logs => false,
+            },
+        }
     } else {
         if let Some((actual, unknown)) = &read
             && unknown.is_empty()
@@ -307,15 +324,10 @@ fn logs_inherit(program_data: &Path) -> bool {
         Err(e) => return e.kind() != io::ErrorKind::NotFound,
     };
     // Nothing `Goetia` passes on reaches what a link leads to.
-    if file.metadata().is_ok_and(|metadata| !is_plain_directory(&metadata)) {
+    if file.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
         return false;
     }
     !read_permissions(&file, &logs).is_ok_and(|(actual, _)| actual.protected)
-}
-
-/// Whether `metadata`, read without following a link, is of a directory that is no link or other reparse point.
-fn is_plain_directory(metadata: &Metadata) -> bool {
-    metadata.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == FILE_ATTRIBUTE_DIRECTORY
 }
 
 /// The folder `id` names, for the machine. `name` stands for it in an error.

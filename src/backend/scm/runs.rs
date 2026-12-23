@@ -408,8 +408,9 @@ impl Runs {
     ///   by `folders`: one that is missing is made; one that is there is held to how it is made first, and refused
     ///   when it is not as made ([`Error::FolderNotAsMade`]), then must pass over its whole chain or it is refused
     ///   ([`Error::FolderUnsafe`]); one that appears after it was found missing is refused too.
-    /// - `runs` that is missing is made with [`Descriptor::for_folder`], in `Goetia` as `folders` judged it. One that
-    ///   is there must be as that is (owner, protection and entries), or it is refused ([`Error::FolderNotAsMade`]).
+    /// - `runs` that is missing is made with [`Descriptor::for_folder`], in `Goetia` and never through a link there
+    ///   ([`Error::OwnFolderLink`]). One that is there must be as that is (owner, protection and entries), or it is
+    ///   refused ([`Error::FolderNotAsMade`]).
     ///
     /// Call it before [`Runs::ensure`] on every write of a task, since a reinstall may find them gone.
     pub(crate) fn ensure_roots(&self, folders: &FolderCheck) -> Result<()> {

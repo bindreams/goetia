@@ -219,7 +219,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         },
         Error::FolderNotAsMade {
             path: PathBuf::new(),
-            found: Box::new(OwnFolderFound::NotAFolder),
+            found: Box::new(OwnFolderFound::NotAFolder { holds_records: true }),
         },
         Error::FolderNotAsJudged {
             path: PathBuf::new(),
@@ -1432,17 +1432,23 @@ fn report_of_a_folder_whose_command_takes_access_to_a_log_says_to_install_the_da
     }
 }
 
-/// No command: it would give the link its permissions and make no folder.
+/// No command: it would give the link its permissions and make no folder. Where the folder holds the tasks' run
+/// records, the command makes the folder of no other task again.
 #[skuld::test]
 fn report_of_a_link_in_the_place_of_goetias_folder_names_the_path_and_the_way_out() {
-    let e = Error::FolderNotAsMade {
-        path: PathBuf::from("/p"),
-        found: Box::new(OwnFolderFound::NotAFolder),
+    let report = |holds_records| {
+        let e = Error::FolderNotAsMade {
+            path: PathBuf::from("/p"),
+            found: Box::new(OwnFolderFound::NotAFolder { holds_records }),
+        };
+        e.report().to_string()
     };
+    let way_out = "refusing /p: it is a link or not a folder, so goetia cannot vouch for it; delete the link or file \
+                   itself, not what a link leads to, and run the command again: goetia makes the folder";
+    assert_eq!(report(false), way_out);
     assert_eq!(
-        e.report().to_string(),
-        "refusing /p: it is a link or not a folder, so goetia cannot vouch for it; delete the link or file itself, not \
-         what a link leads to, and run the command again: goetia makes the folder"
+        report(true),
+        format!("{way_out}. Then reinstall every task: each task's install makes the folder for its run records")
     );
 }
 
@@ -1469,6 +1475,20 @@ fn report_of_a_link_at_a_folder_goetia_just_made_names_it_and_the_way_out() {
         e.report().to_string(),
         "refusing to make a folder in C:\\p\\shims: it is a link, which goetia did not make; delete the link (goetia \
          makes the folder again) and run the command again"
+    );
+}
+
+/// The command may be a daemon's install, which makes the folder again and no task's records directory.
+#[skuld::test]
+fn report_of_a_link_at_goetia_says_to_run_the_command_again_and_reinstall_every_task() {
+    let e = Error::OwnFolderLink {
+        path: PathBuf::from(r"C:\p\Goetia"),
+        kind: OwnFolderKind::Goetia,
+    };
+    assert_eq!(
+        e.report().to_string(),
+        "refusing to make a folder in C:\\p\\Goetia: it is a link, which goetia did not make; delete the link, run the \
+         command again (goetia makes the folder again) and reinstall every task"
     );
 }
 

@@ -1482,7 +1482,11 @@ pub struct MissingLogFolder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnFolderFound {
     /// A link, or something that is no folder, whatever its owner and permissions: no command mends it.
-    NotAFolder,
+    NotAFolder {
+        /// Whether it is where the folders of the tasks' run records are to be (`Goetia` or `Goetia\runs`), each of
+        /// which only its own task's install makes.
+        holds_records: bool,
+    },
     /// A folder whose owner or permissions are not those goetia gives it.
     Folder {
         /// What differs, a line each.
@@ -1519,6 +1523,9 @@ pub enum FolderRole {
 /// Which folder goetia made [`Error::OwnFolderLink`] found to be a link. Its `Display` is the way out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnFolderKind {
+    /// `Goetia`, which holds `runs` and so every task's records directory: the command makes the folder again, and each
+    /// task is without a records directory until it is installed again.
+    Goetia,
     /// `runs`, which holds every task's records directory: deleting the link leaves each task without one until it is
     /// installed again.
     Runs,
@@ -1529,12 +1536,21 @@ pub enum OwnFolderKind {
     JustMade,
 }
 
+/// What to do once a link or a file is deleted from the place of a folder that holds every task's records directory.
+const REINSTALL_EVERY_TASK: &str = "reinstall every task";
+
 impl fmt::Display for OwnFolderKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            OwnFolderKind::Runs => "delete the link and reinstall every task",
-            OwnFolderKind::JustMade => "delete the link (goetia makes the folder again) and run the command again",
-        })
+        match self {
+            OwnFolderKind::Goetia => write!(
+                f,
+                "delete the link, run the command again (goetia makes the folder again) and {REINSTALL_EVERY_TASK}"
+            ),
+            OwnFolderKind::Runs => write!(f, "delete the link and {REINSTALL_EVERY_TASK}"),
+            OwnFolderKind::JustMade => {
+                f.write_str("delete the link (goetia makes the folder again) and run the command again")
+            }
+        }
     }
 }
 
@@ -1882,11 +1898,18 @@ fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pie
         ))
     };
     let (refused, command, takes_log_access) = match found {
-        OwnFolderFound::NotAFolder => {
-            return refusal("it is a link or not a folder").text(
+        OwnFolderFound::NotAFolder { holds_records } => {
+            let refused = refusal("it is a link or not a folder").text(
                 "; delete the link or file itself, not what a link leads to, and run the command again: goetia makes \
                  the folder",
             );
+            return if *holds_records {
+                refused.text(format!(
+                    ". Then {REINSTALL_EVERY_TASK}: each task's install makes the folder for its run records"
+                ))
+            } else {
+                refused
+            };
         }
         OwnFolderFound::Folder {
             differences,

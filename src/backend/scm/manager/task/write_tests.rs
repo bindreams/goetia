@@ -344,7 +344,7 @@ fn a_service_create_goes_on_when_goetias_own_chain_is_unsafe_or_not_as_made(#[fi
     let not_as_made = |path: &Path| {
         Err(Error::FolderNotAsMade {
             path: path.to_path_buf(),
-            found: Box::new(crate::error::OwnFolderFound::NotAFolder),
+            found: Box::new(crate::error::OwnFolderFound::NotAFolder { holds_records: true }),
         })
     };
     refuse_held_records_in(dir.path(), &id(), not_as_made).expect("a chain not as made holds no records of goetia's");

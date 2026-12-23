@@ -32,7 +32,7 @@ fn sorted(aces: &[Ace]) -> Vec<&Ace> {
 }
 
 #[cfg(windows)]
-pub(crate) use system::{DEFAULT_LOG_ACCESS, Descriptor, missing_components};
+pub(crate) use system::{DEFAULT_LOG_ACCESS, Descriptor, appeared, missing_components};
 
 #[cfg(windows)]
 mod system {
@@ -409,7 +409,7 @@ mod system {
     /// ([`Error::AlreadyExists`]) was made by someone else since, and goetia cannot tell a hostile one from
     /// another's (a non-administrator can add folders under `C:\` and `%ProgramData%`, and could leave a link): it
     /// is refused. Any other error is itself.
-    pub(super) fn appeared(error: Error) -> Error {
+    pub(crate) fn appeared(error: Error) -> Error {
         let Error::AlreadyExists { path } = &error else {
             return error;
         };
