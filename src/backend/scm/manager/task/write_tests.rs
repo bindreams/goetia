@@ -4268,32 +4268,41 @@ fn a_service_changed_into_a_task_leaves_the_tasks_account_alone_in_the_log_once_
     fake.finish();
 }
 
-/// A service that runs as the task's account, by SID and however either is spelled, has no other account to name: the
-/// log is the task's alone from the start.
+/// A service that runs as the task's account, by SID and however SCM spells it, has no other account to name: the log is
+/// the task's alone when the service is retired, and once the task is registered there is nothing to narrow, so what the
+/// log's permissions are by then stands.
 #[skuld::test]
 fn a_service_that_runs_as_the_tasks_account_adds_no_account_to_the_log() {
     let spec = task_spec(Some("30 3 * * *"));
-    let (dir, runs) = made_records();
-    let fake = Fake::new();
-    fake.on_register(Ok(Registration::Created));
+    let name = account_name_of_sid(&users()).unwrap();
+    let (_, bare) = name.split_once('\\').expect("a built-in group's name has its domain");
+    for spelled in [&name, bare] {
+        let (dir, runs) = made_records();
+        let service = service_registered_as(crate::spec::Protocol::Plain, Some(spelled), true);
+        let fake = Fake::new();
+        fake.on_register(Ok(Registration::Created));
 
-    scm(&fake)
-        .retype_to_task_with(
-            &definition(&spec),
-            &runs,
-            &logon(users(), None),
-            granted,
-            || Ok(Some(users())),
-            || {
-                let named = trustees_of(&default_log(&dir));
-                assert_eq!(named.iter().filter(|t| **t == users()).count(), 1);
-                Ok(())
-            },
-        )
-        .unwrap();
+        scm(&fake)
+            .retype_to_task_with(
+                &definition(&spec),
+                &runs,
+                &logon(users(), None),
+                granted,
+                || kept_service_account(&service),
+                || {
+                    assert_names_the_task_alone(&dir);
+                    log_with_an_entry_no_install_names(&dir);
+                    Ok(())
+                },
+            )
+            .unwrap();
 
-    assert_names_the_task_alone(&dir);
-    fake.finish();
+        assert!(
+            trustees_of(&default_log(&dir)).contains(&process_user_sid()),
+            "{spelled}: the log was narrowed, as if the service had run as another account"
+        );
+        fake.finish();
+    }
 }
 
 /// A service with no account to name (its account is gone, or it is not a hosted one) adds no entry: the log
