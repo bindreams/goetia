@@ -1309,7 +1309,8 @@ fn read_live_registration(
 /// and `user`, the blob's, are compared by SID ([`compared`](identity::compared), by `lookup`) when their texts differ.
 /// - The same account shows as the blob spells it, as a definition regenerated from the blob does.
 /// - Another account shows by SCM's name, and one that no longer exists by that name marked so.
-/// - An account whose lookup failed otherwise is taken to be the blob's, with the warning.
+/// - An account whose lookup failed otherwise shows by SCM's name, with the warning: whether it is the blob's is not
+///   known.
 ///
 /// A blob's `user.id` that names no account has no spelling, so `live` stays; regenerating the definition reports it.
 fn shown_account(
@@ -1332,7 +1333,7 @@ fn shown_account(
         Ok(identity::AccountMatch::Missing) => (Some(identity::unmapped(registered)), None),
         Err(e) => {
             let warning = identity::unchecked_warning(DaemonKind::Service, id, &e);
-            (spelled, Some(warning))
+            (live, Some(warning))
         }
     }
 }

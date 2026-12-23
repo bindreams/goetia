@@ -733,8 +733,8 @@ pub(in crate::backend::scm) fn unmapped(text: &str) -> String {
 /// The line that says the account the daemon `id` of `kind` is registered for could not be checked, `failed` being why.
 pub(in crate::backend::scm) fn unchecked_warning(kind: DaemonKind, id: &Id, failed: &Error) -> String {
     format!(
-        "warning: the account the {kind} `{id}` is registered for could not be checked, so it is taken to be the one \
-         its user names: {}",
+        "warning: the account the {kind} `{id}` is registered for could not be checked against the one its user \
+         names: {}",
         failed.report()
     )
 }
