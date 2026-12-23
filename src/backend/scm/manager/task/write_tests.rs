@@ -4328,6 +4328,34 @@ fn a_service_changed_into_a_task_leaves_the_tasks_account_alone_in_the_log_once_
     fake.finish();
 }
 
+/// A service that runs as the task's account, by SID and however either is spelled, has no other account to name: the
+/// log is the task's alone from the start.
+#[skuld::test]
+fn a_service_that_runs_as_the_tasks_account_adds_no_account_to_the_log() {
+    let spec = task_spec(Some("30 3 * * *"));
+    let (dir, runs) = made_records();
+    let fake = Fake::new();
+    fake.on_register(Ok(Registration::Created));
+
+    scm(&fake)
+        .retype_to_task_with(
+            &spec,
+            &definition(&spec),
+            &runs,
+            prepared(users(), None),
+            || Ok(Some(users())),
+            || {
+                let named = trustees_of(&default_log(&dir));
+                assert_eq!(named.iter().filter(|t| **t == users()).count(), 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    assert_names_the_task_alone(&dir);
+    fake.finish();
+}
+
 /// A service with no account to name (its account is gone, or it is not a hosted one) adds no entry: the log
 /// names the task's account alone from the start.
 #[skuld::test]
@@ -4397,7 +4425,7 @@ const NO_SUCH_ACCOUNT: &str = "goetia-no-such-account-7f3a";
 fn a_native_service_has_no_account_the_log_keeps() {
     let native = service_registered_as(crate::spec::Protocol::Native, Some(LOCAL_SERVICE_NAME), false);
 
-    let kept = kept_service_account(&native, &TaskAccount::User(NO_SUCH_ACCOUNT.to_string()));
+    let kept = kept_service_account(&native);
 
     assert_eq!(kept.unwrap(), None);
 }
@@ -4408,58 +4436,19 @@ fn a_native_service_has_no_account_the_log_keeps() {
 fn a_service_whose_account_is_gone_has_no_account_the_log_keeps() {
     let gone = service_registered_as(crate::spec::Protocol::Plain, Some(NO_SUCH_ACCOUNT), true);
 
-    let kept = kept_service_account(&gone, &TaskAccount::Service("S-1-5-19".to_string()));
+    let kept = kept_service_account(&gone);
 
     assert_eq!(kept.unwrap(), None);
 }
 
-/// A service that runs as the task's account has no other account to keep, and nothing is looked up for it:
-/// the account a lookup would find is the task's.
+/// A hosted service's account is found by the name SCM has for it, LocalSystem's too.
 #[skuld::test]
-fn a_service_that_runs_as_the_tasks_account_has_no_account_the_log_keeps() {
-    for (registered, task) in [
-        (Some(LOCAL_SERVICE_NAME), TaskAccount::Service("S-1-5-19".to_string())),
-        (None, TaskAccount::Service("S-1-5-18".to_string())),
-        (Some(NO_SUCH_ACCOUNT), TaskAccount::User(NO_SUCH_ACCOUNT.to_string())),
-    ] {
+fn a_hosted_services_account_is_found_for_the_log_to_keep() {
+    for (registered, sid) in [(Some(LOCAL_SERVICE_NAME), local_service()), (None, system())] {
         let service = service_registered_as(crate::spec::Protocol::Plain, registered, true);
 
-        let kept = kept_service_account(&service, &task);
-
-        assert_eq!(kept.unwrap(), None, "{registered:?} for {task:?}");
+        assert_eq!(kept_service_account(&service).unwrap(), Some(sid), "{registered:?}");
     }
-}
-
-/// A hosted service that runs as another account than the task's keeps its account in the log until the retype
-/// lands.
-#[skuld::test]
-fn a_service_that_runs_as_another_account_than_the_tasks_has_its_account_kept() {
-    let service = service_registered_as(crate::spec::Protocol::Plain, Some(LOCAL_SERVICE_NAME), true);
-
-    let kept = kept_service_account(&service, &TaskAccount::Service("S-1-5-20".to_string()));
-
-    assert_eq!(kept.unwrap(), Some(local_service()));
-}
-
-/// The task's account as a service's registration spells it, which is what the service's own is compared with.
-#[skuld::test]
-fn a_task_account_is_spelled_as_a_service_registers_it() {
-    assert_eq!(
-        service_account_name(&TaskAccount::Service("S-1-5-18".to_string())),
-        None
-    );
-    assert_eq!(
-        service_account_name(&TaskAccount::Service("S-1-5-19".to_string())).as_deref(),
-        Some(LOCAL_SERVICE_NAME)
-    );
-    assert_eq!(
-        service_account_name(&TaskAccount::Service("S-1-5-20".to_string())).as_deref(),
-        Some(r"NT AUTHORITY\NetworkService")
-    );
-    assert_eq!(
-        service_account_name(&TaskAccount::User(r"DOMAIN\alice".to_string())).as_deref(),
-        Some(r"DOMAIN\alice")
-    );
 }
 
 /// The default log in `dir` names the task's account, and neither the service's nor an entry nothing names.

@@ -113,7 +113,8 @@ pub struct ScmRegistration {
     pub executable: PathBuf,
     /// Unquoted, one element per argv entry — see the module doc comment.
     pub arguments: Vec<String>,
-    /// `None` => `LocalSystem`.
+    /// `None` => `LocalSystem`. A real user is spelled as the definition's `user` has it, which need not be the
+    /// name SCM is given or stores: accounts are compared by SID.
     pub account: Option<String>,
     pub failure_actions: Option<FailureActions>,
     /// How long Windows waits for the service to stop at a system shutdown (`SERVICE_CONFIG_PRESHUTDOWN_INFO`): the

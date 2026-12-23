@@ -30,19 +30,19 @@ use crate::backend::scm::generate::{self, ScmRegistration, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
 use crate::backend::scm::manager::identity::{self, DaemonAccount, Right, Written};
 use crate::backend::scm::manager::{
-    Password, Scm, ScmSnapshot, accounts_kept_before_change, apply_gated, make_default_log, registered_account,
-    registered_account_sid, registry, service_gate, written_user,
+    Password, Scm, ScmSnapshot, accounts_kept_before_change, apply_gated, make_default_log, registered_account_sid,
+    registry, service_gate, written_user,
 };
 use crate::backend::scm::runs::{Runs, unfinished_change};
 use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, Judged};
 use crate::backend::scm::shim::lock::InstallLock;
-use crate::backend::scm::sid::{Sid, distinct, sid_from_parts};
-use crate::backend::scm::task_xml::{TaskXml, Token, builtin_sid};
+use crate::backend::scm::sid::{Sid, distinct, sid_from_parts, try_sid_display};
+use crate::backend::scm::task_xml::{TaskXml, Token};
 use crate::backend::{Identity, InstalledService, WriteOutcome};
 use crate::error::{Error, Result};
 use crate::manager::flow::{require_armable, require_marked};
 use crate::manager::{RunInFlight, State};
-use crate::spec::{Builtin, DaemonKind, DaemonSpec, Id};
+use crate::spec::{DaemonKind, DaemonSpec, Id};
 
 /// What the machine holds for a task's account once an install has seen to it.
 pub(super) struct Prepared {
@@ -152,8 +152,8 @@ pub(super) fn prepare(account: &TaskAccount, written: Option<Written<'_>>, reads
 /// The account a stored task is registered as, and which of its two sources said so.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StoredAccount {
-    /// The blob's, which is what the install registered: the registration may be for another account, so a verb
-    /// that registers the task again compares ([`TaskSnapshot::other_account`]).
+    /// The blob's, as its spec spells it: the registration may be for another account, so a verb that registers the
+    /// task again compares ([`TaskSnapshot::other_account`]).
     Blob(TaskAccount),
     /// The principal's, since the stored XML does not read as a definition (the blob will not decode, a hand edit
     /// left no action): the task is registered again under it as it stands, so there is nothing to compare.
@@ -166,10 +166,13 @@ pub(crate) enum StoredAccount {
 pub(crate) fn stored_account(registered: &Registered) -> Result<StoredAccount> {
     match TaskXml::parse(&registered.xml, &registered.data) {
         Ok(definition) => Ok(StoredAccount::Blob(definition.account())),
-        Err(_) => TaskXml::principal(&registered.xml)?
-            .map(StoredAccount::Principal)
-            .ok_or_else(|| Error::blob("the task's XML names no principal")),
+        Err(_) => stored_principal(registered).map(StoredAccount::Principal),
     }
+}
+
+/// The account the stored XML's principal names, as Task Scheduler stores it. An error when it names none.
+fn stored_principal(registered: &Registered) -> Result<TaskAccount> {
+    TaskXml::principal(&registered.xml)?.ok_or_else(|| Error::blob("the task's XML names no principal"))
 }
 
 /// Refuses a retype of a daemon that runs: `old` is what is installed, `state` its state.
@@ -402,7 +405,7 @@ impl Scm {
             Registering::Create { armed } => (armed, Token::fresh(), false),
             Registering::Update { armed, token } => (armed, token.unwrap_or_else(Token::fresh), true),
         };
-        let account = definition.account();
+        let account = registered_as(definition.account(), &prepared.principal)?;
         let registered = self
             .tasks
             .register(
@@ -417,6 +420,21 @@ impl Scm {
             Registration::Created => WriteOutcome::Done,
             Registration::Raced => WriteOutcome::Raced,
         })
+    }
+}
+
+/// `account`, the definition's, as a registration names it: a user by the SID `principal` that [`prepare`] found, since
+/// Task Scheduler does not take every spelling of a name (`.\name`); any other account is a SID already.
+fn registered_as(account: TaskAccount, principal: &[u8]) -> Result<TaskAccount> {
+    match account {
+        TaskAccount::Service(_) => Ok(account),
+        TaskAccount::User(name) => match try_sid_display(principal) {
+            Some(sid) => Ok(TaskAccount::User(sid)),
+            None => Err(Error::AccountLookup {
+                detail: format!("Windows cannot show the SID of `{name}`"),
+                source: None,
+            }),
+        },
     }
 }
 
@@ -528,29 +546,13 @@ fn check_records(id: &Id, runs: &Runs) -> Result<()> {
     default_log::check(runs.program_data(), id)
 }
 
-/// The SID of the account of the service `old` that its default log names beside the task's, `task`, until the
-/// retype lands: the one rule of a service's account change ([`accounts_kept_before_change`]). A native service has
-/// no default log, a service whose account is gone has no one to name, and one that runs as the task's account has
-/// no other; the system is asked of the account only for a hosted service that runs as another one.
-fn kept_service_account(old: &ScmSnapshot, task: &TaskAccount) -> Result<Option<Sid>> {
+/// The SID of the account the service `old` runs as, for its default log to name until the retype lands. A native
+/// service has no default log, and a service whose account is gone has no one to name.
+fn kept_service_account(old: &ScmSnapshot) -> Result<Option<Sid>> {
     if old.blob().is_ok_and(|blob| !generate::hosted(&blob.spec)) {
         return Ok(None);
     }
-    let config = old.config()?;
-    accounts_kept_before_change(true, &registered_account(config), &service_account_name(task), || {
-        registered_account_sid(config)
-    })
-}
-
-/// The account `task` runs as, as the registration of a service that runs as it spells it: `None` is LocalSystem.
-fn service_account_name(task: &TaskAccount) -> Option<String> {
-    match task {
-        TaskAccount::User(name) => generate::canonical_account(name),
-        TaskAccount::Service(sid) => [Builtin::LocalSystem, Builtin::LocalService, Builtin::NetworkService]
-            .into_iter()
-            .find(|builtin| builtin_sid(*builtin).eq_ignore_ascii_case(sid))
-            .map_or_else(|| Some(sid.clone()), |builtin| builtin.canonical().map(str::to_string)),
-    }
+    registered_account_sid(old.config()?)
 }
 
 /// What an install that finds the task `installed` up to date makes again if it is gone ([`task_beside_with`]),
@@ -642,7 +644,12 @@ impl Scm {
         loop {
             let current = reread.as_ref().unwrap_or(snapshot);
             refuse_under_marker(runs, verb, id)?;
-            let (xml, account, written) = armed_registration(current, armed, verb, &lookup)?;
+            let Arming {
+                xml,
+                principal,
+                account,
+                written,
+            } = armed_registration(current, armed, verb, &lookup)?;
             let password = password_of(&account, |name| password(name, written))?;
             if password.is_some() {
                 refuse_under_marker(runs, verb, id)?;
@@ -657,7 +664,7 @@ impl Scm {
             }
             let registered = self
                 .tasks
-                .register(&TaskPath::of(id), &xml, &account, password.as_deref(), true)
+                .register(&TaskPath::of(id), &xml, &principal, password.as_deref(), true)
                 .map_err(|e| {
                     self.forgetting_rejected(e, || {
                         let (TaskAccount::User(name) | TaskAccount::Service(name)) = &account;
@@ -686,10 +693,21 @@ fn refuse_under_marker(runs: &Runs, verb: &str, id: &Id) -> Result<()> {
     Ok(())
 }
 
-/// What `verb` registers of `snapshot`'s task: its XML armed or not, the account, and how the blob's spec wrote it
-/// (`None` for a principal). `disable` removes the triggers. `enable`, when at least one stored trigger is switched
-/// on, keeps the stored triggers as they are and sets the task's own flag; when there is none, it compiles them from
-/// the blob (a blob that will not decode is the error). Either way the task's own flag is true.
+/// What `enable` or `disable` registers of a task ([`armed_registration`]).
+struct Arming<'s> {
+    /// The stored XML, armed or not.
+    xml: String,
+    /// The account it is registered as: the one the stored principal names, so that the XML and the call agree.
+    principal: TaskAccount,
+    /// The account as its password is asked for: a user as the blob's spec spells it.
+    account: TaskAccount,
+    /// How the blob's spec wrote `account`; `None` for a principal.
+    written: Option<Written<'s>>,
+}
+
+/// What `verb` registers of `snapshot`'s task. `disable` removes the triggers. `enable`, when at least one stored
+/// trigger is switched on, keeps the stored triggers as they are and sets the task's own flag; when there is none, it
+/// compiles them from the blob (a blob that will not decode is the error). Either way the task's own flag is true.
 ///
 /// Refused when the registration is for another account than the blob's user names now
 /// ([`TaskSnapshot::checked_account`], by `lookup`): registering it in place would move the principal and keep the
@@ -699,7 +717,7 @@ fn armed_registration<'s>(
     armed: bool,
     verb: &str,
     lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
-) -> Result<(String, TaskAccount, Option<Written<'s>>)> {
+) -> Result<Arming<'s>> {
     let (registered, id) = (snapshot.registered(), snapshot.id());
     let xml = if !armed {
         TaskXml::without_triggers(&registered.xml)?
@@ -709,7 +727,7 @@ fn armed_registration<'s>(
         let blob = snapshot.blob().map_err(Error::kept)?;
         TaskXml::with_triggers(&registered.xml, &blob.spec)?
     };
-    let (account, written) = match stored_account(registered)? {
+    let (principal, account, written) = match stored_account(registered)? {
         StoredAccount::Blob(account) => {
             let (blob, other) = snapshot.checked_account(lookup)?;
             if let Some(shown) = other {
@@ -718,12 +736,25 @@ fn armed_registration<'s>(
                     std::io::Error::other(registered_for_another_account(id, &shown)),
                 ));
             }
-            (account, written_user(&blob.spec.common().user))
+            let principal = match &account {
+                TaskAccount::Service(_) => account.clone(),
+                // Still a user, whose password is asked for, when a hand edit changed how the principal logs on.
+                TaskAccount::User(_) => {
+                    let (TaskAccount::User(sid) | TaskAccount::Service(sid)) = stored_principal(registered)?;
+                    TaskAccount::User(sid)
+                }
+            };
+            (principal, account, written_user(&blob.spec.common().user))
         }
         // Registered again under its own principal, as it stands: no other account to move it to.
-        StoredAccount::Principal(account) => (account, None),
+        StoredAccount::Principal(account) => (account.clone(), account, None),
     };
-    Ok((xml, account, written))
+    Ok(Arming {
+        xml,
+        principal,
+        account,
+        written,
+    })
 }
 
 // Retype ==============================================================================================================
@@ -817,7 +848,7 @@ impl Scm {
                     DaemonKind::Service,
                     self.service_live_status(old)?.common().state,
                 )?;
-                kept_service_account(old, &definition.account())
+                kept_service_account(old)
             },
             || self.service_retire(old),
         )?;
@@ -834,11 +865,11 @@ impl Scm {
     /// neither a failed retirement nor a failed or raced registration leaves the log unusable by what is
     /// registered, and the next install corrects what a failure left. `retire` returns once the service is
     /// stopped, a start in progress waited out first (the service is disabled, so none follows), so no shim of it
-    /// can still be before opening its log when the log is narrowed. The order is the contract: the service is
-    /// refused while it runs and its account is looked up (`inspect`; the lookup is skipped when it is the task's),
-    /// then `prepare` and the record directory, then the log for both accounts, then `retire`, then the
-    /// registration, then the log for the task's account alone. A refusal, a failed lookup, a failed preparation
-    /// or a failed log leaves the service as it was.
+    /// can still be before opening its log when the log is narrowed. A service that runs as the task's account has no
+    /// other account to name. The order is the contract: the service is refused while it runs and its account is
+    /// looked up (`inspect`), then `prepare` and the record directory, then the log for both accounts, then
+    /// `retire`, then the registration, then the log for the task's account alone. A refusal, a failed lookup, a
+    /// failed preparation or a failed log leaves the service as it was.
     pub(super) fn retype_to_task_with(
         &self,
         spec: &DaemonSpec,
@@ -852,6 +883,7 @@ impl Scm {
         let service = inspect()?;
         refuse_held_records(id, runs)?;
         let prepared = prepare(&definition.account())?;
+        let service = accounts_kept_before_change(true, &prepared.principal, || Ok(service))?;
         task_records(id, runs, &prepared.principal, service.as_slice())?;
         retire()?;
         let wrote = self.task_register(id, definition, &prepared, Registering::Create { armed: false })?;

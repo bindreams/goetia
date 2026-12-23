@@ -444,7 +444,7 @@ impl Scm {
     /// While the lock is let go, and again once it is taken again, for every install, up to date or not: a `logs:` of
     /// `spec` in goetia's logs folder ([`default_log::refuse_logs_in_folder`]), and one that others can change the path
     /// of or whose folder is missing ([`check_log`], which `daemon` serves with the account the daemon runs as, and
-    /// `account` names as the install registers it; `daemon` is called only for a `logs:`, and is a lookup that changes
+    /// `account` names as the definition spells it; `daemon` is called only for a `logs:`, and is a lookup that changes
     /// nothing). Once it is taken again, the files nothing references are swept (by the provider, in a folder that
     /// exists and passes the folder check: see [`sweep_folder`]), and the host is provided and checked before anything
     /// is read: `provide` must return `rendered`, the host the definition registers (the flow's render, from the
@@ -1289,14 +1289,41 @@ fn read_live_registration(
 }
 
 /// The account the installed definition of service `id` shows for `live`, the one SCM names, and the warning of a check
-/// that could not be made.
+/// that could not be made. SCM stores `HOST\name` as `.\name`, so another text need not be another account: `live`
+/// and `user`, the blob's, are compared by SID ([`compared`](identity::compared), by `lookup`) when their texts differ.
+/// - The same account shows as the blob spells it, as a definition regenerated from the blob does.
+/// - Another account shows by SCM's name, and one that no longer exists by that name marked so.
+/// - An account whose lookup failed otherwise is taken to be the blob's, with the warning.
+///
+/// A blob's `user.id` that names no account has no spelling, so `live` stays; regenerating the definition reports it.
 fn shown_account(
-    _id: &Id,
+    id: &Id,
     live: Option<String>,
-    _user: &User,
-    _lookup: impl Fn(&str, Option<identity::Written<'_>>) -> Result<Sid>,
+    user: &User,
+    lookup: impl Fn(&str, Option<identity::Written<'_>>) -> Result<Sid>,
 ) -> (Option<String>, Option<String>) {
-    (live, None)
+    let Ok(identity) = identity::resolve(user) else {
+        return (live, None);
+    };
+    let spelled = generate::spelled_account(user, &identity);
+    if live == spelled {
+        return (live, None);
+    }
+    let (registered, named) = (account_text(&live), account_text(&spelled));
+    match identity::compared(registered, named, written_user(user), lookup) {
+        Ok(identity::AccountMatch::Same) => (spelled, None),
+        Ok(identity::AccountMatch::Other(_)) => (live, None),
+        Ok(identity::AccountMatch::Missing) => (Some(identity::unmapped(registered)), None),
+        Err(e) => {
+            let warning = identity::unchecked_warning(DaemonKind::Service, id, &e);
+            (spelled, Some(warning))
+        }
+    }
+}
+
+/// The name of a definition's account ([`ScmRegistration::account`]).
+fn account_text(account: &Option<String>) -> &str {
+    account.as_deref().unwrap_or("LocalSystem")
 }
 
 /// The account `cfg` says a service runs as, as the registration spells it: `None` is LocalSystem.
@@ -1470,12 +1497,9 @@ fn apply(
     let mut after = default_log::Step::Narrow;
     if let Some(installed) = installed {
         let config = installed.config()?;
-        before = accounts_kept_before_change(
-            generate::hosted(spec),
-            &registered_account(config),
-            &reg.account,
-            || registered_account_sid(config),
-        )?;
+        before = accounts_kept_before_change(generate::hosted(spec), gated.account.sid(), || {
+            registered_account_sid(config)
+        })?;
         let step = if before.is_some() {
             default_log::Step::Widen
         } else {
@@ -1511,21 +1535,18 @@ fn preshutdown_was_set(installed: Option<&ScmSnapshot>) -> bool {
         .is_some_and(|blob| generate::sets_preshutdown(&blob.spec))
 }
 
-/// The registered account of a service, which its default log names beside the new account until a change of
-/// account lands: `lookup` is asked for it only where a log names it, a hosted service (`hosted`) whose
-/// account `new` differs from the `registered` one. Any other install names the new account alone, and asks the
-/// system nothing of the old one.
+/// The SID of the registered account of a service, which its default log names beside the `new` one until a change of
+/// account lands: `registered` looks it up, only for a hosted service (`hosted`), whose log names it. `None` when the
+/// two are one account, or nobody has the registered one.
 fn accounts_kept_before_change(
     hosted: bool,
-    registered: &Option<String>,
-    new: &Option<String>,
-    lookup: impl FnOnce() -> Result<Option<Sid>>,
+    new: &Sid,
+    registered: impl FnOnce() -> Result<Option<Sid>>,
 ) -> Result<Option<Sid>> {
-    if hosted && registered != new {
-        lookup()
-    } else {
-        Ok(None)
+    if !hosted {
+        return Ok(None);
     }
+    Ok(registered()?.filter(|registered| registered != new))
 }
 
 struct Gated {
@@ -1576,10 +1597,10 @@ fn service_gate(reg: &ScmRegistration, written: Option<identity::Written>, reads
     Ok(Gated { password, account })
 }
 
-/// The name `desired` registers its daemon's account by.
+/// The name `desired` spells its daemon's account by.
 fn registered_name(desired: &WindowsDefinition) -> String {
     match desired {
-        WindowsDefinition::Service(desired) => desired.account.clone().unwrap_or_else(|| "LocalSystem".to_owned()),
+        WindowsDefinition::Service(desired) => account_text(&desired.account).to_owned(),
         WindowsDefinition::Task(desired) => match desired.account() {
             TaskAccount::Service(name) | TaskAccount::User(name) => name,
         },

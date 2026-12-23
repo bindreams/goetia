@@ -105,9 +105,9 @@ fn refused_input(action: String, cause: impl Into<BoxError>) -> Error {
 // password ============================================================================================================
 
 /// What a [`PasswordPrompt`] is asked for: the password of real user `account`, whose SID is `sid`, which daemon
-/// `id`, a `kind`, is about to be registered to run as. `account` is unescaped and spelled as the daemon is registered
-/// with it: a task's `user.id` is the SID string, and a service's `user.id` the name it resolves to. `sid` is the
-/// account's, so every spelling of one account has the same: the manager asks once per SID.
+/// `id`, a `kind`, is about to be registered to run as. `account` is unescaped and spelled as the daemon's definition
+/// spells it: a `user.name` as written, a task's `user.id` the SID string, and a service's `user.id` the name it
+/// resolves to. `sid` is the account's, so every spelling of one account has the same: the manager asks once per SID.
 pub struct PasswordRequest<'a> {
     pub account: &'a str,
     pub sid: &'a [u8],
@@ -275,7 +275,7 @@ fn ask_ahead_from(
 
 /// `ConvertStringSidToSidW` + `LookupAccountSidW`: turn a `user.id` SID
 /// string into `DOMAIN\Name` (or bare `Name` for an unqualified/well-known
-/// SID), which is what `ServiceInfo::account_name` needs — SCM has no SID
+/// SID), which is how a service's definition spells it — SCM has no SID
 /// field.
 fn account_name_from_sid_string(sid_str: &str) -> Result<String> {
     resolve_sid_string(sid_str).map(|(_, name, _)| name)
@@ -323,10 +323,10 @@ pub(in crate::backend::scm) fn sid_of_principal(principal: &str) -> Result<Sid> 
 
 /// The SID of the account a service registered as `account`
 /// ([`ScmRegistration::account`](crate::backend::scm::generate::ScmRegistration::account)) runs as: `None` is LocalSystem and a recognised built-in is its well-known SID, neither of which
-/// `LookupAccountNameW` resolves by the spelling goetia registers; a virtual account (`NT SERVICE\<name>`) is
+/// `LookupAccountNameW` resolves by the spelling a definition has; a virtual account (`NT SERVICE\<name>`) is
 /// [`virtual_account_sid`], whether or not the service exists; any other account is looked up. A
-/// `written` `user.id` is the SID the spec gave, which the logon gate used too: the name it registers is not
-/// looked up again. A real user's SID is the one [`require_user_account`] found, which the caller keeps.
+/// `written` `user.id` is the SID the spec gave, which the logon gate used too: the name it resolves to is not
+/// looked up. A real user's SID is the one [`require_user_account`] found, which the caller keeps.
 pub(crate) fn service_account_sid(account: Option<&str>, written: Option<Written>) -> Result<Sid> {
     if let Some(Written::Sid(sid)) = written {
         return sid_from_string(sid, Some("user.id"));
@@ -510,20 +510,15 @@ fn name_use_kind(use_: i32) -> &'static str {
     }
 }
 
-/// `LookupAccountNameW`: the reverse of [`account_name_from_sid_string`],
-/// needed because [`LsaAddAccountRights`] takes a `PSID`, not a name.
+/// The account `account_name` names, by `LookupAccountNameW`: the reverse of
+/// [`account_name_from_sid_string`], needed because [`LsaAddAccountRights`] takes a `PSID`, not a name.
 /// Returns the SID bytes — the pointer `LsaAddAccountRights` needs is
 /// `sid.as_ptr()`, valid exactly as long as the returned `Vec` is — and the
 /// `SID_NAME_USE` of what the name names. It refuses nothing by kind: a group
 /// or a domain resolves too.
 ///
-/// Strips a leading `.\` (SCM's shorthand for "an account on this
-/// machine", accepted by `CreateServiceW`/`ChangeServiceConfigW`) before
-/// looking up: `LookupAccountNameW` does not understand it and fails the
-/// sizing call with `ERROR_NONE_MAPPED` — confirmed empirically (`.\<local
-/// user>` fails, the bare name and a fully domain-qualified name both
-/// succeed). A bare local account name resolves against the local machine
-/// on its own, so dropping the prefix loses nothing.
+/// A leading `.\` is SCM's shorthand for "an account on this machine", which it stores for one; [`named_account`] says
+/// what is looked up for it.
 ///
 /// `field` is the spec field `account_name` came from, if any.
 pub(crate) fn sid_for_account_name(account_name: &str, field: Option<&str>) -> Result<(Sid, i32)> {
@@ -535,12 +530,25 @@ pub(crate) fn sid_for_account_name(account_name: &str, field: Option<&str>) -> R
 
 /// [`sid_for_account_name`] over `look_up`, which looks one name up as `LookupAccountNameW` takes it, and `machine`,
 /// which gives this machine's account domain.
+///
+/// `LookupAccountNameW` does not take `.\name`, and finds the bare `name` in a wider scope too: `NT AUTHORITY`'s
+/// `LocalService`, or the user of the domain the machine is in. So `.\name` is looked up as `<account domain>\name`.
+/// Windows lets a local user have the computer's name, and the bare name is then the machine, a domain: a bare name
+/// that is a domain is looked up once more as `.\name`, and stays the domain when no account has that name.
 fn named_account(
     account_name: &str,
-    _machine: impl FnOnce() -> Result<String>,
+    machine: impl FnOnce() -> Result<String>,
     mut look_up: impl FnMut(&str) -> Result<(Sid, i32)>,
 ) -> Result<(Sid, i32)> {
-    look_up(account_name.strip_prefix(r".\").unwrap_or(account_name))
+    if let Some(name) = account_name.strip_prefix(r".\") {
+        return look_up(&format!(r"{}\{name}", machine()?));
+    }
+    let found = look_up(account_name)?;
+    if found.1 != SidTypeDomain || account_name.contains(['\\', '@']) {
+        return Ok(found);
+    }
+    let local = known_account(look_up(&format!(r"{}\{account_name}", machine()?)))?;
+    Ok(local.unwrap_or(found))
 }
 
 /// `LookupAccountNameW` of `account_name`: the SID and `SID_NAME_USE` of what it names. `action` writes what the lookup
@@ -624,7 +632,8 @@ pub enum Written<'a> {
     Sid(&'a str),
 }
 
-/// Refuses `account` unless it names a user account, and returns the SID it found. A
+/// Refuses `account` unless it names a user account, and returns the SID it found and the name Windows gives that SID
+/// (`DOMAIN\Name`), which is the same for every spelling of the account and which SCM takes: it refuses a bare name. A
 /// `SeServiceLogonRight` granted to a group, a domain or a machine would reach every account in it,
 /// and the right is what installing a service that runs as `account` grants. `written` is what the
 /// user wrote, for the refusal to quote; `None` names `account`. A `user.id` is resolved from the
@@ -638,13 +647,17 @@ pub fn require_user_account(account: &str, written: Option<Written>) -> Result<U
         None => (None, account),
     };
     let (sid, name, use_) = match written {
-        Some(Written::Sid(sid_str)) => resolve_sid_string(sid_str)?,
+        Some(Written::Sid(sid_str)) => resolve_sid_string(sid_str).map(|(sid, name, use_)| (sid, Some(name), use_))?,
         _ => {
             let (sid, use_) = sid_for_account_name(account, field)?;
-            (sid, account.to_string(), use_)
+            (sid, None, use_)
         }
     };
     if use_ == SidTypeUser {
+        let name = match name {
+            Some(name) => name,
+            None => account_name_of_sid(&sid)?,
+        };
         return Ok(UserAccount { sid, name });
     }
     Err(Error::AccountLookup {

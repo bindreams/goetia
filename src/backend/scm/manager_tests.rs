@@ -2170,30 +2170,29 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
     );
 }
 
-/// An update looks the registered account up only for the one thing that needs it: the default log of a
-/// service that has one, when the account changes. A task, which has no such log here, and an account that
-/// stays are not looked up (a lookup is a call to the system, and may fail for a reason that has nothing to do
-/// with the install).
+/// An update names the registered account in the default log beside the new one only when it is another, by SID (SCM
+/// stores `HOST\alice` as `.\alice`), and exists. A service that is not hosted has no such log, and its account is not
+/// looked up (a lookup is a call to the system, and may fail for a reason that has nothing to do with the install).
 #[skuld::test]
-fn the_registered_account_is_looked_up_only_for_a_hosted_service_whose_account_changes() {
-    let old = Some(r"NT AUTHORITY\LocalService".to_string());
-    let new = Some(r"NT AUTHORITY\NetworkService".to_string());
+fn the_registered_account_is_kept_only_for_a_hosted_service_whose_account_changes() {
+    let old = crate::backend::scm::sid::sid_from_parts(5, &[19]);
+    let new = crate::backend::scm::sid::sid_from_parts(5, &[20]);
     let never = || -> Result<Option<Sid>> { panic!("the registered account was looked up") };
-    let found = crate::backend::scm::sid::sid_from_parts(5, &[19]);
+    let kept = |new: &Sid, registered: Option<&Sid>| {
+        accounts_kept_before_change(true, new, || Ok(registered.cloned())).unwrap()
+    };
 
     assert_eq!(
-        accounts_kept_before_change(false, &old, &new, never).unwrap(),
+        accounts_kept_before_change(false, &new, never).unwrap(),
         None,
         "not hosted"
     );
-    assert_eq!(
-        accounts_kept_before_change(true, &old, &old, never).unwrap(),
-        None,
-        "unchanged"
-    );
-    assert_eq!(
-        accounts_kept_before_change(true, &old, &new, || Ok(Some(found.clone()))).unwrap(),
-        Some(found),
-        "hosted, changed"
+    assert_eq!(kept(&old, Some(&old)), None, "the same account");
+    assert_eq!(kept(&new, None), None, "the registered account is gone");
+    assert_eq!(kept(&new, Some(&old)), Some(old.clone()), "hosted, changed");
+    let unanswered = || Err(Error::os("resolve SID", std::io::Error::other("no domain controller")));
+    assert!(
+        accounts_kept_before_change(true, &new, unanswered).is_err(),
+        "not known to be the same"
     );
 }

@@ -1525,6 +1525,8 @@ one first (see [Tasks](#ids-are-one-namespace)).
 
 A daemon that runs as a real Windows user logs on with the user's password; one that runs as SYSTEM,
 LocalService, NetworkService or a virtual account (`NT SERVICE\...`) needs none and is never given one.
+`user: alice`, `user: .\alice`, `user: HOST\alice` (`HOST` is the computer's name) and `user: {id: <alice's SID>}`
+name the same local account, for a service and for a task, and changing one for another is an update.
 goetia needs the password to install such a daemon, and to `enable` and `disable` such a task, which
 registers it again. It never reads a password from `goetia.yaml`. The password comes from the first of:
 
