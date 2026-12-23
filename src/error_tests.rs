@@ -1086,8 +1086,9 @@ fn report_of_a_missing_password() {
 }
 
 /// A command that did not ask says how to be asked, where it can be: without `--no-interactive` on a console, from a
-/// console when stdin is none, without redirecting stderr when stdin is a console and stderr no terminal, and both
-/// when neither is. Told not to with no console, only the variable can give the password.
+/// console when stdin is none, without redirecting stderr when stdin is a console and stderr no terminal, both when
+/// neither is, and in a console window or with `--interactive` when the console has no window. Told not to with no
+/// console, only the variable can give the password.
 #[skuld::test]
 fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
     for (absence, remedy) in [
@@ -1109,6 +1110,11 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
             PromptAbsence::NoConsoleAndStderrRedirected,
             "set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console without redirecting \
              stderr to be asked for it",
+        ),
+        (
+            PromptAbsence::NoConsoleWindow,
+            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it in a console window, or with \
+             `--interactive`, to be asked for it",
         ),
         (
             PromptAbsence::DeclinedWithoutConsole,

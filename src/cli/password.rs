@@ -10,8 +10,8 @@ use windows_sys::Win32::Foundation::{ERROR_INVALID_FLAGS, ERROR_NO_UNICODE_TRANS
 use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MB_USEGLYPHCHARS, MultiByteToWideChar};
 use windows_sys::Win32::System::Console::{
     ALTNUMPAD_BIT, CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
-    ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetConsoleOutputCP, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
-    SetConsoleMode,
+    ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetConsoleOutputCP, GetConsoleWindow, INPUT_RECORD, KEY_EVENT,
+    ReadConsoleInputW, SetConsoleMode,
 };
 use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 
@@ -23,7 +23,15 @@ use crate::error::{PromptError, escape};
 
 /// What the command has to ask on ([`Console::of`]).
 pub(crate) fn console() -> Console {
-    Console::of(is_console(io::stdin().as_handle()), io::stderr().is_terminal())
+    // SAFETY: takes no pointer.
+    let window = unsafe { GetConsoleWindow() };
+    // A pseudo console (Windows Terminal, SSH) has a window too, which is never shown. A console made with
+    // `CREATE_NO_WINDOW` has none.
+    Console::of(
+        is_console(io::stdin().as_handle()),
+        io::stderr().is_terminal(),
+        !window.is_null(),
+    )
 }
 
 /// Whether `handle` is a console. Not `is_terminal`, which also says yes for the pipe a mintty or MSYS terminal

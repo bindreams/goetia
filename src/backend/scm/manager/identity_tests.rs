@@ -269,6 +269,7 @@ fn without_the_variable_or_a_prompt_the_password_is_required() {
         PromptAbsence::NoConsole,
         PromptAbsence::StderrRedirected,
         PromptAbsence::NoConsoleAndStderrRedirected,
+        PromptAbsence::NoConsoleWindow,
         PromptAbsence::DeclinedWithoutConsole,
     ] {
         let err = password_of_alice(Err(std::env::VarError::NotPresent), Err(absence)).unwrap_err();

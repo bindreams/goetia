@@ -1554,10 +1554,10 @@ impl fmt::Display for FolderRole {
 /// Why a `PasswordPrompt` gave no password.
 #[derive(Debug, thiserror::Error)]
 pub enum PromptError {
-    /// They stopped the prompt: this account goes without a password, and the command goes on.
+    /// The person cancelled: this account goes without a password, and the command goes on.
     #[error("the prompt was cancelled")]
     Cancelled,
-    /// They stopped the whole command.
+    /// The person interrupted: the whole command stops.
     #[error("the prompt was interrupted")]
     Interrupted,
     /// The prompt could not ask.
@@ -1578,7 +1578,10 @@ pub enum PromptAbsence {
     StderrRedirected,
     /// stdin is not a console, and stderr is not a terminal.
     NoConsoleAndStderrRedirected,
-    /// `--no-interactive`, and no console or a console whose stderr is not a terminal.
+    /// stdin is a console and stderr a terminal, but the console has no window, so likely nobody sees a prompt there;
+    /// `--interactive` was not given.
+    NoConsoleWindow,
+    /// `--no-interactive`, and no console, one with no window, or one whose stderr is not a terminal.
     DeclinedWithoutConsole,
 }
 
@@ -1591,6 +1594,9 @@ fn how_to_be_asked(absence: PromptAbsence) -> &'static str {
         PromptAbsence::StderrRedirected => ", or run it without redirecting stderr to be asked for it",
         PromptAbsence::NoConsoleAndStderrRedirected => {
             ", or run it from a console without redirecting stderr to be asked for it"
+        }
+        PromptAbsence::NoConsoleWindow => {
+            ", or run it in a console window, or with `--interactive`, to be asked for it"
         }
     }
 }

@@ -127,7 +127,8 @@ fn asked_on(keys: &File, stdin: &File, events: &[INPUT_RECORD]) -> (Result<Strin
     (answer, text)
 }
 
-/// The command asks when its stdin is a console and its stderr a terminal, and says which of the two is missing.
+/// The command finds a console when its stdin is one and its stderr a terminal, and says which of the two is missing. This
+/// console has no window, which it says too.
 #[skuld::test]
 fn a_command_has_a_console_when_its_stdin_and_stderr_are_one() {
     on_its_own_console("a_command_has_a_console_when_its_stdin_and_stderr_are_one", || {
@@ -136,7 +137,7 @@ fn a_command_has_a_console_when_its_stdin_and_stderr_are_one() {
 
         assert!(is_console(keys.as_handle()));
         assert!(!is_console(reader.as_handle()));
-        assert_eq!(redirected(&keys, &screen, console), Console::Present);
+        assert_eq!(redirected(&keys, &screen, console), Console::NoWindow);
         assert_eq!(redirected(&keys, &writer, console), Console::StderrRedirected);
         assert_eq!(redirected(&reader, &screen, console), Console::Absent);
         assert_eq!(

@@ -1818,6 +1818,7 @@ fn a_manager_with_nobody_to_ask_refuses_an_install_that_writes_ahead_of_its_lock
         PromptAbsence::NoConsole,
         PromptAbsence::StderrRedirected,
         PromptAbsence::NoConsoleAndStderrRedirected,
+        PromptAbsence::NoConsoleWindow,
         PromptAbsence::DeclinedWithoutConsole,
     ] {
         let mgr = Scm::new().without_password_prompt(absence);
