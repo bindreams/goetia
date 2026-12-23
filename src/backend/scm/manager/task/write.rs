@@ -658,11 +658,10 @@ fn armed_registration<'s>(
 // Retype ==============================================================================================================
 
 impl Scm {
-    /// An install that changes a task into a service, which logs on as `logon`: the task is refused while it runs; what
-    /// the machine must hold for the service is seen to; the task is removed; the service is created. A start the user
-    /// makes
-    /// between the check and the removal is the user's own action, and a crash between the removal and
-    /// the creation leaves nothing at the id, which an install that runs again creates.
+    /// An install that changes a task into a service, which logs on as `logon`: the task is refused while it runs;
+    /// what the machine must hold for the service is seen to; the task is removed; the service is created. A start
+    /// the user makes between the check and the removal is the user's own action, and a crash between the removal
+    /// and the creation leaves nothing at the id, which an install that runs again creates.
     ///
     /// The install lock is held from here to the end of the install, as the removal and the sweep after
     /// the creation need it: a service that runs the shim host holds it already, and a native one,
