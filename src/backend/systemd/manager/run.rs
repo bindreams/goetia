@@ -15,6 +15,12 @@
 //!   and what else carries it (a later start that was refused) comes after the run's own end. One that
 //!   is "Failed with result" with no exit before it is a run whose exit is not established
 //!   ([`Error::RunUnrecorded`]).
+//! - The exit's query names the `MESSAGE_ID`s of the Starting entry and the terminal ones, and must match
+//!   nothing more. A follower can pass over entries in a file journald replaces ([`Journal::follow`]), but
+//!   only by going on to a newer entry that its query matches: one that is not terminal would leave the
+//!   wait with no end to find. "Failed with result" is the one terminal entry that follows an exit, so when
+//!   it comes first the journal is read once more, from its start. The Starting entry is there to be the
+//!   follower's first output, which is when its start is checked against a rotation.
 //! - Output is the run's stream. A task's `sh` wrapper prints `goetia-run <INVOCATION_ID>` first
 //!   (`RUN_MARKER`), and that line and every line of the program share one `_STREAM_ID`, which no
 //!   other run's lines carry, and which every stdout line has (`_SYSTEMD_INVOCATION_ID` is missing
@@ -48,7 +54,9 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
-use super::journal::{Cursor, Ending, Entry, Follower, Journal, Match, STARTING, Scope, Stop, ending_of, lacks};
+use super::journal::{
+    Cursor, Ending, Entry, Follower, Journal, Match, STARTING, Scope, Stop, ending_of, lacks, terminal_matches,
+};
 use super::systemctl::{Held, Systemctl};
 use super::task::Fragment;
 use super::{Systemd, UnitKind, unit_name};
@@ -133,7 +141,7 @@ struct Spares {
     start: Reservation,
     /// The thread that ends that follower when the start job is gone.
     job: Standby<JobWatch>,
-    /// For the follower that waits for the run's terminal entry.
+    /// For the follower that waits for the run's terminal entry and the read after it.
     exit: Reservation,
     /// For a run whose output is in the journal, which is one with no `logs` file.
     output: Option<OutputSpares>,
@@ -156,7 +164,7 @@ impl Spares {
         Ok(Spares {
             start: Reservation::make(0, 2).map_err(failed)?,
             job: Standby::new("goetia run start job", watch_job).map_err(failed)?,
-            exit: Reservation::make(0, 1).map_err(failed)?,
+            exit: Reservation::make(0, 2).map_err(failed)?,
             output: if journal_output {
                 Some(OutputSpares {
                     draws: Reservation::make(0, 2).map_err(failed)?,
@@ -424,13 +432,13 @@ impl RunHandle for Run {
         }
     }
 
-    /// Follows the manager's entries of the run to its terminal entry, and decodes the exit from it.
-    /// The follower is dropped when it returns.
+    /// Follows the manager's entries of the run to its terminal entry, and decodes the exit from it. A
+    /// "Failed with result" that comes first has the journal read once more for an exit before it.
     ///
-    /// [`Error::RunUnrecorded`] for a terminal entry that does not say how the run ended, and for a
-    /// "Failed with result" with no exit before it. Any
-    /// other failure (the follower could not be made, failed or ended) loses track of the run, which
-    /// may still be going: it is [`Error::RequestInDoubt`].
+    /// [`Error::RunUnrecorded`] for a terminal entry that does not say how the run ended, for a "Failed
+    /// with result" with no exit before it in the journal, and where that read failed. Any other failure
+    /// (the follower could not be made, failed or ended) loses track of the run, which may still be going:
+    /// it is [`Error::RequestInDoubt`].
     fn wait(mut self) -> Result<Exit> {
         self.exit()
     }
@@ -438,42 +446,75 @@ impl RunHandle for Run {
 
 impl Run {
     fn exit(&mut self) -> Result<Exit> {
+        let query = exit_query(&self.unit, &self.invocation);
+        let result = match self.followed_ending(&query)? {
+            Ending::Exit(exit) => return self.established(exit),
+            Ending::NoExit { result } => result,
+        };
+        // No sync: the manager sent an exit before the "Failed with result" just read, so it is stored.
+        let entries = self
+            .journal
+            .read_after(Scope::Manager, &query, None, &mut self.draws)
+            .map_err(|e| {
+                let unread = "the journal could not be read again for the run's exit";
+                self.unrecorded(format!("systemd failed the unit as `{result}`, and {unread}"), Some(e))
+            })?;
+        match entries.iter().find_map(ending_of) {
+            Some(Ending::Exit(exit)) => self.established(exit),
+            Some(Ending::NoExit { .. }) | None => Err(self.unrecorded(
+                format!("systemd failed the unit as `{result}` and recorded no exit for the run"),
+                None,
+            )),
+        }
+    }
+
+    /// The first terminal entry a follower of `query` gives. The follower is dropped when it returns.
+    fn followed_ending(&mut self, query: &[Match]) -> Result<Ending> {
         let lost = |e| after_the_request(&self.unit, e);
         let mut follower = self
             .journal
-            .follow(
-                Scope::Manager,
-                &[
-                    Match::new("UNIT", self.unit.as_str()),
-                    Match::new("INVOCATION_ID", self.invocation.as_str()),
-                ],
-                None,
-                &mut self.draws,
-            )
+            .follow(Scope::Manager, query, None, &mut self.draws)
             .map_err(lost)?;
         loop {
             let Some(entry) = follower.next().map_err(lost)? else {
                 return Err(lost(lacks("the run's terminal entry: the journal ended")));
             };
-            match ending_of(&entry) {
-                None => {}
-                Some(Ending::Exit(exit)) => {
-                    return exit.map_err(|e| Error::RunUnrecorded {
-                        id: self.id.to_string(),
-                        reason: "its exit entry in the journal does not say how it ended".to_string(),
-                        source: Some(Box::new(e)),
-                    });
-                }
-                Some(Ending::NoExit { result }) => {
-                    return Err(Error::RunUnrecorded {
-                        id: self.id.to_string(),
-                        reason: format!("systemd failed the unit as `{result}` and recorded no exit for the run"),
-                        source: None,
-                    });
-                }
+            if let Some(ending) = ending_of(&entry) {
+                return Ok(ending);
             }
         }
     }
+
+    /// What an exit entry gave: the exit, or [`Error::RunUnrecorded`] where it does not say how the run ended.
+    fn established(&self, exit: Result<Exit>) -> Result<Exit> {
+        exit.map_err(|e| {
+            self.unrecorded(
+                "its exit entry in the journal does not say how it ended".to_string(),
+                Some(e),
+            )
+        })
+    }
+
+    fn unrecorded(&self, reason: String, source: Option<Error>) -> Error {
+        Error::RunUnrecorded {
+            id: self.id.to_string(),
+            reason,
+            source: source.map(Box::new),
+        }
+    }
+}
+
+/// The entries of the run of `invocation` that the wait for its exit reads: its Starting entry and its
+/// terminal ones, and no other (see the module doc).
+fn exit_query(unit: &str, invocation: &str) -> Vec<Match> {
+    [
+        Match::new("UNIT", unit),
+        Match::new("INVOCATION_ID", invocation),
+        Match::new("MESSAGE_ID", STARTING),
+    ]
+    .into_iter()
+    .chain(terminal_matches())
+    .collect()
 }
 
 // Output ==============================================================================================================
