@@ -185,7 +185,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             kind: DaemonKind::Service,
         },
         Error::UnsupportedManager {
-            client: VersionReading::Major(241),
+            client: VersionReading::Major(254),
             manager: VersionReading::Unreadable(String::new()),
         },
         Error::NotEnqueued {

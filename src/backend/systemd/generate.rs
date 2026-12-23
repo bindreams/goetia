@@ -64,7 +64,7 @@ impl std::fmt::Display for Units {
 ///
 /// Fails with [`Error::Invalid`] for the values `refuse_unrepresentable` lists.
 ///
-/// A service emits `Type=exec` (requires systemd 240+, 2018): `systemd.service(5)` recommends it for
+/// A service emits `Type=exec`: `systemd.service(5)` recommends it for
 /// long-running services "as it ensures that process setup errors (e.g. errors such as a missing
 /// service executable, or missing user) are properly tracked", which `Type=simple` does not —
 /// `systemctl start` there can report success for a unit that immediately goes `failed`. The
@@ -425,7 +425,7 @@ fn render_task_exec_start(command: &[String]) -> String {
 }
 
 /// The characters systemd reads as a prefix of `ExecStart=`'s first word, after unquoting, and
-/// which quoting does not make literal (measured on 242 and 255).
+/// which quoting does not make literal (measured on 255).
 const COMMAND_PREFIXES: [char; 5] = ['-', '@', ':', '+', '!'];
 
 /// systemd's `Restart=` vocabulary.
@@ -448,7 +448,7 @@ fn render_restart(restart: Restart) -> &'static str {
 /// Arguments are also dollar-doubled, since systemd substitutes `$FOO`/`${FOO}` and collapses
 /// `$$` there. The executable path is not: systemd takes it as written. But it substitutes in
 /// `argv[0]` too, so a path holding `$` is written as `@<path> <argv[0], dollar-doubled>`, where
-/// `@` makes the next word `argv[0]` (measured on 242 and 255). A path without `$` is one word.
+/// `@` makes the next word `argv[0]` (measured on 255). A path without `$` is one word.
 fn render_exec_start(command: &[String]) -> String {
     let (executable, arguments) = command.split_first().expect("a daemon has a command");
     debug_assert!(

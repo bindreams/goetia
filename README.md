@@ -21,18 +21,13 @@ On macOS goetia requires **15+**: nothing older can be tested, since GitHub
 offers no runner for it. On Linux it requires **kernel 5.6+**,
 with `pidfd_open` and `openat2` not blocked by a seccomp profile or an LSM: the
 process library goetia runs `systemctl` with, and holds a daemon's process with
-for `kill`, needs both. It also requires **systemd 243+**
-(2019), and refuses to install, uninstall, start, stop, restart, enable or
-disable anything on an older one, before writing or running anything. It checks both the running systemd and the
-`systemctl` client, which is what parses `--show-transaction`. A running
-systemd it cannot ask is refused. Generated units use
-`Type=exec` (240+), which is what lets a start report a missing executable or
-user as a failure. An older systemd does not reject the directive: it logs that it
-cannot parse it and runs the unit as `Type=simple`, silently losing exactly
-that. Every `start` and `stop` runs `systemctl --show-transaction` (242+), and
-arming a task's timer runs `systemctl clean` on it (243+) to clear its stamp,
-which is how arming a task again makes up no run missed while goetia's
-`disable` had disarmed it.
+for `kill`, needs both. It also requires **systemd 255.1+**
+(2023), and refuses to install, uninstall, start, stop, restart, enable or
+disable anything on an older one, before writing or running anything. It checks
+both the running systemd and the `systemctl` client. A running systemd it cannot
+ask is refused. Only the major version is checked, so 255.0 is accepted too:
+there, `goetia daemon run` of a task without `logs` can miss a line of the run's
+output, or show none of it.
 
 On Linux goetia finds `systemctl`, `journalctl` and `busctl`, and on macOS
 `launchctl`, by searching the caller's `PATH`. Every `PATH` entry before the
@@ -2187,8 +2182,8 @@ loaded unit with no file (`LoadState=not-found`) while the process lives, and ne
   `install` or `uninstall` of the id or a reboot. A run past its start phase needs none and is left as it is. A
   task whose job is gone and whose timer alone is installed gets none either: the unit under its name may be
   somebody else's.
-- A service that is waiting to be restarted, for its delay or as a job systemd has queued (`auto-restart-queued`,
-  systemd 254 and later), is not restarted, and nothing is sent to it before the reload. After the reload, with no
+- A service that is waiting to be restarted, for its delay or as a job systemd has queued
+  (`auto-restart-queued`), is not restarted, and nothing is sent to it before the reload. After the reload, with no
   file and no process, `uninstall` sends it `systemctl stop`, which unlists it and reaches no process: systemd cannot
   start a unit without its file. One whose restart failed on the missing unit first is cleared as a failed unit is
   (below). One that shows a process is left listed `not-found activating`, as a run in flight is, until it exits or
@@ -2678,9 +2673,8 @@ sources are not interchangeable, and the remedies do not transfer:
   are not reading the same directory — goetia's own mount namespace, say —
   which no goetia verb changes. A unit the manager does hold a record of (it
   is running or failed, or an armed timer holds it) whose file was written
-  again does not start until a reload, and the reload fixes it. On systemd
-  243 it reads `not-found` and is reported `unusable`; on 249 and 255 it
-  reads `error`, and is reported by its `ActiveState`, not as `unusable`.
+  again does not start until a reload. Until then it reads `error`, and is
+  reported by its `ActiveState`, not as `unusable`.
   Run `install` again: it reads each
   installed unit's `LoadState` and `NeedDaemonReload` and runs
   `systemctl daemon-reload` when one reads `NeedDaemonReload=yes`,
@@ -2728,10 +2722,6 @@ and give files to other uids), and on Windows the tests of the statements `insta
 folder need an elevated token (they make folders Administrators own). They change nothing outside their own
 temporary directory, so they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and
 they **fail** when the process is not elevated; `0` ignores them.
-
-On Linux, a test of a restart systemd has queued needs systemd 254 or later, which first queues one as
-`auto-restart-queued`: `GOETIA_TEST_QUEUED_RESTART` unset or `1` runs it, and it **fails** on an older systemd; `0`
-ignores it. It is in the `SYSTEMD` group too: `GOETIA_TEST_SYSTEMD=0` ignores it, and it needs that group's consent.
 
 ## License
 
