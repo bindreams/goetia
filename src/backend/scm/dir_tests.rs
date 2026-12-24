@@ -199,3 +199,22 @@ fn the_listing_names_entries_and_tells_directories() {
 
     assert_eq!(listed, [("file.json".to_owned(), false), ("sub".to_owned(), true)]);
 }
+
+/// Windows answers a failed query of a handle's type with the type it gives a handle it does not know. An event has no
+/// file type to ask for, so the query fails.
+#[skuld::test]
+fn a_handle_whose_type_cannot_be_read_is_told_in_windows_words() {
+    use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
+    use windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE;
+    use windows_sys::Win32::System::Threading::CreateEventW;
+
+    // SAFETY: an unnamed event with default security; a null handle is the failure.
+    let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+    assert!(!event.is_null(), "CreateEventW: {}", io::Error::last_os_error());
+    // SAFETY: `event` is a handle this call owns.
+    let event = File::from(unsafe { OwnedHandle::from_raw_handle(event.cast()) });
+
+    let refused = require_file_system(&event, Path::new("x")).unwrap_err();
+
+    assert_eq!(refused.raw_os_error(), Some(ERROR_INVALID_HANDLE as i32), "{refused}");
+}

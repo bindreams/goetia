@@ -79,6 +79,7 @@ mod run;
 mod standin;
 mod systemctl;
 mod task;
+mod unit_log;
 mod write;
 
 use std::collections::BTreeSet;
@@ -91,7 +92,7 @@ use busctl::Busctl;
 use discover::DROPIN_SEARCH_DIRS;
 use journal::{Journal, Journalctl};
 pub(crate) use run::{JournalOutput, Run};
-use systemctl::{Held, Systemctl};
+use systemctl::{Held, StartOutcome, Systemctl};
 pub(crate) use task::Fragment;
 
 use crate::backend::created_dirs::{self, CreatedDirs};
@@ -103,7 +104,8 @@ use crate::backend::{
 };
 use crate::decide::Outcome;
 use crate::error::{Error, Reason, Result};
-use crate::manager::{Budget, Installed, RunInFlight, State, Status, Step, flow};
+use crate::manager::log_tail::with_log;
+use crate::manager::{Budget, Installed, LogTail, RunInFlight, State, Status, Step, flow};
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, User};
 
 /// Where systemd looks for system unit files. Never overridden — the integration tests run for real
@@ -345,6 +347,8 @@ impl Backend for Systemd {
         self.disable_units(&snapshot).map(|()| EnableOutcome::Done)
     }
 
+    /// A failed start shows the unit's journal only: a `logs` file holds only what the program writes, and a start
+    /// fails on systemd before the program runs.
     fn start(&self, snapshot: Fragment, budget: Budget, reservation: &mut Held) -> Result<()> {
         let id = snapshot.id().as_str();
         // A task's start requests a run and returns: the run's end is not what a start waits for.
@@ -354,7 +358,13 @@ impl Backend for Systemd {
         // Derived at verb entry. It bounds only the wait for the job, never whether the job is
         // enqueued — see `run_verb`.
         let deadline = budget.start();
-        self.systemctl.start_impl(id, budget, deadline, reservation)
+        let started = self.systemctl.start_impl(id, budget, deadline, reservation)?;
+        match started {
+            StartOutcome::Started => Ok(()),
+            StartOutcome::JobFailed { job, failed } => Err(with_log(failed, || {
+                LogTail(vec![unit_log::failed_start(self.journal.as_ref(), id, job, deadline)])
+            })),
+        }
     }
 
     /// One `systemctl restart --no-block`: one job, so no start can overtake

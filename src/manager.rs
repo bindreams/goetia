@@ -14,9 +14,12 @@ pub mod budget;
 pub mod conformance;
 pub mod fake;
 pub(crate) mod flow;
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "launchd's start reads no log"))]
+pub(crate) mod log_tail;
 pub(crate) mod output;
 
 pub use budget::Budget;
+pub use log_tail::{Excerpt, Line, LogPlace, LogTail, NoLog};
 
 use std::io::Write;
 use std::time::SystemTime;
@@ -172,6 +175,12 @@ pub trait ServiceManager {
     /// never [`Error::Undetermined`], which claims the *installation* is in doubt when a settled
     /// id's request was issued and not waited out. A backend may wrap the timeout, and
     /// [`cause`](Error::cause) finds it: match the cause, not the error.
+    ///
+    /// A waited start that the manager tried, and reports as one that did not start the service, is
+    /// [`Error::NotStarted`] by its [`cause`](Error::cause), with what the service's logs gained during the start in
+    /// [`Error::log_tail`] where the backend reads them: systemd's journal for the unit, and on Windows the
+    /// log the service host writes. A start the manager refused to try is not that: a service SCM has disabled, say,
+    /// or whose account it could not log on ([`Error::ServiceLogonFailed`]).
     ///
     /// Idempotent under every budget: starting an already-running service is
     /// `Ok(())`, not an error.

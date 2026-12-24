@@ -2905,7 +2905,16 @@ fn a_kickstart_that_names_no_pid_and_reads_back_stopped_did_not_start(#[fixture(
         ],
     );
 
-    assert!(matches!(e, Error::NotStarted { keep_alive: false, .. }), "{e:?}");
+    assert!(
+        matches!(
+            e,
+            Error::NotStarted {
+                account: StartAccount::NoProcess { keep_alive: false },
+                ..
+            }
+        ),
+        "{e:?}"
+    );
     assert!(!e.is_indeterminate());
 }
 
@@ -2949,7 +2958,16 @@ fn a_corrective_cycle_that_reads_back_stopped_did_not_start(#[fixture(launchd_gr
         &then(&[&CORRECTIVE_CYCLE, &[("print", NOT_RUNNING)]]),
     );
 
-    assert!(matches!(e, Error::NotStarted { keep_alive: true, .. }), "{e:?}");
+    assert!(
+        matches!(
+            e,
+            Error::NotStarted {
+                account: StartAccount::NoProcess { keep_alive: true },
+                ..
+            }
+        ),
+        "{e:?}"
+    );
     assert!(!e.is_indeterminate());
 }
 

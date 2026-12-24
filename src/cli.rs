@@ -39,6 +39,7 @@ pub mod start;
 pub mod status;
 pub mod stop;
 mod support;
+mod tail;
 pub mod uninstall;
 pub mod wait;
 

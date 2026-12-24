@@ -162,14 +162,9 @@ impl Log {
         }
     }
 
-    /// The daemon's log and its kind: `logs` from its spec, which is the user's own, unless it is the default
-    /// log's path as written; and, when unset, [`Log::default_log_path`], the default log (see the module).
+    /// The daemon's log and its kind ([`default_log::daemon_log`]) for `logs` from its spec (see the module).
     pub(crate) fn daemon_log(&self, id: &str, logs: Option<&Path>) -> Option<(PathBuf, LogKind)> {
-        let default = self.default_log_path(id);
-        match logs {
-            Some(path) if default.as_deref() != Some(path) => Some((path.to_path_buf(), LogKind::Own)),
-            _ => default.map(|path| (path, LogKind::Default)),
-        }
+        default_log::daemon_log(self.default_log_path(id), logs)
     }
 
     /// From now on, failures go to `path`, the daemon's own log ([`Log::daemon_log`] says `Own`), before the
