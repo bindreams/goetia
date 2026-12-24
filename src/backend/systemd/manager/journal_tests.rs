@@ -9,6 +9,7 @@ use super::journalctl::unlisted_kind;
 use super::*;
 use crate::backend::systemd::manager::discover::discover_tests::mkfifo;
 use crate::manager::Budget;
+use crate::manager::budget::Deadline;
 
 // Entries =============================================================================================================
 
@@ -605,6 +606,63 @@ fn the_tail_is_the_newest_entrys_cursor_and_an_empty_journal_has_none() {
             .tail(&[], Budget::Unbounded.start())
             .is_err()
     );
+}
+
+/// The end of what a unit wrote is its own newest entry, found by the match a read of the unit uses.
+#[skuld::test]
+fn the_tail_of_a_unit_is_its_own_newest_entry() {
+    let asked = sh(r#"printf '{"__CURSOR":"%s"}\n' "$*""#)
+        .tail(&[Match::of_unit("x.service")], Budget::Unbounded.start())
+        .expect("tail");
+    assert_eq!(
+        asked.as_ref().map(Cursor::as_str),
+        Some("-a -o json --no-pager -n 1 --unit=x.service")
+    );
+}
+
+/// What a start asks of the journal, under `deadline`.
+type Bounded = fn(&Journalctl, Deadline) -> Result<()>;
+
+const BOUNDED: [(&str, Bounded); 3] = [
+    ("sync", |journal, deadline| journal.sync(deadline)),
+    ("tail", |journal, deadline| journal.tail(&[], deadline).map(drop)),
+    ("read_after", |journal, deadline| {
+        all_of(journal.read_after(Scope::Output, &[], None, deadline, &mut one())?).map(drop)
+    }),
+];
+
+#[track_caller]
+fn assert_ran_out(what: &str, ended: Result<()>) {
+    let said = ended.expect_err(what).report().to_string();
+    assert!(said.contains("the wait ran out"), "{what}: {said}");
+}
+
+/// A deadline that has passed asks nothing, so that what `journalctl` would answer by then does not decide.
+#[skuld::test]
+fn a_deadline_that_has_passed_ends_a_call_before_journalctl_is_asked() {
+    for (what, call) in BOUNDED {
+        assert_ran_out(what, call(&sh("exit 0"), Budget::Immediate.start()));
+    }
+}
+
+/// A `journalctl` that does not answer, one that stops halfway, and one that closes its output and stays. Each ends by
+/// itself in the end, so that a call with no bound fails here on its answer.
+#[skuld::test]
+fn a_journalctl_that_does_not_end_is_left_at_the_deadline() {
+    for script in [
+        "exec sleep 20",
+        r#"printf '{"__CURSOR":"c"}\n{"__CUR'; exec sleep 20"#,
+        "exec >&-; exec sleep 20",
+    ] {
+        for (what, call) in BOUNDED {
+            // `tail` is done with its one entry, and does not wait for the end.
+            if what == "tail" && script.starts_with("printf") {
+                continue;
+            }
+            let deadline = Budget::Bounded(Duration::from_millis(50)).start();
+            assert_ran_out(&format!("{what}, {script}"), call(&sh(script), deadline));
+        }
+    }
 }
 
 #[skuld::test]

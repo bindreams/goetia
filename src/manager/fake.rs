@@ -217,6 +217,7 @@ struct Store {
     /// What `log_since` answers at an id, once: see [`Fake::seed_start_log`].
     start_logs: BTreeMap<String, LogTail>,
     log_reads: Vec<(&'static str, String, usize)>,
+    start_deadlines: Vec<(&'static str, Deadline)>,
     /// What a run of each task does, by id; absent means a clean exit and no output.
     run_scripts: BTreeMap<String, RunScript>,
 }
@@ -508,6 +509,12 @@ impl Fake {
     pub fn log_reads(&self) -> Vec<(&'static str, String, usize)> {
         let state = self.state.lock().expect("Fake mutex poisoned");
         state.log_reads.clone()
+    }
+
+    /// The deadline of every `mark`, `start` and `since`, in the order they were asked.
+    pub fn start_deadlines(&self) -> Vec<(&'static str, Deadline)> {
+        let state = self.state.lock().expect("Fake mutex poisoned");
+        state.start_deadlines.clone()
     }
 
     /// [`Fake::seed_start_in_doubt`]'s mirror for `stop`.
@@ -1281,12 +1288,13 @@ impl crate::backend::Backend for Fake {
         self.set_enabled(&snapshot, false)
     }
 
-    fn start(&self, snapshot: Artifact, budget: Budget, _deadline: Deadline, _reservation: &mut ()) -> Result<()> {
+    fn start(&self, snapshot: Artifact, budget: Budget, deadline: Deadline, _reservation: &mut ()) -> Result<()> {
         let id = snapshot.id();
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         // Recorded once the gate has passed, ahead of every check below: `calls` answers "was this
         // attempted", not whether it succeeded or changed anything.
         state.calls.push(("start", id.as_str().to_string()));
+        state.start_deadlines.push(("start", deadline));
         in_doubt(&state, id)?;
         let stalls = state.start_stalls.contains(id.as_str());
         let not_started = state.not_started.get(id.as_str()).copied();
@@ -1314,17 +1322,19 @@ impl crate::backend::Backend for Fake {
         Ok(())
     }
 
-    fn mark_log(&self, snapshot: &Artifact, _deadline: Deadline) -> (String, usize) {
+    fn mark_log(&self, snapshot: &Artifact, deadline: Deadline) -> (String, usize) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         let mark = (snapshot.id().to_string(), state.calls.len());
         state.log_reads.push(("mark", mark.0.clone(), mark.1));
+        state.start_deadlines.push(("mark", deadline));
         mark
     }
 
-    fn log_since(&self, (id, calls): (String, usize), _deadline: Deadline) -> LogTail {
+    fn log_since(&self, (id, calls): (String, usize), deadline: Deadline) -> LogTail {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         let log = state.start_logs.remove(&id);
         state.log_reads.push(("since", id.clone(), calls));
+        state.start_deadlines.push(("since", deadline));
         log.unwrap_or_else(|| panic!("the log of `{id}` was read: `Fake::seed_start_log` it"))
     }
 

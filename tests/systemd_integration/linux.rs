@@ -1525,6 +1525,71 @@ fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _gr
     assert_eq!(started.stderr, "");
 }
 
+/// systemd tries a unit with `Restart=` again by itself. Its later tries are in the journal by the time this start is
+/// made, and may be there before it is read; only this start's lines are shown.
+#[skuld::test]
+fn a_failed_start_shows_one_try_of_a_unit_systemd_goes_on_trying(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let spec = ServiceSpec::new(ServiceFields {
+        restart: Restart::OnFailure,
+        protocol: Protocol::Plain,
+        ..support::base_fields(&id, vec!["/etc/hostname".to_string()])
+    })
+    .map(DaemonSpec::from)
+    .unwrap();
+    let mgr = Systemd::new();
+    mgr.install(&spec, false).expect("install");
+
+    let failed = mgr.start(&spec.common().id, Budget::DEFAULT).unwrap_err();
+
+    let log = failed.log_tail().unwrap_or_else(|| panic!("{failed:?}"));
+    let [goetia::manager::Excerpt::Lines { lines, .. }] = &log.0[..] else {
+        panic!("{log:?}");
+    };
+    let shown: Vec<_> = lines.iter().map(|line| String::from_utf8_lossy(&line.bytes)).collect();
+    assert_eq!(
+        shown.iter().filter(|line| line.contains("Starting ")).count(),
+        1,
+        "{shown:?}"
+    );
+    assert!(shown.iter().any(|line| line.contains("status=203/EXEC")), "{shown:?}");
+    assert!(
+        !shown.iter().any(|line| line.contains("Scheduled restart job")),
+        "{shown:?}"
+    );
+}
+
+/// A `Requires=` that fails drops the start job of a unit that is already running, and does not stop it: the start
+/// fails, and says nothing of the process.
+#[skuld::test]
+fn a_start_dropped_for_a_failed_dependency_does_not_say_the_daemon_is_down(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let needed = ServiceGuard::new(format!("{id}-needed"));
+    let mgr = Systemd::new();
+    let spec = mk(&id);
+    mgr.install(&spec, false).expect("install");
+    mgr.start(&spec.common().id, Budget::DEFAULT).expect("start");
+    let pid = main_pid(&id);
+    fs::write(
+        unit_path(needed.id()),
+        "[Service]\nType=oneshot\nExecStart=/bin/false\n",
+    )
+    .expect("write the unit");
+    write_dropin_text(
+        guard.id(),
+        &format!("[Unit]\nRequires={0}.service\nAfter={0}.service\n", needed.id()),
+    );
+
+    let failed = mgr.start(&spec.common().id, Budget::DEFAULT).unwrap_err();
+
+    assert_eq!(main_pid(&id), pid, "the daemon went on running");
+    let said = failed.report().to_string();
+    assert!(matches!(failed, goetia::Error::Command { .. }), "{failed:?}");
+    assert!(said.contains("A dependency job for"), "{said}");
+}
+
 #[skuld::test]
 fn uninstall_leaves_nothing(#[fixture(systemd_group)] _group: &Group) {
     let id = support::random_test_id();

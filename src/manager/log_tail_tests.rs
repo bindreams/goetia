@@ -134,6 +134,38 @@ fn a_long_line_is_cut() {
     }
 }
 
+/// A character the cut would split is left out whole and counted. Bytes that are no character are kept as they are.
+#[skuld::test]
+fn a_long_line_is_cut_between_characters() {
+    let after = |bytes: usize, text: &str| [&vec![b'x'; bytes], text.as_bytes(), b"end"].concat();
+    for (what, line, kept) in [
+        ("two bytes, one over", after(4095, "\u{44f}"), 4095),
+        ("three bytes, two over", after(4095, "\u{20ac}"), 4095),
+        ("three bytes, one over", after(4094, "\u{20ac}"), 4094),
+        ("four bytes, one over", after(4093, "\u{1f600}"), 4093),
+        ("a character that ends there", after(4094, "\u{44f}"), 4096),
+        (
+            "a byte that starts nothing",
+            [&vec![b'x'; 4095][..], b"\xffend"].concat(),
+            4096,
+        ),
+        (
+            "bytes that continue nothing",
+            [&vec![b'x'; 4092][..], b"\x80\x80\x80\x80end"].concat(),
+            4096,
+        ),
+    ] {
+        let (_dir, path) = log_holding(b"");
+        let mark = FileMark::measure(path.clone(), open);
+        fs::write(&path, &line).unwrap();
+
+        let (lines, _) = lines_of(mark.since());
+
+        assert_eq!(lines[0].bytes, line[..kept], "{what}");
+        assert_eq!(lines[0].cut, Some((line.len() - kept) as u64), "{what}");
+    }
+}
+
 #[skuld::test]
 fn a_line_of_the_longest_length_is_whole() {
     let whole = vec![b'x'; 4096];

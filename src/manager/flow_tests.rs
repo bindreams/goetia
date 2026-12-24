@@ -1479,6 +1479,26 @@ fn a_start_that_did_not_start_carries_what_its_log_gained() {
     }
 }
 
+/// The caller's budget covers the whole verb: what the mark spends is not there for the start, nor for the read. A
+/// budget with no bound bounds none of them.
+#[skuld::test]
+fn a_starts_log_reads_and_its_wait_are_under_one_deadline() {
+    for (budget, bounded) in [(Budget::DEFAULT, true), (Budget::Unbounded, false)] {
+        let fake = not_starting();
+
+        start_frpc(&fake, budget).unwrap_err();
+
+        let deadlines = fake.start_deadlines();
+        let (asked, deadlines): (Vec<_>, Vec<_>) = deadlines.into_iter().unzip();
+        assert_eq!(asked, ["mark", "start", "since"], "{budget:?}");
+        assert!(
+            deadlines.iter().all(|deadline| *deadline == deadlines[0]),
+            "{budget:?}: {deadlines:?}"
+        );
+        assert_eq!(deadlines[0].at().is_some(), bounded, "{budget:?}");
+    }
+}
+
 /// A backend that reads no log adds nothing to the failure.
 #[skuld::test]
 fn a_start_that_did_not_start_with_no_log_to_read_is_as_it_was() {

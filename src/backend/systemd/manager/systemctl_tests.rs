@@ -734,8 +734,10 @@ fn a_prefixed_transaction_is_still_protocol() {
     }
 }
 
-/// A job systemd took and then failed is a service that did not start, and systemd's words are the reason. The rows are
-/// what `systemctl` 255 wrote for a program that cannot run, a failed `Requires=`, a failed `AssertPathExists=`, a
+/// A job systemd ran and then failed is a service that did not start, and systemd's words are the reason. A job it did
+/// not run says nothing of the process: a unit whose `Requires=` failed can be running, and one refused for a failed
+/// `AssertPathExists=` or for `StartLimitBurst=` (which `systemctl` gives no reason for) can still be stopping. The rows
+/// are what `systemctl` 255 wrote for a program that cannot run, one that did not get ready in time, those three, a
 /// cancelled job, and a masked unit.
 #[skuld::test]
 fn a_start_whose_job_failed_did_not_start_and_any_other_failure_is_systemctls() {
@@ -753,8 +755,7 @@ fn a_start_whose_job_failed_did_not_start_and_any_other_failure_is_systemctls() 
     let queued = "Enqueued anchor job 7 x.service/start.\n";
     for said in [
         "Job for x.service failed because the control process exited with error code.",
-        "A dependency job for x.service failed. See 'journalctl -xe' for details.",
-        "Assertion failed on job for x.service.",
+        "Job for x.service failed because a timeout was exceeded.",
     ] {
         for keep_alive in [false, true] {
             let e = start(keep_alive, &format!("{queued}{said}\n"));
@@ -772,6 +773,12 @@ fn a_start_whose_job_failed_did_not_start_and_any_other_failure_is_systemctls() 
         }
     }
     for stderr in [
+        format!("{queued}A dependency job for x.service failed. See 'journalctl -xe' for details.\n"),
+        format!("{queued}Assertion failed on job for x.service.\n"),
+        format!(
+            "{queued}Job for x.service failed.\nSee \"systemctl status x.service\" and \"journalctl -xeu x.service\" for \
+             details.\n"
+        ),
         format!("{queued}Job for x.service canceled.\n"),
         format!("{queued}Job for y.service failed because a timeout was exceeded.\n"),
         "Failed to start x.service: Unit x.service is masked.\n".to_string(),

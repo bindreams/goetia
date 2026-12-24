@@ -54,14 +54,18 @@ fn a_place_that_gained_nothing_is_one_line() {
 
 #[skuld::test]
 fn a_log_emptied_during_the_start_is_said_to_be() {
-    let emptied = Excerpt::Lines {
+    let emptied = |lines| Excerpt::Lines {
         place: file(),
-        lines: vec![Line::new(b"one".to_vec(), 3)],
+        lines,
         emptied: true,
     };
     assert_eq!(
-        printed(Styling::Plain, vec![emptied]),
-        "last lines of /var/log/x.log, which was emptied or replaced during the start:\n    one\n"
+        printed(
+            Styling::Plain,
+            vec![emptied(vec![Line::new(b"one".to_vec(), 3)]), emptied(vec![])]
+        ),
+        "last lines of /var/log/x.log, which was emptied or replaced during the start:\n    one\n\
+         /var/log/x.log was emptied or removed during the start\n"
     );
 }
 
