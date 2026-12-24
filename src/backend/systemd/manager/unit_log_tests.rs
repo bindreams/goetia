@@ -10,6 +10,10 @@ use crate::backend::bounded::test_hook;
 use crate::backend::client::fake::{Fake as Client, exited, reply};
 use crate::manager::{Budget, Step};
 
+fn unbounded() -> Deadline {
+    Budget::Unbounded.start()
+}
+
 /// An entry of systemd's own, as the journal of 255 holds it.
 fn of_the_manager(message: &str) -> Entry {
     Entry::of(&[
@@ -22,7 +26,7 @@ fn of_the_manager(message: &str) -> Entry {
 
 /// What `journal` gained of `x.service` between a mark and a read.
 fn gained(journal: &Fake) -> Excerpt {
-    UnitLogMark::read(journal, "x").since(journal)
+    UnitLogMark::read(journal, "x", unbounded()).since(journal, unbounded())
 }
 
 #[track_caller]
@@ -124,9 +128,9 @@ fn the_journal_is_synced_and_read_from_where_it_ended_before_the_start() {
 fn a_journal_that_cannot_be_read_before_or_after_the_start_is_unread() {
     let none = || Fake::new(Vec::new());
     let no_file = |journal: &Fake| {
-        let mark = UnitLogMark::read(journal, "x");
+        let mark = UnitLogMark::read(journal, "x", unbounded());
         let _none = test_hook::temp_files(0);
-        mark.since(journal)
+        mark.since(journal, unbounded())
     };
     for (what, excerpt) in [
         ("sync", gained(&none().sync_fails())),
@@ -153,7 +157,7 @@ fn journalctl_is_asked_for_the_unit() {
         ["/bin/sh", "-c", script, "journalctl"].map(str::to_string).to_vec(),
         Vec::new(),
     );
-    let lines = lines_of(UnitLogMark::read(&journal, "x").since(&journal));
+    let lines = lines_of(UnitLogMark::read(&journal, "x", unbounded()).since(&journal, unbounded()));
     assert_eq!(
         lines
             .last()

@@ -13,7 +13,7 @@ use crate::backend::scm::manager::manager_tests::snapshot_of;
 use crate::backend::scm::manager::{Scm, WindowsSnapshot};
 use crate::backend::scm::test_support::blob_of;
 use crate::error::Error;
-use crate::manager::{Excerpt, LogPlace, NoLog};
+use crate::manager::{Budget, Excerpt, LogPlace, NoLog};
 use crate::spec::Protocol;
 
 /// A `%ProgramData%` whose default log of `frpc`, the second value, holds a line of an earlier run.
@@ -157,7 +157,8 @@ fn a_native_service_has_no_log() {
     let manager = Scm::new();
     let snapshot = WindowsSnapshot::Service(snapshot_of(Ok(blob_of(Protocol::Native))));
 
-    let shown = manager.log_since(manager.mark_log(&snapshot)).0;
+    let unbounded = Budget::Unbounded.start();
+    let shown = manager.log_since(manager.mark_log(&snapshot, unbounded), unbounded).0;
 
     assert!(
         matches!(shown.as_slice(), [Excerpt::NoLog(NoLog::NativeService { id })] if id == "frpc"),

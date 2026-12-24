@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::ShimKind;
 use crate::backend::scm::default_log::{self, LogKind};
 use crate::backend::scm::folder::logs_folder;
+use crate::backend::scm::wait::ShimKind;
 use crate::error::{Error, Result};
 use crate::manager::log_tail::FileMark;
 use crate::manager::{Excerpt, LogPlace, LogTail, NoLog};

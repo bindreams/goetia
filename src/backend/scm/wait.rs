@@ -20,7 +20,6 @@ use crate::backend::scm::exit_status::{ERROR_SERVICE_DOES_NOT_EXIST, RecordedExi
 use crate::backend::scm::kill::HoldOutcome;
 use crate::error::{Composite, Pieces, carried_composite, carry, terminating_failed};
 use crate::manager::budget::Deadline;
-use crate::spec::Protocol;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WantState {
@@ -753,6 +752,16 @@ pub fn wait_after_stop<A: ScmActor>(
     judged(end, shim)
 }
 
+/// Whether a service's process is a goetia shim, from the service's own record and, when that cannot
+/// say, from the image it is registered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShimKind {
+    Shim,
+    NotShim,
+    /// Neither the blob nor the image could be read.
+    Unknown,
+}
+
 /// The shim's report that it could not show the daemon's process tree gone, which SCM recorded as
 /// [`Reported::IncompleteStop`](crate::backend::scm::exit_status::Reported::IncompleteStop): the service
 /// stopped and the daemon may not have. The one text of it, for a failed start and a failed stop.
@@ -1035,14 +1044,14 @@ const STOPPING: &str = "the service is stopping (STOP_PENDING), so it cannot be 
 /// alone, as the first arm may queue a delivery of the state at registration, which the service can have
 /// left; the status read decides, and a state that is pending keeps the wait going.
 ///
-/// A terminal `Stopped` before `Running` is read by `kind`. For `protocol: plain` it is a start when
+/// A terminal `Stopped` before `Running` is read by `kind`. For a [`ShimKind::Shim`] it is a start when
 /// the shim launched the daemon and the daemon then ended (the recorded exit is the shim's own
 /// vocabulary, see [`RecordedExit::daemon_ran`]), except the incomplete-stop record: the daemon may
 /// still be running, so that is a failed start; a shim failure or refusal is a failed start returning
 /// `Err`. A `protocol: native` service speaks SCM itself, and stopping with a service-specific code
-/// before `Running` is how it reports a failed start, so for it any `Stopped` before `Running` is a
-/// failed start. Neither blocks forever. A failed start is [`StoppedBeforeRunning`] in the error, except
-/// the incomplete stop, which is [`IncompleteStop`].
+/// before `Running` is how it reports a failed start, so for it, and for a service not known to run a
+/// shim, any `Stopped` before `Running` is a failed start. Neither blocks forever. A failed start is
+/// [`StoppedBeforeRunning`] in the error, except the incomplete stop, which is [`IncompleteStop`].
 ///
 /// Critical ordering: arm the settled mask ([`WantState::RunningPausedOrStopped`]) strictly AFTER
 /// issuing `start`, and decide on the status the arm returns and the notifications after it. A
@@ -1056,7 +1065,7 @@ const STOPPING: &str = "the service is stopping (STOP_PENDING), so it cannot be 
 /// `Running` is the SCM's own answer that the goal is reached, so it is the
 /// confirmation, whatever is left of the deadline — as launchd's `print` of a
 /// running job is. Nothing is armed for it.
-pub(crate) fn start_via_notify<A: ScmActor>(a: &mut A, deadline: Deadline, kind: Protocol) -> io::Result<Waited> {
+pub(crate) fn start_via_notify<A: ScmActor>(a: &mut A, deadline: Deadline, kind: ShimKind) -> io::Result<Waited> {
     // Issued whatever is left of the budget: only the *waiting* is bounded, and a service left
     // unstarted because goetia ran out of budget would be the worst of both answers.
     let reply = a.start()?;
@@ -1093,13 +1102,13 @@ pub(crate) fn start_via_notify<A: ScmActor>(a: &mut A, deadline: Deadline, kind:
 /// unreadable exit status) is recorded as a shim failure, so the answer still depends on which the
 /// wait sees first: a failed start for Stopped, a start for Running.
 fn stopped_before_running(
-    kind: Protocol,
+    kind: ShimKind,
     joined_a_start: bool,
     exit: RecordedExit,
     wait_hint: u32,
 ) -> io::Result<Waited> {
     match kind {
-        Protocol::Plain => {
+        ShimKind::Shim => {
             // An `AlreadyRunning` over `START_PENDING` joined a start that was not ours: SCM's own
             // recovery start. When that fails SCM records `STOPPED (0, 0)` with a wait hint (P10); the
             // shim never reports STOPPED with a hint, so `(0, 0)` with one, after a joined start, means
@@ -1137,7 +1146,7 @@ fn stopped_before_running(
         }
         // A managed service is its own process and may set a wait hint itself, so `(0, 0)` after a hint
         // means it ran: only the shim's records identify a failed start.
-        Protocol::Native => {}
+        ShimKind::NotShim | ShimKind::Unknown => {}
     }
     Err(StoppedBeforeRunning::error(format!(
         "service stopped before reaching Running (failed start): it recorded {exit}"

@@ -19,6 +19,7 @@ use crate::blob::{self, Blob};
 use crate::decide::{ExternalConfig, Outcome};
 use crate::error::{Error, Reason, Result};
 use crate::manager::budget;
+use crate::manager::budget::Deadline;
 use crate::manager::flow;
 use crate::manager::{
     Budget, DaemonStatus, Exit, Installed, LogTail, RunInFlight, ServiceManager, State, Status, Step, TaskStatus,
@@ -1280,7 +1281,7 @@ impl crate::backend::Backend for Fake {
         self.set_enabled(&snapshot, false)
     }
 
-    fn start(&self, snapshot: Artifact, budget: Budget, _reservation: &mut ()) -> Result<()> {
+    fn start(&self, snapshot: Artifact, budget: Budget, _deadline: Deadline, _reservation: &mut ()) -> Result<()> {
         let id = snapshot.id();
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         // Recorded once the gate has passed, ahead of every check below: `calls` answers "was this
@@ -1313,14 +1314,14 @@ impl crate::backend::Backend for Fake {
         Ok(())
     }
 
-    fn mark_log(&self, snapshot: &Artifact) -> (String, usize) {
+    fn mark_log(&self, snapshot: &Artifact, _deadline: Deadline) -> (String, usize) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         let mark = (snapshot.id().to_string(), state.calls.len());
         state.log_reads.push(("mark", mark.0.clone(), mark.1));
         mark
     }
 
-    fn log_since(&self, (id, calls): (String, usize)) -> LogTail {
+    fn log_since(&self, (id, calls): (String, usize), _deadline: Deadline) -> LogTail {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         let log = state.start_logs.remove(&id);
         state.log_reads.push(("since", id.clone(), calls));

@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
 use crate::manager::Exit;
+use crate::manager::budget::Deadline;
 
 pub(super) use journalctl::Journalctl;
 
@@ -248,16 +249,17 @@ pub(super) trait Journal: Send + Sync {
         scope: Scope,
         matches: &[Match],
         cursor: Option<&Cursor>,
+        deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Entries>>;
 
-    /// Where the journal ends now: the cursor of its newest entry, in every journal the reader may
-    /// open ([`Scope::Output`]); `None` for a journal with no entry. What is written after the call is
-    /// after the cursor.
-    fn tail(&self) -> Result<Option<Cursor>>;
+    /// Where the entries `matches` select end now: the cursor of the newest one, in every journal the reader
+    /// may open ([`Scope::Output`]); `None` where there is none. What is written after the call is after the
+    /// cursor.
+    fn tail(&self, matches: &[Match], deadline: Deadline) -> Result<Option<Cursor>>;
 
     /// Waits until journald has stored everything sent to it before the call (`journalctl --sync`).
-    fn sync(&self) -> Result<()>;
+    fn sync(&self, deadline: Deadline) -> Result<()>;
 }
 
 /// The entries of one query, as they are read. Dropping it ends the `journalctl` behind it.

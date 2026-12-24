@@ -66,7 +66,7 @@ use crate::backend::bounded::Reservation;
 use crate::backend::standby::Standby;
 use crate::backend::{InstalledService as _, Marker, OutputSource, RUN_MARKER, RunHandle};
 use crate::error::{Error, Result};
-use crate::manager::{Exit, output};
+use crate::manager::{Budget, Exit, output};
 use crate::spec::Id;
 
 // begin_run ===========================================================================================================
@@ -106,7 +106,7 @@ impl Systemd {
         // has no use for it.
         let output_from = match logs {
             Some(_) => None,
-            None => self.journal.tail()?,
+            None => self.journal.tail(&[], Budget::Unbounded.start())?,
         };
         let job = self.systemctl.start_job(id.as_str(), reservation)?;
 
@@ -332,8 +332,8 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobE
     }
     match job_ended.try_recv() {
         Ok(Ok(())) => {
-            journal.sync()?;
-            let mut entries = journal.read_after(Scope::Manager, &query, None, draws)?;
+            journal.sync(Budget::Unbounded.start())?;
+            let mut entries = journal.read_after(Scope::Manager, &query, None, Budget::Unbounded.start(), draws)?;
             while let Some(entry) = entries.next()? {
                 if let Some(started) = started_by(&entry, id)? {
                     return Ok(started);
@@ -455,7 +455,9 @@ impl Run {
             Ending::NoExit { result } => result,
         };
         // No sync: the manager sent an exit before the "Failed with result" just read, so it is stored.
-        let entries = self.journal.read_after(Scope::Manager, &query, None, &mut self.draws);
+        let entries = self
+            .journal
+            .read_after(Scope::Manager, &query, None, Budget::Unbounded.start(), &mut self.draws);
         let unread = |e| {
             let unread = "the journal could not be read again for the run's exit";
             self.unrecorded(format!("systemd failed the unit as `{result}`, and {unread}"), Some(e))
@@ -727,9 +729,9 @@ fn rest(
     out: &mut dyn Write,
     exit_recorded: bool,
 ) -> Result<()> {
-    journal.sync()?;
+    journal.sync(Budget::Unbounded.start())?;
     let after = selection.found.as_ref().map_or(from, |(_, last)| Some(last));
-    let mut entries = journal.read_after(Scope::Output, query, after, draws)?;
+    let mut entries = journal.read_after(Scope::Output, query, after, Budget::Unbounded.start(), draws)?;
     while let Some(entry) = entries.next()? {
         selection.show(&entry, out)?;
     }

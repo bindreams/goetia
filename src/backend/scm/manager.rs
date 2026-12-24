@@ -131,7 +131,7 @@ use self::service_log::LogMark;
 use self::task::{Com, Purpose, TaskApi, TaskRun, TaskSnapshot, combined, refuse_held_records_at, task_beside, which};
 use super::exit_status::ERROR_SERVICE_DOES_NOT_EXIST;
 use super::wait::{
-    EndProcessOutcome, IncompleteStop, ProcessWaitFailure, SettleError, StopAndAwaitExitOutcome, StopSent,
+    EndProcessOutcome, IncompleteStop, ProcessWaitFailure, SettleError, ShimKind, StopAndAwaitExitOutcome, StopSent,
     StoppedBeforeRunning, Waited, end_on_incomplete_stop, end_process,
 };
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
@@ -706,10 +706,8 @@ impl Scm {
         set_start_type(&service, ServiceStartType::OnDemand).map_err(|e| Error::os(format!("disable `{id}`"), e))
     }
 
-    fn service_start(&self, snapshot: ScmSnapshot, budget: Budget) -> Result<()> {
-        // First, so the wait is counted from the verb's entry. What it bounds is the wait:
-        // `start_via_notify` issues the start whatever is left of it.
-        let deadline = budget.start();
+    fn service_start(&self, snapshot: ScmSnapshot, budget: Budget, deadline: Deadline) -> Result<()> {
+        // What the deadline bounds is the wait: `start_via_notify` issues the start whatever is left of it.
         let answer = runs_a_shim(&snapshot);
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
@@ -993,14 +991,20 @@ impl Backend for Scm {
         }
     }
 
-    fn start(&self, snapshot: WindowsSnapshot, budget: Budget, _reservation: &mut ()) -> Result<()> {
+    fn start(
+        &self,
+        snapshot: WindowsSnapshot,
+        budget: Budget,
+        deadline: Deadline,
+        _reservation: &mut (),
+    ) -> Result<()> {
         match snapshot {
-            WindowsSnapshot::Service(snapshot) => self.service_start(snapshot, budget),
+            WindowsSnapshot::Service(snapshot) => self.service_start(snapshot, budget, deadline),
             WindowsSnapshot::Task(snapshot) => self.task_start(snapshot.id()),
         }
     }
 
-    fn mark_log(&self, snapshot: &WindowsSnapshot) -> LogMark {
+    fn mark_log(&self, snapshot: &WindowsSnapshot, _deadline: Deadline) -> LogMark {
         match snapshot {
             WindowsSnapshot::Service(snapshot) => LogMark::of_service(
                 snapshot.id().as_str(),
@@ -1012,7 +1016,7 @@ impl Backend for Scm {
         }
     }
 
-    fn log_since(&self, mark: LogMark) -> LogTail {
+    fn log_since(&self, mark: LogMark, _deadline: Deadline) -> LogTail {
         mark.since()
     }
 
@@ -1179,8 +1183,8 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
         // more, per the trait doc comment.
         return super::wait::request_start(actor).map_err(|e| start_refused(id, e, refused));
     }
-    let (kind, unreadable) = start_kind(answer);
-    let waited = super::wait::start_via_notify(actor, deadline, kind).map_err(|e| {
+    let unreadable = answer.blob_error.clone();
+    let waited = super::wait::start_via_notify(actor, deadline, answer.kind).map_err(|e| {
         let failed = match carried_composite::<StoppedBeforeRunning>(&e) {
             Some(_) => Error::NotStarted {
                 id: id.to_string(),
@@ -1190,14 +1194,14 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
             },
             None => start_refused(id, e, refused),
         };
-        failed_start(id, failed, kind, unreadable.clone())
+        failed_start(id, failed, answer.kind, unreadable.clone())
     })?;
     match waited {
         Waited::Confirmed => Ok(()),
         Waited::Expired => Err(failed_start(
             id,
             budget::timed_out(id.as_str(), "running", budget),
-            kind,
+            answer.kind,
             unreadable,
         )),
     }
@@ -1273,27 +1277,18 @@ pub(super) fn stop_on<A: super::wait::ScmActor, P: HeldProcess>(
     })
 }
 
-/// The kind `start_via_notify` reads a `Stopped`-before-`Running` by, and why the blob could not say:
-/// the shim's vocabulary for a [`ShimKind::Shim`], and for anything else, a service not known to run
-/// a shim, as strict as `protocol: native`. A service whose blob would not decode says why when its start
-/// fails, whichever kind it was judged as.
-fn start_kind(answer: &ShimAnswer) -> (Protocol, Option<Arc<Error>>) {
-    let kind = match answer.kind {
-        ShimKind::Shim => Protocol::Plain,
-        ShimKind::NotShim | ShimKind::Unknown => Protocol::Native,
-    };
-    (kind, answer.blob_error.clone())
-}
-
 /// `failed`, a `start` that did not succeed (a failed wait or a timeout). When the blob was unreadable
 /// the start was judged without it, as `kind` says, and the error says why: neither is what a service
 /// whose blob reads would have been told.
-fn failed_start(id: &Id, failed: Error, kind: Protocol, unreadable: Option<Arc<Error>>) -> Error {
+fn failed_start(id: &Id, failed: Error, kind: ShimKind, unreadable: Option<Arc<Error>>) -> Error {
     match unreadable {
         None => failed,
         Some(blob) => Error::StartJudgedWithoutBlob {
             id: id.to_string(),
-            judged_as: kind,
+            judged_as: match kind {
+                ShimKind::Shim => Protocol::Plain,
+                ShimKind::NotShim | ShimKind::Unknown => Protocol::Native,
+            },
             blob,
             source: Box::new(failed),
         },
@@ -2099,16 +2094,6 @@ fn registered_shim(image: Result<String>) -> Result<Option<PathBuf>> {
         Err(e) if is_gone_or_marked(&e) => Ok(None),
         Err(e) => Err(e),
     }
-}
-
-/// Whether a service's process is a goetia shim, from the service's own record and, when that cannot
-/// say, from the image it is registered with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ShimKind {
-    Shim,
-    NotShim,
-    /// Neither the blob nor the image could be read.
-    Unknown,
 }
 
 /// [`ShimKind`], with the error of the blob if it would not decode, so that no caller drops it.

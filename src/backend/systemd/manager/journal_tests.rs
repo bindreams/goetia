@@ -8,6 +8,7 @@ use super::fake::Fake;
 use super::journalctl::unlisted_kind;
 use super::*;
 use crate::backend::systemd::manager::discover::discover_tests::mkfifo;
+use crate::manager::Budget;
 
 // Entries =============================================================================================================
 
@@ -451,7 +452,7 @@ fn one() -> Reservation {
 }
 
 fn read_after(journal: &Journalctl, scope: Scope, matches: &[Match], cursor: Option<&Cursor>) -> Result<Vec<Entry>> {
-    all_of(journal.read_after(scope, matches, cursor, &mut one())?)
+    all_of(journal.read_after(scope, matches, cursor, Budget::Unbounded.start(), &mut one())?)
 }
 
 const ECHO: &str = r#"printf '{"ARGS":"%s"}\n' "$*""#;
@@ -589,15 +590,21 @@ fn a_read_after_no_cursor_starts_at_the_start_and_binds_a_job_to_the_boot() {
 /// journal with no entry has none.
 #[skuld::test]
 fn the_tail_is_the_newest_entrys_cursor_and_an_empty_journal_has_none() {
-    let asked = sh(r#"printf '{"__CURSOR":"%s"}\n' "$*""#).tail().expect("tail");
+    let asked = sh(r#"printf '{"__CURSOR":"%s"}\n' "$*""#)
+        .tail(&[], Budget::Unbounded.start())
+        .expect("tail");
     assert_eq!(
         asked.as_ref().map(Cursor::as_str),
         Some("-a -o json --no-pager -n 1"),
         "the newest entry, with nothing that limits it to the system journal"
     );
 
-    assert_eq!(sh("exit 0").tail().expect("tail"), None);
-    assert!(sh("echo unreadable >&2; exit 1").tail().is_err());
+    assert_eq!(sh("exit 0").tail(&[], Budget::Unbounded.start()).expect("tail"), None);
+    assert!(
+        sh("echo unreadable >&2; exit 1")
+            .tail(&[], Budget::Unbounded.start())
+            .is_err()
+    );
 }
 
 #[skuld::test]
@@ -648,11 +655,15 @@ fn a_message_of_4088_bytes_arrives_whole() {
 #[skuld::test]
 fn sync_runs_journalctl_dash_dash_sync() {
     // The script's own words say what it was asked.
-    let e = sh(r#"echo "asked: $*" >&2; exit 3"#).sync().expect_err("it failed");
+    let e = sh(r#"echo "asked: $*" >&2; exit 3"#)
+        .sync(Budget::Unbounded.start())
+        .expect_err("it failed");
     let said = e.report().to_string();
     assert!(said.contains("asked: --sync"), "{said}");
 
-    sh("exit 0").sync().expect("a sync that succeeded");
+    sh("exit 0")
+        .sync(Budget::Unbounded.start())
+        .expect("a sync that succeeded");
 }
 
 #[skuld::test]
@@ -660,7 +671,7 @@ fn a_journalctl_that_cannot_be_spawned_cannot_sync() {
     let journal = Journalctl::of(vec!["/nonexistent/goetia-journalctl".to_string()], Vec::new());
 
     assert!(matches!(
-        journal.sync().expect_err("no such program"),
+        journal.sync(Budget::Unbounded.start()).expect_err("no such program"),
         Error::Spawn { .. }
     ));
 }
@@ -760,7 +771,7 @@ const READS: [(&str, Read); 5] = [
     }),
     ("tail", |journal| {
         Ok(journal
-            .tail()?
+            .tail(&[], Budget::Unbounded.start())?
             .map(|cursor| cursor.as_str().to_string())
             .into_iter()
             .collect())
@@ -889,7 +900,7 @@ fn a_new_name_anywhere_journald_keeps_its_files_is_seen() {
         let first = format!(r#"mkdir -p "$(dirname {new})"; : > {new}; printf '{{"__CURSOR":"first"}}\n'"#);
         let journal = sh_over(&first_then(dir.path(), &first, SECOND), &[&volatile, &persistent]);
 
-        let tail = journal.tail().expect(new);
+        let tail = journal.tail(&[], Budget::Unbounded.start()).expect(new);
 
         let expected = if repeated { "second" } else { "first" };
         assert_eq!(tail.as_ref().map(Cursor::as_str), Some(expected), "{new}");

@@ -138,7 +138,7 @@ fn start_of_a_task_loads_the_job_and_plain_kickstarts_without_a_state_read_or_a_
         let fake = Fake::new([not_loaded(), bootstrap(&job), kickstart()]);
         let mgr = launchd_over(fake.clone());
 
-        mgr.start(snapshot, budget, &mut reserved(&mgr, Step::Start))
+        mgr.start(snapshot, budget, budget.start(), &mut reserved(&mgr, Step::Start))
             .expect("a start");
 
         fake.assert_spent("load, then a plain kickstart");
@@ -165,8 +165,13 @@ fn start_of_a_task_with_its_job_tearing_down_waits_it_out() {
     ]);
     let mgr = launchd_over(fake.clone());
 
-    mgr.start(snapshot, Budget::DEFAULT, &mut reserved(&mgr, Step::Start))
-        .expect("a start");
+    mgr.start(
+        snapshot,
+        Budget::DEFAULT,
+        Budget::DEFAULT.start(),
+        &mut reserved(&mgr, Step::Start),
+    )
+    .expect("a start");
 
     fake.assert_spent("the wait for the old job to go, the load, and the kick");
 }
@@ -181,6 +186,7 @@ fn start_of_a_loaded_task_only_kicks_it() {
     mgr.start(
         task_snapshot(&tree, false),
         Budget::DEFAULT,
+        Budget::DEFAULT.start(),
         &mut reserved(&mgr, Step::Start),
     )
     .expect("a start");
@@ -199,8 +205,13 @@ fn start_is_the_same_for_a_staged_and_an_enabled_task() {
         let fake = Fake::new([not_loaded(), bootstrap(&job), kickstart()]);
         let mgr = launchd_over(fake.clone());
 
-        mgr.start(snapshot, Budget::DEFAULT, &mut reserved(&mgr, Step::Start))
-            .expect("a start");
+        mgr.start(
+            snapshot,
+            Budget::DEFAULT,
+            Budget::DEFAULT.start(),
+            &mut reserved(&mgr, Step::Start),
+        )
+        .expect("a start");
 
         fake.assert_spent(if enabled { "an enabled task" } else { "a staged task" });
     }

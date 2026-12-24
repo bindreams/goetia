@@ -13,6 +13,7 @@ use crate::backend::bounded::{self, Finished, Reservation};
 use crate::backend::client::{Client as _, ClientError, Real, Wait};
 use crate::backend::systemd::manager::systemctl::environment;
 use crate::error::{Error, Result};
+use crate::manager::budget::Deadline;
 
 /// What every query passes: all of every field (`-a`), as JSON, with no pager.
 const COMMON: [&str; 4] = ["-a", "-o", "json", "--no-pager"];
@@ -295,6 +296,7 @@ impl Journal for Journalctl {
         scope: Scope,
         matches: &[Match],
         cursor: Option<&Cursor>,
+        _deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Entries>> {
         Ok(Box::new(self.query(
@@ -304,17 +306,17 @@ impl Journal for Journalctl {
         )?))
     }
 
-    fn tail(&self) -> Result<Option<Cursor>> {
+    fn tail(&self, matches: &[Match], _deadline: Deadline) -> Result<Option<Cursor>> {
         // Before any request: a failure here sends nothing, so it draws on no reservation.
         let mut lines = self.query(
-            arguments(Scope::Output, &["-n", "1"], None, &[]),
+            arguments(Scope::Output, &["-n", "1"], None, matches),
             QueryKind::Read,
             diagnostics()?,
         )?;
         lines.next()?.map(|entry| entry.cursor()).transpose()
     }
 
-    fn sync(&self) -> Result<()> {
+    fn sync(&self, _deadline: Deadline) -> Result<()> {
         let command = format!("{} --sync", self.program.join(" "));
         let finished = self
             .client

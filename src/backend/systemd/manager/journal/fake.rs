@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use super::{Cursor, Entries, Entry, Follower, Journal, Match, RotationCheck, Scope, Stop};
 use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
+use crate::manager::budget::Deadline;
 
 /// The calls of a journal and of whatever else a test records into it, in the order they happened.
 pub(in crate::backend::systemd::manager) type Log = Arc<Mutex<Vec<String>>>;
@@ -367,6 +368,7 @@ impl Journal for Fake {
         scope: Scope,
         matches: &[Match],
         cursor: Option<&Cursor>,
+        _deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Entries>> {
         Fake::draw(draws)?;
@@ -386,8 +388,14 @@ impl Journal for Fake {
         Ok(Box::new(self.live(script, matches)))
     }
 
-    fn tail(&self) -> Result<Option<Cursor>> {
-        self.record("tail".to_string());
+    fn tail(&self, matches: &[Match], _deadline: Deadline) -> Result<Option<Cursor>> {
+        self.record(
+            ["tail".to_string()]
+                .into_iter()
+                .chain(Fake::arguments(matches))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
         let mut state = self.state.lock().unwrap();
         state.tails += 1;
         if self.tail_fails {
@@ -396,7 +404,7 @@ impl Journal for Fake {
         Ok(state.tail.as_deref().map(Cursor::of))
     }
 
-    fn sync(&self) -> Result<()> {
+    fn sync(&self, _deadline: Deadline) -> Result<()> {
         self.record("sync".to_string());
         self.state.lock().unwrap().syncs += 1;
         if self.sync_fails {

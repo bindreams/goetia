@@ -18,6 +18,7 @@ use std::sync::Arc;
 use crate::blob::Blob;
 use crate::decide::ExternalConfig;
 use crate::error::{Error, Result};
+use crate::manager::budget::Deadline;
 use crate::manager::{
     Budget, Exit, Installed, LogTail, RunInFlight, Sequence, ServiceManager, State, Status, Step, flow,
 };
@@ -221,8 +222,15 @@ pub(crate) trait Backend {
     /// See [`ServiceManager::disable`].
     fn disable(&self, snapshot: Self::Snapshot) -> Result<EnableOutcome>;
 
-    /// See [`ServiceManager::start`].
-    fn start(&self, snapshot: Self::Snapshot, budget: Budget, reservation: &mut Self::Reservation) -> Result<()>;
+    /// See [`ServiceManager::start`]. `deadline` is `budget`'s, started when the verb began: a mark read since has
+    /// spent of it.
+    fn start(
+        &self,
+        snapshot: Self::Snapshot,
+        budget: Budget,
+        deadline: Deadline,
+        reservation: &mut Self::Reservation,
+    ) -> Result<()>;
 
     /// The manager's own restart for [`ServiceManager::request_restart`], where it has one. `None`
     /// where it has none, so that the gate is not run for a request that cannot be made.
@@ -232,12 +240,12 @@ pub(crate) trait Backend {
 
     /// Where the service's log ends now, read before a waited start is sent. A read that fails is kept in the mark for
     /// [`Self::log_since`] to tell: it does not stop the start.
-    fn mark_log(&self, snapshot: &Self::Snapshot) -> Self::LogMark;
+    fn mark_log(&self, snapshot: &Self::Snapshot, deadline: Deadline) -> Self::LogMark;
 
     /// What each place gained since `mark`, read once a start failed as [`Error::NotStarted`]: at most
     /// [`TAIL_LINES`](crate::manager::log_tail::TAIL_LINES) lines each. No place at all where this backend reads none.
     /// Nothing it needs is in the start's [`Self::Reservation`]: a host too short to read a log still starts services.
-    fn log_since(&self, mark: Self::LogMark) -> LogTail;
+    fn log_since(&self, mark: Self::LogMark, deadline: Deadline) -> LogTail;
 
     /// See [`ServiceManager::request_start_after_stop`].
     fn request_start_after_stop(&self, snapshot: Self::Snapshot, reservation: &mut Self::Reservation) -> Result<()>;

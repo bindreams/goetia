@@ -856,7 +856,7 @@ fn a_verb_on_a_snapshot_that_went_stale_refuses_and_performs_nothing() {
         }),
         ("disable", |fake, snapshot| Backend::disable(fake, snapshot).map(drop)),
         ("start", |fake, snapshot| {
-            Backend::start(fake, snapshot, Budget::DEFAULT, &mut ())
+            Backend::start(fake, snapshot, Budget::DEFAULT, Budget::DEFAULT.start(), &mut ())
         }),
         ("stop", |fake, snapshot| {
             Backend::stop(fake, snapshot, Budget::DEFAULT, &mut ())

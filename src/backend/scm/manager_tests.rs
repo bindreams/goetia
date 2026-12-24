@@ -633,13 +633,13 @@ fn a_failed_start_names_the_blob_read_error_that_made_it_strict() {
         )
     };
 
-    let plain = failed_start(&id, e(), Protocol::Native, None).report().to_string();
+    let plain = failed_start(&id, e(), ShimKind::NotShim, None).report().to_string();
     assert!(!plain.contains("blob"), "{plain}");
 
     let strict = failed_start(
         &id,
         e(),
-        Protocol::Native,
+        ShimKind::NotShim,
         Some(Arc::new(Error::blob("invalid blob JSON: EOF"))),
     )
     .report()
@@ -664,20 +664,20 @@ fn a_failed_start_judged_without_its_blob_says_so_and_the_blob_is_searched() {
     };
     let tail = ": failed to start `frpc`: service stopped before reaching Running";
 
-    for (protocol, words) in [
+    for (kind, words) in [
         (
-            Protocol::Native,
+            ShimKind::NotShim,
             "its spec blob could not be read, so the start was judged as a `protocol: native` service's",
         ),
         (
-            Protocol::Plain,
+            ShimKind::Shim,
             "`frpc`'s spec blob could not be read, so the start was judged as a goetia shim's, by the registered image",
         ),
     ] {
         let said = failed_start(
             &id,
             start_failed(),
-            protocol,
+            kind,
             Some(Arc::new(Error::blob("invalid blob JSON: EOF"))),
         )
         .report()
@@ -685,21 +685,16 @@ fn a_failed_start_judged_without_its_blob_says_so_and_the_blob_is_searched() {
         assert_eq!(
             said,
             format!("{words} (blob: invalid blob JSON: EOF){tail}"),
-            "{protocol:?}"
+            "{kind:?}"
         );
 
-        let failed = failed_start(
-            &id,
-            start_failed(),
-            protocol,
-            Some(Arc::new(Error::blob("undecodable"))),
-        );
+        let failed = failed_start(&id, start_failed(), kind, Some(Arc::new(Error::blob("undecodable"))));
         assert!(
             finds_error(
                 &failed,
                 |e| matches!(e, Error::Blob { message, .. } if message == "undecodable")
             ),
-            "{protocol:?}: the blob's failure is found: {failed:?}"
+            "{kind:?}: the blob's failure is found: {failed:?}"
         );
     }
 }

@@ -105,6 +105,7 @@ use crate::backend::{
 };
 use crate::decide::Outcome;
 use crate::error::{Error, Reason, Result};
+use crate::manager::budget::Deadline;
 use crate::manager::{Budget, Installed, LogTail, RunInFlight, State, Status, Step, flow};
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, User};
 
@@ -348,15 +349,13 @@ impl Backend for Systemd {
         self.disable_units(&snapshot).map(|()| EnableOutcome::Done)
     }
 
-    fn start(&self, snapshot: Fragment, budget: Budget, reservation: &mut Held) -> Result<()> {
+    fn start(&self, snapshot: Fragment, budget: Budget, deadline: Deadline, reservation: &mut Held) -> Result<()> {
         let id = snapshot.id().as_str();
         // A task's start requests a run and returns: the run's end is not what a start waits for.
         if snapshot.kind() == Some(DaemonKind::Task) {
             return self.systemctl.start_job(id, reservation).map(drop);
         }
-        // Derived at verb entry. It bounds only the wait for the job, never whether the job is
-        // enqueued — see `run_verb`.
-        let deadline = budget.start();
+        // The deadline bounds only the wait for the job, never whether the job is enqueued — see `run_verb`.
         self.systemctl
             .start_impl(id, snapshot.restart_always(), budget, deadline, reservation)
     }
@@ -374,24 +373,30 @@ impl Backend for Systemd {
 
     /// The unit's journal alone: a `logs` file holds only what the program writes, and a start fails on systemd before
     /// the program runs.
-    fn mark_log(&self, snapshot: &Fragment) -> UnitLogMark {
-        UnitLogMark::read(self.journal.as_ref(), snapshot.id().as_str())
+    fn mark_log(&self, snapshot: &Fragment, deadline: Deadline) -> UnitLogMark {
+        UnitLogMark::read(self.journal.as_ref(), snapshot.id().as_str(), deadline)
     }
 
-    fn log_since(&self, mark: UnitLogMark) -> LogTail {
-        LogTail(vec![mark.since(self.journal.as_ref())])
+    fn log_since(&self, mark: UnitLogMark, deadline: Deadline) -> LogTail {
+        LogTail(vec![mark.since(self.journal.as_ref(), deadline)])
     }
 
     /// The plain request-only start. `restart` never issues it here — see
     /// [`Self::request_restart`] — since after a stop nobody waited for, it
     /// replaces a stop job systemd has not yet run.
     fn request_start_after_stop(&self, snapshot: Fragment, reservation: &mut Held) -> Result<()> {
-        Backend::start(self, snapshot, Budget::Immediate, reservation)
+        Backend::start(
+            self,
+            snapshot,
+            Budget::Immediate,
+            Budget::Immediate.start(),
+            reservation,
+        )
     }
 
     /// A task's job is its service unit, so its stop and kill are a service's.
     fn stop(&self, snapshot: Fragment, budget: Budget, reservation: &mut Held) -> Result<()> {
-        // Derived at verb entry, as for `start`.
+        // Derived at verb entry.
         let deadline = budget.start();
         self.systemctl
             .stop_impl(snapshot.id().as_str(), budget, deadline, reservation)
