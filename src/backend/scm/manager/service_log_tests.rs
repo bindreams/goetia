@@ -14,7 +14,8 @@ use crate::backend::scm::manager::{Scm, WindowsSnapshot};
 use crate::backend::scm::test_support::blob_of;
 use crate::error::Error;
 use crate::manager::{Budget, Excerpt, LogPlace, NoLog};
-use crate::spec::Protocol;
+use crate::spec::{DaemonFields, DaemonSpec, Protocol, ServiceFields, ServiceSpec};
+use crate::testing::service_fields;
 
 /// A `%ProgramData%` whose default log of `frpc`, the second value, holds a line of an earlier run.
 fn program_data() -> (TempDir, PathBuf) {
@@ -24,6 +25,23 @@ fn program_data() -> (TempDir, PathBuf) {
     let log = path_in(&logs, "frpc");
     fs::write(&log, "an earlier run\r\n").unwrap();
     (dir, log)
+}
+
+/// The metadata of the `protocol: plain` service `frpc` with this `logs:`.
+fn logging_to(logs: Option<&Path>) -> Blob {
+    let blob = blob_of(Protocol::Plain);
+    let fields = service_fields(blob.spec);
+    let spec = ServiceSpec::new(ServiceFields {
+        common: DaemonFields {
+            logs: logs.map(Path::to_path_buf),
+            ..fields.common
+        },
+        ..fields
+    });
+    Blob {
+        spec: DaemonSpec::from(spec.unwrap()),
+        ..blob
+    }
 }
 
 fn append(log: &Path, line: &str) {
@@ -75,8 +93,7 @@ fn the_logs_shown_are_those_the_shim_wrote() {
         ] {
             let mark = LogMark::of_service(
                 "frpc",
-                ShimKind::Shim,
-                logs.map(PathBuf::as_path),
+                Some(&logging_to(logs.map(PathBuf::as_path))),
                 Ok(dir.path().to_path_buf()),
             );
             if logs == Some(&own) && !fell_back {
@@ -95,26 +112,21 @@ fn the_logs_shown_are_those_the_shim_wrote() {
 fn a_daemons_log_that_gained_nothing_is_still_shown() {
     let (dir, default) = program_data();
 
-    let mark = LogMark::of_service("frpc", ShimKind::Shim, None, Ok(dir.path().to_path_buf()));
+    let mark = LogMark::of_service("frpc", Some(&logging_to(None)), Ok(dir.path().to_path_buf()));
 
     assert_eq!(shown(mark.since()), [(default, vec![])]);
 }
 
-/// Metadata that does not decode leaves the default log, where a shim says that it does not. That the image is no shim
-/// goetia knows does not make the daemon `protocol: native`.
+/// Metadata that does not decode leaves the default log, where a shim says that it does not. It does not say
+/// `protocol: native`, whatever the service's image is.
 #[skuld::test]
 fn a_service_whose_metadata_does_not_decode_shows_the_default_log() {
     let (dir, default) = program_data();
-    for kind in [ShimKind::Shim, ShimKind::NotShim, ShimKind::Unknown] {
-        let mark = LogMark::of_service("frpc", kind, None, Ok(dir.path().to_path_buf()));
-        append(&default, "cannot decode");
 
-        assert_eq!(
-            shown(mark.since()),
-            [(default.clone(), vec!["cannot decode".to_string()])],
-            "{kind:?}"
-        );
-    }
+    let mark = LogMark::of_service("frpc", None, Ok(dir.path().to_path_buf()));
+    append(&default, "cannot decode");
+
+    assert_eq!(shown(mark.since()), [(default, vec!["cannot decode".to_string()])]);
 }
 
 /// The default log beside the daemon's own is left out where it says nothing, and that it was emptied is something.
@@ -122,7 +134,7 @@ fn a_service_whose_metadata_does_not_decode_shows_the_default_log() {
 fn a_default_log_emptied_during_the_start_is_shown_beside_the_daemons_own() {
     let (dir, default) = program_data();
     let own = dir.path().join("own.log");
-    let mark = LogMark::of_service("frpc", ShimKind::Shim, Some(&own), Ok(dir.path().to_path_buf()));
+    let mark = LogMark::of_service("frpc", Some(&logging_to(Some(&own))), Ok(dir.path().to_path_buf()));
 
     fs::write(&default, "").unwrap();
 
@@ -147,7 +159,7 @@ fn a_default_log_that_cannot_be_located_is_unread() {
     let dir = tempfile::tempdir().unwrap();
     let own = dir.path().join("own.log");
     for logs in [None, Some(own.as_path())] {
-        let mark = LogMark::of_service("frpc", ShimKind::Shim, logs, Err(Error::blob("not located")));
+        let mark = LogMark::of_service("frpc", Some(&logging_to(logs)), Err(Error::blob("not located")));
         if logs.is_some() {
             append(&own, "to its own");
         }

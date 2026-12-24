@@ -1006,12 +1006,9 @@ impl Backend for Scm {
 
     fn mark_log(&self, snapshot: &WindowsSnapshot, _deadline: Deadline) -> LogMark {
         match snapshot {
-            WindowsSnapshot::Service(snapshot) => LogMark::of_service(
-                snapshot.id().as_str(),
-                runs_a_shim(snapshot).kind,
-                snapshot.blob().ok().and_then(|blob| blob.spec.common().logs.as_deref()),
-                program_data(),
-            ),
+            WindowsSnapshot::Service(snapshot) => {
+                LogMark::of_service(snapshot.id().as_str(), snapshot.blob().ok(), program_data())
+            }
             WindowsSnapshot::Task(_) => LogMark::Task,
         }
     }

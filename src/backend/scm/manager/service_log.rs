@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::backend::scm::default_log::{self, LogKind};
 use crate::backend::scm::folder::logs_folder;
-use crate::backend::scm::wait::ShimKind;
+use crate::backend::scm::generate;
+use crate::blob::Blob;
 use crate::error::{Error, Result};
 use crate::manager::log_tail::FileMark;
 use crate::manager::{Excerpt, LogPlace, LogTail, NoLog};
@@ -14,9 +15,9 @@ use crate::manager::{Excerpt, LogPlace, LogTail, NoLog};
 pub(crate) enum LogMark {
     /// Of a task, whose start waits for nothing.
     Task,
-    /// Of a service that runs no shim.
+    /// Of a `protocol: native` service.
     Native { id: String },
-    /// Of a service that runs a shim, or may.
+    /// Of any other service, one whose metadata does not decode included.
     Shim {
         /// The daemon's own log, where it is not the default one.
         own: Option<FileMark>,
@@ -36,13 +37,14 @@ pub(crate) enum DefaultLog {
 }
 
 impl LogMark {
-    /// Reads where the logs of the service `id` end: those its shim writes, for a `shim` or what may be one. `logs`
-    /// is the daemon's `logs:`, `None` too where its metadata does not decode: the shim cannot read it either, and
-    /// writes that to the default log. `program_data` is the machine's `%ProgramData%`.
-    pub(super) fn of_service(id: &str, shim: ShimKind, logs: Option<&Path>, program_data: Result<PathBuf>) -> LogMark {
-        if shim == ShimKind::NotShim {
+    /// Reads where the logs of the service `id` end: those its shim writes. `blob` is `None` where its metadata does not
+    /// decode: a shim cannot read it either, and writes that to the default log. `program_data` is the machine's
+    /// `%ProgramData%`.
+    pub(super) fn of_service(id: &str, blob: Option<&Blob>, program_data: Result<PathBuf>) -> LogMark {
+        if blob.is_some_and(|blob| !generate::hosted(&blob.spec)) {
             return LogMark::Native { id: id.to_string() };
         }
+        let logs = blob.and_then(|blob| blob.spec.common().logs.as_deref());
         let mark = |path| FileMark::measure(path, default_log::open_for_reading);
         let default = |program_data: &Path| default_log::path_in(&logs_folder(program_data), id);
         let located = program_data.map(|found| default(&found));
