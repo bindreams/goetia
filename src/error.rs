@@ -104,7 +104,7 @@ pub enum Error {
     },
 
     /// An error a snapshot kept (its blob's failure), handed out again as it was: its text, source,
-    /// remedy and indeterminacy are the kept error's. Neither [`cause`](Error::cause) nor
+    /// hints and indeterminacy are the kept error's. Neither [`cause`](Error::cause) nor
     /// [`map_cause`](Error::map_cause) goes into it.
     #[error(transparent)]
     Kept(Arc<Error>),
@@ -465,8 +465,7 @@ pub enum Error {
 
     /// SCM could not give the `ImagePath` of the service `name`, and its registry key gave none (the
     /// read failed, or said the service is gone, which is not taken as proof), as the chain holds, so
-    /// what it references is unknown. A remedy, which follows the chain: see
-    /// [`remedy`](Error::remedy).
+    /// what it references is unknown.
     #[error("read the image path of the service `{name}`, which SCM could not give and its registry key did not")]
     ServiceImageUnreadable {
         name: String,
@@ -476,7 +475,7 @@ pub enum Error {
 
     /// The `stop` of `id` named no wait, so it takes the daemon's stop action for one, and the installed
     /// definition that holds it will not decode; `source` is the decode failure. Nothing was sent. A stop
-    /// that names its wait does not read the definition, so the remedy, which [`report`](Error::report)
+    /// that names its wait does not read the definition, so the hint, which [`report`](Error::report)
     /// prints last, is the flags that name one. `source` is always [`Kept`](Error::Kept), which ends every
     /// walk of the chain, so this is no wrapper of `wrapper!`; it is as indeterminate as `source` is. The
     /// message leaves `id` out: the CLI prefixes it.
@@ -579,7 +578,7 @@ pub enum Error {
     /// A read that would have said whether anything is installed at `id`
     /// failed, so goetia does not know. `reason` is the failed read, which
     /// the chain ends in; `recovery` says what would make that read succeed,
-    /// and [`report`](Error::report) prints it last, as [`remedy`](Error::remedy).
+    /// and [`report`](Error::report) prints it last, as one of its [`hints`](Error::hints).
     ///
     /// What this variant does **not** claim is its point.
     /// [`NotInstalled`](Error::NotInstalled) proves nothing goetia-attributable
@@ -1169,43 +1168,238 @@ impl Error {
         })
     }
 
-    /// What would clear this failure, when it is written to follow the failure's cause: a remedy
-    /// says "that read", so it cannot lead. [`report`](Error::report) prints it after the whole
-    /// chain, and this variant's [`Display`](fmt::Display) leaves it out.
+    /// What clears this failure, each a sentence of its own, in the order to try them. The errors this one carries have
+    /// their own. [`report`](Error::report) prints all of them after the chain, and the CLI each on its own line; an
+    /// error's [`Display`](fmt::Display) leaves its own out. Some variants still say in their message what to do.
     ///
-    /// A variant with no source keeps its remedy in its `Display`, where nothing follows it.
-    pub fn remedy(&self) -> Option<&str> {
+    /// Exhaustive on purpose, like [`is_indeterminate`](Error::is_indeterminate).
+    pub fn hints(&self) -> Vec<Hint<'_>> {
         match self {
-            Error::Undetermined { recovery, .. } => Some(recovery),
-            Error::ServiceImageUnreadable { .. } => Some(
+            Error::Undetermined { recovery, .. } => vec![Hint::new(recovery)],
+            Error::ServiceImageUnreadable { .. } => vec![Hint::new(
                 "An administrator must make each named service's registry key readable, or let SCM query it \
                  (`SERVICE_QUERY_CONFIG`)",
-            ),
-            Error::StopActionUnreadable { .. } => {
-                Some("Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself.")
-            }
-            Error::KeptAlive { .. } => Some(
+            )],
+            Error::StopActionUnreadable { .. } => vec![Hint::new(
+                "Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself.",
+            )],
+            Error::KeptAlive { .. } => vec![Hint::new(
                 "Uninstall it without `--no-stop`, from a process that is not part of the job: that stops the job, and \
                  its main process is ended with it.",
-            ),
-            Error::PromptFailed { .. } => Some("Set GOETIA_SERVICE_PASSWORD and run the command again."),
-            Error::TaskPasswordRejected { .. } => Some(
+            )],
+            Error::PromptFailed { .. } => vec![Hint::new("Set GOETIA_SERVICE_PASSWORD and run the command again.")],
+            Error::TaskPasswordRejected { .. } => vec![Hint::new(
                 "The account rejected the password. If the password came from GOETIA_SERVICE_PASSWORD, set the \
                  variable to the account's password. Run the command again to retry this task.",
-            ),
-            Error::ServiceLogonFailed { .. } => Some(
+            )],
+            Error::ServiceLogonFailed { .. } => vec![Hint::new(
                 "The account could not log on: the password may be wrong, or the account may lack the right to log \
                  on as a service or be disabled, locked out or expired. A service keeps the password it was installed \
                  with: if that is wrong, uninstall the daemon and install it again with the right one, correcting \
                  GOETIA_SERVICE_PASSWORD first if the password came from it.",
-            ),
-            Error::Kept(kept) => kept.remedy(),
-            _ => None,
+            )],
+            Error::Kept(kept) => kept.hints(),
+            Error::Os { .. }
+            | Error::RawOs { .. }
+            | Error::Command { .. }
+            | Error::Spawn { .. }
+            | Error::Step { .. }
+            | Error::InstalledUnreadable { .. }
+            | Error::Both { .. }
+            | Error::ConcurrentChange { .. }
+            | Error::QuarantineStranded { .. }
+            | Error::AmbiguousInstall { .. }
+            | Error::NotStarted { .. }
+            | Error::WithLogTail { .. }
+            | Error::StartUnconfirmed { .. }
+            | Error::StopUnconfirmed { .. }
+            | Error::KillUnconfirmed { .. }
+            | Error::LoadedJob { .. }
+            | Error::PutBackBlocked { .. }
+            | Error::InvalidPassword { .. }
+            | Error::PasswordRequired { .. }
+            | Error::PromptCancelled { .. }
+            | Error::PromptInterrupted { .. }
+            | Error::UnsupportedManager { .. }
+            | Error::NotEnqueued { .. }
+            | Error::IncompleteAnswer { .. }
+            | Error::UnitNotLoaded { .. }
+            | Error::Reservation { .. }
+            | Error::NotADirectory { .. }
+            | Error::TaskFolderKept { .. }
+            | Error::TaskContradiction { .. }
+            | Error::DirectoryRefused { .. }
+            | Error::FolderUnsafe { .. }
+            | Error::FolderNotAsMade { .. }
+            | Error::FolderNotAsJudged { .. }
+            | Error::OwnFolderLink { .. }
+            | Error::RecordsDirLink { .. }
+            | Error::ShimMarkerMissing { .. }
+            | Error::ShimMarkerVersion { .. }
+            | Error::NoShimProvider
+            | Error::ShimHostMismatch { .. }
+            | Error::ShimPathRelative { .. }
+            | Error::ShimHostLink { .. }
+            | Error::ShimHostMissing { .. }
+            | Error::ShimNotEmbedded
+            | Error::SiblingShimMissing { .. }
+            | Error::ShimLockForeign { .. }
+            | Error::ShimLockDenied { .. }
+            | Error::EnvFile { .. }
+            | Error::Interpolate { .. }
+            | Error::Yaml(_)
+            | Error::Invalid { .. }
+            | Error::LogFolderMissing(_)
+            | Error::Blob { .. }
+            | Error::NotInstalled { .. }
+            | Error::Foreign { .. }
+            | Error::WaitTimeout { .. }
+            | Error::ProcessWaitTimeout { .. }
+            | Error::NotRunning { .. }
+            | Error::NotATask { .. }
+            | Error::AlreadyRunning { .. }
+            | Error::StillRunning { .. }
+            | Error::RetypeRunning { .. }
+            | Error::AccountChangeRunning { .. }
+            | Error::AccountChangeHeld { .. }
+            | Error::RunRecordsHeld { .. }
+            | Error::RunRecordsTakenOver { .. }
+            | Error::StandinBlocked { .. }
+            | Error::RunStateUnknown { .. }
+            | Error::RunNotStarted { .. }
+            | Error::RunUnrecorded { .. }
+            | Error::Unestablished { .. }
+            | Error::RequestInDoubt { .. }
+            | Error::LoadedJobInDoubt { .. }
+            | Error::LoadedStateInDoubt { .. }
+            | Error::StaleJobBootedOut { .. }
+            | Error::NoManager { .. }
+            | Error::ElevationRequired { .. }
+            | Error::UnsupportedPlatform { .. }
+            | Error::AccountLookup { .. }
+            | Error::StartJudgedWithoutBlob { .. }
+            | Error::ProcessExitUnconfirmed { .. }
+            | Error::ProcessNotHeld { .. }
+            | Error::ManagerUnreadAfterOpenRefused { .. }
+            | Error::OutputAlsoFailed { .. }
+            | Error::AlreadyExists { .. } => Vec::new(),
         }
     }
 
+    /// Whether what [`report`](Error::report) writes up to its first `; then: ` names the daemon `id` as goetia names
+    /// one, so that a line which says so too would name it twice. A variant that quotes something else (an account, a
+    /// unit, a command) does not name a daemon, whatever that is called: only the free text of [`Os`](Error::Os) and
+    /// [`Step`](Error::Step), and of a context an OS failure is told in, is searched for the id. What a child, the OS
+    /// or a log says, and the [`hints`](Error::hints), never count.
+    ///
+    /// Exhaustive on purpose, like [`is_indeterminate`](Error::is_indeterminate).
+    #[cfg(any(feature = "cli", test))]
+    pub(crate) fn names_daemon(&self, id: &str) -> bool {
+        let own = match self {
+            Error::InstalledUnreadable { id: named, .. }
+            | Error::ConcurrentChange { id: named, .. }
+            | Error::QuarantineStranded { id: named, .. }
+            | Error::AmbiguousInstall { id: named, .. }
+            | Error::NotStarted { id: named, .. }
+            | Error::StartUnconfirmed { id: named, .. }
+            | Error::StopUnconfirmed { id: named, .. }
+            | Error::LoadedJob { id: named, .. }
+            | Error::NotInstalled { id: named, .. }
+            | Error::Foreign { id: named, .. }
+            | Error::Undetermined { id: named, .. }
+            | Error::WaitTimeout { id: named, .. }
+            | Error::ProcessWaitTimeout { id: named, .. }
+            | Error::NotRunning { id: named, .. }
+            | Error::NotATask { id: named, .. }
+            | Error::AlreadyRunning { id: named, .. }
+            | Error::StillRunning { id: named, .. }
+            | Error::RetypeRunning { id: named, .. }
+            | Error::AccountChangeRunning { id: named, .. }
+            | Error::AccountChangeHeld { id: named, .. }
+            | Error::RunRecordsHeld { id: named, .. }
+            | Error::RunRecordsTakenOver { id: named, .. }
+            | Error::StandinBlocked { id: named, .. }
+            | Error::KeptAlive { id: named, .. }
+            | Error::RunStateUnknown { id: named, .. }
+            | Error::RunNotStarted { id: named, .. }
+            | Error::RunUnrecorded { id: named, .. }
+            | Error::Unestablished { id: named, .. }
+            | Error::LoadedJobInDoubt { id: named, .. }
+            | Error::LoadedStateInDoubt { id: named, .. }
+            | Error::StaleJobBootedOut { id: named, .. }
+            | Error::ProcessExitUnconfirmed { id: named, .. }
+            | Error::ProcessNotHeld { id: named, .. }
+            | Error::OutputAlsoFailed { id: named, .. }
+            | Error::Reservation { id: Some(named), .. }
+            | Error::ServiceLogonFailed { service: named, .. }
+            | Error::ServiceImageUnreadable { name: named, .. }
+            | Error::Invalid { daemon: named, .. } => named == id,
+            Error::LogFolderMissing(missing) => missing.daemon == id,
+            Error::StartJudgedWithoutBlob {
+                id: named, judged_as, ..
+            } => match judged_as {
+                crate::spec::Protocol::Plain => named == id,
+                // Its text says "its spec blob".
+                crate::spec::Protocol::Native => false,
+            },
+            Error::Os { what, .. } | Error::Step { what, .. } => report::quotes(what, id),
+            Error::Kept(kept) => return kept.names_daemon(id),
+            Error::Both { first, .. } => return first.names_daemon(id),
+            Error::WithLogTail { failed, .. } => return failed.names_daemon(id),
+            Error::Reservation { id: None, .. }
+            | Error::RawOs { .. }
+            | Error::Command { .. }
+            | Error::Spawn { .. }
+            | Error::KillUnconfirmed { .. }
+            | Error::PutBackBlocked { .. }
+            | Error::InvalidPassword { .. }
+            | Error::PasswordRequired { .. }
+            | Error::PromptCancelled { .. }
+            | Error::PromptInterrupted { .. }
+            | Error::PromptFailed { .. }
+            | Error::UnsupportedManager { .. }
+            | Error::NotEnqueued { .. }
+            | Error::IncompleteAnswer { .. }
+            | Error::UnitNotLoaded { .. }
+            | Error::NotADirectory { .. }
+            | Error::TaskPasswordRejected { .. }
+            | Error::TaskFolderKept { .. }
+            | Error::TaskContradiction { .. }
+            | Error::DirectoryRefused { .. }
+            | Error::FolderUnsafe { .. }
+            | Error::FolderNotAsMade { .. }
+            | Error::FolderNotAsJudged { .. }
+            | Error::OwnFolderLink { .. }
+            | Error::RecordsDirLink { .. }
+            | Error::ShimMarkerMissing { .. }
+            | Error::ShimMarkerVersion { .. }
+            | Error::NoShimProvider
+            | Error::ShimHostMismatch { .. }
+            | Error::ShimPathRelative { .. }
+            | Error::ShimHostLink { .. }
+            | Error::ShimHostMissing { .. }
+            | Error::ShimNotEmbedded
+            | Error::SiblingShimMissing { .. }
+            | Error::ShimLockForeign { .. }
+            | Error::ShimLockDenied { .. }
+            | Error::StopActionUnreadable { .. }
+            | Error::EnvFile { .. }
+            | Error::Interpolate { .. }
+            | Error::Yaml(_)
+            | Error::Blob { .. }
+            | Error::RequestInDoubt { .. }
+            | Error::NoManager { .. }
+            | Error::ElevationRequired { .. }
+            | Error::UnsupportedPlatform { .. }
+            | Error::AccountLookup { .. }
+            | Error::ManagerUnreadAfterOpenRefused { .. }
+            | Error::AlreadyExists { .. } => false,
+        };
+        own || std::error::Error::source(self).is_some_and(|source| report::names_daemon(source, id))
+    }
+
     /// The message `Display` writes with errors set inside it, which `report` writes as it writes any
-    /// error, so as to collect their remedies, or with words that are not goetia's at its start or end;
+    /// error, so as to collect their hints, or with words that are not goetia's at its start or end;
     /// `None` for an error whose `Display` is its own text. Where it is `Some`, none of the errors in it is the `source`. A [`Kept`](Error::Kept) error has none of
     /// its own: [`parts`](report::parts) reads the error it holds.
     ///
@@ -1349,8 +1543,8 @@ impl Error {
         }
     }
 
-    /// The error and its causes, joined as `context: cause: cause`, then each [`remedy`](Error::remedy)
-    /// found along the chain, outermost first, each as `. remedy`, or ` remedy` after words that end in
+    /// The error and its causes, joined as `context: cause: cause`, then the [`hints`](Error::hints)
+    /// found along the chain, outermost first, each as `. hint`, or ` hint` after words that end in
     /// `.`, `!` or `?`; a [`Both`](Error::Both) prints as `first; then: then`. What the CLI prints: [`Display`](fmt::Display) alone is the outermost
     /// context. The control and direction characters of what an error quotes are written as
     /// `\u{XXXX}`, as the CLI's other human sinks write them; a child's stderr keeps its line feeds
@@ -1476,6 +1670,24 @@ impl Error {
             path: Some(path.into()),
             source: source.into(),
         }
+    }
+}
+
+/// One thing to do about an [`Error`]: a sentence, which its `Display` writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint<'a> {
+    text: Cow<'a, str>,
+}
+
+impl<'a> Hint<'a> {
+    fn new(text: impl Into<Cow<'a, str>>) -> Self {
+        Hint { text: text.into() }
+    }
+}
+
+impl fmt::Display for Hint<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
     }
 }
 

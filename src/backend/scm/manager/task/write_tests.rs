@@ -1005,7 +1005,7 @@ fn a_task_whose_user_was_created_again_is_deleted_and_created_for_the_new_accoun
         "alice" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1002])),
         "S-1-5-21-1-2-3-1001" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1001])),
         _ => Err(Error::AccountLookup {
-            detail: format!("cannot resolve SID for account `{name}`"),
+            detail: format!("cannot look up account {name}"),
             source: None,
         }),
     };
@@ -3739,7 +3739,7 @@ fn arming_fails_when_the_account_cannot_be_looked_up() {
         let (_dir, runs) = records();
         let unanswered = |name: &str, _: Option<Written<'_>>| -> Result<Sid> {
             Err(Error::os(
-                format!("resolve SID for account `{name}`"),
+                format!("look up account {name}"),
                 std::io::Error::other("the domain controller did not answer"),
             ))
         };

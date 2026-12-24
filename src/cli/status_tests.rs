@@ -125,7 +125,10 @@ fn a_failed_commands_stderr_is_printed_in_its_lines() {
     print_text(&report, &mut out, &mut EscapedStream::new(&mut err, Styling::Plain));
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        format!("[ERROR] `x`: {}\n", e.report().to_string().replace('\n', "\n    "))
+        format!(
+            "[ERROR] Failed to read the status of `x`: {}\n",
+            e.report().to_string().replace('\n', "\n    ")
+        )
     );
     assert!(
         e.report()

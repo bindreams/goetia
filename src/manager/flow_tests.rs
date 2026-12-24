@@ -1894,8 +1894,8 @@ fn a_stop_budget_refusal_carries_the_failure_the_snapshot_kept() {
         other => panic!("{other:?}"),
     }
     assert_eq!(
-        e.remedy(),
-        Some("Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself.")
+        crate::error::error_tests::hints(&e),
+        ["Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself."]
     );
 }
 
@@ -1913,7 +1913,10 @@ fn a_sequences_stop_of_a_definition_that_will_not_decode_names_no_budget_is_refu
         matches!(&e, Error::StopActionUnreadable { source, .. } if matches!(**source, Error::Kept(_))),
         "{e:?}"
     );
-    assert!(e.remedy().is_some_and(|r| r.contains("--no-timeout")), "{e:?}");
+    assert!(
+        crate::error::error_tests::hints(&e).concat().contains("--no-timeout"),
+        "{e:?}"
+    );
     sequence
         .stop(&id, Some(Budget::DEFAULT))
         .expect("the step is still unspent");

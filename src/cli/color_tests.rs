@@ -8,7 +8,7 @@ use clap::error::ErrorKind;
 
 use super::*;
 use crate::cli::Cli;
-use crate::cli::support::print_labeled;
+use crate::cli::messages::print_labeled;
 use crate::error::EscapedStream;
 use crate::message::Label;
 

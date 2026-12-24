@@ -185,7 +185,7 @@ fn knowing(known: &'static [(&'static str, &'static str)]) -> impl Fn(&str, Opti
             .find(|(known, _)| *known == name)
             .map(|(_, sid)| sid_text(sid))
             .ok_or_else(|| Error::AccountLookup {
-                detail: format!("cannot resolve SID for account `{name}`"),
+                detail: format!("cannot look up account {name}"),
                 source: None,
             })
     }
@@ -193,7 +193,7 @@ fn knowing(known: &'static [(&'static str, &'static str)]) -> impl Fn(&str, Opti
 
 fn denied(name: &str) -> Error {
     Error::os(
-        format!("resolve SID for account `{name}`"),
+        format!("look up account {name}"),
         io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32),
     )
 }

@@ -1,0 +1,294 @@
+use super::*;
+use crate::cli::ExitCode;
+use crate::error::error_tests::os;
+use crate::error::{KillProgress, StartAccount, within};
+use crate::manager::{Excerpt, LogTail, NoLog};
+use crate::message::Styling;
+
+fn printed(about: Option<About<'_>>, e: &Error) -> String {
+    let mut out = Vec::new();
+    print_error(&mut EscapedStream::new(&mut out, Styling::Plain), about, e);
+    String::from_utf8(out).unwrap()
+}
+
+fn step(what: &str, source: Error) -> Error {
+    Error::Step {
+        what: what.to_string(),
+        source: Box::new(source),
+    }
+}
+
+fn in_doubt(request: &str) -> Error {
+    Error::RequestInDoubt {
+        request: request.to_string(),
+        reached: false,
+        note: None,
+        source: "lost".into(),
+    }
+}
+
+fn with_tail(failed: Error) -> Error {
+    Error::WithLogTail {
+        log: LogTail(vec![Excerpt::NoLog(NoLog::NativeService {
+            id: "prometheus".to_string(),
+        })]),
+        failed: Box::new(failed),
+    }
+}
+
+/// A start of the daemon `prometheus` that failed, how its line reads, and the exit code.
+fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
+    let not_running = || Error::NotRunning {
+        id: "prometheus".to_string(),
+    };
+    vec![
+        // Named by a variant.
+        (
+            not_running(),
+            "Daemon `prometheus` is not running: there is no process to kill.",
+            ExitCode::Error,
+        ),
+        (
+            Error::NotStarted {
+                id: "prometheus".to_string(),
+                account: StartAccount::Manager(Box::new(os("read", "/p", "denied"))),
+            },
+            "`prometheus` did not start: failed to read /p: denied",
+            ExitCode::Error,
+        ),
+        // The same variant about another daemon.
+        (
+            Error::NotRunning { id: "x".to_string() },
+            "Failed to start `prometheus`: daemon `x` is not running: there is no process to kill.",
+            ExitCode::Error,
+        ),
+        // By free text.
+        (
+            Error::os("start `prometheus`", std::io::Error::other("denied")),
+            "Failed to start `prometheus`: denied",
+            ExitCode::Error,
+        ),
+        (
+            Error::os("query the manager", std::io::Error::other("denied")),
+            "Failed to start `prometheus`: failed to query the manager: denied",
+            ExitCode::Error,
+        ),
+        (
+            step("the start of `prometheus` was refused", os("read", "/p", "denied")),
+            "The start of `prometheus` was refused: failed to read /p: denied",
+            ExitCode::Error,
+        ),
+        (
+            step("the start was refused", not_running()),
+            "The start was refused: daemon `prometheus` is not running: there is no process to kill.",
+            ExitCode::Error,
+        ),
+        // In a context an OS failure is told in.
+        (
+            Error::os("wait", within("read `prometheus`", std::io::Error::other("denied"))),
+            "Failed to wait: read `prometheus`: denied",
+            ExitCode::Error,
+        ),
+        // Only as its unit.
+        (
+            Error::UnitNotLoaded {
+                unit: "prometheus.service".to_string(),
+            },
+            "Failed to start `prometheus`: systemd has not loaded the unit file goetia finds installed for \
+             `prometheus.service` (`LoadState=not-found`), so what it reports is not that unit's state.",
+            ExitCode::Error,
+        ),
+        // Its account has the daemon's name, and is not the daemon.
+        (
+            Error::PromptFailed {
+                account: "prometheus".to_string(),
+                kind: crate::spec::DaemonKind::Service,
+                source: "no console".into(),
+            },
+            "Failed to start `prometheus`: failed to ask for the password of service account `prometheus`: no console\n\
+             Hint: Set GOETIA_SERVICE_PASSWORD and run the command again.",
+            ExitCode::Error,
+        ),
+        // Not known to have failed.
+        (
+            in_doubt("systemctl start prometheus.service"),
+            "`prometheus`: `systemctl start prometheus.service` may have started before it failed, so it may or may not \
+             have reached the service manager: lost",
+            ExitCode::Indeterminate,
+        ),
+        (
+            Error::KillUnconfirmed {
+                pid: 7,
+                progress: KillProgress::Signalled,
+                source: Box::new(Error::os("wait", std::io::Error::other("denied"))),
+            },
+            "`prometheus`: process 7 was signalled, but goetia could not establish that it exited: failed to wait: denied",
+            ExitCode::Indeterminate,
+        ),
+        // The lead stands before the first half.
+        (
+            Error::Both {
+                first: Box::new(os("read", "/p", "denied")),
+                then: Box::new(not_running()),
+            },
+            "Failed to start `prometheus`: failed to read /p: denied; then: daemon `prometheus` is not running: there is \
+             no process to kill.",
+            ExitCode::Error,
+        ),
+        (
+            Error::Both {
+                first: Box::new(not_running()),
+                then: Box::new(os("read", "/p", "denied")),
+            },
+            "Daemon `prometheus` is not running: there is no process to kill; then: failed to read /p: denied",
+            ExitCode::Error,
+        ),
+        // What is under the line does not name it in the line.
+        (
+            with_tail(os("read", "/p", "denied")),
+            "Failed to start `prometheus`: failed to read /p: denied\n    goetia keeps no log of `prometheus`",
+            ExitCode::Error,
+        ),
+        (
+            with_tail(not_running()),
+            "Daemon `prometheus` is not running: there is no process to kill.\n    goetia keeps no log of `prometheus`",
+            ExitCode::Error,
+        ),
+    ]
+}
+
+#[skuld::test]
+fn the_daemon_is_named_once() {
+    for (e, line, _) in failed_starts() {
+        let about = About::new("prometheus", Verb::Start);
+        assert_eq!(printed(Some(about), &e), format!("[ERROR] {line}\n"), "{e:?}");
+    }
+}
+
+/// An error about no daemon has no lead.
+#[skuld::test]
+fn an_error_about_no_daemon_is_its_own_text() {
+    assert_eq!(
+        printed(None, &os("read", "/p", "denied")),
+        "[ERROR] Failed to read /p: denied\n"
+    );
+}
+
+#[skuld::test]
+fn exit_codes_are_those_of_the_error() {
+    for (e, _, code) in failed_starts() {
+        assert_eq!(ExitCode::of(&e), code, "{e:?}");
+    }
+}
+
+/// The install went through, so the line says which of the steps after it did not.
+#[skuld::test]
+fn install_says_which_step_failed() {
+    let changed = || Error::ConcurrentChange {
+        id: "x".to_string(),
+        path: None,
+    };
+    let unnamed = || os("read", "/p", "denied");
+    let open = || in_doubt("launchctl enable x");
+    let doubt = "`launchctl enable x` may have started before it failed, so it may or may not have reached the service \
+                 manager: lost";
+    let changed_text = "`x` changed after goetia read it, so goetia did nothing further: re-run the command.";
+    for (verb, flag, e, line) in [
+        (
+            Verb::Enable,
+            "--enable",
+            changed(),
+            format!("`--enable`: {changed_text}"),
+        ),
+        (Verb::Start, "--start", changed(), format!("`--start`: {changed_text}")),
+        (
+            Verb::Enable,
+            "--enable",
+            unnamed(),
+            "Failed to enable `x`: failed to read /p: denied".to_string(),
+        ),
+        (
+            Verb::Start,
+            "--start",
+            unnamed(),
+            "Failed to start `x`: failed to read /p: denied".to_string(),
+        ),
+        (Verb::Enable, "--enable", open(), format!("`--enable`: `x`: {doubt}")),
+        (Verb::Start, "--start", open(), format!("`--start`: `x`: {doubt}")),
+    ] {
+        assert_eq!(
+            printed(Some(About::step("x", verb, flag)), &e),
+            format!("[ERROR] {line}\n")
+        );
+    }
+}
+
+#[skuld::test]
+fn the_lead_says_what_was_being_done() {
+    for (verb, what) in [
+        (Verb::Install, "install"),
+        (Verb::Uninstall, "uninstall"),
+        (Verb::Start, "start"),
+        (Verb::Stop, "stop"),
+        (Verb::Restart, "restart"),
+        (Verb::Kill, "kill"),
+        (Verb::Enable, "enable"),
+        (Verb::Disable, "disable"),
+        (Verb::Run, "run"),
+        (Verb::Status, "read the status of"),
+        (Verb::Diff, "compare"),
+    ] {
+        assert_eq!(
+            printed(Some(About::new("x", verb)), &os("read", "/p", "denied")),
+            format!("[ERROR] Failed to {what} `x`: failed to read /p: denied\n")
+        );
+    }
+}
+
+/// A hint is under the chain, and under a log. The report keeps it in the line, for `--json` and for a library's caller.
+#[skuld::test]
+fn a_remedy_is_a_hint_and_report_keeps_it_inline() {
+    let undetermined = || Error::Undetermined {
+        id: "x".to_string(),
+        reason: Box::new(os("read", "/p", "denied")),
+        recovery: "re-run as root".to_string(),
+    };
+    let text = "cannot determine whether daemon `x` is installed: failed to read /p: denied";
+    assert_eq!(undetermined().report().to_string(), format!("{text}. re-run as root"));
+
+    let about = About::new("x", Verb::Start);
+    let line = "[ERROR] Cannot determine whether daemon `x` is installed: failed to read /p: denied\n";
+    assert_eq!(
+        printed(Some(about), &undetermined()),
+        format!("{line}Hint: Re-run as root.\n")
+    );
+    let twice = Error::Both {
+        first: Box::new(with_tail(undetermined())),
+        then: Box::new(undetermined()),
+    };
+    assert_eq!(
+        printed(Some(about), &twice),
+        format!(
+            "[ERROR] C{0}; then: c{0}\n    goetia keeps no log of `prometheus`\nHint: Re-run as root.\n",
+            &text[1..]
+        )
+    );
+}
+
+/// The label is in colour, the message is not.
+#[skuld::test]
+fn a_label_is_styled_only_on_a_styled_stream() {
+    for (styling, line) in [
+        (Styling::Styled, "\x1b[1m\x1b[31m[ERROR]\x1b[0m `frpc`: a\\u{1b}b.\n"),
+        (Styling::Plain, "[ERROR] `frpc`: a\\u{1b}b.\n"),
+    ] {
+        let mut err = Vec::new();
+        print_labeled(
+            &mut EscapedStream::new(&mut err, styling),
+            Label::Error,
+            Some("frpc"),
+            |sink| sink.write_str("a\x1bb"),
+        );
+        assert_eq!(String::from_utf8(err).unwrap(), line, "{styling:?}");
+    }
+}

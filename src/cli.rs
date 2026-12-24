@@ -25,6 +25,7 @@ pub mod install;
 pub mod interactive;
 pub mod kill;
 pub mod list;
+mod messages;
 #[cfg(windows)]
 mod password;
 // Built off Windows for its tests alone: it asks nothing of the system.
@@ -54,7 +55,7 @@ pub use color::{ColorEnv, ColorWhen, StdStreams, Stream, Styling, color_when};
 pub use cosca::elevation::is_elevated;
 pub use exit::ExitCode;
 
-use self::support::print_labeled;
+use self::messages::print_labeled;
 use crate::error::{EscapedStream, Result, is_escaped};
 use crate::manager::ServiceManager;
 use crate::message::Label;

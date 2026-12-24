@@ -9,7 +9,8 @@ use std::io::Write;
 use std::ops::ControlFlow;
 
 use super::ExitCode;
-use super::support::{print_labeled, print_line};
+use super::messages::print_labeled;
+use super::support::print_line;
 use crate::decide::{self, Outcome};
 use crate::error::{EscapedStream, Reason, Sink};
 use crate::message::Label;

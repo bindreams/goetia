@@ -5,6 +5,7 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
+use super::messages::Verb;
 use super::support::{IdVerbCall, run_id_verb};
 use crate::error::{EscapedStream, Result};
 use crate::manager::{RunInFlight, ServiceManager};
@@ -36,11 +37,11 @@ pub(crate) fn run(
     };
     run_id_verb(
         IdVerbCall {
-            subcommand: "daemon uninstall",
+            verb: Verb::Uninstall,
             ids: &args.ids,
             get_manager,
             is_elevated,
-            verb: &|mgr, id| mgr.uninstall(id, in_flight),
+            act: &|mgr, id| mgr.uninstall(id, in_flight),
             verb_past_tense: "uninstalled",
             absent_is_success: true,
         },

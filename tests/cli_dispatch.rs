@@ -3563,7 +3563,7 @@ fn start_exits_four_for_a_step_over_an_undetermined_error() {
 
     assert_eq!(code, 4, "{err}");
     assert!(
-        err.contains("start: cannot determine whether daemon `frpc` is installed"),
+        err.contains("[ERROR] Start: cannot determine whether daemon `frpc` is installed"),
         "the step and its cause are one line: {err}"
     );
 }
@@ -4032,7 +4032,7 @@ fn restart_with_no_budget_keeps_an_undetermined_start_undetermined() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("[ERROR] `frpc`: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] Cannot determine whether daemon `frpc` is installed"),
         "the start leg's variant must survive the non-waiting path, not be nested inside another \
          error that denies the doubt: {err}"
     );
@@ -4064,7 +4064,7 @@ fn restart_with_no_budget_keeps_a_step_over_an_undetermined_start_undetermined()
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("[ERROR] `frpc`: start: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] Start: cannot determine whether daemon `frpc` is installed"),
         "{err}"
     );
     assert!(
@@ -4094,7 +4094,7 @@ fn a_waited_restart_keeps_a_step_over_an_undetermined_start_undetermined() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("[ERROR] `frpc`: start: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] Start: cannot determine whether daemon `frpc` is installed"),
         "{err}"
     );
     assert!(
@@ -4384,15 +4384,15 @@ fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
     for (args, lead) in [
         (
             &["goetia", "daemon", "start", "frpc"][..],
-            "[ERROR] `frpc`: `frpc` did not start: ",
+            "[ERROR] `frpc` did not start: ",
         ),
         (
             &["goetia", "daemon", "restart", "frpc"],
-            "[ERROR] `frpc`: stopped but failed to restart: `frpc` did not start: ",
+            "[ERROR] Stopped but failed to restart: `frpc` did not start: ",
         ),
         (
             &["goetia", "daemon", "install", "--force", "--file", manifest, "--start"],
-            "[ERROR] `frpc`: start: `frpc` did not start: ",
+            "[ERROR] `--start`: `frpc` did not start: ",
         ),
     ] {
         let fake = Fake::new();
@@ -4788,9 +4788,12 @@ fn status_by_id_where_no_manager_can_be_asked_answers_every_other_id() {
 
     let (code, _, err) = dispatch_read_only(&["goetia", "daemon", "status", "opaque", "frpc"], &fake);
     assert_eq!(code, 1, "{err}");
-    assert!(err.contains("[ERROR] `opaque`: cannot determine"), "{err}");
     assert!(
-        err.contains("[ERROR] `frpc`: goetia does not manage systemd here (seeded)"),
+        err.contains("[ERROR] Cannot determine whether daemon `opaque`"),
+        "{err}"
+    );
+    assert!(
+        err.contains("[ERROR] Failed to read the status of `frpc`: goetia does not manage systemd here (seeded)"),
         "{err}"
     );
 }
@@ -5210,7 +5213,7 @@ fn run_of_a_service_says_not_a_task_exit_1() {
     assert_eq!(code, 1, "{out}{err}");
     assert_eq!(
         err,
-        "[ERROR] `frpc`: `frpc` is a service, not a task: `run` applies only to a task.\n"
+        "[ERROR] `frpc` is a service, not a task: `run` applies only to a task.\n"
     );
     assert!(!began_a_run(&fake));
 }
@@ -5714,7 +5717,10 @@ fn an_error_and_a_warning_are_coloured_on_a_styled_stderr() {
             &["goetia", "daemon", "list"][..],
             format!("{WARNING}`broken`: installed but unusable: "),
         ),
-        (&["goetia", "daemon", "stop", "absent"], format!("{ERROR}`absent`: ")),
+        (
+            &["goetia", "daemon", "stop", "absent"],
+            format!("{ERROR}Daemon `absent` "),
+        ),
         (
             &["goetia", "daemon", "install", "--timeout", "1s"],
             format!("{ERROR}`--timeout`"),

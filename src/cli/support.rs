@@ -6,10 +6,10 @@ use std::io::Write;
 use std::path::Path;
 
 use super::ExitCode;
-use super::tail::push_log_tail;
+use super::messages::{About, Verb, print_error, print_labeled};
 use crate::error::{Error, EscapedStream, Reason, Result, Sink, escape};
 use crate::manager::{Installed, ServiceManager, State, Status};
-use crate::message::{Label, Message};
+use crate::message::Label;
 use crate::spec::{DaemonSpec, Id, Warning};
 
 /// Load and resolve a manifest, printing every [`Warning`] it produced to
@@ -27,38 +27,6 @@ pub(crate) fn print_line(to: &mut dyn Write, scope: Option<&str>, body: impl FnO
     let mut line = scope.map(|scope| format!("{}: ", escape(scope))).unwrap_or_default();
     body(&mut Sink::new(&mut line, true)).expect("writing to a String cannot fail");
     let _ = writeln!(to, "{line}");
-}
-
-/// Writes a message to `err`: `label`, `` `id`: `` when it is about a daemon, and what `body` writes.
-pub(crate) fn print_labeled(
-    err: &mut EscapedStream<'_>,
-    label: Label,
-    id: Option<&str>,
-    body: impl FnOnce(&mut Sink) -> fmt::Result,
-) {
-    let _ = err.write_message(&labeled(label, id, body));
-}
-
-fn labeled(label: Label, id: Option<&str>, body: impl FnOnce(&mut Sink) -> fmt::Result) -> Message {
-    Message::new(label, |sink| {
-        if let Some(id) = id {
-            write!(sink, "`{id}`: ")?;
-        }
-        body(sink)
-    })
-}
-
-/// Writes `[ERROR] [`id`: ]what` and the report of `e`, which says what failed; `what` is goetia's
-/// own words that lead it (`enable: `). A log tail `e` carries is under it.
-pub(crate) fn print_error(err: &mut EscapedStream<'_>, id: Option<&str>, what: &str, e: &Error) {
-    let mut message = labeled(Label::Error, id, |sink| {
-        sink.write_str(what)?;
-        e.write_report(sink)
-    });
-    if let Some(log) = e.log_tail() {
-        push_log_tail(&mut message, log);
-    }
-    let _ = err.write_message(&message);
 }
 
 /// Renders ``[WARNING] `<id>`: <message>`` for a daemon's advisory and
@@ -192,7 +160,7 @@ pub(crate) fn state_str(state: State) -> &'static str {
 /// disable the service before the unit file's removal is denied, and on a desktop polkit can open a
 /// password prompt. Checking first gives one message, before anything changes.
 pub(crate) fn require_elevation(
-    subcommand: &str,
+    verb: Verb,
     is_elevated: &dyn Fn() -> bool,
     err: &mut EscapedStream<'_>,
 ) -> std::result::Result<(), ExitCode> {
@@ -200,20 +168,20 @@ pub(crate) fn require_elevation(
         return Ok(());
     }
     let e = Error::ElevationRequired {
-        what: format!("`{subcommand}`"),
+        what: format!("`daemon {}`", verb.subcommand()),
     };
-    print_error(err, None, "", &e);
+    print_error(err, None, &e);
     Err(ExitCode::Error)
 }
 
 /// [`run_id_verb`]'s parameters, bundled to stay under clippy's
 /// `too_many_arguments`.
 pub(crate) struct IdVerbCall<'a> {
-    pub subcommand: &'a str,
+    pub verb: Verb,
     pub ids: &'a [String],
     pub get_manager: &'a dyn Fn() -> Result<Box<dyn ServiceManager>>,
     pub is_elevated: &'a dyn Fn() -> bool,
-    pub verb: &'a dyn Fn(&dyn ServiceManager, &Id) -> Result<()>,
+    pub act: &'a dyn Fn(&dyn ServiceManager, &Id) -> Result<()>,
     /// The word printed after an id that succeeded. It follows the budget: a
     /// verb that waited reports `started`, one that did not `start requested`
     /// (see [`super::wait::reported`]).
@@ -248,12 +216,12 @@ pub(crate) struct IdVerbCall<'a> {
 /// [`run_worded_verb`]'s parameters: [`IdVerbCall`] for a verb that says its own past-tense word per
 /// id, from what the call to the manager learned of it.
 pub(crate) struct WordedVerbCall<'a> {
-    pub subcommand: &'a str,
+    pub verb: Verb,
     pub ids: &'a [String],
     pub get_manager: &'a dyn Fn() -> Result<Box<dyn ServiceManager>>,
     pub is_elevated: &'a dyn Fn() -> bool,
     /// Acts on one id and returns the word printed after it, which is the verb's past tense.
-    pub verb: &'a dyn Fn(&dyn ServiceManager, &Id) -> Result<&'a str>,
+    pub act: &'a dyn Fn(&dyn ServiceManager, &Id) -> Result<&'a str>,
     /// See [`IdVerbCall::absent_is_success`].
     pub absent_is_success: bool,
 }
@@ -262,11 +230,11 @@ pub(crate) struct WordedVerbCall<'a> {
 pub(crate) fn run_id_verb(call: IdVerbCall<'_>, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     run_worded_verb(
         WordedVerbCall {
-            subcommand: call.subcommand,
+            verb: call.verb,
             ids: call.ids,
             get_manager: call.get_manager,
             is_elevated: call.is_elevated,
-            verb: &|mgr, id| (call.verb)(mgr, id).map(|()| call.verb_past_tense),
+            act: &|mgr, id| (call.act)(mgr, id).map(|()| call.verb_past_tense),
             absent_is_success: call.absent_is_success,
         },
         out,
@@ -276,38 +244,38 @@ pub(crate) fn run_id_verb(call: IdVerbCall<'_>, out: &mut dyn Write, err: &mut E
 
 /// Shared shape for the id-list mutating verbs (`uninstall`, `start`,
 /// `stop`, `kill`, `enable`, `disable`, `restart`): check elevation once, obtain
-/// the manager once, then call `verb` per id, printing one result line per
+/// the manager once, then call `act` per id, printing one result line per
 /// id and returning the greatest [`ExitCode`] any id contributed, except that
-/// when `call.absent_is_success` and `verb` returns `Error::NotInstalled`, the
+/// when `call.absent_is_success` and `act` returns `Error::NotInstalled`, the
 /// id counts as succeeded; see [`IdVerbCall::absent_is_success`]. An id whose
 /// password prompt was interrupted ([`Error::interrupted`]) is the last one tried.
 ///
-/// Every id is parsed *before* `verb` is called for any of them, so a bad id
+/// Every id is parsed *before* `act` is called for any of them, so a bad id
 /// at position N cannot surface after ids `1..N-1` were already mutated.
 pub(crate) fn run_worded_verb(call: WordedVerbCall<'_>, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     let ids: std::result::Result<Vec<Id>, Error> = call.ids.iter().map(|s| parse_id(s)).collect();
     let ids = match ids {
         Ok(ids) => ids,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
 
-    if let Err(code) = require_elevation(call.subcommand, call.is_elevated, err) {
+    if let Err(code) = require_elevation(call.verb, call.is_elevated, err) {
         return code;
     }
     let mgr = match (call.get_manager)() {
         Ok(mgr) => mgr,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
 
     let mut codes: Vec<ExitCode> = Vec::new();
     for id in &ids {
-        match (call.verb)(mgr.as_ref(), id) {
+        match (call.act)(mgr.as_ref(), id) {
             Ok(word) => {
                 let _ = writeln!(out, "{id}: {word}");
                 codes.push(ExitCode::Success);
@@ -320,7 +288,7 @@ pub(crate) fn run_worded_verb(call: WordedVerbCall<'_>, out: &mut dyn Write, err
                 codes.push(ExitCode::Success);
             }
             Err(e) => {
-                print_error(err, Some(id.as_str()), "", &e);
+                print_error(err, Some(About::new(id.as_str(), call.verb)), &e);
                 codes.push(ExitCode::of(&e));
                 if e.interrupted() {
                     break;

@@ -33,7 +33,7 @@
 //! with or without `--json`: both build a [`Report`] first and then pick a
 //! renderer, so the exit code cannot depend on the output format.
 
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::io::Write;
 use std::time::SystemTime;
 
@@ -41,8 +41,9 @@ use jiff::tz::{OffsetRound, TimeZone};
 use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 
 use super::ExitCode;
-use super::support::{InstalledIndex, print_labeled, state_str};
-use crate::error::{Error, EscapedStream, Pieces, Reason, Sink};
+use super::messages::{About, Verb, print_error, print_labeled};
+use super::support::{InstalledIndex, state_str};
+use crate::error::{Error, EscapedStream, Pieces, Reason};
 use crate::manager::{Exit, Status};
 use crate::message::Label;
 use crate::spec::DaemonKind;
@@ -132,15 +133,6 @@ impl ErrorReport {
             kind,
             message,
             origin: Origin::Error(e),
-        }
-    }
-
-    /// Writes `message` for a person, as the report writes it (see [`Error::report`]).
-    fn write_shown(&self, out: &mut Sink) -> fmt::Result {
-        match &self.origin {
-            Origin::Words => out.write_str(&self.message),
-            Origin::Error(e) => e.write_report(out),
-            Origin::Reason(reason) => reason.write_to(out),
         }
     }
 }
@@ -409,7 +401,12 @@ pub(crate) fn unsupported(subcommand: &str) -> Report {
 /// Writes each entry of `report.errors` as an `[ERROR]` message, led by its id when it has one.
 pub(crate) fn print_errors(report: &Report, err: &mut EscapedStream<'_>) {
     for error in &report.errors {
-        print_labeled(err, Label::Error, error.id.as_deref(), |sink| error.write_shown(sink));
+        let id = error.id.as_deref();
+        match &error.origin {
+            Origin::Error(e) => print_error(err, id.map(|id| About::new(id, Verb::Status)), e),
+            Origin::Words => print_labeled(err, Label::Error, id, |sink| sink.write_str(&error.message)),
+            Origin::Reason(reason) => print_labeled(err, Label::Error, id, |sink| reason.write_to(sink)),
+        }
     }
 }
 

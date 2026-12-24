@@ -64,19 +64,26 @@ pub(crate) struct Message {
 }
 
 impl Message {
-    /// `label` and what `body` writes. goetia's own words are made a sentence: see [`sentence`].
+    /// `label`, what `body` writes, and the hints of the errors it writes. goetia's own words are made a sentence: see
+    /// [`sentence`].
     pub(crate) fn new(label: Label, body: impl FnOnce(&mut Sink) -> fmt::Result) -> Message {
-        let Line { text, first, last } = Line::of(body);
+        let Line {
+            text,
+            first,
+            last,
+            hints,
+        } = Line::of(body);
         let body = match text.split_once('\n') {
             Some((line, rest)) => format!("{}\n{rest}", sentence(line, first, last)),
             None => sentence(&text, first, last),
         };
-        Message {
+        let message = Message {
             label,
             body,
             block: String::new(),
             hints: Vec::new(),
-        }
+        };
+        hints.iter().fold(message, |message, hint| message.hint(hint))
     }
 
     /// Adds `text` under the message, `level` levels in. Its line feeds and tabs are kept, and each line after its

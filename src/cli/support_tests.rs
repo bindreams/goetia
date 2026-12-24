@@ -1,10 +1,11 @@
 use super::{
-    UndeterminedEntry, print_error, print_labeled, print_undetermined_warnings, print_unusable_warnings,
-    print_warnings, require_elevation, state_str,
+    UndeterminedEntry, print_undetermined_warnings, print_unusable_warnings, print_warnings, require_elevation,
+    state_str,
 };
-use crate::error::{Error, EscapedStream, Reason};
-use crate::manager::{Excerpt, LogTail, NoLog, State};
-use crate::message::{Label, Styling};
+use crate::cli::messages::Verb;
+use crate::error::{EscapedStream, Reason};
+use crate::manager::State;
+use crate::message::Styling;
 use crate::spec::{Id, Warning};
 
 fn rendered(id: Option<Id>) -> String {
@@ -37,7 +38,7 @@ fn a_subcommand_that_needs_elevation_is_named_in_backticks() {
 
     assert!(
         require_elevation(
-            "daemon install",
+            Verb::Install,
             &|| false,
             &mut EscapedStream::new(&mut err, Styling::Plain)
         )
@@ -118,6 +119,7 @@ fn the_index_holds_a_reason_as_it_is() {
 /// A child's stderr keeps its line breaks in `list`, `status` and `show`, and none of its lines starts at the left edge.
 #[skuld::test]
 fn a_reason_wrapping_a_command_error_keeps_the_lines_of_the_stderr() {
+    use crate::error::Error;
     use crate::error::error_tests::exit_status;
 
     let command = || Error::command("systemctl show x", exit_status(1), b"first\n[ERROR] forged");
@@ -150,46 +152,4 @@ fn a_reason_wrapping_a_command_error_keeps_the_lines_of_the_stderr() {
 #[skuld::test]
 fn state_str_idle_is_idle() {
     assert_eq!(state_str(State::Idle), "idle");
-}
-
-/// The label is in colour, the message is not.
-#[skuld::test]
-fn a_label_is_styled_only_on_a_styled_stream() {
-    for (styling, line) in [
-        (Styling::Styled, "\x1b[1m\x1b[31m[ERROR]\x1b[0m `frpc`: a\\u{1b}b.\n"),
-        (Styling::Plain, "[ERROR] `frpc`: a\\u{1b}b.\n"),
-    ] {
-        let mut err = Vec::new();
-        print_labeled(
-            &mut EscapedStream::new(&mut err, styling),
-            Label::Error,
-            Some("frpc"),
-            |sink| std::fmt::Write::write_str(sink, "a\x1bb"),
-        );
-        assert_eq!(String::from_utf8(err).unwrap(), line, "{styling:?}");
-    }
-}
-
-/// `restart` adds words to the start's error; the log stays under the line, once, and outside the label's style.
-#[skuld::test]
-fn an_errors_log_is_printed_under_its_line() {
-    let failed = Error::Step {
-        what: "stopped but failed to restart".to_string(),
-        source: Box::new(Error::WithLogTail {
-            log: LogTail(vec![Excerpt::NoLog(NoLog::NativeService { id: "x".to_string() })]),
-            failed: Box::new(Error::NotRunning { id: "x".to_string() }),
-        }),
-    };
-    let without_log = failed.report().to_string();
-    let mut out: Vec<u8> = Vec::new();
-    print_error(
-        &mut EscapedStream::new(&mut out, Styling::Plain),
-        Some("x"),
-        "",
-        &failed,
-    );
-    assert_eq!(
-        String::from_utf8(out).unwrap(),
-        format!("[ERROR] `x`: {without_log}.\n    goetia keeps no log of `x`\n")
-    );
 }

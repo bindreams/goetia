@@ -24,6 +24,12 @@ pub(crate) fn within(context: impl Into<String>, source: io::Error) -> io::Error
     )
 }
 
+/// The context that `e` is, if [`within`] made it.
+#[cfg(any(feature = "cli", test))]
+pub(super) fn context<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
+    e.downcast_ref::<Within>().map(|within| within.context.as_str())
+}
+
 /// What an [`io::Error`] is, one layer down, as [`seen`] looks through what carries it: the one place that
 /// knows how [`within`] is laid in it.
 ///

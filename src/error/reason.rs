@@ -60,7 +60,7 @@ impl Reason {
 
 impl fmt::Display for Reason {
     /// As [`Error::report`] prints an error: the control and direction characters of every part
-    /// are written as `\u{XXXX}`. An [`Around`](Reason::Around) error's remedies print after
+    /// are written as `\u{XXXX}`. An [`Around`](Reason::Around) error's hints print after
     /// `after`, as `report` prints them after a chain.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write_to(&mut Sink::new(f, true))

@@ -53,12 +53,12 @@ fn sid_rejects_a_malformed_sid_string() {
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert_eq!(
         err.to_string(),
-        "account lookup failed: cannot parse `user.id` `not-a-sid` as a SID string"
+        "account lookup failed: cannot parse `user.id: not-a-sid` as a SID string"
     );
     assert!(
         err.report()
             .to_string()
-            .starts_with("account lookup failed: cannot parse `user.id` `not-a-sid` as a SID string: "),
+            .starts_with("account lookup failed: cannot parse `user.id: not-a-sid` as a SID string: "),
         "{}",
         err.report()
     );
@@ -473,7 +473,7 @@ fn a_nul_in_a_sid_string_is_refused_not_cut_there() {
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert_eq!(
         err.to_string(),
-        "account lookup failed: cannot parse `user.id` `S-1-5-18\0junk` as a SID string"
+        "account lookup failed: cannot parse `user.id: S-1-5-18\0junk` as a SID string"
     );
 }
 
@@ -483,7 +483,7 @@ fn a_nul_in_an_account_name_is_refused_not_cut_there() {
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert_eq!(
         err.to_string(),
-        "account lookup failed: cannot resolve SID for `user.name` `SYSTEM\0junk`"
+        "account lookup failed: cannot look up `user.name: SYSTEM\0junk`"
     );
 }
 
@@ -495,7 +495,7 @@ fn a_well_formed_sid_no_account_has_is_an_account_lookup_naming_the_field() {
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert!(
         err.to_string()
-            .starts_with("account lookup failed: cannot resolve account name for `user.id` `S-1-5-21-1-2-3-999999`"),
+            .starts_with("account lookup failed: cannot resolve account name for `user.id: S-1-5-21-1-2-3-999999`"),
         "{err}"
     );
 }
@@ -507,7 +507,7 @@ fn a_binary_sid_no_account_has_is_an_account_lookup_naming_no_field() {
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert!(
         err.to_string()
-            .starts_with("account lookup failed: cannot resolve account name for SID `S-1-5-21-1-2-3-999999`"),
+            .starts_with("account lookup failed: cannot resolve account name for SID S-1-5-21-1-2-3-999999"),
         "{err}"
     );
 }
@@ -518,7 +518,7 @@ fn an_unknown_account_name_is_an_account_lookup_naming_the_field() {
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert!(
         err.to_string()
-            .starts_with("account lookup failed: cannot resolve SID for `user.name` `goetia-no-such-account-7f3a`"),
+            .starts_with("account lookup failed: cannot look up `user.name: goetia-no-such-account-7f3a`"),
         "{err}"
     );
 }
@@ -528,7 +528,7 @@ fn an_account_name_without_a_field_names_the_account() {
     let err = sid_for_account_name("goetia-no-such-account-7f3a", None).expect_err("no such account");
     assert!(
         err.to_string()
-            .starts_with("account lookup failed: cannot resolve SID for account `goetia-no-such-account-7f3a`"),
+            .starts_with("account lookup failed: cannot look up account goetia-no-such-account-7f3a"),
         "{err}"
     );
 }
@@ -540,14 +540,14 @@ fn a_name_is_quoted_as_written_and_its_backslash_is_not_doubled() {
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert!(
         err.to_string()
-            .starts_with(r"account lookup failed: cannot resolve SID for `user.name` `GOETIA-NO-SUCH-DOMAIN\nobody`"),
+            .starts_with(r"account lookup failed: cannot look up `user.name: GOETIA-NO-SUCH-DOMAIN\nobody`"),
         "{err}"
     );
     let err = sid_for_account_name(r".\goetia-no-such-account-7f3a", Some("user.name")).expect_err("no such account");
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert!(
         err.to_string()
-            .starts_with(r"account lookup failed: cannot resolve SID for `user.name` `.\goetia-no-such-account-7f3a`"),
+            .starts_with(r"account lookup failed: cannot look up `user.name: .\goetia-no-such-account-7f3a`"),
         "{err}"
     );
 }
@@ -580,7 +580,7 @@ fn a_group_is_refused_saying_it_is_not_a_user() {
     let err = require_user_account("Administrators", Some(Written::Name("Administrators"))).expect_err("a group");
     assert_eq!(
         err.to_string(),
-        "account lookup failed: `user.name` `Administrators` is not a user account (it is a local group)"
+        "account lookup failed: `user.name: Administrators` is not a user account (it is a local group)"
     );
 }
 
@@ -594,7 +594,7 @@ fn a_sid_that_resolves_to_a_group_is_refused_naming_the_sid_as_written() {
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert_eq!(
         err.to_string(),
-        "account lookup failed: `user.id` `S-1-1-0` is not a user account (it is a well-known group)"
+        "account lookup failed: `user.id: S-1-1-0` is not a user account (it is a well-known group)"
     );
 }
 
@@ -892,13 +892,13 @@ fn a_failed_lookup_is_no_account_only_when_the_account_does_not_exist() {
     assert_eq!(known_account(Ok(sid.clone())).unwrap(), Some(sid));
 
     let none_mapped = Error::AccountLookup {
-        detail: "cannot resolve SID for account `gone`".to_owned(),
+        detail: "cannot look up account gone".to_owned(),
         source: None,
     };
     assert_eq!(known_account::<Sid>(Err(none_mapped)).unwrap(), None);
 
     let transient = Error::os(
-        "resolve SID for account `alice`",
+        "look up account alice",
         std::io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32),
     );
     let failed = known_account::<Sid>(Err(transient)).unwrap_err();

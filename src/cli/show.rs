@@ -43,10 +43,8 @@ use std::path::{Path, PathBuf};
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
-use super::support::{
-    load_and_warn, partition_installed, print_error, print_labeled, print_undetermined_warnings,
-    print_unusable_warnings,
-};
+use super::messages::{print_error, print_labeled};
+use super::support::{load_and_warn, partition_installed, print_undetermined_warnings, print_unusable_warnings};
 use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
 use crate::message::Label;
@@ -80,7 +78,7 @@ fn show_from_file(file: &Path, out: &mut dyn Write, err: &mut EscapedStream<'_>)
     let spec = match load_and_warn(file, err) {
         Ok(spec) => spec,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
@@ -97,14 +95,14 @@ fn show_from_installed(
     let mgr = match get_manager() {
         Ok(mgr) => mgr,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
     let installed = match mgr.list() {
         Ok(v) => v,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
