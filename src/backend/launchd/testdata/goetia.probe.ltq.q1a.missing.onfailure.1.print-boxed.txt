@@ -1,0 +1,80 @@
+system/goetia.probe.ltq.q1a.missing.onfailure.1 = {
+	active count = 0
+	path = /Library/LaunchDaemons/goetia.probe.ltq.q1a.missing.onfailure.1.plist
+	type = LaunchDaemon
+	state = spawn scheduled
+
+	program = /private/tmp/ltq/goetia.probe.ltq.q1a.missing.onfailure.1/program
+	arguments = {
+		/private/tmp/ltq/goetia.probe.ltq.q1a.missing.onfailure.1/program
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => goetia.probe.ltq.q1a.missing.onfailure.1
+	}
+
+	domain = system
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 1
+	last exit code = 78: EX_CONFIG
+
+	semaphores = {
+		successful exit => 0
+	}
+
+	event triggers = {
+		goetia.probe.ltq.q1a.missing.onfailure.1 => {
+			keepalive = 0
+			service = goetia.probe.ltq.q1a.missing.onfailure.1
+			stream = com.apple.launchd.helper
+			monitor = com.apple.UserEventAgent-System
+			descriptor = {
+				"Executable" => "/private/tmp/ltq/goetia.probe.ltq.q1a.missing.onfailure.1/program"
+				"SkipImmediatePoll" => false
+			}
+		}
+	}
+
+	event channels = {
+		"com.apple.launchd.helper" = {
+			port = 0x0
+			active = 0
+			managed = 1
+			reset = 0
+			hide = 0
+			watching = 0
+		}
+	}
+
+	resource coalition = {
+		ID = 1506
+		type = resource
+		state = active
+		active count = 1
+		name = goetia.probe.ltq.q1a.missing.onfailure.1
+	}
+
+	jetsam coalition = {
+		ID = 1507
+		type = jetsam
+		state = active
+		active count = 1
+		name = goetia.probe.ltq.q1a.missing.onfailure.1
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = runatload | penalty box | inferred program | system service | tle system
+}

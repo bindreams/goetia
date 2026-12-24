@@ -2,9 +2,12 @@
 //! `state.rs` — the whole reason this module is not `#[cfg]`-gated: these
 //! tests run on every host this crate builds on, not only macOS.
 
+use std::path::PathBuf;
+
 use super::*;
+use crate::error::LaunchEnd;
 use crate::manager::{Exit, State};
-use crate::spec::Id;
+use crate::spec::{Id, Restart};
 
 /// A `launchctl print` body shaped like the real thing: tab-indented
 /// `key = value` lines, with header fields (`active count`, `path`, `type`)
@@ -515,5 +518,406 @@ fn a_pid_that_is_another_process_is_in_doubt_in_the_stranded_hold() {
             "{e:?}"
         );
         assert!(e.is_indeterminate(), "exit 4: {e:?}");
+    }
+}
+
+// printed_job =========================================================================================================
+
+/// A body recorded by a probe on a GitHub macOS runner, under the name the probe gave it.
+macro_rules! recorded {
+    ($name:literal) => {
+        include_str!(concat!("testdata/goetia.probe.", $name, ".txt"))
+    };
+}
+
+fn awaits_program(label: &str) -> PrintedJob {
+    PrintedJob::HeldBack(PenaltyBox::Program(PathBuf::from(format!(
+        "/private/tmp/ltq/goetia.probe.{label}/program"
+    ))))
+}
+
+#[skuld::test]
+fn printed_job_reads_each_recorded_body() {
+    let cases = [
+        (
+            "a missing program, always",
+            recorded!("ltq.q1a.missing.always.1.print-boxed"),
+            awaits_program("ltq.q1a.missing.always.1"),
+        ),
+        (
+            "a missing program, on-failure",
+            recorded!("ltq.q1a.missing.onfailure.1.print-boxed"),
+            awaits_program("ltq.q1a.missing.onfailure.1"),
+        ),
+        (
+            "a missing program, never",
+            recorded!("ltq.q1a.missing.never.1.print-boxed"),
+            awaits_program("ltq.q1a.missing.never.1"),
+        ),
+        (
+            "an account that is gone",
+            recorded!("mm19.nouser.never.l0.1.print-after"),
+            PrintedJob::HeldBack(PenaltyBox::Account("mm19nouser1".to_string())),
+        ),
+        (
+            "a missing interpreter, never",
+            recorded!("lt.nointerp.never.l0.early.1.print-after"),
+            PrintedJob::NoProcess { stopped: true },
+        ),
+        (
+            "a missing interpreter, on-failure",
+            recorded!("lt.nointerp.onfailure.l1.early.1.print-after"),
+            PrintedJob::NoProcess { stopped: false },
+        ),
+        (
+            "a program that exited 78 itself",
+            recorded!("lt.exit78.never.l0.early.1.print-after"),
+            PrintedJob::NoProcess { stopped: true },
+        ),
+        (
+            "loaded again",
+            recorded!("ltq.q1a.missing.never.1.print-reload"),
+            PrintedJob::NoProcess { stopped: true },
+        ),
+        (
+            "a launch before its exec",
+            recorded!("ltq.q1a.missing.always.1.print-reload"),
+            PrintedJob::Process(4545),
+        ),
+        (
+            "running",
+            recorded!("ltq.q2.missing.never.1.print-unboxed"),
+            PrintedJob::Process(3210),
+        ),
+    ];
+    for (what, body, expected) in cases {
+        assert_eq!(printed_job(Some(body)), expected, "{what}");
+    }
+    assert_eq!(printed_job(None), PrintedJob::Absent);
+}
+
+/// Bodies nobody has recorded whole: a recorded one, edited.
+#[skuld::test]
+fn printed_job_reads_each_edited_body() {
+    let boxed = recorded!("ltq.q1a.missing.never.1.print-boxed");
+    let running = recorded!("ltq.q2.missing.never.1.print-unboxed");
+    let edited = |body: &str, from: &str, to: &str| {
+        assert!(body.contains(from), "{from:?} is in the recorded body");
+        body.replacen(from, to, 1)
+    };
+    let cases = [
+        (
+            "a live launch beside the box, of which a probe kept only the summary",
+            edited(boxed, "\truns = 1\n", "\truns = 1\n\tpid = 6300\n"),
+            PrintedJob::Process(6300),
+        ),
+        (
+            "a box whose trigger goetia does not know",
+            edited(boxed, "\"Executable\"", "\"SomeFutureKey\""),
+            PrintedJob::HeldBack(PenaltyBox::Unexplained),
+        ),
+        (
+            "a box with no trigger",
+            edited(boxed, "\tevent triggers = {", "\tevent whistles = {"),
+            PrintedJob::HeldBack(PenaltyBox::Unexplained),
+        ),
+        (
+            "going away, and its process is there",
+            edited(running, "state = running", "state = SIGTERMed"),
+            PrintedJob::TearingDown,
+        ),
+        (
+            "going away, and held back",
+            edited(boxed, "state = spawn scheduled", "state = SIGTERMed"),
+            PrintedJob::TearingDown,
+        ),
+    ];
+    for (what, body, expected) in cases {
+        assert_eq!(printed_job(Some(&body)), expected, "{what}");
+    }
+}
+
+/// `print` lists the command's arguments, which hold any text.
+#[skuld::test]
+fn printed_job_reads_nothing_from_the_commands_arguments() {
+    let argument = "properties = penalty box\n\tproperties = penalty box\n\t\"Executable\" => \"/not/this\"\n\tpid = 7";
+    let with_argument = |body: &str| {
+        let list = "\targuments = {\n";
+        assert!(body.contains(list));
+        body.replacen(list, &format!("{list}\t\t{argument}\n"), 1)
+    };
+    assert_eq!(
+        printed_job(Some(&with_argument(recorded!("ltq.q1a.missing.never.1.print-reload")))),
+        PrintedJob::NoProcess { stopped: true }
+    );
+    assert_eq!(
+        printed_job(Some(&with_argument(recorded!("ltq.q1a.missing.never.1.print-boxed")))),
+        awaits_program("ltq.q1a.missing.never.1")
+    );
+}
+
+// start_step ==========================================================================================================
+
+const RESTARTS: [Restart; 3] = [Restart::Never, Restart::OnFailure, Restart::Always];
+const REQUESTS: [LastRequest; 3] = [LastRequest::Nothing, LastRequest::Load, LastRequest::Kickstart];
+const NOT_RUN: LastSeen = LastSeen::BeforeExec { status: Some(78 << 8) };
+
+fn program() -> PenaltyBox {
+    PenaltyBox::Program(PathBuf::from("/bin/x"))
+}
+
+fn account() -> PenaltyBox {
+    PenaltyBox::Account("frp".to_string())
+}
+
+/// Every job a `print` can show.
+fn jobs() -> [PrintedJob; 8] {
+    [
+        PrintedJob::Absent,
+        PrintedJob::TearingDown,
+        PrintedJob::Process(7),
+        PrintedJob::HeldBack(program()),
+        PrintedJob::HeldBack(account()),
+        PrintedJob::HeldBack(PenaltyBox::Unexplained),
+        PrintedJob::NoProcess { stopped: true },
+        PrintedJob::NoProcess { stopped: false },
+    ]
+}
+
+/// Every read a decision is made from.
+const READS: [PrintRead; 4] = [
+    PrintRead::First,
+    PrintRead::After(LastSeen::Never),
+    PrintRead::After(NOT_RUN),
+    PrintRead::After(LastSeen::AfterExec),
+];
+
+/// The first read of a start.
+#[skuld::test]
+fn a_start_decides_from_its_first_read() {
+    use LastRequest::{Load, Nothing};
+    use PrintedJob::{Absent, HeldBack, NoProcess, Process, TearingDown};
+    use Restart::{Always, Never, OnFailure};
+    use StartStep::{Done, Follow, Kick, Reload};
+    let ended = |end| Done(StartVerdict::NotStarted(end));
+    let awaits_program = || LaunchEnd::AwaitsProgram { path: "/bin/x".into() };
+    let awaits_account = || LaunchEnd::AwaitsAccount { name: "frp".into() };
+    let not_running = || NoProcess { stopped: true };
+    let scheduled = || NoProcess { stopped: false };
+    let any = &RESTARTS[..];
+
+    // The job, what was asked, under which policies, then the step of a start that waits and of one that does not.
+    let cases = [
+        (TearingDown, Nothing, any, Reload, Reload),
+        (Absent, Nothing, any, Reload, Reload),
+        (HeldBack(program()), Nothing, any, Reload, Reload),
+        (HeldBack(PenaltyBox::Unexplained), Nothing, any, Reload, Reload),
+        (Process(7), Nothing, any, Follow(7), Done(StartVerdict::Requested)),
+        (
+            not_running(),
+            Nothing,
+            &[Never, OnFailure][..],
+            Kick(Evidence::QueuedOrRunning),
+            Kick(Evidence::QueuedOrRunning),
+        ),
+        (
+            scheduled(),
+            Nothing,
+            &[Never, OnFailure][..],
+            Kick(Evidence::Queued),
+            Kick(Evidence::Queued),
+        ),
+        (
+            not_running(),
+            Nothing,
+            &[Always][..],
+            Reload,
+            Kick(Evidence::QueuedOrRunning),
+        ),
+        (scheduled(), Nothing, &[Always][..], Reload, Kick(Evidence::Queued)),
+        (
+            TearingDown,
+            Load,
+            any,
+            Done(StartVerdict::Unconfirmed),
+            Done(StartVerdict::Unconfirmed),
+        ),
+        (
+            Absent,
+            Load,
+            any,
+            Kick(Evidence::QueuedOrRunning),
+            Kick(Evidence::QueuedOrRunning),
+        ),
+        (
+            HeldBack(program()),
+            Load,
+            any,
+            ended(awaits_program()),
+            Done(StartVerdict::Requested),
+        ),
+        (
+            HeldBack(account()),
+            Load,
+            any,
+            ended(awaits_account()),
+            Done(StartVerdict::Requested),
+        ),
+        (
+            HeldBack(PenaltyBox::Unexplained),
+            Load,
+            any,
+            Done(StartVerdict::Unconfirmed),
+            Done(StartVerdict::Requested),
+        ),
+        (Process(7), Load, any, Follow(7), Done(StartVerdict::Requested)),
+        (
+            not_running(),
+            Load,
+            &[Never][..],
+            Kick(Evidence::QueuedOrRunning),
+            Kick(Evidence::QueuedOrRunning),
+        ),
+        (
+            not_running(),
+            Load,
+            &[OnFailure, Always][..],
+            Kick(Evidence::QueuedOrRunning),
+            Done(StartVerdict::Requested),
+        ),
+        (
+            scheduled(),
+            Load,
+            &[OnFailure, Always][..],
+            Kick(Evidence::Queued),
+            Done(StartVerdict::Requested),
+        ),
+    ];
+    for (job, asked, restarts, waiting, unwaited) in cases {
+        for &restart in restarts {
+            for (waits, expected) in [(true, &waiting), (false, &unwaited)] {
+                let step = start_step(PrintRead::First, job.clone(), asked, restart, waits);
+                assert_eq!(&step, expected, "{job:?} after {asked:?}, {restart:?}, waits: {waits}");
+            }
+        }
+    }
+}
+
+/// The read after a launch that is over, or after a `kickstart` that named none. Only a start that waits has one.
+#[skuld::test]
+fn a_start_decides_from_the_read_after_a_launch() {
+    use LastRequest::{Kickstart, Load, Nothing};
+    use LastSeen::{AfterExec, Never};
+    use PrintedJob::{Absent, HeldBack, NoProcess, Process, TearingDown};
+    use StartStep::{Done, Kick, Reload};
+    let ended = |end| Done(StartVerdict::NotStarted(end));
+    let not_run = || {
+        ended(LaunchEnd::BeforeExec {
+            status: Some(Exit::Code(78)),
+        })
+    };
+    let awaits_program = || ended(LaunchEnd::AwaitsProgram { path: "/bin/x".into() });
+    let unconfirmed = || Done(StartVerdict::Unconfirmed);
+    let not_running = || NoProcess { stopped: true };
+    let scheduled = || NoProcess { stopped: false };
+    let [never, on_failure, always] = RESTARTS;
+
+    // A program that ran is a start, whatever the job is by now.
+    for job in jobs() {
+        for asked in [Load, Kickstart] {
+            for restart in RESTARTS {
+                let step = start_step(PrintRead::After(AfterExec), job.clone(), asked, restart, true);
+                assert_eq!(
+                    step,
+                    Done(StartVerdict::Started),
+                    "{job:?} after {asked:?}, {restart:?}"
+                );
+            }
+        }
+    }
+
+    let cases = [
+        // What ended before this start asked for anything is no answer to it.
+        (
+            AfterExec,
+            not_running(),
+            Nothing,
+            never,
+            Kick(Evidence::QueuedOrRunning),
+        ),
+        (NOT_RUN, scheduled(), Nothing, on_failure, Kick(Evidence::Queued)),
+        (NOT_RUN, Process(8), Nothing, on_failure, Kick(Evidence::Queued)),
+        (Never, not_running(), Nothing, always, Reload),
+        (AfterExec, scheduled(), Nothing, always, Reload),
+        (NOT_RUN, HeldBack(program()), Nothing, never, Reload),
+        (Never, TearingDown, Nothing, never, Reload),
+        (Never, Absent, Nothing, never, Reload),
+        // What launchd waits for says more than the exit code.
+        (NOT_RUN, HeldBack(program()), Load, on_failure, awaits_program()),
+        (NOT_RUN, HeldBack(program()), Kickstart, never, awaits_program()),
+        (Never, HeldBack(program()), Kickstart, never, awaits_program()),
+        (
+            Never,
+            HeldBack(PenaltyBox::Unexplained),
+            Kickstart,
+            never,
+            unconfirmed(),
+        ),
+        (NOT_RUN, not_running(), Kickstart, never, not_run()),
+        (NOT_RUN, scheduled(), Load, on_failure, not_run()),
+        (NOT_RUN, Process(8), Kickstart, on_failure, not_run()),
+        (NOT_RUN, Absent, Kickstart, never, not_run()),
+        (NOT_RUN, TearingDown, Kickstart, never, unconfirmed()),
+        (Never, scheduled(), Load, on_failure, Kick(Evidence::Queued)),
+        (Never, not_running(), Load, always, Kick(Evidence::QueuedOrRunning)),
+        (Never, Process(8), Load, always, Kick(Evidence::Queued)),
+        (Never, not_running(), Kickstart, never, unconfirmed()),
+        (Never, scheduled(), Kickstart, on_failure, unconfirmed()),
+        (Never, Process(8), Kickstart, always, unconfirmed()),
+        (Never, Absent, Kickstart, never, unconfirmed()),
+    ];
+    for (seen, job, asked, restart, expected) in cases {
+        let step = start_step(PrintRead::After(seen), job.clone(), asked, restart, true);
+        assert_eq!(step, expected, "{job:?} after {seen:?} and {asked:?}, {restart:?}");
+    }
+}
+
+/// So a start ends: it asks launchd for two things at most, in one order.
+#[skuld::test]
+fn a_start_reloads_and_kicks_at_most_once() {
+    for read in READS {
+        for job in jobs() {
+            for asked in REQUESTS {
+                for restart in RESTARTS {
+                    for waits in [true, false] {
+                        let step = start_step(read, job.clone(), asked, restart, waits);
+                        let what = format!("{read:?}, {job:?}, {asked:?}, {restart:?}, waits: {waits}: {step:?}");
+                        match step {
+                            StartStep::Reload => assert_eq!(asked, LastRequest::Nothing, "{what}"),
+                            StartStep::Kick(_) => assert_ne!(asked, LastRequest::Kickstart, "{what}"),
+                            StartStep::Follow(_) => assert_eq!(read, PrintRead::First, "{what}"),
+                            StartStep::Record(_) => panic!("only a launch that was followed is recorded: {what}"),
+                            StartStep::Done(_) => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[skuld::test]
+fn a_followed_launch_is_started_or_read_once_more() {
+    let gone = |last_seen| Then::Gone {
+        status: None,
+        last_seen,
+    };
+    for stopped in [true, false] {
+        let step = followed(Then::Process { stopped });
+        assert_eq!(step, StartStep::Done(StartVerdict::Started));
+    }
+    assert_eq!(followed(Then::Stranger), StartStep::Record(LastSeen::Never));
+    for last_seen in [LastSeen::Never, NOT_RUN, LastSeen::AfterExec] {
+        assert_eq!(followed(gone(last_seen)), StartStep::Record(last_seen));
     }
 }

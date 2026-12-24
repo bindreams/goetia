@@ -34,7 +34,7 @@ pub(crate) use within::{kill_unconfirmed, target_failed, unread_after_open_refus
 
 use report::Report;
 
-use crate::manager::LogTail;
+use crate::manager::{Exit, LogTail};
 
 /// What a variant's `#[source]` holds when the cause is another library's error.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -1678,6 +1678,20 @@ pub enum StartAccount {
     /// goetia read that no process runs. `keep_alive` is whether the daemon is `restart: always`, for which a missing
     /// process is abnormal.
     NoProcess { keep_alive: bool },
+    /// How launchd's launch of the service ended, or why there is none. The service's program did not run.
+    Launch(LaunchEnd),
+}
+
+/// Why launchd did not run a service's program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchEnd {
+    /// The process that launchd starts to run the program ended first, with `status` where it is known. launchd
+    /// ends it with exit code 78 for whatever it cannot do (a missing interpreter, a missing working directory).
+    BeforeExec { status: Option<Exit> },
+    /// launchd starts the service once `path` is a file it can execute.
+    AwaitsProgram { path: PathBuf },
+    /// launchd starts the service once the account `name` exists.
+    AwaitsAccount { name: String },
 }
 
 /// [`Error::NotStarted`]'s message.
@@ -1693,6 +1707,16 @@ fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
                 message
             }
         }
+        StartAccount::Launch(end) => message.text(match end {
+            LaunchEnd::BeforeExec { status: Some(exit) } => {
+                format!("the launch ended with {exit} before it ran the program")
+            }
+            LaunchEnd::BeforeExec { status: None } => "the launch ended before it ran the program".to_string(),
+            LaunchEnd::AwaitsProgram { path } => {
+                format!("launchd waits for {} to be an executable file", path.display())
+            }
+            LaunchEnd::AwaitsAccount { name } => format!("launchd waits for the account `{name}` to exist"),
+        }),
     }
 }
 

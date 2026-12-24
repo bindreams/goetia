@@ -5,11 +5,11 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderKind, PromptAbsence, PutBackFound,
-    RunReading, SharedError, StartAccount, VersionReading,
+    BoxError, Error, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant, OwnFolderKind, PromptAbsence,
+    PutBackFound, RunReading, SharedError, StartAccount, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
-use crate::manager::LogTail;
+use crate::manager::{Exit, LogTail};
 use crate::spec::DaemonKind;
 
 #[skuld::test]
@@ -996,6 +996,42 @@ fn report_of_a_start_that_left_no_process() {
         "`x` did not start: the manager accepted the start, but no process is running, and `restart: always` means \
          it should have one"
     );
+}
+
+#[skuld::test]
+fn report_of_a_launch_that_never_ran_its_program() {
+    let cases = [
+        (
+            LaunchEnd::AwaitsProgram {
+                path: PathBuf::from("/opt/x"),
+            },
+            "launchd waits for /opt/x to be an executable file",
+        ),
+        (
+            LaunchEnd::AwaitsAccount {
+                name: "frp".to_string(),
+            },
+            "launchd waits for the account `frp` to exist",
+        ),
+        (
+            LaunchEnd::BeforeExec {
+                status: Some(Exit::Code(78)),
+            },
+            "the launch ended with exit code 78 before it ran the program",
+        ),
+        (
+            LaunchEnd::BeforeExec { status: None },
+            "the launch ended before it ran the program",
+        ),
+    ];
+    for (end, said) in cases {
+        let failed = Error::NotStarted {
+            id: id(),
+            account: StartAccount::Launch(end),
+        };
+        assert_eq!(failed.report().to_string(), format!("`x` did not start: {said}"));
+        assert!(!failed.is_indeterminate());
+    }
 }
 
 /// systemd may be trying again by now, or have left a process behind: goetia adds no claim to the manager's words.

@@ -40,6 +40,9 @@ fn block(excerpt: &Excerpt) -> String {
         } => gained(&file(path), lines),
         Excerpt::Journal { unit, lines } => gained(&journal(unit), lines),
         Excerpt::NoLog(NoLog::NativeService { id }) => format!("goetia keeps no log of `{}`\n", escape(id)),
+        Excerpt::NoLog(NoLog::BeforeProgram) => {
+            "launchd keeps no output of a launch whose program did not run\n".to_string()
+        }
         Excerpt::Unread { place, error } => {
             let place = match place {
                 LogPlace::File(path) => file(path),
