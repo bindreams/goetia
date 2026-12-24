@@ -125,13 +125,7 @@ impl Dir {
     /// that a pipe at `path` is not opened; the directory of a device that has one (the pipes' own) is refused.
     pub(super) fn open_followed(path: &Path) -> io::Result<Dir> {
         let file = open_directory(path, FILE_READ_ATTRIBUTES)?;
-        // SAFETY: a live handle.
-        if unsafe { GetFileType(file.as_raw_handle() as HANDLE) } != FILE_TYPE_DISK {
-            return Err(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                format!("{} is not a folder of a file system", path.display()),
-            ));
-        }
+        require_file_system(&file, path)?;
         Ok(Dir {
             file,
             path: path.to_path_buf(),
@@ -433,6 +427,18 @@ impl ParentDir {
         }
         Error::os_at("create", made, e)
     }
+}
+
+/// Refuses `file`, open on the directory `path`, unless a file system has it.
+fn require_file_system(file: &File, path: &Path) -> io::Result<()> {
+    // SAFETY: a live handle.
+    if unsafe { GetFileType(file.as_raw_handle() as HANDLE) } != FILE_TYPE_DISK {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("{} is not a folder of a file system", path.display()),
+        ));
+    }
+    Ok(())
 }
 
 /// Opens the directory `path`, following links, for `access` alone, shared for everything. `NtCreateFile` and not
