@@ -17,6 +17,13 @@ pub(crate) fn print_log_tail(err: &mut EscapedStream<'_>, log: &LogTail) {
 /// line feed in a path is no layout.
 fn block(excerpt: &Excerpt) -> String {
     match excerpt {
+        Excerpt::Lines {
+            place,
+            lines,
+            emptied: true,
+        } if lines.is_empty() => {
+            format!("{} was emptied or removed during the start\n", named(place))
+        }
         Excerpt::Lines { place, lines, .. } if lines.is_empty() => {
             format!("{} gained no lines during the start\n", named(place))
         }

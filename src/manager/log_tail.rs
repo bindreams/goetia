@@ -54,7 +54,7 @@ pub enum NoLog {
 /// A line of a log, without its line end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
-    /// Its first bytes, at most 4096.
+    /// Its first bytes, at most 4096, without the start of a UTF-8 character that does not fit whole.
     pub bytes: Vec<u8>,
     /// How many bytes follow `bytes`, where the line is longer.
     pub cut: Option<u64>,
@@ -64,12 +64,29 @@ impl Line {
     /// The line of `length` bytes that starts with `bytes`, which hold all of it or at least what is kept.
     pub(crate) fn new(mut bytes: Vec<u8>, length: u64) -> Line {
         bytes.truncate(LINE_BYTES);
+        if (bytes.len() as u64) < length {
+            bytes.truncate(whole_characters(&bytes));
+        }
         let left_out = length - bytes.len() as u64;
         Line {
             bytes,
             cut: (left_out > 0).then_some(left_out),
         }
     }
+}
+
+/// How many of `bytes` are left without the UTF-8 character they end inside, if they do. Bytes that are no UTF-8 count
+/// as they are.
+fn whole_characters(bytes: &[u8]) -> usize {
+    /// What is there of a character that is cut: one byte less than the longest has.
+    const MOST: usize = 3;
+    let end = bytes.len();
+    (end.saturating_sub(MOST)..end)
+        .find(|start| {
+            // No length: the bytes end before the character does.
+            std::str::from_utf8(&bytes[*start..]).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+        })
+        .unwrap_or(end)
 }
 
 /// Opens the log at a path to read it; `None` where there is no file.
