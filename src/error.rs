@@ -1694,6 +1694,21 @@ pub enum LaunchEnd {
     AwaitsAccount { name: String },
 }
 
+impl fmt::Display for LaunchEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LaunchEnd::BeforeExec { status: Some(exit) } => {
+                write!(f, "the launch ended with {exit} before it ran the program")
+            }
+            LaunchEnd::BeforeExec { status: None } => f.write_str("the launch ended before it ran the program"),
+            LaunchEnd::AwaitsProgram { path } => {
+                write!(f, "launchd waits for {} to be an executable file", path.display())
+            }
+            LaunchEnd::AwaitsAccount { name } => write!(f, "launchd waits for the account `{name}` to exist"),
+        }
+    }
+}
+
 /// [`Error::NotStarted`]'s message.
 fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
     let message = Pieces::new().text(format!("`{id}` did not start: "));
@@ -1707,16 +1722,7 @@ fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
                 message
             }
         }
-        StartAccount::Launch(end) => message.text(match end {
-            LaunchEnd::BeforeExec { status: Some(exit) } => {
-                format!("the launch ended with {exit} before it ran the program")
-            }
-            LaunchEnd::BeforeExec { status: None } => "the launch ended before it ran the program".to_string(),
-            LaunchEnd::AwaitsProgram { path } => {
-                format!("launchd waits for {} to be an executable file", path.display())
-            }
-            LaunchEnd::AwaitsAccount { name } => format!("launchd waits for the account `{name}` to exist"),
-        }),
+        StartAccount::Launch(end) => message.text(end.to_string()),
     }
 }
 

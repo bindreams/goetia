@@ -4,7 +4,7 @@
 //!
 //! A backend decides what a reply means; the client only runs the program and says how it ended.
 
-use crate::backend::bounded::{self, Capture, Finished, Reservation, Role, SpawnError};
+use crate::backend::bounded::{self, Capture, Finished, Lost, Reservation, Role, SpawnError};
 use crate::backend::unreaped::release_unreaped;
 use crate::manager::budget::Deadline;
 
@@ -54,6 +54,15 @@ impl From<SpawnError> for ClientError {
     }
 }
 
+impl From<Lost> for ClientError {
+    fn from(lost: Lost) -> ClientError {
+        ClientError::Lost {
+            error: lost.error,
+            announced: lost.announced,
+        }
+    }
+}
+
 /// The real client: `program` (`["systemctl"]`, `["launchctl"]`) run with `environment` applied to every child.
 pub(crate) struct Real {
     program: Vec<String>,
@@ -86,10 +95,7 @@ impl Real {
         let mut cmd = bounded::command(argv[0], &argv[1..]).map_err(ClientError::NotRun)?;
         (self.environment)(&mut cmd);
         let spawned = bounded::spawn(&mut cmd, role, reservation)?;
-        bounded::wait_bounded(spawned, deadline).map_err(|lost| ClientError::Lost {
-            error: lost.error,
-            announced: lost.announced,
-        })
+        Ok(bounded::wait_bounded(spawned, deadline)?)
     }
 
     /// Spawn, then read both streams to their end on the calling thread: goetia makes no thread and
@@ -135,8 +141,8 @@ pub(crate) mod fake {
     use std::process::ExitStatus;
     use std::sync::{Arc, Mutex};
 
-    use super::{Client, ClientError, Finished, Reservation, Role, Wait};
-    use crate::backend::bounded::{Capture, Fate, Left};
+    use super::{Client, ClientError, Deadline, Finished, Lost, Reservation, Role, Wait};
+    use crate::backend::bounded::{Capture, Fate, Left, LeftRequest};
 
     /// Replies consumed in order. Each entry names the argv prefix it expects, and may carry an
     /// action the test runs at the instant of the call, such as moving a file, to state a
@@ -239,22 +245,51 @@ pub(crate) mod fake {
         }
     }
 
-    /// How a [`lingering`] reply's request ended up: `None` until its [`Left`] is settled.
-    #[derive(Clone, Default)]
-    pub(crate) struct Ended(Arc<Mutex<Option<Fate>>>);
+    /// How a [`lingering`] reply's request ended up.
+    #[derive(Clone)]
+    pub(crate) struct Ended(Arc<Mutex<Lingering>>);
+
+    struct Lingering {
+        waits: VecDeque<Option<Finished>>,
+        fate: Option<Fate>,
+    }
 
     impl Ended {
+        /// `None` until its [`Left`] is settled, and for one whose wait saw it exit.
         pub(crate) fn fate(&self) -> Option<Fate> {
-            *self.0.lock().unwrap()
+            self.0.lock().unwrap().fate
+        }
+
+        /// Panics, naming `what`, unless it was waited on as often as stated.
+        pub(crate) fn assert_spent(&self, what: &str) {
+            let left = self.0.lock().unwrap().waits.len();
+            assert_eq!(left, 0, "{what}: stated waits that were not made");
+        }
+    }
+
+    impl LeftRequest for Ended {
+        fn wait(self: Box<Self>, _deadline: Deadline) -> Result<Finished, Lost> {
+            let next = self.0.lock().unwrap().waits.pop_front();
+            Ok(match next.expect("unscripted wait: the request was to be settled") {
+                Some(finished) => finished,
+                None => Finished::Left(Left::new(*self)),
+            })
+        }
+
+        fn settle(self: Box<Self>, fate: Fate) {
+            self.0.lock().unwrap().fate = Some(fate);
         }
     }
 
     /// A request the deadline left running: the call expires with a [`Left`] that records its
-    /// [`Fate`] in the returned [`Ended`].
-    pub(crate) fn lingering(prefix: &[&str]) -> (Entry, Ended) {
-        let ended = Ended::default();
-        let record = ended.0.clone();
-        let left = Left::new(move |fate| *record.lock().unwrap() = Some(fate));
+    /// [`Fate`] in the returned [`Ended`]. `waits` are the answers to each later [`Left::wait`]: how it
+    /// ended, or `None` for another expiry.
+    pub(crate) fn lingering(prefix: &[&str], waits: impl IntoIterator<Item = Option<Finished>>) -> (Entry, Ended) {
+        let ended = Ended(Arc::new(Mutex::new(Lingering {
+            waits: waits.into_iter().collect(),
+            fate: None,
+        })));
+        let left = Left::new(ended.clone());
         (entry(prefix, Ok(Finished::Left(left))), ended)
     }
 

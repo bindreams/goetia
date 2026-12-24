@@ -13,11 +13,12 @@ use super::super::manager_tests::launchd_over;
 use super::super::task::task_tests::{ID, Tree, marked, plists_of, task_spec};
 use super::super::watch::test_hook;
 use super::super::watch::watch_tests::{Held, pending, xpcproxy_in};
+use super::super::{RUN_FIRST_PASS_CALLS, RUN_FIRST_PASS_REQUESTS, START_CALLS, START_REQUESTS};
 use super::*;
 use crate::backend::Backend as _;
-use crate::backend::bounded::{self, Role};
+use crate::backend::bounded::{self, Fate, Role};
 use crate::backend::client::ClientError;
-use crate::backend::client::fake::{Entry, Fake, exited, fail, reply, reply_at};
+use crate::backend::client::fake::{Entry, Fake, exited, fail, lingering, reply, reply_at};
 use crate::spec::{DaemonSpec, TaskFields, TaskSpec};
 use crate::testing::base_fields;
 
@@ -948,8 +949,8 @@ fn a_later_pass_makes_its_own_reservation_and_the_first_draws_only_what_it_was_h
         sigcont_ending(&ours),
     ]);
     let tree = Tree::new();
-    // The load's read, `debug`, `kickstart -p` and `procinfo`: four calls, two requests.
-    let mut handed = Reservation::make(2, 4 * Role::COUNTED_FILES).expect("a reservation");
+    // The load's read, `debug`, `kickstart -p`, its reads and `procinfo`: five calls, two requests.
+    let mut handed = Reservation::make(2, 5 * Role::COUNTED_FILES).expect("a reservation");
 
     let run = begin_noting(&fake, snapshot(&tree, None), &mut handed, &mut notes);
 
@@ -967,7 +968,7 @@ fn a_later_pass_that_cannot_reserve_returns_the_stranded_hold_error() {
     let (a, mut notes) = in_flight_ending();
     let fake = Fake::new([print(IDLE), debug(), kickstart(a), procinfo(a)]);
     let tree = Tree::new();
-    let mut handed = Reservation::make(2, 4 * Role::COUNTED_FILES).expect("a reservation");
+    let mut handed = Reservation::make(2, 5 * Role::COUNTED_FILES).expect("a reservation");
     let _short = bounded::test_hook::temp_files(0);
 
     let run = begin_noting(&fake, snapshot(&tree, None), &mut handed, &mut notes);
@@ -982,8 +983,8 @@ fn a_later_pass_that_cannot_reserve_returns_the_stranded_hold_error() {
 }
 
 /// The longest first pass: the load that is refused and reads again (three calls, one request), then
-/// `debug`, `kickstart -p`, `procinfo` and `SIGCONT`. It stays within what `run` reserves for a start, and
-/// uses 7 calls and 4 requests of it.
+/// `debug`, `kickstart -p` and the reads it was ready to make, `procinfo` and `SIGCONT`. It stays within what
+/// `run` reserves for a start.
 #[skuld::test]
 fn begin_run_draws_no_more_than_a_start_reserves() {
     let (kick, ours) = our_launch(0);
@@ -1011,8 +1012,11 @@ fn begin_run_draws_no_more_than_a_start_reserves() {
     fake.assert_spent("the longest first pass");
     assert_eq!(
         bounded::test_hook::left(&handed),
-        (1, 6 * Role::COUNTED_FILES),
-        "a start reserves 5 requests and 13 calls"
+        (
+            START_REQUESTS - RUN_FIRST_PASS_REQUESTS,
+            (START_CALLS - RUN_FIRST_PASS_CALLS) * Role::COUNTED_FILES
+        ),
+        "what a start reserves, less the first pass"
     );
 }
 
@@ -1194,6 +1198,26 @@ fn a_debug_failure_on_a_later_pass_names_the_stranded_hold() {
 
     assert_stranded(&e, "a later pass's debug that failed");
     fake.assert_spent("nothing was sent after the failed debug");
+}
+
+/// `kickstart -p` of a job launchd holds back never returns, and nor would the `run`.
+#[skuld::test]
+fn a_run_whose_kickstart_meets_a_penalty_box_is_the_stranded_hold() {
+    let boxed = include_str!("../testdata/goetia.probe.ltq.q1a.missing.never.1.print-boxed.txt");
+    let tree = Tree::new();
+    let (kickstart, ended) = lingering(&["kickstart", "-p", &target()], []);
+    let fake = Fake::new([print(IDLE), debug(), kickstart, print(boxed)]);
+
+    let e = failed(&fake, snapshot(&tree, None));
+
+    assert_stranded(&e, "a job held back");
+    assert_eq!(ended.fate(), Some(Fate::Kill));
+    assert!(e.is_indeterminate(), "{e:?}");
+    let said = e.report().to_string();
+    let waits_for = "launchd waits for /private/tmp/ltq/goetia.probe.ltq.q1a.missing.never.1/program to be an \
+                     executable file";
+    assert!(said.contains(waits_for), "{said}");
+    fake.assert_spent("nothing was sent after the kickstart was ended");
 }
 
 /// A `kickstart -p` that prints no whole pid cannot be followed, and it may have started a launch: the

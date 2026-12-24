@@ -95,6 +95,17 @@ pub(crate) enum PenaltyBox {
     Unexplained,
 }
 
+impl PenaltyBox {
+    /// Why the job does not start, where it is known.
+    pub(crate) fn launch_end(self) -> Option<LaunchEnd> {
+        match self {
+            PenaltyBox::Program(path) => Some(LaunchEnd::AwaitsProgram { path }),
+            PenaltyBox::Account(name) => Some(LaunchEnd::AwaitsAccount { name }),
+            PenaltyBox::Unexplained => None,
+        }
+    }
+}
+
 /// What `launchctl print` shows of a job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrintedJob {
@@ -359,9 +370,7 @@ pub(crate) fn start_step(
         (_, PrintedJob::TearingDown | PrintedJob::Absent | PrintedJob::HeldBack(_)) if nothing_asked => Reload,
         (_, PrintedJob::TearingDown) => Done(Unconfirmed),
         (_, PrintedJob::HeldBack(_)) if !waits => Done(Requested),
-        (_, PrintedJob::HeldBack(PenaltyBox::Program(path))) => Done(NotStarted(LaunchEnd::AwaitsProgram { path })),
-        (_, PrintedJob::HeldBack(PenaltyBox::Account(name))) => Done(NotStarted(LaunchEnd::AwaitsAccount { name })),
-        (_, PrintedJob::HeldBack(PenaltyBox::Unexplained)) => Done(Unconfirmed),
+        (_, PrintedJob::HeldBack(held)) => Done(held.launch_end().map_or(Unconfirmed, NotStarted)),
         (PrintRead::First, PrintedJob::Process(pid)) if waits => Follow(pid),
         (PrintRead::First, PrintedJob::Process(_)) => Done(Requested),
         (_, PrintedJob::NoProcess { .. }) if nothing_asked && waits && restart == Restart::Always => Reload,

@@ -13,8 +13,8 @@ use super::super::watch::watch_tests::Held;
 use super::super::write::write_tests::bootstrap;
 use super::*;
 use crate::backend::Backend as _;
-use crate::backend::bounded::{self, Capture, Finished};
-use crate::backend::client::fake::{Entry, Fake, exited, reply};
+use crate::backend::bounded::{self, Capture, Fate, Finished};
+use crate::backend::client::fake::{Entry, Fake, exited, lingering, reply};
 use crate::backend::launchd::generate::timer_label;
 use crate::manager::Step;
 use crate::spec::{DaemonKind, DaemonSpec};
@@ -353,6 +353,27 @@ fn a_start_after_an_unwaited_stop_is_not_sent_over_any_read_stop_calls_unconfirm
             "{what}: nothing is sent"
         );
     }
+}
+
+/// A task's start only requests a run: whether launchd holds the job back, which it says once the `kickstart` has
+/// waited, changes nothing of it.
+#[skuld::test]
+fn a_start_of_a_task_that_launchd_holds_back_is_requested() {
+    let boxed = include_str!("../testdata/goetia.probe.ltq.q1a.missing.never.1.print-boxed.txt");
+    let tree = Tree::new();
+    let (kickstart, ended) = lingering(&["kickstart", &target()], []);
+    let fake = Fake::new([print(IDLE), kickstart, print(boxed)]);
+    let mgr = launchd_over(fake.clone());
+
+    let started = mgr.start(
+        task_snapshot(&tree, true),
+        Budget::DEFAULT,
+        &mut reserved(&mgr, Step::Start),
+    );
+
+    assert!(started.is_ok(), "{started:?}");
+    assert_eq!(ended.fate(), Some(Fate::Kill));
+    fake.assert_spent("the load's read, the kickstart, and the print that ended it");
 }
 
 // kill ================================================================================================================

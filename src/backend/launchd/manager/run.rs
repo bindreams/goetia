@@ -67,13 +67,13 @@ use super::interrupts::{Deferred, Interrupts};
 use super::launch::{FollowOutcome, Seen, kernel, seen, then_of};
 use super::proc;
 use super::watch::{Added, Registered, Watch, Woke};
-use super::{Kickstarted, Launchd, Plist, SignalOutcome, never_expires};
+use super::{KickstartOutcome, Launchd, Plist, SignalOutcome, never_expires};
 use crate::backend::bounded::Reservation;
 use crate::backend::launchd::generate::run_marker;
 use crate::backend::launchd::refuse::{
     run_ended_without_status, run_interrupted, run_lost, run_unresumed, stranded_hold,
 };
-use crate::backend::launchd::state::{Evidence, Launch, exit_of, launch_of, launch_unknown};
+use crate::backend::launchd::state::{Evidence, Launch, PrintedJob, exit_of, launch_of, launch_unknown};
 use crate::backend::{OutputSource, RunHandle};
 use crate::error::{Error, Result};
 use crate::manager::{Budget, Exit, Step, flow, output};
@@ -212,16 +212,22 @@ impl Attempt<'_> {
             .debug_start_suspended(name, reservation)
             .map_err(before_debug)?;
         let issuing = Budget::Unbounded.start();
-        let Kickstarted::Confirmed(pid) = never_expires(
+        let kickstart = never_expires(
             self.launchd
                 .launchctl
                 .kickstart(name, Budget::Unbounded, issuing, Evidence::Queued, reservation)
                 .map_err(strand)?,
-        ) else {
-            return Err(strand(unestablished(
-                id,
-                "launchctl kickstart -p printed no whole pid".to_string(),
-            )));
+        );
+        let pid = match kickstart {
+            KickstartOutcome::Confirmed(pid) => pid,
+            KickstartOutcome::NoPid => {
+                let why = "launchctl kickstart -p printed no whole pid".to_string();
+                return Err(strand(unestablished(id, why)));
+            }
+            KickstartOutcome::Stalled(job) => {
+                let why = format!("no launch came of launchctl kickstart -p: {}", stall(job));
+                return Err(strand(unestablished(id, why)));
+            }
         };
 
         // Registered before anything reads the pid: what happens to it from here on is an event. A pid that
@@ -351,6 +357,21 @@ impl Attempt<'_> {
                 logs,
             }),
             SignalOutcome::NoProcess => Err(run_unresumed(id)),
+        }
+    }
+}
+
+/// What `print` showed of the job that ended a `kickstart` ([`KickstartOutcome::Stalled`]).
+fn stall(job: PrintedJob) -> String {
+    match job {
+        PrintedJob::HeldBack(held) => match held.launch_end() {
+            Some(end) => end.to_string(),
+            None => "launchd holds the job back, and does not say what for".to_string(),
+        },
+        PrintedJob::TearingDown => "launchd is unloading the job".to_string(),
+        PrintedJob::Absent => "launchd no longer has the job loaded".to_string(),
+        PrintedJob::Process(_) | PrintedJob::NoProcess { .. } => {
+            unreachable!("a kickstart is not ended for a job that can still start: {job:?}")
         }
     }
 }

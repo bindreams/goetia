@@ -75,12 +75,12 @@ use std::{fs, io};
 use cosca::Process;
 
 use crate::backend::account::{Account, resolve_account};
-use crate::backend::bounded::{self, Finished, Kept, Left, Reservation, Role};
+use crate::backend::bounded::{self, Finished, Kept, Reservation, Role};
 use crate::backend::client::{Client, ClientError, Real, Wait};
 use crate::backend::created_dirs::{CreatedDirs, Planned, refuse_writable_log_dir};
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service, process};
 use crate::backend::launchd::generate::Plists;
-use crate::backend::launchd::state::Evidence;
+use crate::backend::launchd::state::{Evidence, PrintedJob};
 use crate::backend::launchd::task::enabled_in;
 use crate::backend::launchd::{generate, refuse, state};
 use crate::backend::{
@@ -748,24 +748,32 @@ fn never_expires<T>(step: Option<T>) -> T {
     step.expect("this call passed an unbounded deadline, which never expires")
 }
 
-/// What a `kickstart` established about the job.
-enum Kickstarted {
+/// What [`Launchctl::kickstart`] established about the job.
+#[derive(Debug, PartialEq, Eq)]
+enum KickstartOutcome {
     /// launchd forked the job and named this pid on a whole capture. That a pid parsed is the
     /// confirmation.
     Confirmed(u32),
     /// `kickstart` succeeded but named no pid this code will trust: the plain form, which never
     /// prints one, or a `-p` whose stdout is not the whole `<digits>\n` line.
     NoPid,
+    /// `kickstart` was ended before it answered: no launch will come of it, as `print` shows the job held back,
+    /// going away or not loaded.
+    Stalled(PrintedJob),
 }
 
-/// How long the `print` after an expired `kickstart` may take before it counts as doubt. A failure
-/// bound for an external process that might never exit, never taken as proof of state: expiry only
-/// leaves the `kickstart` running. `print` answers in milliseconds.
+/// How long a `print` made while a `kickstart` waits, or once a deadline is spent, may take before it counts as
+/// doubt. A failure bound for an external process that might never exit, never taken as proof of state: expiry
+/// only leaves the `kickstart` running. `print` answers in milliseconds.
 const HELD_READ_BOUND: Duration = Duration::from_secs(5);
 
 /// How long [`Launchctl::bootout`]'s wait rests between two reads of the label. Pacing, never proof
 /// of state: each read asks launchd, and the wait ends on its answer.
 const UNLOAD_POLL: Duration = Duration::from_millis(50);
+
+/// How long [`Launchctl::kickstart`] waits for its answer between two reads of the job. Pacing, never proof of
+/// state: a `kickstart` that has not answered by then is waited for on, unless what `print` shows ends it.
+const KICKSTART_PRINT_PACE: Duration = Duration::from_secs(1);
 
 /// Exit codes `launchctl` uses for "no such job": 3 ("no such process") and 113 ("could not find
 /// specified service").
@@ -946,8 +954,16 @@ impl Launchctl {
     /// pid parsed from a successful `-p` is the confirmation and no follow-up `print` is needed. A
     /// budget that does not wait uses the plain form, which only requests the spawn.
     ///
-    /// On an expiry the `kickstart` is left running unless a `print` of the job shows `evidence`: see
-    /// [`Self::end_if_held`].
+    /// `-p` of a job launchd does not start blocks for as long as that lasts, and says nothing of it. So while it
+    /// waits the job is read, every [`KICKSTART_PRINT_PACE`] and at the deadline ([`Self::job_shown`]). A read ends the
+    /// `kickstart` in two cases:
+    ///
+    /// - no launch will come: the job has no process and is held back, or is going away or not loaded
+    ///   ([`KickstartOutcome::Stalled`]);
+    /// - the deadline is spent, and the read shows `evidence` that launchd has the request.
+    ///
+    /// Otherwise it is waited for on, and at the deadline left running: ended before launchd has the request, the
+    /// start is lost. The reads share one call's files, which are taken before anything is sent.
     fn kickstart(
         &self,
         id: &str,
@@ -955,21 +971,44 @@ impl Launchctl {
         deadline: Deadline,
         evidence: Evidence,
         reservation: &mut Reservation,
-    ) -> Result<Option<Kickstarted>> {
+    ) -> Result<Option<KickstartOutcome>> {
+        let kept = reservation
+            .keep(Role::COUNTED_FILES)
+            .map_err(|source| Error::Reservation { id: None, source })?;
         let target = target(id);
         let args: Vec<&str> = if budget.waits() {
             vec!["kickstart", "-p", &target]
         } else {
             vec!["kickstart", &target]
         };
+        let slice = || {
+            let left = deadline.remaining().unwrap_or(KICKSTART_PRINT_PACE);
+            Budget::Bounded(left.min(KICKSTART_PRINT_PACE)).start()
+        };
         let role = request(reservation)?;
-        let (status, capture) = match self.run(&args, deadline, role, reservation)? {
-            Finished::Exited { status, capture } => (status, capture),
-            Finished::Left(left) => {
-                self.end_if_held(id, left, evidence, reservation);
+        let mut finished = self.run(&args, slice(), role, reservation)?;
+        let (status, capture) = loop {
+            let left = match finished {
+                Finished::Exited { status, capture } => break (status, capture),
+                Finished::Left(left) => left,
+                Finished::Expired => unreachable!("a request is left running at a deadline"),
+            };
+            let spent = deadline.expired();
+            if let Some(body) = self.job_shown(id, &kept) {
+                let job = state::printed_job(body.as_deref());
+                if let PrintedJob::HeldBack(_) | PrintedJob::TearingDown | PrintedJob::Absent = job {
+                    left.kill();
+                    return Ok(Some(KickstartOutcome::Stalled(job)));
+                }
+                if spent && body.is_some_and(|body| evidence.shown_by(&body)) {
+                    left.kill();
+                    return Ok(None);
+                }
+            }
+            if spent {
                 return Ok(None);
             }
-            Finished::Expired => return Ok(None),
+            finished = left.wait(slice()).map_err(|lost| failed(&args, true, lost.into()))?;
         };
         if !status.success() {
             return Err(command_failed(&args, status, &capture.stderr));
@@ -981,26 +1020,21 @@ impl Launchctl {
             .then(|| state::kickstart_pid(&String::from_utf8_lossy(&capture.stdout)))
             .flatten();
         Ok(Some(match pid {
-            Some(pid) => Kickstarted::Confirmed(pid),
-            None => Kickstarted::NoPid,
+            Some(pid) => KickstartOutcome::Confirmed(pid),
+            None => KickstartOutcome::NoPid,
         }))
     }
 
-    /// Ends the `kickstart` that `left` holds if one `launchctl print` shows `evidence`. A `print`
-    /// that failed, is not whole or outlasts [`HELD_READ_BOUND`] is doubt, and doubt leaves it running.
-    fn end_if_held(&self, id: &str, left: Left, evidence: Evidence, reservation: &mut Reservation) {
-        let target = target(id);
-        let args = ["print", target.as_str()];
+    /// One `print` of `id` while a `kickstart` waits: its body, or `Some(None)` for a job launchd does not have.
+    /// `None` is doubt, which ends nothing: a `print` that failed, is not whole or outlasts [`HELD_READ_BOUND`].
+    fn job_shown(&self, id: &str, kept: &Kept) -> Option<Option<String>> {
         let deadline = Budget::Bounded(HELD_READ_BOUND).start();
-        let held = match self.run(&args, deadline, Role::Query, reservation) {
-            Ok(Finished::Exited { status, capture }) => {
-                status.success() && capture.complete && evidence.shown_by(&String::from_utf8_lossy(&capture.stdout))
-            }
-            Ok(Finished::Left(_)) => unreachable!("a query is never left running"),
-            Ok(Finished::Expired) | Err(_) => false,
-        };
-        if held {
-            left.kill();
+        match self.print(id, deadline, Role::Query, &mut reread(id, kept).ok()?) {
+            Ok(Some(Printed::Absent)) => Some(None),
+            Ok(Some(Printed::Present(capture))) => capture
+                .complete
+                .then(|| Some(String::from_utf8_lossy(&capture.stdout).into_owned())),
+            Ok(None) | Err(_) => None,
         }
     }
 
@@ -1258,22 +1292,22 @@ fn request(reservation: &mut Reservation) -> Result<Role> {
 // Reservation =========================================================================================================
 
 /// Most requests each verb sends; each draws a reaper from the verb's [`Reservation`].
-/// `start`: bootstrap+kickstart, then the corrective cycle's bootout+bootstrap+kickstart.
 ///
 /// `install`, `uninstall` and `kill` have a service's count and a task's (see `write`); [`needs`] takes the
-/// larger, since a reservation is made before the kind is known. A task's `run` draws within `start`'s
-/// count: a pass is the `debug`, the `kickstart -p`, the `procinfo` that names the launch's pid (a read,
-/// with no reaper) and one `SIGCONT` (the resume, or the release of an older launch that took a hold), 4
-/// calls and 3 reapers, and the first pass is preceded by the load (a kept read and wait, the `bootstrap`,
-/// one more read), 7 calls and 4 reapers. Each pass after the first makes its own reservation, of a
-/// start's, before its `debug`.
+/// larger, since a reservation is made before the kind is known.
 const SERVICE_INSTALL_REQUESTS: usize = 1;
 /// A task's longest `install`, an update of an armed task whose job changes: the timer's `bootout`,
 /// the job's, and both `bootstrap`s. A stray timer label's `bootout` is the timer's: a plan boots out
 /// one timer label, so it adds nothing.
 const TASK_INSTALL_REQUESTS: usize = 4;
 const INSTALL_REQUESTS: usize = max(SERVICE_INSTALL_REQUESTS, TASK_INSTALL_REQUESTS);
-const START_REQUESTS: usize = 5;
+/// A service's `start`: bootstrap+kickstart, then the corrective cycle's bootout+bootstrap+kickstart.
+const SERVICE_START_REQUESTS: usize = 5;
+/// The first pass of a task's `run`: the load's `bootstrap`, the `debug`, the `kickstart -p`, and one `SIGCONT`
+/// (the resume, or the release of an older launch that took a hold). Each pass after it makes its own
+/// reservation, of a start's, before its `debug`.
+const RUN_FIRST_PASS_REQUESTS: usize = 4;
+const START_REQUESTS: usize = max(SERVICE_START_REQUESTS, RUN_FIRST_PASS_REQUESTS);
 /// A service's `stop` is a `bootout`.
 const SERVICE_STOP_REQUESTS: usize = 1;
 /// A task's `stop` passes make no request: they signal through a hold.
@@ -1291,18 +1325,22 @@ const TASK_ENABLE_REQUESTS: usize = 3;
 const TASK_DISABLE_REQUESTS: usize = 1;
 
 /// Most `launchctl` calls per verb, reads included: each draws its role's temp files from the same
-/// reservation. A service's `install` adds two `is_loaded`s; `start` one `is_loaded` and five
-/// `live_state`s. The `print` after an expired `kickstart` is not counted: the verb ends there, in
-/// place of its last read. A wait ([`Launchctl::wait_print`]) is one call however many reads it
-/// makes: one after each `bootout`. `start` has one more: its first read of the label and the wait
-/// that may follow it share one set of files.
+/// reservation. A service's `install` adds two `is_loaded`s. Reads that are repeated as often as it takes are
+/// one call: a wait ([`Launchctl::wait_print`]), one after each `bootout`, and the reads of a `kickstart`
+/// that waits ([`Launchctl::kickstart`]).
 const SERVICE_INSTALL_CALLS: usize = SERVICE_INSTALL_REQUESTS + 2 + 1;
 /// A task's longest `install`: the two reads of which labels launchd holds, the timer's `bootout` and
 /// its wait, the read that checks the job is idle, the job's `bootout` and its wait, and both
 /// `bootstrap`s. A `Create` is shorter: the same two reads, and the two `bootout`s with their waits.
 const TASK_INSTALL_CALLS: usize = 2 + (1 + 1) + 1 + (1 + 1) + 2;
 const INSTALL_CALLS: usize = max(SERVICE_INSTALL_CALLS, TASK_INSTALL_CALLS);
-const START_CALLS: usize = START_REQUESTS + 6 + 2;
+/// A service's `start`: one `is_loaded` and five `live_state`s, the reads of its two `kickstart`s, and the two
+/// waits, of which the first shares its files with the first read of the label.
+const SERVICE_START_CALLS: usize = SERVICE_START_REQUESTS + 6 + 2 + 2;
+/// The first pass of a task's `run`: the load (a kept read and wait, the `bootstrap`, one more read), the
+/// `debug`, the `kickstart -p` and its reads, the `procinfo`, and the `SIGCONT`.
+const RUN_FIRST_PASS_CALLS: usize = 3 + 1 + 2 + 1 + 1;
+const START_CALLS: usize = max(SERVICE_START_CALLS, RUN_FIRST_PASS_CALLS);
 /// A service's `stop`: the `bootout` and its wait.
 const SERVICE_STOP_CALLS: usize = SERVICE_STOP_REQUESTS + 1;
 /// One pass of a task's `stop`, the longest: the read of the job, and the confirmation of the process held
@@ -1341,7 +1379,7 @@ const fn max(a: usize, b: usize) -> usize {
 /// `request_start_after_stop` is `start` under a budget that does not wait: it draws no more than
 /// `start` does, and so is counted as it is. A task's `start` is a `bootstrap` and a `kickstart`, which
 /// the service's longest path covers; a task's `request_start_after_stop` reads `print` first, which
-/// makes its longest path 5 calls (the read, the load's 3, the `kickstart`) and 2 requests, inside it.
+/// makes its longest path 6 calls (the read, the load's 3, the `kickstart` and its reads) and 2 requests, inside it.
 fn needs(step: Step) -> (usize, usize) {
     match step {
         Step::Install => (INSTALL_REQUESTS, INSTALL_CALLS),
@@ -1761,10 +1799,10 @@ impl backend::Backend for Launchd {
                 .ok_or_else(timed_out)?
             {
                 // launchd forked the job and named the pid: the confirmation.
-                Kickstarted::Confirmed(_) => {}
+                KickstartOutcome::Confirmed(_) => {}
                 // `-p` returned no pid this code trusts. Not expected from launchd, and not
                 // guessed at: one bounded read decides it.
-                Kickstarted::NoPid if budget.waits() => {
+                KickstartOutcome::NoPid if budget.waits() => {
                     let state = self.launchctl.live_state(id.as_str(), deadline, reservation)?.0;
                     if state != State::Running {
                         // A read the deadline cut short is `Unknown`: an expiry, not a job that
@@ -1776,8 +1814,12 @@ impl backend::Backend for Launchd {
                         });
                     }
                 }
+                KickstartOutcome::Stalled(_) if budget.waits() => {
+                    return Err(Error::StartUnconfirmed { id: id.to_string() });
+                }
+                KickstartOutcome::Stalled(_) => {}
                 // The plain form prints no pid; the request was issued and nothing more is asked.
-                Kickstarted::NoPid => {}
+                KickstartOutcome::NoPid => {}
             }
         }
 

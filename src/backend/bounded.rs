@@ -84,13 +84,19 @@ pub(crate) enum Finished {
     /// surplus.
     Expired,
     /// The deadline expired first, and the child is a [`Role::Request`] left running: the caller
-    /// may end it ([`Left::kill`]) or, by dropping this, leave it to its [`Reaper`].
+    /// may wait for it again ([`Left::wait`]), end it ([`Left::kill`]) or, by dropping this, leave it to its
+    /// [`Reaper`].
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Left(Left),
 }
 
-/// Carries a [`Fate`] out on the child a [`Left`] holds.
-type Settle = Box<dyn FnOnce(Fate) + Send>;
+/// The request a [`Left`] holds.
+pub(crate) trait LeftRequest: Send {
+    /// See [`Left::wait`].
+    fn wait(self: Box<Self>, deadline: Deadline) -> Result<Finished, Lost>;
+
+    fn settle(self: Box<Self>, fate: Fate);
+}
 
 /// How a request left running by an expiry ends up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,11 +113,22 @@ pub(crate) enum Fate {
 /// lose it, so nothing here kills unasked: dropping a `Left` releases the child to its reaper. A
 /// caller that learns by other means that the manager has the request may [`kill`](Left::kill) the
 /// child, which then costs the request nothing.
-pub(crate) struct Left(Option<Settle>);
+pub(crate) struct Left(Option<Box<dyn LeftRequest>>);
 
 impl Left {
-    pub(crate) fn new(settle: impl FnOnce(Fate) + Send + 'static) -> Left {
-        Left(Some(Box::new(settle)))
+    pub(crate) fn new(request: impl LeftRequest + 'static) -> Left {
+        Left(Some(Box::new(request)))
+    }
+
+    /// Blocks until the child exits or `deadline` expires, as the wait that left it did: an expiry leaves it
+    /// again.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn wait(mut self, deadline: Deadline) -> Result<Finished, Lost> {
+        let request = self
+            .0
+            .take()
+            .expect("only `wait` and `settle` take it, and each is the last use");
+        request.wait(deadline)
     }
 
     /// End the child and its contained tree ([`end`]). One that already exited is not an error, nor
@@ -126,8 +143,8 @@ impl Left {
     }
 
     fn settle(&mut self, fate: Fate) {
-        if let Some(settle) = self.0.take() {
-            settle(fate);
+        if let Some(request) = self.0.take() {
+            request.settle(fate);
         }
     }
 }
@@ -405,13 +422,12 @@ fn waited_out(
         (None, Role::Request(reaper)) => {
             // Left to the caller: see `Left`. Its output files stay open in it, and a file never
             // breaks under its writer.
-            return Ok(Finished::Left(Left::new(move |fate| {
-                if fate == Fate::Kill
-                    && let Some(warning) = end_left(&child, refused_for)
-                {
-                    eprintln!("{warning}");
-                }
-                reaper.reap(child);
+            return Ok(Finished::Left(Left::new(LeftChild {
+                child,
+                reaper,
+                stdout,
+                stderr,
+                refused_for,
             })));
         }
         (None, Role::Query | Role::UncountedQuery | Role::AnnouncedRequest(_)) => {
@@ -440,6 +456,42 @@ fn waited_out(
         complete: stdout_whole && stderr_whole,
     };
     Ok(Finished::Exited { status, capture })
+}
+
+/// The child of a [`Role::Request`] that a deadline left running, with what its next wait needs.
+struct LeftChild {
+    child: cosca::Child,
+    reaper: Reaper,
+    stdout: Stream,
+    stderr: Stream,
+    /// See [`EXIT_AFTER_REFUSED_KILL`].
+    refused_for: Duration,
+}
+
+impl LeftRequest for LeftChild {
+    fn wait(self: Box<Self>, deadline: Deadline) -> Result<Finished, Lost> {
+        let LeftChild {
+            child,
+            reaper,
+            stdout,
+            stderr,
+            refused_for,
+        } = *self;
+        let role = Role::Request(reaper);
+        waited_out(child, role, stdout, stderr, Vec::new(), deadline, refused_for).map_err(|error| Lost {
+            error,
+            announced: false,
+        })
+    }
+
+    fn settle(self: Box<Self>, fate: Fate) {
+        if fate == Fate::Kill
+            && let Some(warning) = end_left(&self.child, self.refused_for)
+        {
+            eprintln!("{warning}");
+        }
+        self.reaper.reap(self.child);
+    }
 }
 
 /// How long a kill refused with `EPERM` (macOS) is given to be seen exited: a failure bound on another

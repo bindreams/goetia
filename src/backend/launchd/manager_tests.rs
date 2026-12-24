@@ -8,7 +8,7 @@
 //! `tests/launchd_integration.rs` instead.
 
 use super::*;
-use crate::backend::bounded::Fate;
+use crate::backend::bounded::{Fate, Left};
 use crate::backend::client::fake::{Ended, Entry, Fake, RoleKind, Waited, exited, fail, lingering, reply};
 use crate::backend::client::{Client, ClientError, Real};
 use crate::backend::standby;
@@ -926,12 +926,12 @@ fn reserved(steps: &[Step]) -> Reservation {
 fn a_reservation_holds_what_its_steps_count() {
     let cases: [(&[Step], (usize, usize)); 7] = [
         (&[Step::Install], (4, 18)),
-        (&[Step::Start], (5, 26)),
+        (&[Step::Start], (5, 30)),
         (&[Step::Stop], (1, 4)),
         (&[Step::Kill], (0, 6)),
         (&[Step::Uninstall], (2, 16)),
-        (&[Step::RequestStartAfterStop], (5, 26)),
-        (&[Step::Stop, Step::Start], (6, 30)),
+        (&[Step::RequestStartAfterStop], (5, 30)),
+        (&[Step::Stop, Step::Start], (6, 34)),
     ];
     for (steps, held) in cases {
         assert_eq!(bounded::test_hook::left(&reserved(steps)), held, "{steps:?}");
@@ -1007,7 +1007,7 @@ fn drawings() -> [Drawing; 5] {
             restart: Restart::Always,
             plist: marked_plist_restarting,
             calls: |_| fixed(&START_NOT_WAITING),
-            drew: (2, 5),
+            drew: (2, 6),
             run: |mgr, plist, reservation| Backend::request_start_after_stop(mgr, plist, reservation),
         },
         Drawing {
@@ -1298,17 +1298,27 @@ const SPAWN_SCHEDULED: Answer = (0, "\tstate = spawn scheduled\n", "");
 const UNRECOGNISED: Answer = (0, "\tstate = someday-new-apple-state\n", "");
 /// A `print` of a job whose `bootout` has returned and whose process has not yet exited.
 const SIGTERMED: Answer = (0, "\tstate = SIGTERMed\n\tpid = 4242\n", "");
+/// A budget that waits, and has run out by the time anything reads its deadline.
+const SPENT: Budget = Budget::Bounded(Duration::from_nanos(1));
+
+/// A request left running that nothing is asked of again.
+fn still_running() -> Left {
+    let (_, ended) = lingering(&[], []);
+    Left::new(ended)
+}
+
 /// A `print` of a later instance of the label, loaded by someone else after the `bootout`.
 const RUNNING_AGAIN: Answer = (0, "\tstate = running\n\tpid = 5151\n", "");
 /// The `print` that ends the wait after a `bootout`: launchd no longer has the job. However many reads
 /// the wait makes, it counts as one call (see [`Launchctl::bootout`]).
 const GONE: (&str, Answer) = ("print", NOT_LOADED);
 
-/// `start`'s longest path, every one of its [`START_CALLS`] `launchctl` calls: not loaded; a `bootstrap`
+/// `start`'s longest path, every one of its [`SERVICE_START_CALLS`] `launchctl` calls but the reads its two
+/// `kickstart`s were ready to make: not loaded; a `bootstrap`
 /// refused, by a concurrent start that loaded it meanwhile; a `kickstart -p` that names no pid, so a
 /// bounded read decides; and then, `restart: always` reading not running, the corrective `bootout`, the
 /// wait for the job to be gone, `bootstrap` and `kickstart`, and the read that confirms it.
-const START_LONGEST: [(&str, Answer); START_CALLS] = [
+const START_LONGEST: [(&str, Answer); SERVICE_START_CALLS - 2] = [
     ("print", NOT_LOADED),
     ("bootstrap", REFUSED),
     ("print", DONE),
@@ -1547,7 +1557,7 @@ fn launchctl_sends_requests_as_requests_and_reads_as_queries() {
     let id = id.as_str();
     let deadline = Budget::DEFAULT.start();
     let path = Path::new("/nonexistent/goetia-roles.plist");
-    let mut held = reservation(3, 6);
+    let mut held = reservation(3, 7);
     let done = |verb| launchctl_replying(verb, exited(0, "", ""));
     let waited = |role| [Waited { role, bounded: true }];
 
@@ -1603,7 +1613,7 @@ fn launchctl_sends_requests_as_requests_and_reads_as_queries() {
 /// call: each call says so as `Ok(None)`, and a read of live state as `Unknown`, which the verb
 /// above it turns into a wait timeout or a state it does not know. A read expires as
 /// [`Finished::Expired`], a request as [`Finished::Left`]; an expired `kickstart` is followed by
-/// the one `print` that decides whether it is ended (see `end_if_held`).
+/// the one `print` that decides whether it is ended (see [`Launchctl::kickstart`]).
 #[skuld::test]
 fn launchctl_calls_that_expire_report_the_expiry() {
     let id = never_installed();
@@ -1611,22 +1621,22 @@ fn launchctl_calls_that_expire_report_the_expiry() {
     let deadline = Budget::DEFAULT.start();
     let path = Path::new("/nonexistent/goetia-expiry.plist");
     // A `bootout` takes its wait's files before it sends, so one call more than its request draws.
-    let mut held = reservation(4, 8);
+    let mut held = reservation(4, 9);
     let expired = |verb| launchctl_replying(verb, Finished::Expired).0;
-    let left = |verb| launchctl_replying(verb, Finished::Left(Left::new(|_| {}))).0;
+    let left = |verb| launchctl_replying(verb, Finished::Left(still_running())).0;
 
     let loaded = expired("print").is_loaded(id, deadline, &mut held);
     assert!(loaded.expect("an expiry is not a failure").is_none());
     let bootstrapped = left("bootstrap").bootstrap(path, deadline, &mut held);
     assert!(bootstrapped.expect("an expiry is not a failure").is_none());
     let fake = Fake::new([
-        reply(&["kickstart"], Finished::Left(Left::new(|_| {}))),
+        reply(&["kickstart"], Finished::Left(still_running())),
         answer("print", NOT_RUNNING),
     ]);
     let started = Launchctl::new(Box::new(fake.clone())).kickstart(
         id,
-        Budget::DEFAULT,
-        deadline,
+        SPENT,
+        SPENT.start(),
         Evidence::QueuedOrRunning,
         &mut held,
     );
@@ -1651,7 +1661,7 @@ fn a_stop_whose_bootout_expires_is_a_wait_timeout() {
     use crate::backend::Backend;
 
     let id = never_installed();
-    let fake = Fake::new([reply(&["bootout"], Finished::Left(Left::new(|_| {})))]);
+    let fake = Fake::new([reply(&["bootout"], Finished::Left(still_running()))]);
     let mgr = launchd_over(fake.clone());
 
     let e = Backend::stop(&mgr, marked_plist(&id), Budget::DEFAULT, &mut reserved(&[Step::Stop])).expect_err("expired");
@@ -2027,7 +2037,7 @@ fn a_start_over_a_label_being_torn_down_waits_for_it_then_bootstraps_under_every
 fn a_start_over_a_label_being_torn_down_times_out_only_on_the_wait_for_running() {
     use crate::backend::Backend;
 
-    let (kickstart, _ended) = lingering(&["kickstart"]);
+    let (kickstart, _ended) = lingering(&["kickstart"], []);
     let fake = Fake::new([
         answer("print", SIGTERMED),
         answer("print", SIGTERMED),
@@ -2042,7 +2052,7 @@ fn a_start_over_a_label_being_torn_down_times_out_only_on_the_wait_for_running()
     let e = Backend::start(
         &mgr,
         marked_plist(&never_installed()),
-        Budget::DEFAULT,
+        SPENT,
         &mut reserved(&[Step::Start]),
     )
     .expect_err("a kickstart that outlasts the budget");
@@ -2082,11 +2092,11 @@ fn start_whose_kickstart_expires(after: Entry) -> (Error, Ended) {
 /// [`start_whose_kickstart_expires`] after a read of the job that answered `before`.
 fn start_whose_kickstart_expires_over(before: Answer, after: Entry) -> (Error, Ended, Fake) {
     let id = never_installed();
-    let (kickstart, ended) = lingering(&["kickstart"]);
+    let (kickstart, ended) = lingering(&["kickstart"], []);
     let fake = Fake::new([answer("print", DONE), answer("print", before), kickstart, after]);
     let mgr = launchd_over(fake.clone());
 
-    let e = backend::Backend::start(&mgr, marked_plist(&id), Budget::DEFAULT, &mut reserved(&[Step::Start]))
+    let e = backend::Backend::start(&mgr, marked_plist(&id), SPENT, &mut reserved(&[Step::Start]))
         .expect_err("a kickstart that outlasts the budget");
 
     fake.assert_spent("the start was driven to the expiry and the read after it");
@@ -2160,8 +2170,8 @@ fn a_kickstart_that_outlasts_the_budget_is_left_running_when_the_print_expires()
 /// verb's last read, so the worst path stays within its reservation.
 fn corrective_start_whose_kickstart_expires(after: Answer) -> (Error, Ended, Fake) {
     let id = never_installed();
-    let (kickstart, ended) = lingering(&["kickstart"]);
-    let head = &START_LONGEST[..START_CALLS - 2];
+    let (kickstart, ended) = lingering(&["kickstart"], []);
+    let head = &START_LONGEST[..START_LONGEST.len() - 2];
     let fake = Fake::new(
         head.iter()
             .map(|&(verb, a)| answer(verb, a))
@@ -2172,7 +2182,7 @@ fn corrective_start_whose_kickstart_expires(after: Answer) -> (Error, Ended, Fak
     let e = backend::Backend::start(
         &mgr,
         marked_plist_restarting(&id, Restart::Always),
-        Budget::DEFAULT,
+        SPENT,
         &mut reserved(&[Step::Start]),
     )
     .expect_err("a corrective kickstart that outlasts the budget");
@@ -2224,7 +2234,6 @@ fn a_kickstart_that_outlasts_the_budget_is_left_running_when_the_print_fails() {
             "a nonzero exit with a state in its output",
             answer("print", (5, SPAWN_SCHEDULED.1, "")),
         ),
-        ("not loaded", answer("print", NOT_LOADED)),
         ("output that is not whole", reply(&["print"], cut)),
         ("no launchctl to run", fail(&["print"], not_run())),
     ];
@@ -2234,6 +2243,104 @@ fn a_kickstart_that_outlasts_the_budget_is_left_running_when_the_print_fails() {
         assert_wait_timeout(&e);
         assert_eq!(ended.fate(), Some(Fate::Release), "{what}");
     }
+}
+
+// kickstart -----------------------------------------------------------------------------------------------------------
+
+/// Recorded `print`s of a job held back (`state_tests` reads each).
+const BOXED: &str = include_str!("testdata/goetia.probe.ltq.q1a.missing.never.1.print-boxed.txt");
+const BOXED_FOR_ACCOUNT: &str = include_str!("testdata/goetia.probe.mm19.nouser.never.l0.1.print-after.txt");
+
+/// `kickstart -p` under [`Budget::Unbounded`], over a table of `calls`.
+fn waited_kickstart(calls: impl IntoIterator<Item = Entry>) -> (Result<Option<KickstartOutcome>>, Fake) {
+    let fake = Fake::new(calls);
+    let outcome = Launchctl::new(Box::new(fake.clone())).kickstart(
+        never_installed().as_str(),
+        Budget::Unbounded,
+        Budget::Unbounded.start(),
+        Evidence::Queued,
+        &mut reservation(1, 2),
+    );
+    (outcome, fake)
+}
+
+/// `launchctl` never says that a job is held back, and its `kickstart -p` never returns.
+#[skuld::test]
+fn a_kickstart_that_meets_a_penalty_box_ends_on_it() {
+    let unexplained = BOXED.replace("\"Executable\"", "\"SomeFutureKey\"");
+    let path = PathBuf::from("/private/tmp/ltq/goetia.probe.ltq.q1a.missing.never.1/program");
+    let cases = [
+        (BOXED, state::PenaltyBox::Program(path)),
+        (BOXED_FOR_ACCOUNT, state::PenaltyBox::Account("mm19nouser1".to_string())),
+        (unexplained.as_str(), state::PenaltyBox::Unexplained),
+    ];
+    for (body, held) in cases {
+        let (kickstart, ended) = lingering(&["kickstart", "-p"], []);
+        let (outcome, fake) = waited_kickstart([kickstart, reply(&["print"], exited(0, body, ""))]);
+
+        let expected = KickstartOutcome::Stalled(PrintedJob::HeldBack(held));
+        assert_eq!(outcome.expect("an outcome"), Some(expected));
+        assert_eq!(ended.fate(), Some(Fate::Kill));
+        fake.assert_spent("the kickstart and the print that ended it");
+        assert_ends_with_a_bounded_query(&fake);
+    }
+}
+
+/// No launch comes of a job that launchd is unloading, or no longer has.
+#[skuld::test]
+fn a_kickstart_whose_job_goes_away_ends() {
+    for (shown, job) in [(SIGTERMED, PrintedJob::TearingDown), (NOT_LOADED, PrintedJob::Absent)] {
+        let (kickstart, ended) = lingering(&["kickstart", "-p"], []);
+        let (outcome, fake) = waited_kickstart([kickstart, answer("print", shown)]);
+
+        assert_eq!(outcome.expect("an outcome"), Some(KickstartOutcome::Stalled(job)));
+        assert_eq!(ended.fate(), Some(Fate::Kill));
+        fake.assert_spent("the kickstart and the print that ended it");
+    }
+}
+
+/// A throttled start is queued for as long as the job's `ThrottleInterval`: it is waited for, however many reads
+/// show it so, and evidence that launchd has the request ends nothing before the deadline.
+#[skuld::test]
+fn a_kickstart_that_names_its_pid_after_a_slice_is_confirmed() {
+    let answered = exited(0, "4766\n", "");
+    let (kickstart, ended) = lingering(&["kickstart", "-p"], [None, None, Some(answered)]);
+    let reads = [SPAWN_SCHEDULED, NOT_RUNNING, SPAWN_SCHEDULED].map(|shown| answer("print", shown));
+
+    let (outcome, fake) = waited_kickstart([kickstart].into_iter().chain(reads));
+
+    assert_eq!(outcome.expect("an outcome"), Some(KickstartOutcome::Confirmed(4766)));
+    ended.assert_spent("the kickstart was waited for until it answered");
+    assert_eq!(ended.fate(), None, "it exited by itself");
+    fake.assert_spent("one print after each wait");
+}
+
+/// A `print` that failed, is not whole or was cut short is doubt, which ends nothing.
+#[skuld::test]
+fn a_print_that_fails_between_slices_does_not_end_the_kickstart() {
+    let cut = Finished::Exited {
+        status: std::os::unix::process::ExitStatusExt::from_raw(0),
+        capture: bounded::Capture {
+            stdout: BOXED.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            complete: false,
+        },
+    };
+    let not_run = ClientError::NotRun(std::io::Error::other("no launchctl").into());
+    let reads = [
+        answer("print", UNREADABLE),
+        reply(&["print"], cut),
+        reply(&["print"], Finished::Expired),
+        fail(&["print"], not_run),
+    ];
+    let answered = exited(0, "4766\n", "");
+    let (kickstart, ended) = lingering(&["kickstart", "-p"], [None, None, None, Some(answered)]);
+
+    let (outcome, fake) = waited_kickstart([kickstart].into_iter().chain(reads));
+
+    assert_eq!(outcome.expect("an outcome"), Some(KickstartOutcome::Confirmed(4766)));
+    ended.assert_spent("the kickstart was waited for until it answered");
+    fake.assert_spent("one print after each wait");
 }
 
 // kill ================================================================================================================
