@@ -2153,6 +2153,38 @@ confirms differs:
 - **launchd** sits between the two: the pid `launchctl kickstart -p` reports
   is launchd's own fork, taken before the user process reaches its `exec`.
 
+### When a start fails
+
+A `start`, `restart` or `install --start` that waits, and whose service manager
+reports that the service did not start, exits `1`. On Linux and Windows the error
+is followed by the last lines the daemon's log gained during the start:
+
+```text
+error: sample: `sample` did not start: the manager accepted the start, but no process is running: `systemctl start sample.service` failed (exit status: 1): Job for sample.service failed because the control process exited with error code.
+See "systemctl status sample.service" and "journalctl -xeu sample.service" for details.
+last lines of the journal for sample.service since the start:
+    systemd[1]: Starting sample.service - sample...
+    systemd[1]: sample.service: Main process exited, code=exited, status=203/EXEC
+    systemd[1]: sample.service: Failed with result 'exit-code'.
+    systemd[1]: Failed to start sample.service - sample.
+```
+
+| Service                                | Log shown                                                                                                                                       |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| systemd                                | The unit's entries in the system journal, systemd's own included. A `logs:` file is not read.                                                   |
+| Windows, `protocol: plain`             | The `logs:` file, where `goetia-shim` writes why it could not run the command, and `%ProgramData%\Goetia\logs\<id>.log` if it gained lines too. |
+| Windows, `protocol: plain`, no `logs:` | `%ProgramData%\Goetia\logs\<id>.log`.                                                                                                           |
+| Windows, `protocol: native`            | None: goetia keeps no log of the service, and says so.                                                                                          |
+| launchd                                | None.                                                                                                                                           |
+
+At most 10 lines of each log are shown, and at most 4096 bytes of each line. A
+log that gained nothing, or that goetia cannot read, is named with that fact, and
+the exit code stays `1`.
+
+No log is shown with `--timeout 0`, which does not wait to see the start fail,
+when [the wait runs out](#when-the-wait-runs-out), or on Windows when
+`goetia-shim` recorded that the command may still be running (`0`, `1003`).
+
 ### When the wait runs out
 
 **Exit `4`, not `1`:** neither success nor failure was established. goetia
