@@ -394,9 +394,11 @@ pub(crate) fn open_appending(path: &Path, make: bool) -> io::Result<AppendOutcom
 
 /// Opens the log at `path` to read it; `None` where there is no file. The folder is opened as a directory, links to
 /// it and on the way followed, and must be a file system's; the file is opened by its name in that folder. So a path
-/// that names a pipe or another device opens neither, and a link at the name is refused, as the shim refuses it.
+/// that names a pipe or another device opens neither, and a link at the name is refused, as the shim refuses it. The
+/// name is the one Windows makes of `path`, as it does when the shim opens it: a dot at its end is dropped, say.
 pub(crate) fn open_for_reading(path: &Path) -> io::Result<Option<File>> {
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+    let absolute = std::path::absolute(path)?;
+    let (Some(folder), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(io::Error::other(format!("{} does not name a file", path.display())));
     };
     let opened = Dir::open_followed(folder).and_then(|folder| {
