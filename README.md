@@ -1746,7 +1746,9 @@ files.
 4. Run `install` again. It checks each folder in turn, so it may refuse the next one.
 
 goetia sees only the owner and permissions the folder has now. If another account made it and
-you have since changed its owner or permissions by hand, move it aside instead, as below.
+you have since changed its owner or permissions by hand, do not run the command: stop every
+daemon that goetia installed, rename the folder yourself, and run `goetia daemon install` for
+every daemon.
 
 #### The command moves the folder aside
 
