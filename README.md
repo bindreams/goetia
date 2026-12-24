@@ -1094,8 +1094,12 @@ with the request standing.
   detached from it) is sent nothing: the host records the stop and waits for
   the program's own exit, which is then the run's record, and a program still
   running when the second is over is ended with the host and its run is
-  recorded as stopped. A `Stopped` record means a stop was accepted and the host
-  never saw the program exit, not that the program's tree has ended. A stop that
+  recorded as stopped. The host writes its records inside the same second. If the
+  machine or its disk is stalled, or the program exits at the very end of it, the
+  write can miss: the run then leaves no record, and `run` says so (exit `4`), or
+  it stays recorded as stopped although the program exited by itself. A `Stopped`
+  record means a stop was accepted and no exit was recorded, not that the
+  program's tree has ended. A stop that
   arrives before the host has started the program starts nothing, and the run is
   still recorded as stopped. A stop that arrives in the moment between that
   check and the start still starts the program, which never receives the event
@@ -1105,8 +1109,9 @@ with the request standing.
   `kill` terminates the host, and its Job Object takes the program's tree with
   it; a waiting `run` then reports that the run ended without recording its exit
   (exit `4`), as it does for a shutdown or a host failure. When a stop could not
-  end everything the program started, the command that stopped it says so, and
-  so do the host's log and the Windows Event Log; `status` then shows the run as
+  end everything the program started, the command that stopped it says so (it reads
+  that in the run's record, so not if that write missed), and so do the host's log
+  and the Windows Event Log; `status` then shows the run as
   stopped (exit code `0xC000013A`), as a service shows stopped.
   `restart --timeout 0` is refused as on launchd.
 
