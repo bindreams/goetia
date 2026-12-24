@@ -2,7 +2,7 @@
 //! and runs on CI; they hold the machine-wide install lock, as every verb that registers or removes a
 //! task does: the tests of one binary run as separate processes, and the folder `\Goetia` is created
 //! and removed with its tasks. The tests that take no group (`unless_gone`, `unless_ended`,
-//! `started_pid`, `begun`) touch nothing.
+//! `started_pid`) touch nothing.
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, SCHED_E_TASK_NOT_RUNNING, WIN32_ERROR};
 use windows::Win32::System::TaskScheduler::TASK_STATE_RUNNING;
@@ -219,7 +219,7 @@ fn a_run_is_listed_and_a_stop_ends_it(#[fixture(scm_group)] _group: &Group) {
     Com.register(&path, &xml(3600, "runs", ""), &system(), None, false)
         .unwrap();
 
-    let started = Com.run(&path).unwrap();
+    let started = Com.run(&path).unwrap().unwrap();
 
     let listed = Com.instances(&path).unwrap();
     assert!(
@@ -236,6 +236,90 @@ fn a_run_is_listed_and_a_stop_ends_it(#[fixture(scm_group)] _group: &Group) {
     Com.stop(&path, &started.id).unwrap();
 
     process.wait().expect("wait for the run's process");
+}
+
+/// Disables `path` on drop, which ends a queued run: a run that began as the guards end the one before it would outlive
+/// the test.
+struct DisableGuard<'a>(&'a TaskPath);
+
+impl Drop for DisableGuard<'_> {
+    fn drop(&mut self) {
+        let _ = Com.set_enabled(self.0, false);
+    }
+}
+
+/// Registers a task of an hour whose starts queue behind the run that is alive, and starts that run: from here on a
+/// start is queued until it ends.
+fn begin_the_run_others_queue_behind(path: &TaskPath) -> Started {
+    let queues = xml(3600, "runs", "").replace(
+        "<Enabled>",
+        "<MultipleInstancesPolicy>Queue</MultipleInstancesPolicy><Enabled>",
+    );
+    Com.register(path, &queues, &system(), None, false).unwrap();
+    Com.run(path).unwrap().unwrap()
+}
+
+#[skuld::test]
+fn a_run_queued_by_task_scheduler_is_waited_for_and_named(#[fixture(scm_group)] _group: &Group) {
+    let _lock = InstallLock::acquire().unwrap();
+    let (_guard, path) = TaskGuard::new("goetia-com-queued-runs");
+    let _stop = StopGuard(&path);
+    let _disable = DisableGuard(&path);
+    let first = begin_the_run_others_queue_behind(&path);
+
+    let second = Com
+        .request_run(&path, |instance| {
+            // SAFETY: a call on a live interface.
+            assert_eq!(unsafe { instance.State() }.unwrap(), TASK_STATE_QUEUED);
+            Com.stop(&path, &first.id).unwrap();
+            started(instance)
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_ne!(second.id, first.id);
+    let listed = Com.instances(&path).unwrap();
+    assert!(
+        listed.iter().any(|i| i.id == second.id && Some(i.pid) == second.pid),
+        "{listed:?} lacks {second:?}"
+    );
+}
+
+#[skuld::test]
+fn a_queued_run_that_a_disable_ends_is_named_and_has_no_pid(#[fixture(scm_group)] _group: &Group) {
+    let _lock = InstallLock::acquire().unwrap();
+    let (_guard, path) = TaskGuard::new("goetia-com-queued-ends");
+    let _stop = StopGuard(&path);
+    let _disable = DisableGuard(&path);
+    let first = begin_the_run_others_queue_behind(&path);
+
+    let second = Com
+        .request_run(&path, |instance| {
+            // SAFETY: a call on a live interface.
+            assert_eq!(unsafe { instance.State() }.unwrap(), TASK_STATE_QUEUED);
+            Com.set_enabled(&path, false).unwrap();
+            started(instance)
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.pid, None);
+}
+
+/// The run before it is alive for an hour, so a start that waited for its own run would not return.
+#[skuld::test]
+fn a_start_returns_while_its_run_is_queued(#[fixture(scm_group)] _group: &Group) {
+    let _lock = InstallLock::acquire().unwrap();
+    let (_guard, path) = TaskGuard::new("goetia-com-queued-start");
+    let _stop = StopGuard(&path);
+    let _disable = DisableGuard(&path);
+    let first = begin_the_run_others_queue_behind(&path);
+
+    Com.start(&path).unwrap();
+
+    let listed = Com.instances(&path).unwrap();
+    assert_eq!(listed.iter().map(|i| i.id).collect::<Vec<_>>(), [first.id]);
 }
 
 fn error_of(code: WIN32_ERROR) -> windows::core::Error {
@@ -363,18 +447,6 @@ fn a_queued_run_that_never_began_or_has_ended_has_no_pid() {
     let started = started_from(vec![Ok(TASK_STATE_QUEUED)], vec![Err(not_running())], None);
 
     assert_eq!(started.unwrap(), None);
-}
-
-/// The start was accepted: the program may run, so the error must not read as a start that failed.
-#[skuld::test]
-fn a_started_instance_that_cannot_be_read_leaves_the_run_in_doubt() {
-    let unread = begun("x", Err(error_of(ERROR_ACCESS_DENIED))).unwrap_err();
-    let nameless = begun("x", Ok((String::new(), Some(4242)))).unwrap_err();
-
-    for failed in [unread, nameless] {
-        assert!(matches!(failed, Error::RunUnrecorded { .. }), "{failed:?}");
-        assert!(failed.is_indeterminate(), "{failed:?}");
-    }
 }
 
 #[skuld::test]

@@ -67,7 +67,7 @@ pub(super) fn identify(started: Option<&Started>, live: &[Instance], appeared: &
         // The instance `Run` named, by its GUID and in one place, whatever pid `Run` returned: a listed
         // instance is alive, so it is waited for even if its record has appeared (the shim writes it
         // before the process is gone). Not listed, a record of it is a run that began and ended before
-        // it was asked (`EnginePID` reads `SCHED_E_TASK_NOT_RUNNING`), and that run is ours.
+        // it was asked, and that run is ours.
         if let Some(instance) = live.iter().find(|instance| instance.id == started.id) {
             return Identity::Live {
                 id: started.id,
@@ -173,13 +173,13 @@ where
             }
             Following::Ended(instance) => instance,
             Following::Done(record) => return exit_of(&id, record.outcome),
-            Following::Unrecorded => return Err(unrecorded(id.as_str(), UNRECORDED, None)),
+            Following::Unrecorded => return Err(unrecorded(&id, UNRECORDED, None)),
         };
         match pin.read_final(&instance) {
             Ok(Some(record)) => exit_of(&id, record.outcome),
-            Ok(None) => Err(unrecorded(id.as_str(), UNRECORDED, None)),
+            Ok(None) => Err(unrecorded(&id, UNRECORDED, None)),
             Err(e) => Err(unrecorded(
-                id.as_str(),
+                &id,
                 "its record could not be read",
                 Some(Error::os("read it", e)),
             )),
@@ -197,7 +197,7 @@ fn exit_of(id: &Id, outcome: RunOutcome) -> Result<Exit> {
 }
 
 /// A run whose exit was not recorded, for `reason`, which `source` (the failure that left it so) follows.
-fn unrecorded(id: &str, reason: &str, source: Option<Error>) -> Error {
+fn unrecorded(id: &Id, reason: &str, source: Option<Error>) -> Error {
     Error::RunUnrecorded {
         id: id.to_string(),
         reason: reason.to_owned(),
@@ -205,8 +205,8 @@ fn unrecorded(id: &str, reason: &str, source: Option<Error>) -> Error {
     }
 }
 
-/// A run that began, whose exit goetia cannot establish because `what` failed with `cause`.
-pub(super) fn unfollowed(id: &str, what: &str, cause: Error) -> Error {
+/// A run that may have begun, whose exit goetia cannot establish because `what` failed with `cause`.
+fn unfollowed(id: &Id, what: &str, cause: Error) -> Error {
     unrecorded(id, &format!("goetia could not {what}"), Some(cause))
 }
 
@@ -235,7 +235,7 @@ impl Scm {
     ///
     /// 1. The pin is taken, which lists the records there are, and the log's length is measured: what
     ///    the request needs, before it is sent. A failure of either is the call's error with nothing sent.
-    /// 2. `Run` is asked for. A failure is the call's error, in doubt when the start was accepted.
+    /// 2. `Run` is asked for. A failure is the call's error; one to read an accepted start is as step 3's.
     /// 3. The runs that are alive are read, and the records that appeared after the pin, and
     ///    [`identify`] says which run was ours. A failure from here is a run that may have begun:
     ///    [`Error::RunUnrecorded`].
@@ -248,7 +248,7 @@ impl Scm {
     ///    followed as ended, one whose process was gone at the open included.
     ///
     /// There is no wait here for a pid or for the listing to drop: [`TaskApi::run`](super::api::TaskApi::run) returns
-    /// once the run has begun, every listed run has a pid (L1), and starts are accepted while an ended run is
+    /// once the run is no longer queued, every listed run has a pid (L1), and starts are accepted while an ended run is
     /// listed (L2).
     pub(super) fn task_begin_run_with<P: Processes>(
         &self,
@@ -267,13 +267,16 @@ impl Scm {
             .map(|path| output::length_of(&path).map(|offset| (path, offset)))
             .transpose()?;
 
-        let started = self.tasks.run(&path)?;
+        let started = self
+            .tasks
+            .run(&path)?
+            .map_err(|e| unfollowed(&id, "tell which run it began", e))?;
 
         let live = live_runs(&*self.tasks, "run", &id, &path, |pid| processes.alive(pid))
-            .map_err(|e| unfollowed(id.as_str(), "tell which run it began", e))?;
+            .map_err(|e| unfollowed(&id, "tell which run it began", e))?;
         let appeared = pin.appeared().map_err(|e| {
             unfollowed(
-                id.as_str(),
+                &id,
                 "tell which run it began",
                 Error::os(format!("read the run records of `{id}`"), e),
             )
@@ -282,7 +285,7 @@ impl Scm {
             Identity::Live { id: instance, pid } => {
                 let listed = Instance { id: instance, pid };
                 match hold_run(&*self.tasks, "run", &id, &path, &listed, &mut processes)
-                    .map_err(|e| unfollowed(id.as_str(), "hold the process of the run it began", e))?
+                    .map_err(|e| unfollowed(&id, "hold the process of the run it began", e))?
                 {
                     Some(process) => Following::Process { instance, process },
                     None => Following::Ended(instance),

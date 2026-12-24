@@ -751,7 +751,7 @@ fn kill_of_an_idle_task_is_not_running() {
 
 // Start ===============================================================================================================
 
-/// `start` only asks: it does not wait for the run to begin, as `run` does, and reads nothing first or after.
+/// Unlike `run`, `start` does not wait for the run to begin, and reads nothing before or after asking.
 #[skuld::test]
 fn start_asks_for_a_start_and_follows_nothing() {
     let fake = Fake::new();

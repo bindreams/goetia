@@ -925,9 +925,11 @@ Windows: the host records how each run ended (see
 [the service host](#the-service-host-on-windows)), and `run` reads its run's
 record.
 
-On Windows, a task edited by hand to run only with a network stays queued while
-there is none. `run` then waits for the run to begin, and prints nothing
-meanwhile. Ctrl+C ends the wait but leaves the run queued.
+On Windows, a task edited by hand can have its runs held back by Task Scheduler,
+for example until there is a network. `run` then waits for the run to begin, and
+prints nothing meanwhile. Ctrl+C ends the wait but leaves the run queued, and
+`status`, `stop` and `kill` do not see a queued run. Disabling the task in Task
+Scheduler ends it, and so does `goetia daemon uninstall <id>`.
 
 On macOS, one case is not covered by `run`'s own checks:
 
