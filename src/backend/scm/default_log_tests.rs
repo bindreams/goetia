@@ -940,13 +940,36 @@ fn a_log_is_read_through_a_folder_that_is_a_link() {
     }
 }
 
-/// No file and no folder are no log, and so is a device's name in a folder: the name is looked up there alone.
+/// A name Windows changes as it opens it (it drops a dot and a space at the end) is the file the shim wrote by it.
+#[skuld::test]
+fn a_log_is_read_at_the_path_the_shim_wrote_it_by() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["dot.log.", "space.log ", "both.log. ."] {
+        let path = dir.path().join(name);
+        let AppendOutcome::Opened(mut log) = open_appending(&path, true).unwrap() else {
+            panic!("{name:?} is a link");
+        };
+        writeln!(log, "a line").unwrap();
+
+        assert_eq!(read(&path).unwrap().as_deref(), Some("a line\n"), "{name:?}");
+    }
+}
+
+/// No file and no folder are no log.
 #[skuld::test]
 fn a_log_that_is_not_there_is_none() {
     let dir = tempfile::tempdir().unwrap();
-    for path in ["x.log", r"missing\x.log", "NUL"] {
+    for path in ["x.log", r"missing\x.log"] {
         assert_eq!(read(&dir.path().join(path)).unwrap(), None, "{path}");
     }
+}
+
+/// A device's name in a folder is the device on some versions of Windows and a file that is not there on others.
+#[skuld::test]
+fn a_devices_name_in_a_folder_opens_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = open_for_reading(&dir.path().join("NUL"));
+    assert!(!matches!(opened, Ok(Some(_))), "{opened:?}");
 }
 
 /// What the shim does not write is not read: a link at the name, and a folder.

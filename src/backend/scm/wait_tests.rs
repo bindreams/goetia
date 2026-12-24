@@ -2087,6 +2087,13 @@ fn stopped_before_running_is_its_own_outcome() {
         (ShimKind::NotShim, stopped(Reported::from_daemon_code(7)), Some("7")),
         (ShimKind::NotShim, stopped(Reported::Clean), Some("failed start")),
         (ShimKind::Shim, stopped(Reported::incomplete_stop()), None),
+        (ShimKind::Unknown, stopped(Reported::incomplete_stop()), None),
+        (
+            ShimKind::NotShim,
+            stopped(Reported::incomplete_stop()),
+            Some("failed start"),
+        ),
+        (ShimKind::Unknown, stopped(Reported::Clean), Some("failed start")),
         (ShimKind::Shim, after(Observed::Paused), None),
         (
             ShimKind::Shim,
@@ -2125,6 +2132,7 @@ fn a_stopped_before_running_start_is_not_started() {
         (Ok(&native), Reported::from_daemon_code(7), true),
         (Err(&corrupt), Reported::Refused, true),
         (Ok(&plain), Reported::incomplete_stop(), false),
+        (Err(&corrupt), Reported::incomplete_stop(), false),
     ] {
         let answer = shim_answer(blob, || None);
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);

@@ -100,12 +100,12 @@ fn a_daemons_log_that_gained_nothing_is_still_shown() {
     assert_eq!(shown(mark.since()), [(default, vec![])]);
 }
 
-/// Metadata that does not decode leaves the default log, where the shim says that it does not; what the image says is
-/// not a shim keeps no log.
+/// Metadata that does not decode leaves the default log, where a shim says that it does not. That the image is no shim
+/// goetia knows does not make the daemon `protocol: native`.
 #[skuld::test]
-fn a_service_whose_metadata_does_not_decode_shows_the_default_log_unless_it_is_no_shim() {
+fn a_service_whose_metadata_does_not_decode_shows_the_default_log() {
     let (dir, default) = program_data();
-    for kind in [ShimKind::Shim, ShimKind::Unknown] {
+    for kind in [ShimKind::Shim, ShimKind::NotShim, ShimKind::Unknown] {
         let mark = LogMark::of_service("frpc", kind, None, Ok(dir.path().to_path_buf()));
         append(&default, "cannot decode");
 
@@ -115,14 +115,30 @@ fn a_service_whose_metadata_does_not_decode_shows_the_default_log_unless_it_is_n
             "{kind:?}"
         );
     }
+}
 
-    let native = LogMark::of_service("frpc", ShimKind::NotShim, None, Ok(dir.path().to_path_buf()));
+/// The default log beside the daemon's own is left out where it says nothing, and that it was emptied is something.
+#[skuld::test]
+fn a_default_log_emptied_during_the_start_is_shown_beside_the_daemons_own() {
+    let (dir, default) = program_data();
+    let own = dir.path().join("own.log");
+    let mark = LogMark::of_service("frpc", ShimKind::Shim, Some(&own), Ok(dir.path().to_path_buf()));
 
-    let shown = native.since().0;
-    assert!(
-        matches!(shown.as_slice(), [Excerpt::NoLog(NoLog::NativeService { id })] if id == "frpc"),
-        "{shown:?}"
-    );
+    fs::write(&default, "").unwrap();
+
+    let shown = mark.since().0;
+    let [
+        Excerpt::Lines { emptied: false, .. },
+        Excerpt::Lines {
+            place,
+            lines,
+            emptied: true,
+        },
+    ] = shown.as_slice()
+    else {
+        panic!("{shown:?}");
+    };
+    assert_eq!((place, lines.len()), (&LogPlace::File(default), 0));
 }
 
 /// Where `%ProgramData%` cannot be located the default log is told as unread, after the daemon's own.
