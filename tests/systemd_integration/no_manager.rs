@@ -202,7 +202,7 @@ fn gate_then_stand_in(report: &str) -> tempfile::TempDir {
     let honours = honours_the_silencers();
     written(&format!(
         "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'systemd 255 (255)'; exit 0; }}\n\
-         [ \"$1\" = show ] && {{ echo 255; exit 0; }}\n\
+         [ \"$1\" = show ] && {{ echo Version=255; echo UserspaceTimestampMonotonic=1; exit 0; }}\n\
          {honours}echo \"{report}\" >&2\n"
     ))
 }
