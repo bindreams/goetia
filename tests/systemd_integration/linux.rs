@@ -1525,8 +1525,8 @@ fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _gr
     assert_eq!(started.stderr, "");
 }
 
-/// systemd tries a unit with `Restart=` again by itself. Its later tries are in the journal by the time this start is
-/// made, and may be there before it is read; only this start's lines are shown.
+/// systemd tries a unit with `Restart=` again by itself, before a start that is asked for and after it. Only the lines
+/// of the try that was asked for are shown: for the first start, and for one of a unit that systemd is already trying.
 #[skuld::test]
 fn a_failed_start_shows_one_try_of_a_unit_systemd_goes_on_trying(#[fixture(systemd_group)] _group: &Group) {
     let id = support::random_test_id();
@@ -1541,23 +1541,19 @@ fn a_failed_start_shows_one_try_of_a_unit_systemd_goes_on_trying(#[fixture(syste
     let mgr = Systemd::new();
     mgr.install(&spec, false).expect("install");
 
-    let failed = mgr.start(&spec.common().id, Budget::DEFAULT).unwrap_err();
+    for already in ["not tried", "being tried"] {
+        let failed = mgr.start(&spec.common().id, Budget::DEFAULT).unwrap_err();
 
-    let log = failed.log_tail().unwrap_or_else(|| panic!("{failed:?}"));
-    let [goetia::manager::Excerpt::Lines { lines, .. }] = &log.0[..] else {
-        panic!("{log:?}");
-    };
-    let shown: Vec<_> = lines.iter().map(|line| String::from_utf8_lossy(&line.bytes)).collect();
-    assert_eq!(
-        shown.iter().filter(|line| line.contains("Starting ")).count(),
-        1,
-        "{shown:?}"
-    );
-    assert!(shown.iter().any(|line| line.contains("status=203/EXEC")), "{shown:?}");
-    assert!(
-        !shown.iter().any(|line| line.contains("Scheduled restart job")),
-        "{shown:?}"
-    );
+        let log = failed.log_tail().unwrap_or_else(|| panic!("{already}: {failed:?}"));
+        let [goetia::manager::Excerpt::Lines { lines, .. }] = &log.0[..] else {
+            panic!("{already}: {log:?}");
+        };
+        let shown: Vec<_> = lines.iter().map(|line| String::from_utf8_lossy(&line.bytes)).collect();
+        let having = |text: &str| shown.iter().filter(|line| line.contains(text)).count();
+        assert_eq!(having("Starting "), 1, "{already}: {shown:?}");
+        assert_eq!(having("status=203/EXEC"), 1, "{already}: {shown:?}");
+        assert_eq!(having("Scheduled restart job"), 0, "{already}: {shown:?}");
+    }
 }
 
 /// A `Requires=` that fails drops the start job of a unit that is already running, and does not stop it: the start

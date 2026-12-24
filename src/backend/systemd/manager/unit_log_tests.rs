@@ -1,32 +1,74 @@
-//! A unit's journal around a start, over a scripted journal.
+//! What the journal has of a failed start, over a scripted journal: the start is job 7 of `x.service`, and its run is
+//! `ours`.
+
+use std::time::{Duration, Instant};
 
 use super::super::journal::fake::{Fake, Log};
-use super::super::journal::{Journalctl, STARTING};
+use super::super::journal::{Journalctl, RESTART_SCHEDULED, RotationCheck, STARTING};
 use super::super::systemctl::systemctl_tests::gate_then;
-use super::super::task::task_tests::{fragment, manager, over, service_spec};
+use super::super::task::task_tests::{fragment, manager, service_spec};
 use super::*;
 use crate::backend::Backend as _;
 use crate::backend::bounded::test_hook;
 use crate::backend::client::fake::{Fake as Client, exited, reply};
 use crate::manager::{Budget, Step};
 
+/// "Failed to start `<unit>`": how a start job of systemd's ends when the unit does not start.
+const START_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
+/// "Stopped `<unit>`": how the stop that a restart begins with ends, under the restart job's number.
+const STOPPED: &str = "9d1aaa27d60140bd96365438aad20286";
+
+fn no_journal() -> Fake {
+    Fake::new(Vec::new())
+}
+
 fn unbounded() -> Deadline {
     Budget::Unbounded.start()
 }
 
-/// An entry of systemd's own, as the journal of 255 holds it.
-fn of_the_manager(message: &str) -> Entry {
-    Entry::of(&[
+/// What `journal` has of the start.
+fn found(journal: &Fake) -> Excerpt {
+    failed_start(journal, "x", 7, unbounded())
+}
+
+/// An entry of systemd's own that says `message`, as the journal of 255 holds it.
+fn of_the_manager(message: &str, fields: &[(&str, &str)]) -> Entry {
+    let own = [
         ("SYSLOG_IDENTIFIER", "systemd"),
         ("_COMM", "systemd"),
         ("_PID", "1"),
         ("MESSAGE", message),
-    ])
+    ];
+    Entry::of(&[&own, fields].concat())
 }
 
-/// What `journal` gained of `x.service` between a mark and a read.
-fn gained(journal: &Fake) -> Excerpt {
-    UnitLogMark::read(journal, "x", unbounded()).since(journal, unbounded())
+/// systemd begins the run `run` for the job `job`. Its cursor is its message.
+fn starting(message: &str, job: &str, run: &str) -> Entry {
+    of_the_manager(
+        message,
+        &[
+            ("MESSAGE_ID", STARTING),
+            ("JOB_ID", job),
+            ("INVOCATION_ID", run),
+            ("__CURSOR", message),
+        ],
+    )
+}
+
+/// systemd ends a part of the job `job` as `result`.
+fn ended(message: &str, id: &str, job: &str, result: &str) -> Entry {
+    of_the_manager(message, &[("MESSAGE_ID", id), ("JOB_ID", job), ("JOB_RESULT", result)])
+}
+
+fn failed(message: &str) -> Entry {
+    ended(message, START_FAILED, "7", "failed")
+}
+
+/// A line of a process of the unit's, with the run journald found it to be of, where it did.
+fn written(message: &str, run: Option<&str>) -> Entry {
+    let run = run.map(|run| ("_SYSTEMD_INVOCATION_ID", run));
+    let own = [("SYSLOG_IDENTIFIER", "w"), ("_PID", "7"), ("MESSAGE", message)];
+    Entry::of(&own.into_iter().chain(run).collect::<Vec<_>>())
 }
 
 #[track_caller]
@@ -41,13 +83,189 @@ fn lines_of(excerpt: Excerpt) -> Vec<Line> {
     }
 }
 
+#[track_caller]
+fn text_of(excerpt: Excerpt) -> Vec<String> {
+    lines_of(excerpt)
+        .into_iter()
+        .map(|line| String::from_utf8(line.bytes).unwrap())
+        .collect()
+}
+
+/// The lines a start is shown with whose "Starting" entry `entries` follow.
+#[track_caller]
+fn after_the_start(entries: Vec<Entry>) -> Vec<Line> {
+    let journal = no_journal()
+        .follows(vec![starting("Starting", "7", "ours"), failed("Failed")])
+        .then_reads(entries);
+    lines_of(found(&journal))
+}
+
 /// The one line the entry of `fields` is shown as.
 #[track_caller]
 fn shown(fields: &[(&str, &str)]) -> String {
-    let lines = lines_of(gained(&Fake::new(Vec::new()).then_reads(vec![Entry::of(fields)])));
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    String::from_utf8(lines[0].bytes.clone()).unwrap()
+    let lines = after_the_start(vec![Entry::of(fields)]);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    String::from_utf8(lines[1].bytes.clone()).unwrap()
 }
+
+// The lines of a start ================================================================================================
+
+/// systemd goes on trying under `Restart=`, before the start and after it, so the entries of a unit in the journal are
+/// of many tries. The number of the start's job finds its own.
+#[skuld::test]
+fn the_lines_are_those_of_the_start_alone() {
+    let scheduled = || of_the_manager("scheduled", &[("MESSAGE_ID", RESTART_SCHEDULED)]);
+    let stopped = || ended("stopped", STOPPED, "7", "done");
+    // A process can write any field but those with a leading `_`.
+    let forged = |message, id| {
+        Entry::of(&[
+            ("SYSLOG_IDENTIFIER", "w"),
+            ("_PID", "7"),
+            ("MESSAGE_ID", id),
+            ("JOB_ID", "7"),
+            ("JOB_RESULT", "failed"),
+            ("MESSAGE", message),
+        ])
+    };
+    for (what, of_the_job, after, expected) in [
+        (
+            "a try that systemd makes after it",
+            vec![starting("starting", "7", "ours"), failed("failed")],
+            vec![
+                of_the_manager("exited", &[("INVOCATION_ID", "ours")]),
+                failed("failed"),
+                scheduled(),
+                starting("starting again", "9", "next"),
+            ],
+            vec!["starting", "exited", "failed"],
+        ),
+        (
+            "a try after it with no notice, and a line stored late",
+            vec![starting("starting", "7", "ours"), failed("failed")],
+            vec![
+                failed("failed"),
+                written("late", Some("ours")),
+                starting("starting again", "9", "next"),
+            ],
+            vec!["starting", "failed", "late"],
+        ),
+        (
+            "a restart that stopped an earlier try, under its own number",
+            vec![
+                starting("starting before", "7", "older"),
+                stopped(),
+                starting("starting", "7", "ours"),
+                failed("failed"),
+            ],
+            vec![failed("failed"), scheduled()],
+            vec!["starting", "failed"],
+        ),
+        (
+            "a line of another run, one of no known run, and one of this",
+            vec![starting("starting", "7", "ours"), failed("failed")],
+            vec![
+                written("of another", Some("older")),
+                written("of no known run", None),
+                written("of this", Some("ours")),
+                failed("failed"),
+                scheduled(),
+            ],
+            vec!["starting", "of no known run", "of this", "failed"],
+        ),
+        (
+            "a program that writes systemd's ids",
+            vec![starting("starting", "7", "ours"), failed("failed")],
+            vec![
+                forged("forged end", START_FAILED),
+                forged("forged start", STARTING),
+                failed("failed"),
+                forged("forged again", STARTING),
+                scheduled(),
+            ],
+            vec!["starting", "forged end", "forged start", "failed", "forged again"],
+        ),
+    ] {
+        // Nothing is read past the end: the failure after the entries is not met.
+        let journal = no_journal().follows_then_fails(of_the_job).then_reads_then_fails(after);
+
+        let shown: Vec<String> = text_of(found(&journal))
+            .into_iter()
+            .map(|line| line.split_once(": ").unwrap().1.to_string())
+            .collect();
+
+        assert_eq!(shown, expected, "{what}");
+        assert_eq!(
+            journal.read_after_calls(),
+            [(vec!["--unit=x.service".to_string()], Some("starting".to_string()))],
+            "{what}"
+        );
+    }
+}
+
+/// Without a "Starting" entry of the start there is nothing to say which other lines are its own: the end alone is
+/// shown, and never the lines of the try that a restart stopped.
+#[skuld::test]
+fn a_start_with_no_starting_entry_shows_its_end_alone() {
+    let stopped = ended("stopped", STOPPED, "7", "done");
+    for of_the_job in [
+        vec![failed("failed")],
+        vec![starting("starting before", "7", "older"), stopped, failed("failed")],
+    ] {
+        let journal = no_journal().follows_then_fails(of_the_job);
+
+        assert_eq!(text_of(found(&journal)), ["systemd[1]: failed"]);
+
+        assert!(journal.read_after_calls().is_empty());
+    }
+}
+
+/// `journalctl --sync` need not return while units keep writing, so it is never asked for. The job's entries are the
+/// manager's; the lines can be in any journal, since a unit that runs as an account writes to that account's.
+#[skuld::test]
+fn the_job_is_followed_and_its_lines_read_with_no_sync() {
+    let log = Log::default();
+    let journal = no_journal()
+        .logging(&log)
+        .follows(vec![starting("starting", "7", "ours"), failed("failed")])
+        .then_reads(vec![failed("failed")]);
+
+    assert_eq!(text_of(found(&journal)).len(), 2);
+
+    assert_eq!(*log.lock().unwrap(), ["follow UNIT=x.service JOB_ID=7", "read_after"]);
+    assert_eq!(
+        journal.scopes(),
+        [("follow", Scope::Manager), ("read_after", Scope::Output)]
+    );
+    assert_eq!(journal.checks(), [RotationCheck::Throughout]);
+}
+
+/// The real `journalctl` is asked as it takes the questions.
+#[skuld::test]
+fn journalctl_is_asked_for_the_job_and_then_for_the_unit() {
+    let script = format!(
+        r#"case "$*" in
+            *" -f "*)
+                printf '{{"_PID":"1","__CURSOR":"c","MESSAGE_ID":"{STARTING}","JOB_ID":"7","MESSAGE":"%s"}}\n' "$*"
+                printf '{{"_PID":"1","__CURSOR":"d","JOB_ID":"7","JOB_RESULT":"failed"}}\n'
+                exec sleep 20;;
+            *) printf '{{"MESSAGE":"%s"}}\n' "$*";;
+        esac"#
+    );
+    let journal = Journalctl::of(
+        ["/bin/sh", "-c", &script, "journalctl"].map(str::to_string).to_vec(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        text_of(failed_start(&journal, "x", 7, unbounded())),
+        [
+            "unknown[1]: -a -o json --no-pager --system -f -n all -b UNIT=x.service JOB_ID=7 _PID=1",
+            "unknown: -a -o json --no-pager --after-cursor=c --unit=x.service",
+        ]
+    );
+}
+
+// How a line is shown =================================================================================================
 
 #[skuld::test]
 fn an_entry_is_shown_with_who_wrote_it() {
@@ -57,9 +275,9 @@ fn an_entry_is_shown_with_who_wrote_it() {
             ("_COMM", "init"),
             ("_PID", "1"),
             ("SYSLOG_PID", "7"),
-            ("MESSAGE", "Starting x.service..."),
+            ("MESSAGE", "x.service: Failed"),
         ]),
-        "systemd[1]: Starting x.service..."
+        "systemd[1]: x.service: Failed"
     );
     assert_eq!(
         shown(&[("_COMM", "sh"), ("SYSLOG_PID", "7"), ("MESSAGE", "hi")]),
@@ -71,22 +289,22 @@ fn an_entry_is_shown_with_who_wrote_it() {
 /// An entry with no message says nothing to show.
 #[skuld::test]
 fn an_entry_is_as_many_lines_as_its_message() {
-    let journal = Fake::new(Vec::new()).then_reads(vec![
-        of_the_manager("one\ntwo"),
-        Entry::of(&[("SYSLOG_IDENTIFIER", "systemd")]),
-        of_the_manager("three"),
-    ]);
-    let lines: Vec<String> = lines_of(gained(&journal))
-        .into_iter()
-        .map(|line| String::from_utf8(line.bytes).unwrap())
-        .collect();
-    assert_eq!(lines, ["systemd[1]: one", "two", "systemd[1]: three"]);
+    let journal = no_journal()
+        .follows(vec![starting("one\ntwo", "7", "ours"), failed("failed")])
+        .then_reads(vec![
+            Entry::of(&[("SYSLOG_IDENTIFIER", "systemd")]),
+            of_the_manager("three\nfour", &[]),
+        ]);
+    assert_eq!(
+        text_of(found(&journal)),
+        ["systemd[1]: one", "two", "systemd[1]: three", "four"]
+    );
 }
 
 #[skuld::test]
 fn the_last_ten_lines_are_kept_in_order() {
-    let entries = (1..=25).map(|n| of_the_manager(&format!("line {n}"))).collect();
-    let lines: Vec<String> = lines_of(gained(&Fake::new(Vec::new()).then_reads(entries)))
+    let entries = (1..=25).map(|n| of_the_manager(&format!("line {n}"), &[])).collect();
+    let lines: Vec<String> = after_the_start(entries)
         .into_iter()
         .map(|line| String::from_utf8(line.bytes).unwrap())
         .collect();
@@ -94,137 +312,44 @@ fn the_last_ten_lines_are_kept_in_order() {
     assert_eq!(lines, expected);
 }
 
+/// A long message is cut, and between characters.
 #[skuld::test]
 fn a_long_message_is_cut() {
-    let text = "x".repeat(10_000);
-    let lines = lines_of(gained(&Fake::new(Vec::new()).then_reads(vec![of_the_manager(&text)])));
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].bytes.len(), 4096);
-    assert_eq!(lines[0].cut, Some("systemd[1]: ".len() as u64 + 10_000 - 4096));
-}
-
-/// "Failed to start `<unit>`": how a start job of systemd's ends when the unit does not start.
-const START_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
-/// "Scheduled restart job": systemd is about to try again under `Restart=`.
-const RESTART_SCHEDULED: &str = "5eb03494b6584870a536b337290809b3";
-
-/// An entry with the `MESSAGE_ID` `id`, written by the process `pid`.
-fn written_by(pid: &str, id: &str, message: &str) -> Entry {
-    Entry::of(&[
-        ("SYSLOG_IDENTIFIER", "w"),
-        ("_PID", pid),
-        ("MESSAGE_ID", id),
-        ("MESSAGE", message),
-    ])
-}
-
-/// systemd goes on trying under `Restart=`, and by the time the journal is read the next try can have pushed the reason
-/// out of the last lines. What the journal held before the failed start, and what follows it up to the next try, is the
-/// start's. An entry the unit's own process gives systemd's ids ends nothing.
-#[skuld::test]
-fn the_lines_end_where_systemds_next_try_begins() {
-    let starting = |n: u32| written_by("1", STARTING, &format!("starting {n}"));
-    let failed = |n: u32| written_by("1", START_FAILED, &format!("failed {n}"));
-    let scheduled = |n: u32| written_by("1", RESTART_SCHEDULED, &format!("scheduled {n}"));
-    let said = |text: &str| written_by("7", "", text);
-    for (what, entries, expected) in [
-        (
-            "a retry after the start",
-            vec![starting(1), failed(1), scheduled(2), starting(2), said("running")],
-            vec!["starting 1", "failed 1"],
-        ),
-        (
-            "a retry with no notice of it",
-            vec![starting(1), failed(1), said("late"), starting(2), failed(2)],
-            vec!["starting 1", "failed 1", "late"],
-        ),
-        (
-            "a start that joined a try under way",
-            vec![failed(1), scheduled(2), starting(2)],
-            vec!["failed 1"],
-        ),
-        (
-            "a daemon that crashed as it was started again",
-            vec![said("crashed"), scheduled(1), starting(1), failed(1), scheduled(2)],
-            vec!["crashed", "scheduled 1", "starting 1", "failed 1"],
-        ),
-        (
-            "a program that writes systemd's ids",
-            vec![
-                written_by("7", START_FAILED, "forged"),
-                starting(1),
-                failed(1),
-                written_by("7", STARTING, "forged too"),
-                scheduled(2),
-            ],
-            vec!["forged", "starting 1", "failed 1", "forged too"],
-        ),
-    ] {
-        // Nothing is read past the end: the failure after the entries is not met.
-        let journal = Fake::new(Vec::new()).then_reads_then_fails(entries);
-
-        let shown: Vec<String> = lines_of(gained(&journal))
-            .into_iter()
-            .map(|line| String::from_utf8(line.bytes).unwrap())
-            .map(|line| line.split_once(": ").unwrap().1.to_string())
-            .collect();
-
-        assert_eq!(shown, expected, "{what}");
+    // The prefix is 12 bytes and each letter two, so 4096 falls on a letter's start; the `x` moves it inside one.
+    let letters = "\u{44f}".repeat(3000);
+    for (text, kept) in [(letters.clone(), 4096), (format!("x{letters}"), 4095)] {
+        let lines = after_the_start(vec![of_the_manager(&text, &[])]);
+        assert_eq!(lines[1].bytes.len(), kept);
+        assert!(std::str::from_utf8(&lines[1].bytes).is_ok());
+        assert_eq!(lines[1].cut, Some((12 + text.len() - kept) as u64));
     }
 }
 
-/// The bytes kept of a long line end with a whole character.
-#[skuld::test]
-fn a_long_message_is_cut_between_characters() {
-    // The prefix is 12 bytes and each letter two, so 4096 falls on a letter's start; the `x` moves it inside one.
-    let text = format!("x{}", "\u{44f}".repeat(3000));
-    let lines = lines_of(gained(&Fake::new(Vec::new()).then_reads(vec![of_the_manager(&text)])));
-    assert_eq!(lines[0].bytes.len(), 4095);
-    assert!(std::str::from_utf8(&lines[0].bytes).is_ok());
-    assert_eq!(lines[0].cut, Some(12 + 6001 - 4095));
-}
-
-/// Synced before each read, so that what was written before the start is not taken for the start's, and what the
-/// start wrote is there. Every journal the reader may open is read: a unit that runs as an account writes to that
-/// account's.
-#[skuld::test]
-fn the_journal_is_synced_and_read_from_where_it_ended_before_the_start() {
-    let log = Log::default();
-    let journal = Fake::new(Vec::new())
-        .logging(&log)
-        .ends_at("s=1;i=2")
-        .then_reads(vec![of_the_manager("Starting x.service...")]);
-
-    assert_eq!(lines_of(gained(&journal)).len(), 1);
-
-    assert_eq!(
-        *log.lock().unwrap(),
-        ["sync", "tail --unit=x.service", "sync", "read_after"]
-    );
-    assert_eq!(
-        journal.read_after_calls(),
-        [(vec!["--unit=x.service".to_string()], Some("s=1;i=2".to_string()))]
-    );
-    assert_eq!(journal.scopes(), [("read_after", Scope::Output)]);
-}
+// A journal that cannot be read =======================================================================================
 
 #[skuld::test]
-fn a_journal_that_cannot_be_read_before_or_after_the_start_is_unread() {
-    let none = || Fake::new(Vec::new());
-    let no_file = |journal: &Fake| {
-        let mark = UnitLogMark::read(journal, "x", unbounded());
+fn a_journal_that_cannot_be_read_is_unread() {
+    let followed = || no_journal().follows(vec![starting("starting", "7", "ours"), failed("failed")]);
+    let no_file = {
         let _none = test_hook::temp_files(0);
-        mark.since(journal, unbounded())
+        found(&no_journal())
     };
     for (what, excerpt) in [
-        ("sync", gained(&none().sync_fails())),
-        ("tail", gained(&none().tail_fails())),
-        ("read_after", gained(&none().then_fails())),
+        ("a follower that does not start", found(&no_journal().follow_fails())),
         (
-            "an entry",
-            gained(&none().then_reads_then_fails(vec![of_the_manager("Starting x.service...")])),
+            "a follower that fails",
+            found(&no_journal().follows_then_fails(vec![starting("starting", "7", "ours")])),
         ),
-        ("a file for the diagnostics", no_file(&none())),
+        (
+            "a follower that ends",
+            found(&no_journal().follows_then_ends(vec![starting("starting", "7", "ours")])),
+        ),
+        ("the lines", found(&followed().then_fails())),
+        (
+            "one of the lines",
+            found(&followed().then_reads_then_fails(vec![of_the_manager("exited", &[])])),
+        ),
+        ("a file for the diagnostics", no_file),
     ] {
         assert!(
             matches!(&excerpt, Excerpt::Unread { place: LogPlace::Journal { unit }, .. } if unit == "x.service"),
@@ -233,87 +358,98 @@ fn a_journal_that_cannot_be_read_before_or_after_the_start_is_unread() {
     }
 }
 
-/// A deadline that ran out in the mark holds up neither the start nor its error: the log is told as unread. So it is
-/// when the time runs out only in the read.
+/// The end of the job may never come: the journal keeps nothing of systemd's, or is far behind.
 #[skuld::test]
-fn a_start_whose_time_ran_out_is_still_sent_and_its_log_is_unread() {
-    let spent = Budget::Immediate.start();
-    for in_the_mark in [true, false] {
-        let client = gate_then([reply(
-            &["start"],
-            exited(
-                1,
-                "",
-                "Enqueued anchor job 7 x.service/start.\nJob for x.service failed because the control process exited \
-                 with error code.\n",
-            ),
-        )]);
-        let journal = Journalctl::of(["/bin/sh", "-c", "exit 0"].map(str::to_string).to_vec(), Vec::new());
-        let mgr = over(&client);
-        let mut held = mgr.reserve(&[Step::Start], Budget::DEFAULT).unwrap();
+fn a_journal_that_does_not_show_the_end_in_time_is_unread() {
+    let starting = format!(r#"printf '{{"__CURSOR":"c","MESSAGE_ID":"{STARTING}","JOB_ID":"7"}}\n'; exec sleep 20"#);
+    for script in ["exec sleep 20", &starting] {
+        let journal = Journalctl::of(["/bin/sh", "-c", script].map(str::to_string).to_vec(), Vec::new());
 
-        let mark = UnitLogMark::read(&journal, "x", if in_the_mark { spent } else { unbounded() });
-        let failed = mgr
-            .systemctl
-            .start_impl("x", false, Budget::DEFAULT, spent, &mut held)
-            .unwrap_err();
-        let excerpt = mark.since(&journal, if in_the_mark { unbounded() } else { spent });
+        let excerpt = failed_start(&journal, "x", 7, Budget::Bounded(Duration::from_millis(50)).start());
 
-        client.assert_spent("the start is sent");
-        assert!(matches!(failed, Error::NotStarted { .. }), "{failed:?}");
         let Excerpt::Unread { error, .. } = excerpt else {
-            panic!("in the mark: {in_the_mark}: {excerpt:?}");
+            panic!("{script}: {excerpt:?}");
         };
         let said = error.report().to_string();
-        assert!(said.contains("the wait ran out"), "in the mark: {in_the_mark}: {said}");
+        assert!(
+            said.ends_with("the wait ran out before the journal showed the end of the start"),
+            "{script}: {said}"
+        );
     }
 }
 
-/// The real `journalctl` is asked with the option, after its cursor.
+/// The verb's deadline bounds both reads, and where that is far off or there is none, 10 s from the failure do.
 #[skuld::test]
-fn journalctl_is_asked_for_the_unit() {
-    let script = r#"printf '{"SYSLOG_IDENTIFIER":"asked","__CURSOR":"c","MESSAGE":"%s"}\n' "$*""#;
-    let journal = Journalctl::of(
-        ["/bin/sh", "-c", script, "journalctl"].map(str::to_string).to_vec(),
-        Vec::new(),
-    );
-    let lines = lines_of(UnitLogMark::read(&journal, "x", unbounded()).since(&journal, unbounded()));
-    assert_eq!(
-        lines
-            .last()
-            .map(|line| String::from_utf8_lossy(&line.bytes).into_owned()),
-        Some("asked: -a -o json --no-pager --after-cursor=c --unit=x.service".to_string())
-    );
+fn the_wait_for_the_journal_ends_with_the_verbs_and_after_ten_seconds() {
+    let read = |deadline| {
+        let journal = no_journal()
+            .follows(vec![starting("starting", "7", "ours"), failed("failed")])
+            .then_reads(vec![failed("failed")]);
+        lines_of(failed_start(&journal, "x", 7, deadline));
+        journal.deadlines()
+    };
+    let soon = Budget::Bounded(Duration::from_secs(5)).start();
+    assert_eq!(read(soon), [soon, soon]);
+
+    for budget in [Budget::Unbounded, Budget::Bounded(Duration::from_secs(3600))] {
+        let ten = Duration::from_secs(10);
+        let earliest = Instant::now() + ten;
+        let deadlines = read(budget.start());
+        let latest = Instant::now() + ten;
+
+        let [follow, lines] = deadlines[..] else {
+            panic!("{deadlines:?}");
+        };
+        assert_eq!(follow, lines, "{budget:?}");
+        assert!(
+            follow.at().is_some_and(|at| (earliest..=latest).contains(&at)),
+            "{budget:?}: {follow:?}"
+        );
+    }
 }
 
-/// The whole of a failed start, but for the manager and the journal: the job's failure is under the error's words, the
-/// journal under the error. A `logs` file is not read: the program that would write it never ran.
-#[skuld::test]
-fn a_start_whose_job_failed_carries_the_units_journal() {
+// The start ===========================================================================================================
+
+/// The whole of a start, but for the manager and the journal.
+fn started(status: i32, said: &str, journal: &Fake) -> Result<()> {
     let client: Client = gate_then([reply(
         &["start"],
-        exited(
-            1,
-            "",
-            "Enqueued anchor job 7 x.service/start.\nJob for x.service failed because the control process exited with \
-             error code.\n",
-        ),
+        exited(status, "", &format!("Enqueued anchor job 7 x.service/start.\n{said}\n")),
     )]);
-    let journal = Fake::new(Vec::new())
-        .ends_at("c")
-        .then_reads(vec![of_the_manager("x.service: Failed with result 'exit-code'.")]);
-    let mgr = manager(&client, Client::new([]), journal);
+    let mgr = manager(&client, Client::new([]), journal.clone());
     let mut held = mgr.reserve(&[Step::Start], Budget::DEFAULT).unwrap();
+    mgr.start(fragment(&service_spec("x")), Budget::DEFAULT, &mut held)
+}
 
-    let failed = mgr
-        .start(fragment(&service_spec("x")), Budget::DEFAULT, &mut held)
-        .unwrap_err();
+/// The job's failure is under the error's words, the journal under the error. A `logs` file is not read: the program
+/// that would write it never ran.
+#[skuld::test]
+fn a_start_whose_job_failed_carries_the_units_journal() {
+    let journal = no_journal()
+        .follows(vec![starting("Starting x.service", "7", "ours"), failed("Failed")])
+        .then_reads(vec![failed("Failed to start x.service")]);
+
+    let failed = started(1, "Job for x.service failed.", &journal).unwrap_err();
 
     assert!(matches!(failed.cause(), Error::NotStarted { .. }), "{failed:?}");
     let log = failed.log_tail().expect("the start's log");
     assert!(
         matches!(&log.0[..], [Excerpt::Lines { place: LogPlace::Journal { .. }, lines, .. }]
-            if lines[0].bytes == b"systemd[1]: x.service: Failed with result 'exit-code'."),
+            if lines[1].bytes == b"systemd[1]: Failed to start x.service"),
         "{log:?}"
     );
+}
+
+/// The journal of a busy host answers late, so only a failed start job has it read.
+#[skuld::test]
+fn a_start_with_any_other_end_reads_no_journal() {
+    for (status, said) in [(0, ""), (1, "A dependency job for x.service failed.")] {
+        let log = Log::default();
+        let journal = no_journal().logging(&log);
+
+        let ended = started(status, said, &journal);
+
+        assert_eq!(ended.is_ok(), status == 0, "{ended:?}");
+        assert!(log.lock().unwrap().is_empty(), "{log:?}");
+    }
 }

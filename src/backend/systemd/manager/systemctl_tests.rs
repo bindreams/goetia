@@ -405,15 +405,14 @@ fn each_budget_takes_its_path() {
             &["start"],
             exited(0, "", "Enqueued anchor job 1 x.service/start.\n"),
         )]);
-        on_booted(fake.clone())
-            .start_impl(
-                "x",
-                false,
-                budget,
-                budget.start(),
-                &mut Held::of(&[Step::Start], budget).unwrap(),
-            )
-            .expect("the job was enqueued");
+        let started = on_booted(fake.clone()).start_impl(
+            "x",
+            false,
+            budget,
+            budget.start(),
+            &mut Held::of(&[Step::Start], budget).unwrap(),
+        );
+        assert!(matches!(started, Ok(StartOutcome::Started)), "{started:?}");
         assert_eq!(fake.calls()[2], argv, "{budget:?}");
         assert_eq!(fake.waits()[2], waited, "{budget:?}");
     }
@@ -734,58 +733,65 @@ fn a_prefixed_transaction_is_still_protocol() {
     }
 }
 
-/// A job systemd ran and then failed is a service that did not start, and systemd's words are the reason. A job it did
-/// not run says nothing of the process: a unit whose `Requires=` failed can be running, and one refused for a failed
-/// `AssertPathExists=` or for `StartLimitBurst=` (which `systemctl` gives no reason for) can still be stopping. The rows
-/// are what `systemctl` 255 wrote for a program that cannot run, one that did not get ready in time, those three, a
-/// cancelled job, and a masked unit.
+/// systemd's words for a start job that failed are the reason the service did not start, and the job's number finds what
+/// the journal has of it. `systemctl` gives no reason for a start over the limit, nor where systemd tries again before
+/// it reads one.
 #[skuld::test]
-fn a_start_whose_job_failed_did_not_start_and_any_other_failure_is_systemctls() {
-    let start = |keep_alive: bool, stderr: &str| {
-        on_booted(gate_then([reply(&["start"], exited(1, "", stderr))]))
-            .start_impl(
-                "x",
-                keep_alive,
-                Budget::Unbounded,
-                Budget::Unbounded.start(),
-                &mut Held::default(),
-            )
-            .unwrap_err()
-    };
+fn a_start_whose_job_failed_did_not_start() {
     let queued = "Enqueued anchor job 7 x.service/start.\n";
     for said in [
         "Job for x.service failed because the control process exited with error code.",
         "Job for x.service failed because a timeout was exceeded.",
+        "Job for x.service failed.",
+        "Job for x.service failed.\nSee \"systemctl status x.service\" and \"journalctl -xeu x.service\" for details.",
     ] {
         for keep_alive in [false, true] {
-            let e = start(keep_alive, &format!("{queued}{said}\n"));
+            let ended = start_that_said(keep_alive, &format!("{queued}{said}\n"));
+            let Ok(StartOutcome::JobFailed { job: 7, failed }) = ended else {
+                panic!("{said}: {ended:?}");
+            };
             let Error::NotStarted {
                 id,
                 keep_alive: kept,
                 source: Some(source),
-            } = &e
+            } = &failed
             else {
-                panic!("{said}: {e:?}");
+                panic!("{said}: {failed:?}");
             };
             assert_eq!((id.as_str(), *kept), ("x", keep_alive));
             assert!(matches!(&**source, Error::Command { .. }), "{source:?}");
-            assert!(e.report().to_string().ends_with(said), "{}", e.report());
+            assert!(failed.report().to_string().ends_with(said), "{}", failed.report());
         }
     }
+}
+
+/// Any other failure is `systemctl`'s own error. It says nothing of the daemon, which can be running: a failed
+/// dependency leaves it as it is.
+#[skuld::test]
+fn a_start_that_failed_with_no_failed_job_is_systemctls_error() {
+    let queued = "Enqueued anchor job 7 x.service/start.\n";
     for stderr in [
         format!("{queued}A dependency job for x.service failed. See 'journalctl -xe' for details.\n"),
         format!("{queued}Assertion failed on job for x.service.\n"),
-        format!(
-            "{queued}Job for x.service failed.\nSee \"systemctl status x.service\" and \"journalctl -xeu x.service\" for \
-             details.\n"
-        ),
         format!("{queued}Job for x.service canceled.\n"),
         format!("{queued}Job for y.service failed because a timeout was exceeded.\n"),
+        "Job for x.service failed.\n".to_string(),
         "Failed to start x.service: Unit x.service is masked.\n".to_string(),
     ] {
-        let e = start(false, &stderr);
-        assert!(matches!(e, Error::Command { .. }), "{stderr}: {e:?}");
+        let ended = start_that_said(false, &stderr);
+        assert!(matches!(ended, Err(Error::Command { .. })), "{stderr}: {ended:?}");
     }
+}
+
+/// How the start of `x` ends when `systemctl` exits 1 and says `stderr`.
+fn start_that_said(keep_alive: bool, stderr: &str) -> Result<StartOutcome> {
+    on_booted(gate_then([reply(&["start"], exited(1, "", stderr))])).start_impl(
+        "x",
+        keep_alive,
+        Budget::Unbounded,
+        Budget::Unbounded.start(),
+        &mut Held::default(),
+    )
 }
 
 /// A diagnostic the deadline cut short after the announcement is no diagnostic at all, and says so
@@ -899,6 +905,7 @@ fn every_path() -> Vec<Way> {
                 budget.start(),
                 &mut Held::of(&[Step::Start], budget).unwrap(),
             )
+            .map(drop)
         }));
         paths.push(Way::request(format!("stop {budget:?}"), move |s: &Systemctl| {
             s.stop_impl(

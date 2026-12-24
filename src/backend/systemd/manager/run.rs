@@ -298,7 +298,14 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobE
         systemctl,
     } = ending;
     let query = [Match::new("UNIT", unit), Match::new("JOB_ID", job.to_string())];
-    let mut follower = journal.follow(Scope::Manager, &query, None, RotationCheck::AtStart, draws)?;
+    let mut follower = journal.follow(
+        Scope::Manager,
+        &query,
+        None,
+        RotationCheck::AtStart,
+        Budget::Unbounded.start(),
+        draws,
+    )?;
     let (found, searching) = crossbeam_channel::bounded::<()>(0);
     let (ended, job_ended) = crossbeam_channel::bounded::<Result<()>>(1);
     let (done, watcher_done) = crossbeam_channel::bounded::<()>(0);
@@ -481,7 +488,14 @@ impl Run {
         let lost = |e| after_the_request(&self.unit, e);
         let mut follower = self
             .journal
-            .follow(Scope::Manager, query, None, RotationCheck::AtStart, &mut self.draws)
+            .follow(
+                Scope::Manager,
+                query,
+                None,
+                RotationCheck::AtStart,
+                Budget::Unbounded.start(),
+                &mut self.draws,
+            )
             .map_err(lost)?;
         loop {
             let Some(entry) = follower.next().map_err(lost)? else {
@@ -577,6 +591,7 @@ impl JournalOutput {
             &query,
             cursor.as_ref(),
             RotationCheck::Throughout,
+            Budget::Unbounded.start(),
             &mut draws,
         );
         if let LiveOutcome::ReadFailed(e) = live(&mut selection, follower, watcher, out, ended)? {

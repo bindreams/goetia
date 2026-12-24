@@ -29,6 +29,8 @@ struct State {
     scopes: Vec<(&'static str, Scope)>,
     /// The check of every `follow`, in the order they were asked.
     checks: Vec<RotationCheck>,
+    /// The deadline of every `follow` and `read_after`, in the order they were asked.
+    deadlines: Vec<Deadline>,
     syncs: usize,
     stops: usize,
     /// The cursor `tail` answers, and how many times it was asked.
@@ -235,6 +237,11 @@ impl Fake {
         self.state.lock().unwrap().checks.clone()
     }
 
+    /// The deadline of every `follow` and `read_after` so far, in order.
+    pub(in crate::backend::systemd::manager) fn deadlines(&self) -> Vec<Deadline> {
+        self.state.lock().unwrap().deadlines.clone()
+    }
+
     pub(in crate::backend::systemd::manager) fn syncs(&self) -> usize {
         self.state.lock().unwrap().syncs
     }
@@ -339,6 +346,7 @@ impl Journal for Fake {
         matches: &[Match],
         after: Option<&Cursor>,
         check: RotationCheck,
+        deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
         Fake::draw(draws)?;
@@ -346,6 +354,7 @@ impl Journal for Fake {
             let mut state = self.state.lock().unwrap();
             state.scopes.push(("follow", scope));
             state.checks.push(check);
+            state.deadlines.push(deadline);
         }
         self.record(format!("follow {}", Fake::arguments(matches).join(" ")));
         let script = {
@@ -368,11 +377,15 @@ impl Journal for Fake {
         scope: Scope,
         matches: &[Match],
         cursor: Option<&Cursor>,
-        _deadline: Deadline,
+        deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Entries>> {
         Fake::draw(draws)?;
-        self.state.lock().unwrap().scopes.push(("read_after", scope));
+        {
+            let mut state = self.state.lock().unwrap();
+            state.scopes.push(("read_after", scope));
+            state.deadlines.push(deadline);
+        }
         self.record("read_after".to_string());
         self.state.lock().unwrap().read_after.push((
             Fake::arguments(matches),

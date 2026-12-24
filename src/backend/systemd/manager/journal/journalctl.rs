@@ -303,6 +303,7 @@ impl Journal for Journalctl {
         matches: &[Match],
         after: Option<&Cursor>,
         check: RotationCheck,
+        _deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
         Ok(Box::new(self.query(

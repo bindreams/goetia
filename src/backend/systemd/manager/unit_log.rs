@@ -48,6 +48,17 @@ impl UnitLogMark {
     }
 }
 
+/// Not built.
+#[allow(dead_code)]
+pub(super) fn failed_start(_journal: &dyn Journal, id: &str, _job: u64, _deadline: Deadline) -> Excerpt {
+    Excerpt::Unread {
+        place: LogPlace::Journal {
+            unit: unit_name(id, UnitKind::Service),
+        },
+        error: Box::new(Error::blob("not built")),
+    }
+}
+
 /// The last lines of the entries of `unit` after `end`, up to where systemd begins to try again after the first start
 /// job that failed: with `Restart=` it goes on trying, and its later tries would push the reason out. Every entry is
 /// read and the last few lines held: `journalctl -n` with a cursor gives the first ones after it.

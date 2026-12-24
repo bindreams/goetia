@@ -92,7 +92,7 @@ use busctl::Busctl;
 use discover::DROPIN_SEARCH_DIRS;
 use journal::{Journal, Journalctl};
 pub(crate) use run::{JournalOutput, Run};
-use systemctl::{Held, Systemctl};
+use systemctl::{Held, StartOutcome, Systemctl};
 pub(crate) use task::Fragment;
 use unit_log::UnitLogMark;
 
@@ -362,12 +362,16 @@ impl Backend for Systemd {
         let mark = budget
             .waits()
             .then(|| UnitLogMark::read(self.journal.as_ref(), id, deadline));
-        self.systemctl
-            .start_impl(id, snapshot.restart_always(), budget, deadline, reservation)
-            .map_err(|failed| match mark {
-                Some(mark) => with_log(failed, || LogTail(vec![mark.since(self.journal.as_ref(), deadline)])),
-                None => failed,
-            })
+        let started = self
+            .systemctl
+            .start_impl(id, snapshot.restart_always(), budget, deadline, reservation)?;
+        match (started, mark) {
+            (StartOutcome::Started, _) => Ok(()),
+            (StartOutcome::JobFailed { failed, .. }, Some(mark)) => Err(with_log(failed, || {
+                LogTail(vec![mark.since(self.journal.as_ref(), deadline)])
+            })),
+            (StartOutcome::JobFailed { failed, .. }, None) => Err(failed),
+        }
     }
 
     /// One `systemctl restart --no-block`: one job, so no start can overtake

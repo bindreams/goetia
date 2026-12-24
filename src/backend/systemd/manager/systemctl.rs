@@ -753,6 +753,18 @@ fn took(verb: &str, unit: &str, capture: &Capture) -> Result<()> {
     })
 }
 
+/// What [`Systemctl::start_impl`] was told of a start that systemd took.
+#[derive(Debug)]
+pub(super) enum StartOutcome {
+    Started,
+    /// systemd ended the start job `job` with the unit not started: `failed` is the [`Error::NotStarted`] of it.
+    JobFailed {
+        #[allow(dead_code)]
+        job: u64,
+        failed: Error,
+    },
+}
+
 impl Systemctl {
     /// `systemctl start` blocks until its job completes — the real synchronization primitive, no polling
     /// needed. Idempotent: starting an already-active unit is a no-op that still exits 0. An expiry
@@ -771,20 +783,24 @@ impl Systemctl {
         budget: Budget,
         deadline: Deadline,
         held: &mut Held,
-    ) -> Result<()> {
+    ) -> Result<StartOutcome> {
         let unit = unit_name(id, UnitKind::Service);
         match self.run_verb("start", &unit, budget, deadline, held)? {
-            Finished::Exited { status, capture } if status.success() => took("start", &unit, &capture),
+            Finished::Exited { status, capture } if status.success() => {
+                took("start", &unit, &capture).map(|()| StartOutcome::Started)
+            }
             Finished::Exited { status, capture } => {
                 let failure = failed("start", &unit, status, &capture);
-                Err(if job_failed(&capture.stderr, &unit) {
-                    Error::NotStarted {
+                if !job_failed(&capture.stderr, &unit) {
+                    return Err(failure);
+                }
+                Ok(StartOutcome::JobFailed {
+                    job: job_number(&capture.stderr).unwrap_or_default(),
+                    failed: Error::NotStarted {
                         id: id.to_string(),
                         keep_alive,
                         source: Some(Box::new(failure)),
-                    }
-                } else {
-                    failure
+                    },
                 })
             }
             Finished::Expired | Finished::Left(_) => Err(budget::timed_out(id, "running", budget)),

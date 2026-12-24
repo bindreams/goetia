@@ -476,7 +476,14 @@ fn every_query_passes_dash_a() {
             "follow a job",
             args_of(first_of(
                 journal
-                    .follow(Scope::Manager, &job, None, RotationCheck::AtStart, &mut one())
+                    .follow(
+                        Scope::Manager,
+                        &job,
+                        None,
+                        RotationCheck::AtStart,
+                        Budget::Unbounded.start(),
+                        &mut one(),
+                    )
                     .expect("follow"),
             )),
         ),
@@ -484,7 +491,14 @@ fn every_query_passes_dash_a() {
             "follow after a cursor",
             args_of(first_of(
                 journal
-                    .follow(Scope::Manager, &unit, Some(&cursor), RotationCheck::AtStart, &mut one())
+                    .follow(
+                        Scope::Manager,
+                        &unit,
+                        Some(&cursor),
+                        RotationCheck::AtStart,
+                        Budget::Unbounded.start(),
+                        &mut one(),
+                    )
                     .expect("follow"),
             )),
         ),
@@ -505,12 +519,26 @@ fn a_follow_starts_from_the_beginning_or_after_its_cursor_and_job_numbers_are_bo
 
     let from_the_start = args_of(first_of(
         journal
-            .follow(Scope::Manager, &unit, None, RotationCheck::AtStart, &mut one())
+            .follow(
+                Scope::Manager,
+                &unit,
+                None,
+                RotationCheck::AtStart,
+                Budget::Unbounded.start(),
+                &mut one(),
+            )
             .expect("follow"),
     ));
     let after = args_of(first_of(
         journal
-            .follow(Scope::Manager, &unit, Some(&cursor), RotationCheck::AtStart, &mut one())
+            .follow(
+                Scope::Manager,
+                &unit,
+                Some(&cursor),
+                RotationCheck::AtStart,
+                Budget::Unbounded.start(),
+                &mut one(),
+            )
             .expect("follow"),
     ));
     let job = args_of(first_of(
@@ -520,6 +548,7 @@ fn a_follow_starts_from_the_beginning_or_after_its_cursor_and_job_numbers_are_bo
                 &[unit[0].clone(), Match::new("JOB_ID", "7")],
                 None,
                 RotationCheck::AtStart,
+                Budget::Unbounded.start(),
                 &mut one(),
             )
             .expect("follow"),
@@ -559,7 +588,14 @@ fn only_the_managers_queries_read_the_system_journal_alone_and_from_pid_1() {
     for (scope, manager) in [(Scope::Manager, true), (Scope::Output, false)] {
         let follow = args_of(first_of(
             journal
-                .follow(scope, &unit, Some(&cursor), RotationCheck::AtStart, &mut one())
+                .follow(
+                    scope,
+                    &unit,
+                    Some(&cursor),
+                    RotationCheck::AtStart,
+                    Budget::Unbounded.start(),
+                    &mut one(),
+                )
                 .expect("follow"),
         ));
         assert_eq!(has(&follow, "--system"), manager, "follow {scope:?}: {follow}");
@@ -623,7 +659,12 @@ fn the_tail_of_a_unit_is_its_own_newest_entry() {
 /// What a start asks of the journal, under `deadline`.
 type Bounded = fn(&Journalctl, Deadline) -> Result<()>;
 
-const BOUNDED: [(&str, Bounded); 3] = [
+const BOUNDED: [(&str, Bounded); 4] = [
+    ("follow", |journal, deadline| {
+        let mut follower = journal.follow(Scope::Output, &[], None, RotationCheck::AtStart, deadline, &mut one())?;
+        while follower.next()?.is_some() {}
+        Ok(())
+    }),
     ("sync", |journal, deadline| journal.sync(deadline)),
     ("tail", |journal, deadline| journal.tail(&[], deadline).map(drop)),
     ("read_after", |journal, deadline| {
@@ -755,6 +796,7 @@ fn a_stopped_follower_ends_with_no_error_and_leaves_no_child() {
             &[Match::new("UNIT", "x.service")],
             None,
             RotationCheck::AtStart,
+            Budget::Unbounded.start(),
             &mut one(),
         )
         .expect("spawn");
@@ -793,6 +835,7 @@ fn a_follower_that_ends_on_its_own_is_the_error() {
                     &[Match::new("UNIT", "x.service")],
                     None,
                     check,
+                    Budget::Unbounded.start(),
                     &mut one(),
                 )
                 .expect("spawn");
@@ -840,6 +883,7 @@ const READS: [(&str, Read); 5] = [
             &[],
             None,
             RotationCheck::AtStart,
+            Budget::Unbounded.start(),
             &mut one(),
         )?))
     }),
@@ -849,6 +893,7 @@ const READS: [(&str, Read); 5] = [
             &[],
             None,
             RotationCheck::Throughout,
+            Budget::Unbounded.start(),
             &mut one(),
         )?))
     }),
@@ -1094,7 +1139,14 @@ fn a_follower_stopped_before_its_first_entry_is_read_gives_only_what_the_names_v
         let script = counted(dir.path(), &format!("{script}\necho > ready\nexec sleep 100000"));
         let journal = sh_over(&script, &[&journal_dir]);
         let mut follower = journal
-            .follow(Scope::Output, &[], None, RotationCheck::AtStart, &mut one())
+            .follow(
+                Scope::Output,
+                &[],
+                None,
+                RotationCheck::AtStart,
+                Budget::Unbounded.start(),
+                &mut one(),
+            )
             .expect("the follower");
         std::fs::read(&ready).expect("the script's word that it is done");
 
@@ -1133,7 +1185,14 @@ fn a_follower_stopped_after_it_was_asked_again_ends() {
     let later = r#"printf '{"__CURSOR":"second"}\n'; read -r line < gate; printf '{"__CURSOR":"third"}\n'"#;
     let journal = sh_over(&first_then(dir.path(), first, later), &[&journal_dir]);
     let mut follower = journal
-        .follow(Scope::Output, &[], None, RotationCheck::AtStart, &mut one())
+        .follow(
+            Scope::Output,
+            &[],
+            None,
+            RotationCheck::AtStart,
+            Budget::Unbounded.start(),
+            &mut one(),
+        )
         .expect("the follower");
     let stop = follower.stop();
     assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("second"));
@@ -1161,7 +1220,14 @@ exec sleep 100000"#,
     );
     let journal = sh_over(&script, &[&journal_dir]);
     let mut follower = journal
-        .follow(Scope::Output, &[], None, RotationCheck::AtStart, &mut one())
+        .follow(
+            Scope::Output,
+            &[],
+            None,
+            RotationCheck::AtStart,
+            Budget::Unbounded.start(),
+            &mut one(),
+        )
         .expect("the follower");
     assert_eq!(next_cursor(follower.as_mut()).as_deref(), Some("first"));
 
@@ -1184,6 +1250,7 @@ fn followed_throughout(dir: &Path, script: &str) -> (Box<dyn Follower>, std::fs:
             &[],
             Some(&Cursor::of("origin")),
             RotationCheck::Throughout,
+            Budget::Unbounded.start(),
             &mut one(),
         )
         .expect("the follower");

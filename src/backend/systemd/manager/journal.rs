@@ -232,15 +232,17 @@ pub(super) trait Journal: Send + Sync {
     /// select the entry `after` names. So is one after a rotation under [`RotationCheck::Throughout`],
     /// when journald has already deleted the last entry given.
     ///
-    /// It ends only when stopped ([`Follower::stop`]) or dropped; a query on `JOB_ID` is bound to the
-    /// current boot, since job numbers restart with it. The `journalctl` writes its diagnostics to a temp
-    /// file drawn from `draws`, which the caller made before it sent anything.
+    /// It ends only when stopped ([`Follower::stop`]) or dropped, and is an `Err` where `deadline` passes
+    /// first. A query on `JOB_ID` is bound to the current boot, since job numbers restart with it. The
+    /// `journalctl` writes its diagnostics to a temp file drawn from `draws`, which the caller made before it
+    /// sent anything.
     fn follow(
         &self,
         scope: Scope,
         matches: &[Match],
         after: Option<&Cursor>,
         check: RotationCheck,
+        deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>>;
 
