@@ -17,11 +17,11 @@ use crate::backend::{
 };
 use crate::blob::{self, Blob};
 use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{Error, Reason, Result};
+use crate::error::{Error, Reason, Result, StartAccount};
 use crate::manager::budget;
 use crate::manager::flow;
 use crate::manager::{
-    Budget, DaemonStatus, Exit, Installed, RunInFlight, ServiceManager, State, Status, Step, TaskStatus,
+    Budget, DaemonStatus, Exit, Installed, LogTail, RunInFlight, ServiceManager, State, Status, Step, TaskStatus,
 };
 use crate::spec::{DaemonFields, DaemonKind, DaemonSpec, Id, ServiceFields, ServiceSpec, User};
 
@@ -210,6 +210,8 @@ struct Store {
     /// What `installed` warns of at an id, if seeded: see [`Fake::seed_installed_warning`].
     installed_warnings: BTreeMap<String, String>,
     prepared: Vec<(Vec<Step>, Budget)>,
+    /// The log that the next waited start of an id fails with: see [`Fake::seed_start_not_started`].
+    not_started: BTreeMap<String, LogTail>,
     /// What a run of each task does, by id; absent means a clean exit and no output.
     run_scripts: BTreeMap<String, RunScript>,
 }
@@ -482,6 +484,13 @@ impl Fake {
     pub fn seed_start_in_doubt(&self, id: &str) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         state.start_in_doubt.insert(id.to_string());
+    }
+
+    /// Test-only seeding: the next waited start of `id` fails as [`Error::NotStarted`] with `log`, leaving the state as
+    /// it was.
+    pub fn seed_start_not_started(&self, id: &str, log: LogTail) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        state.not_started.insert(id.to_string(), log);
     }
 
     /// [`Fake::seed_start_in_doubt`]'s mirror for `stop`.
@@ -1261,6 +1270,7 @@ impl crate::backend::Backend for Fake {
         state.calls.push(("start", id.as_str().to_string()));
         in_doubt(&state, id)?;
         let stalls = state.start_stalls.contains(id.as_str());
+        let not_started = budget.waits().then(|| state.not_started.remove(id.as_str())).flatten();
         let entry = state.confirm(&snapshot)?;
         // A task's start requests a run and reads no budget: nothing to stall, nothing to wait for.
         if snapshot.kind() == DaemonKind::Task {
@@ -1270,6 +1280,15 @@ impl crate::backend::Backend for Fake {
         if stalls {
             // No confirmation is coming, so the state is left as it was on every branch `stalled` takes.
             return stalled(id, "running", budget);
+        }
+        if let Some(log) = not_started {
+            return Err(Error::WithLogTail {
+                log,
+                failed: Box::new(Error::NotStarted {
+                    id: id.to_string(),
+                    account: StartAccount::NoProcess { keep_alive: false },
+                }),
+            });
         }
         // Request-only establishes nothing, here as in every real backend.
         if budget.waits() {

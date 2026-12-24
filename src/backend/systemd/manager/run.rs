@@ -3,7 +3,7 @@
 //!
 //! The facts it rests on were measured (see the knowledge base). In short:
 //!
-//! - The start request's job number finds the run: the "Starting" entry with that `JOB_ID` has its
+//! - The start request's job finds the run ([`Job`]): the job's "Starting" entry has the run's
 //!   `INVOCATION_ID`. A job that ends with a result and no Starting entry never began a run, and its
 //!   entries carry the *previous* run's invocation, which is never used ([`Error::RunNotStarted`]).
 //!   A job canceled before it ran writes no entry at all: its end is that the manager no longer holds
@@ -56,7 +56,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use super::journal::{
-    Cursor, Ending, Entry, Follower, Journal, Match, RotationCheck, STARTING, Scope, Stop, ending_of, lacks,
+    Cursor, Ending, Entry, Follower, Job, Journal, Match, RotationCheck, STARTING, Scope, Stop, ending_of, lacks,
     terminal_matches,
 };
 use super::systemctl::{Held, Systemctl};
@@ -66,7 +66,7 @@ use crate::backend::bounded::Reservation;
 use crate::backend::standby::Standby;
 use crate::backend::{InstalledService as _, Marker, OutputSource, RUN_MARKER, RunHandle};
 use crate::error::{Error, Result};
-use crate::manager::{Exit, output};
+use crate::manager::{Budget, Exit, output};
 use crate::spec::Id;
 
 // begin_run ===========================================================================================================
@@ -186,7 +186,7 @@ const JOB_RECHECK: Duration = Duration::from_millis(100);
 
 /// What the thread that watches the start job is handed.
 struct JobWatch {
-    job: u64,
+    job: Job,
     systemctl: Arc<Systemctl>,
     /// Closed when the Starting entry or the end of the job has been found.
     found: Receiver<()>,
@@ -291,14 +291,13 @@ fn started_by(entry: &Entry, id: &Id) -> Result<Option<String>> {
 /// longer holds it. The watcher thread looks for that while the entries are followed, and ends the
 /// follower when it is gone; the journal is then synced and read once more, since entries written
 /// before the job ended may not be stored yet, and a job with none after that was canceled.
-fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobEnding<'_>) -> Result<String> {
+fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: Job, ending: JobEnding<'_>) -> Result<String> {
     let JobEnding {
         draws,
         watcher,
         systemctl,
     } = ending;
-    let query = [Match::new("UNIT", unit), Match::new("JOB_ID", job.to_string())];
-    let mut follower = journal.follow(Scope::Manager, &query, None, RotationCheck::AtStart, draws)?;
+    let mut follower = job.follow(journal, unit, Budget::Unbounded.start(), draws)?;
     let (found, searching) = crossbeam_channel::bounded::<()>(0);
     let (ended, job_ended) = crossbeam_channel::bounded::<Result<()>>(1);
     let (done, watcher_done) = crossbeam_channel::bounded::<()>(0);
@@ -333,7 +332,7 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobE
     match job_ended.try_recv() {
         Ok(Ok(())) => {
             journal.sync()?;
-            let mut entries = journal.read_after(Scope::Manager, &query, None, draws)?;
+            let mut entries = job.read(journal, unit, Budget::Unbounded.start(), draws)?;
             while let Some(entry) = entries.next()? {
                 if let Some(started) = started_by(&entry, id)? {
                     return Ok(started);
@@ -455,7 +454,9 @@ impl Run {
             Ending::NoExit { result } => result,
         };
         // No sync: the manager sent an exit before the "Failed with result" just read, so it is stored.
-        let entries = self.journal.read_after(Scope::Manager, &query, None, &mut self.draws);
+        let entries = self
+            .journal
+            .read_after(Scope::Manager, &query, None, Budget::Unbounded.start(), &mut self.draws);
         let unread = |e| {
             let unread = "the journal could not be read again for the run's exit";
             self.unrecorded(format!("systemd failed the unit as `{result}`, and {unread}"), Some(e))
@@ -479,7 +480,14 @@ impl Run {
         let lost = |e| after_the_request(&self.unit, e);
         let mut follower = self
             .journal
-            .follow(Scope::Manager, query, None, RotationCheck::AtStart, &mut self.draws)
+            .follow(
+                Scope::Manager,
+                query,
+                None,
+                RotationCheck::AtStart,
+                Budget::Unbounded.start(),
+                &mut self.draws,
+            )
             .map_err(lost)?;
         loop {
             let Some(entry) = follower.next().map_err(lost)? else {
@@ -575,6 +583,7 @@ impl JournalOutput {
             &query,
             cursor.as_ref(),
             RotationCheck::Throughout,
+            Budget::Unbounded.start(),
             &mut draws,
         );
         if let LiveOutcome::ReadFailed(e) = live(&mut selection, follower, watcher, out, ended)? {
@@ -729,7 +738,7 @@ fn rest(
 ) -> Result<()> {
     journal.sync()?;
     let after = selection.found.as_ref().map_or(from, |(_, last)| Some(last));
-    let mut entries = journal.read_after(Scope::Output, query, after, draws)?;
+    let mut entries = journal.read_after(Scope::Output, query, after, Budget::Unbounded.start(), draws)?;
     while let Some(entry) = entries.next()? {
         selection.show(&entry, out)?;
     }

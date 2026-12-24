@@ -34,6 +34,8 @@ pub(crate) use within::{kill_unconfirmed, target_failed, unread_after_open_refus
 
 use report::Report;
 
+use crate::manager::LogTail;
+
 /// What a variant's `#[source]` holds when the cause is another library's error.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -144,14 +146,15 @@ pub enum Error {
     )]
     AmbiguousInstall { id: String, paths: [PathBuf; 2] },
 
-    /// The manager accepted a start, and goetia established that no process runs, before the
-    /// deadline. Determinate, unlike [`WaitTimeout`](Error::WaitTimeout). `keep_alive` is whether
-    /// the daemon is `restart: always`, for which a missing process is abnormal.
-    #[error(
-        "`{id}` did not start: the manager accepted the start, but no process is running{}",
-        keep_alive_note(*keep_alive)
-    )]
-    NotStarted { id: String, keep_alive: bool },
+    /// The manager tried a start, and the service did not start, before the deadline: `account` says how that is
+    /// known. Determinate, unlike [`WaitTimeout`](Error::WaitTimeout).
+    #[error("{}", Written(self))]
+    NotStarted { id: String, account: StartAccount },
+
+    /// `failed`, a start that did not start, with `log`: what the daemon's logs gained during it. The message
+    /// and the class are those of `failed`; the CLI prints `log` under it ([`log_tail`](Error::log_tail)).
+    #[error("{}", Written(self))]
+    WithLogTail { log: LogTail, failed: Box<Error> },
 
     /// The manager accepted a start, but what it reported afterwards, before the deadline,
     /// establishes neither that a process runs nor that none does (launchd's `spawn scheduled`, or
@@ -978,6 +981,7 @@ macro_rules! wrapper {
             | Error::ManagerUnreadAfterOpenRefused { source: $source, .. }
             | Error::OutputAlsoFailed { source: $source, .. }
             | Error::InstalledUnreadable { source: $source, .. }
+            | Error::WithLogTail { failed: $source, .. }
     };
 }
 
@@ -1143,6 +1147,15 @@ impl Error {
         }
     }
 
+    /// What the daemon's logs gained during the failed start this error tells of, where goetia read them: the
+    /// [`WithLogTail`](Error::WithLogTail) that this error is, or carries as a cause.
+    pub fn log_tail(&self) -> Option<&LogTail> {
+        find(self, &|e| match e.downcast_ref::<Error>() {
+            Some(Error::WithLogTail { log, .. }) => Some(log),
+            _ => None,
+        })
+    }
+
     /// The first OS error code this error carries; the search order is `report::os_error_in`'s.
     pub fn raw_os_error(&self) -> Option<i32> {
         report::os_error_in(self)
@@ -1238,6 +1251,8 @@ impl Error {
                 Some(manager_unread_after_open_refused_message(*pid, open_refused))
             }
             Error::OutputAlsoFailed { id, shown, .. } => Some(output_also_failed_message(id, shown)),
+            Error::NotStarted { id, account } => Some(not_started_message(id, account)),
+            Error::WithLogTail { failed, .. } => Some(Pieces::new().cause(&**failed)),
             Error::RawOs { os } => Some(raw_os_message(os)),
             Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
             Error::ProcessWaitTimeout {
@@ -1263,7 +1278,6 @@ impl Error {
             | Error::ConcurrentChange { .. }
             | Error::QuarantineStranded { .. }
             | Error::AmbiguousInstall { .. }
-            | Error::NotStarted { .. }
             | Error::StartUnconfirmed { .. }
             | Error::StopUnconfirmed { .. }
             | Error::KillUnconfirmed { .. }
@@ -1656,12 +1670,29 @@ fn put_back_found(found: PutBackFound) -> &'static str {
     }
 }
 
-/// [`Error::NotStarted`]'s tail for a `restart: always` daemon, or nothing.
-fn keep_alive_note(keep_alive: bool) -> &'static str {
-    if keep_alive {
-        ", and `restart: always` means it should have one"
-    } else {
-        ""
+/// How it is known that a service did not start: see [`Error::NotStarted`].
+#[derive(Debug)]
+pub enum StartAccount {
+    /// The manager's own account. goetia adds no claim that no process runs.
+    Manager(Box<Error>),
+    /// goetia read that no process runs. `keep_alive` is whether the daemon is `restart: always`, for which a missing
+    /// process is abnormal.
+    NoProcess { keep_alive: bool },
+}
+
+/// [`Error::NotStarted`]'s message.
+fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
+    let message = Pieces::new().text(format!("`{id}` did not start: "));
+    match account {
+        StartAccount::Manager(said) => message.cause(&**said),
+        StartAccount::NoProcess { keep_alive } => {
+            let message = message.text("the manager accepted the start, but no process is running");
+            if *keep_alive {
+                message.text(", and `restart: always` means it should have one")
+            } else {
+                message
+            }
+        }
     }
 }
 

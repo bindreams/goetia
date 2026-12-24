@@ -9,6 +9,7 @@ use anstyle::{AnsiColor, Style};
 use clap::builder::Styles;
 
 use super::ExitCode;
+use super::tail::print_log_tail;
 use crate::error::{Error, EscapedStream, Reason, Result, Sink, escape};
 use crate::manager::{Installed, ServiceManager, State, Status};
 use crate::spec::{DaemonSpec, Id, Warning};
@@ -71,12 +72,15 @@ fn render_line(scope: Option<&str>, body: impl FnOnce(&mut Sink) -> fmt::Result)
 }
 
 /// Writes `error: [id: ]what` and the report of `e`, which says what failed; `what` is goetia's
-/// own words that lead it (`enable: `).
+/// own words that lead it (`enable: `). A log tail `e` carries is printed under it.
 pub(crate) fn print_error(err: &mut EscapedStream<'_>, id: Option<&str>, what: &str, e: &Error) {
     print_labeled(err, Label::Error, id, |sink| {
         sink.write_str(what)?;
         e.write_report(sink)
     });
+    if let Some(log) = e.log_tail() {
+        print_log_tail(err, log);
+    }
 }
 
 /// Renders `warning: <id>: <message>` for a daemon's advisory and

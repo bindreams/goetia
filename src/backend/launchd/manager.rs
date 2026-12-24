@@ -89,7 +89,7 @@ use crate::backend::{
 };
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{Error, Occupant, PutBackFound, Reason, Result, target_failed};
+use crate::error::{Error, Occupant, PutBackFound, Reason, Result, StartAccount, target_failed};
 use crate::manager::budget::{self, Deadline};
 use crate::manager::{Budget, DaemonStatus, Installed, RunInFlight, State, Status, Step, flow};
 use crate::spec::{DaemonKind, DaemonSpec, Id, Restart};
@@ -601,7 +601,7 @@ fn not_started(id: &Id, state: State, keep_alive: bool) -> Error {
         State::Unknown => Error::StartUnconfirmed { id: id.to_string() },
         State::Stopped | State::Failed | State::Running | State::Idle => Error::NotStarted {
             id: id.to_string(),
-            keep_alive,
+            account: StartAccount::NoProcess { keep_alive },
         },
     }
 }
