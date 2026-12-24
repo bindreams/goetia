@@ -2074,6 +2074,7 @@ fn stopped_before_running_is_its_own_outcome() {
 
     let after = |observed| FakeScm::new([Some(observed)]);
     let stopped = |reported| after(Observed::Stopped).stopped_after(reported);
+    let rejected = |code| FakeScm::new([]).rejecting_start(code);
     let rows = [
         (ShimKind::Shim, stopped(Reported::shim_failure(Some(216))), Some("216")),
         (ShimKind::Shim, stopped(Reported::Refused), Some("refused")),
@@ -2100,7 +2101,21 @@ fn stopped_before_running_is_its_own_outcome() {
             after(Observed::Failed(ERROR_SERVICE_MARKED_FOR_DELETE)).gone_at_arm(2),
             None,
         ),
-        (ShimKind::Shim, FakeScm::new([]).rejecting_start(1058), None),
+        // `StartServiceW` tried the start: the image is missing or no program, or its process never reached SCM.
+        (ShimKind::Shim, rejected(2), Some("(os error 2)")),
+        (ShimKind::NotShim, rejected(3), Some("(os error 3)")),
+        (ShimKind::NotShim, rejected(193), Some("(os error 193)")),
+        (ShimKind::NotShim, rejected(216), Some("(os error 216)")),
+        (ShimKind::Shim, rejected(1053), Some("(os error 1053)")),
+        (ShimKind::Unknown, rejected(1054), Some("(os error 1054)")),
+        // It refused to: no access, a locked database, a disabled service, a dependency, a logon, a deletion.
+        (ShimKind::Shim, rejected(5), None),
+        (ShimKind::Shim, rejected(1055), None),
+        (ShimKind::Shim, rejected(1058), None),
+        (ShimKind::Shim, rejected(1068), None),
+        (ShimKind::Shim, rejected(1069), None),
+        (ShimKind::Shim, rejected(1072), None),
+        (ShimKind::Shim, rejected(1075), None),
     ];
     for (kind, mut fake, reason) in rows {
         let err = start_via_notify(&mut fake, unbounded(), kind).unwrap_err();

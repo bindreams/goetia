@@ -118,6 +118,46 @@ fn a_file_shorter_than_its_mark_is_read_from_its_beginning() {
     assert_eq!(lines_of(mark.since()), (vec![Line::new(b"new".to_vec(), 3)], true));
 }
 
+/// A rotation moves the log away and makes another. Its length says nothing: the new one can have reached the mark.
+#[skuld::test]
+fn a_file_that_replaced_the_marked_one_is_read_from_its_beginning() {
+    let line = |text: &str| Line::new(text.as_bytes().to_vec(), text.len() as u64);
+    for (what, before, after, expected) in [
+        (
+            "longer",
+            "old\nolder\n",
+            "new\nnewer\nnewest\n",
+            vec![line("new"), line("newer"), line("newest")],
+        ),
+        (
+            "as long",
+            "old\nolder\n",
+            "new\nnewer\n",
+            vec![line("new"), line("newer")],
+        ),
+        ("shorter", "old\nolder\n", "new\n", vec![line("new")]),
+        ("empty at the mark", "", "new\n", vec![line("new")]),
+    ] {
+        let (_dir, path) = log_holding(before.as_bytes());
+        let mark = FileMark::measure(path.clone(), open);
+        fs::rename(&path, path.with_extension("old")).unwrap();
+        fs::write(&path, after).unwrap();
+
+        assert_eq!(lines_of(mark.since()), (expected, true), "{what}");
+    }
+}
+
+#[skuld::test]
+fn a_file_removed_since_the_mark_gained_nothing_and_is_said_to_be_emptied() {
+    for before in ["old\n", ""] {
+        let (_dir, path) = log_holding(before.as_bytes());
+        let mark = FileMark::measure(path.clone(), open);
+        fs::remove_file(&path).unwrap();
+
+        assert_eq!(lines_of(mark.since()), (vec![], true), "{before:?}");
+    }
+}
+
 /// The CR of a long line's end is neither shown nor counted.
 #[skuld::test]
 fn a_long_line_is_cut() {

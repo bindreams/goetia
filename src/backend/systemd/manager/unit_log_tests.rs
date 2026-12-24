@@ -101,7 +101,7 @@ fn text_of(excerpt: Excerpt) -> Vec<String> {
         .collect()
 }
 
-/// The lines a start is shown with whose "Starting" entry `entries` follow.
+/// The lines shown for a start whose "Starting" entry is followed by `entries`.
 #[track_caller]
 fn after_the_start(entries: Vec<Entry>) -> Vec<Line> {
     let journal = no_journal()
@@ -486,10 +486,23 @@ fn a_journal_that_does_not_show_the_end_in_time_is_unread() {
         };
         let said = error.report().to_string();
         assert!(
-            said.ends_with("the wait ran out before the journal showed the end of the start"),
+            said.ends_with(
+                "the wait ran out before the journal showed the end of the start: `journalctl` did not finish in time"
+            ),
             "{script}: {said}"
         );
     }
+}
+
+/// Only the deadline is told as the wait that ran out. Another failure is told as it is, one of the same kind too.
+#[skuld::test]
+fn a_timeout_that_is_not_the_deadlines_keeps_its_words() {
+    let other = || Error::os("read from `journalctl`", io::Error::from(io::ErrorKind::TimedOut));
+
+    assert_eq!(
+        before_the_end(other()).report().to_string(),
+        other().report().to_string()
+    );
 }
 
 /// The verb's deadline bounds both reads, and where that is far off or there is none, 10 s from the failure do.
@@ -524,18 +537,18 @@ fn the_wait_for_the_journal_ends_with_the_verbs_and_after_ten_seconds() {
 
 // The start ===========================================================================================================
 
-/// The whole of a start, but for the manager and the journal.
-fn started(status: i32, said: &str, journal: &Fake) -> Result<()> {
+/// A full `start` over a fake `systemctl` and journal.
+fn started(status: i32, said: &str, budget: Budget, journal: &Fake) -> Result<()> {
     let client: Client = gate_then([reply(
         &["start"],
         exited(status, "", &format!("Enqueued anchor job 7 x.service/start.\n{said}\n")),
     )]);
     let mgr = manager(&client, Client::new([]), journal.clone());
-    let mut held = mgr.reserve(&[Step::Start], Budget::DEFAULT).unwrap();
-    mgr.start(fragment(&service_spec("x")), Budget::DEFAULT, &mut held)
+    let mut held = mgr.reserve(&[Step::Start], budget).unwrap();
+    mgr.start(fragment(&service_spec("x")), budget, &mut held)
 }
 
-/// The job's failure is under the error's words, the journal under the error. A `logs` file is not read: the program
+/// The job's failure is the error's cause, and its log is the unit's journal. A `logs` file is not read: the program
 /// that would write it never ran.
 #[skuld::test]
 fn a_start_whose_job_failed_carries_the_units_journal() {
@@ -543,7 +556,7 @@ fn a_start_whose_job_failed_carries_the_units_journal() {
         .follows(vec![starting("Starting x.service", "7", "ours"), failed("Failed")])
         .then_reads(vec![failed("Failed to start x.service")]);
 
-    let failed = started(1, "Job for x.service failed.", &journal).unwrap_err();
+    let failed = started(1, "Job for x.service failed.", Budget::DEFAULT, &journal).unwrap_err();
 
     assert!(matches!(failed.cause(), Error::NotStarted { .. }), "{failed:?}");
     let log = failed.log_tail().expect("the start's log");
@@ -554,6 +567,28 @@ fn a_start_whose_job_failed_carries_the_units_journal() {
     );
 }
 
+/// `--timeout` counts from the start of the verb and bounds the reads of the journal too.
+#[skuld::test]
+fn a_failed_start_reads_the_journal_within_its_own_budget() {
+    let five = Duration::from_secs(5);
+    let journal = no_journal()
+        .follows(vec![starting("Starting x.service", "7", "ours"), failed("Failed")])
+        .then_reads(vec![failed("Failed to start x.service")]);
+    let earliest = Instant::now() + five;
+
+    started(1, "Job for x.service failed.", Budget::Bounded(five), &journal).unwrap_err();
+
+    let latest = Instant::now() + five;
+    let deadlines = journal.deadlines();
+    assert_eq!(deadlines.len(), 2);
+    for deadline in deadlines {
+        assert!(
+            deadline.at().is_some_and(|at| (earliest..=latest).contains(&at)),
+            "{deadline:?}"
+        );
+    }
+}
+
 /// The journal of a busy host answers late, so only a failed start job has it read.
 #[skuld::test]
 fn a_start_with_any_other_end_reads_no_journal() {
@@ -561,7 +596,7 @@ fn a_start_with_any_other_end_reads_no_journal() {
         let log = Log::default();
         let journal = no_journal().logging(&log);
 
-        let ended = started(status, said, &journal);
+        let ended = started(status, said, Budget::DEFAULT, &journal);
 
         assert_eq!(ended.is_ok(), status == 0, "{ended:?}");
         assert!(log.lock().unwrap().is_empty(), "{log:?}");

@@ -655,19 +655,24 @@ const BOUNDED: [(&str, Bounded); 2] = [
 #[track_caller]
 fn assert_ran_out(what: &str, ended: Result<()>) {
     let said = ended.expect_err(what).report().to_string();
-    assert!(said.contains("the wait ran out"), "{what}: {said}");
+    assert!(said.contains("`journalctl` did not finish in time"), "{what}: {said}");
 }
 
-/// A deadline that has passed asks nothing, so that what `journalctl` would answer by then does not decide.
+/// A deadline that has passed asks nothing, so that what `journalctl` would answer by then does not decide. A program
+/// that is not there fails in other words where it is asked.
 #[skuld::test]
 fn a_deadline_that_has_passed_ends_a_call_before_journalctl_is_asked() {
+    let missing = Journalctl::of(vec!["/nonexistent/journalctl".to_string()], Vec::new());
     for (what, call) in BOUNDED {
-        assert_ran_out(what, call(&sh("exit 0"), Budget::Immediate.start()));
+        assert_ran_out(what, call(&missing, Budget::Immediate.start()));
+
+        let asked = call(&missing, Budget::Unbounded.start()).expect_err(what);
+        assert!(matches!(asked, Error::Spawn { .. }), "{what}: {asked:?}");
     }
 }
 
 /// A `journalctl` that does not answer, one that stops halfway, and one that closes its output and stays. Each ends by
-/// itself in the end, so that a call with no bound fails here on its answer.
+/// itself eventually, so a call with no bound fails here on its answer.
 #[skuld::test]
 fn a_journalctl_that_does_not_end_is_left_at_the_deadline() {
     for script in [

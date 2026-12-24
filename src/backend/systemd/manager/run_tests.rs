@@ -1015,10 +1015,10 @@ fn the_output_is_read_in_the_output_scope() {
     );
 }
 
-/// Every line of the output is shown, so each is checked for a rotation before it. The two others end at
-/// an entry that no later one can hide.
+/// Every line of the output is shown, and the Starting entry can come after those of an older job with its number, so
+/// each entry of the two is checked for a rotation before it. The exit is the first entry that no later one can hide.
 #[skuld::test]
-fn only_the_output_is_checked_for_rotations_throughout() {
+fn only_the_exit_is_checked_for_a_rotation_at_its_start_alone() {
     let journal = running(vec![deactivated("inv")]).follows(vec![marker("c2", "s1", "inv")]);
 
     begun(&journal).wait().expect("the exit");
@@ -1028,7 +1028,7 @@ fn only_the_output_is_checked_for_rotations_throughout() {
     assert_eq!(
         journal.checks(),
         [
-            RotationCheck::AtStart,
+            RotationCheck::Throughout,
             RotationCheck::AtStart,
             RotationCheck::Throughout
         ],
