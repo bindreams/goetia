@@ -11,7 +11,7 @@ use goetia::decide::Outcome;
 use goetia::manager::conformance;
 use goetia::manager::{Budget, Installed, RunInFlight, ServiceManager as _, State};
 use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, Protocol, Restart, ServiceFields, ServiceSpec, User};
-use goetia::testing::{EVENT_SOURCE_KEY, EVENT_TYPES_SUPPORTED, service_fields};
+use goetia::testing::{EVENT_SOURCE_KEY, EVENT_TYPES_SUPPORTED, service_fields, shown_sid};
 use windows_service::service::ServiceAccess;
 use windows_service::service_manager::{ServiceManager as WinServiceManager, ServiceManagerAccess};
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
@@ -1323,7 +1323,8 @@ fn real_account_gets_service_logon_right(#[fixture(scm_group)] _group: &Group) {
     let _ = mgr.stop(&target, Some(Budget::DEFAULT));
 }
 
-/// An install that finds a real user's service up to date reads no password and still grants the account
+/// Each spelling of a real user installs its service, a change of the spelling alone being an update, and registers it
+/// for the user. An install that finds the service up to date reads no password and still grants the account
 /// `SeServiceLogonRight`, which a start under it needs.
 #[skuld::test]
 fn an_up_to_date_install_of_a_real_users_service_needs_no_password_and_grants_the_service_right(
@@ -1333,9 +1334,14 @@ fn an_up_to_date_install_of_a_real_users_service_needs_no_password_and_grants_th
     let id = support::random_test_id();
     let _guard = ServiceGuard::new(&id);
     // A child makes each install, as `real_account_gets_service_logon_right` does: the variable is the child's own.
-    let install = |password: Option<&str>| {
+    let install = |written: &User, password: Option<&str>| {
         let mut child = Command::new(support::current_exe_str());
-        child.arg(INSTALL_AS).arg(&id).arg(format!(r".\{}", user.name()));
+        child.arg(INSTALL_AS).arg(&id);
+        match written {
+            User::Name(name) => child.arg(name),
+            User::Id(AccountId::Sid(sid)) => child.arg(user.name()).arg(sid),
+            other => panic!("{other:?} is no spelling of a user"),
+        };
         match password {
             Some(password) => child.env("GOETIA_SERVICE_PASSWORD", password),
             None => child.env_remove("GOETIA_SERVICE_PASSWORD"),
@@ -1344,19 +1350,32 @@ fn an_up_to_date_install_of_a_real_users_service_needs_no_password_and_grants_th
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(
             output.status.success(),
-            "install failed: stdout={stdout} stderr={}",
+            "install as {written:?} failed: stdout={stdout} stderr={}",
             String::from_utf8_lossy(&output.stderr)
         );
         stdout
     };
-    install(Some(support::LocalUserGuard::PASSWORD));
-    user.revoke("SeServiceLogonRight");
-    assert!(!user.holds("SeServiceLogonRight"), "the right is taken away");
+    for (nth, written) in user.spellings().iter().enumerate() {
+        let installed = install(written, Some(support::LocalUserGuard::PASSWORD));
+        let expected = if nth == 0 { "OK Create" } else { "OK Update" };
+        assert!(installed.starts_with(expected), "{written:?}: {installed}");
+        let registered = common::query_account_name(&id).expect("the service names an account");
+        assert_eq!(
+            common::sid_string_for_account(&registered),
+            shown_sid(&user.sid()),
+            "{written:?}: registered as `{registered}`"
+        );
+        user.revoke("SeServiceLogonRight");
+        assert!(!user.holds("SeServiceLogonRight"), "the right is taken away");
 
-    let again = install(None);
+        let again = install(written, None);
 
-    assert!(again.starts_with("OK UpToDate"), "{again}");
-    assert!(user.holds("SeServiceLogonRight"), "the install granted the right again");
+        assert!(again.starts_with("OK UpToDate"), "{written:?}: {again}");
+        assert!(
+            user.holds("SeServiceLogonRight"),
+            "{written:?}: the install granted the right again"
+        );
+    }
 }
 
 // Step 8: built-in service accounts install and run without a password or a logon-right grant =========================

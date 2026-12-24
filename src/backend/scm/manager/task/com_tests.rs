@@ -31,8 +31,8 @@ fn xml(count: u32, description: &str, data: &str) -> String {
     )
 }
 
-fn system() -> TaskAccount {
-    TaskAccount::Service("SYSTEM".to_owned())
+fn system() -> Principal {
+    Principal::Service("SYSTEM".to_owned())
 }
 
 /// A task of the test's, removed when the guard drops, and at the start in case an earlier run left
@@ -357,7 +357,7 @@ fn only_the_lookup_decides_that_a_task_is_missing(#[fixture(scm_group)] _group: 
 }
 
 /// What a task registers the principal of: the SID the XML names, as the account `RegisterTask` is given
-/// (goetia's `TaskAccount::Service` holds it that way). If Task Scheduler took only the names, the
+/// (goetia's `Principal::Service` holds it that way). If Task Scheduler took only the names, the
 /// account would be one, and the SID would stay in the XML.
 #[skuld::test]
 fn a_well_known_account_registers_by_its_sid(#[fixture(scm_group)] _group: &Group) {
@@ -366,7 +366,7 @@ fn a_well_known_account_registers_by_its_sid(#[fixture(scm_group)] _group: &Grou
 
     for sid in ["S-1-5-18", "S-1-5-19", "S-1-5-20"] {
         let text = xml(1, sid, "").replace("<UserId>S-1-5-18</UserId>", &format!("<UserId>{sid}</UserId>"));
-        let who = TaskAccount::Service(sid.to_owned());
+        let who = Principal::Service(sid.to_owned());
 
         let first = Com.register(&path, &text, &who, None, false).unwrap_or_else(|e| {
             panic!("create as {sid}: {}", e.report());
@@ -506,9 +506,11 @@ fn the_run_times_of_a_disarmed_task_restore_its_stored_xml(#[fixture(scm_group)]
 
     for (schedule, listed) in [(Some("*/5 * * * *"), true), (None, false)] {
         let spec: DaemonSpec = crate::testing::task("goetia-com-run-times", vec![PING.to_owned()], schedule);
-        let text = TaskXml::new(&spec, host.clone())
-            .unwrap()
-            .to_xml(false, &crate::backend::scm::test_support::task_token());
+        let text = TaskXml::new(&spec, host.clone()).unwrap().to_xml(
+            &system(),
+            false,
+            &crate::backend::scm::test_support::task_token(),
+        );
         Com.register(&path, &text, &system(), None, false)
             .unwrap_or_else(|e| panic!("{schedule:?}: {}", e.report()));
         let before = Com.get(&path).unwrap().expect("the task is registered");

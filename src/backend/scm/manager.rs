@@ -152,8 +152,8 @@ use crate::backend::scm::sid::Sid;
 use crate::backend::scm::wide::{units_until_nul, wide_null_cut};
 use crate::backend::scm::win32::winapi_io;
 use crate::backend::{
-    Backend, Decoded, EnableOutcome, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry, Settle,
-    Standing, Unnamed, WriteOutcome, leave_not_built,
+    Backend, Decoded, EnableOutcome, Identity, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry,
+    Settle, Standing, Unnamed, WriteOutcome, leave_not_built,
 };
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
@@ -455,7 +455,7 @@ impl Scm {
     /// refusals [`hosted_scope`] runs, for every install, up to date or not, are a `logs:` of `spec` in goetia's logs
     /// folder ([`default_log::refuse_logs_in_folder`]) and one others can change the path of or whose folder is
     /// missing ([`check_log`], which `daemon` serves with the account the daemon runs as, and `account` names as the
-    /// install registers it; `daemon` is called only for a `logs:`, and is a lookup that changes nothing). Its
+    /// definition spells it; `daemon` is called only for a `logs:`, and is a lookup that changes nothing). Its
     /// `provide` step sweeps the files nothing references (by the provider, in a folder that exists and passes the
     /// folder check: see [`sweep_folder`]), then has the host provided and checks it: the provider must return
     /// `rendered`, the host the definition registers (the flow's render, from the provider's `preview`: a sibling shim
@@ -553,13 +553,23 @@ impl Scm {
     fn service_installed(&self, snapshot: &ScmSnapshot) -> Result<InstalledDefinition<ScmRegistration>> {
         let id = snapshot.id();
         let config = snapshot.config()?;
-        let definition = read_live_registration(
+        let mut definition = read_live_registration(
             config,
             snapshot.service()?,
             id.as_str(),
             &snapshot.parameters,
             reads_preshutdown(snapshot),
         )?;
+        // A blob that does not decode has no account to compare.
+        if let Ok(blob) = snapshot.blob() {
+            definition.account = shown_account(
+                id,
+                definition.account,
+                &blob.spec.common().user,
+                identity::resolve,
+                |name, written| identity::service_account_sid(Some(name), written),
+            )?;
+        }
         Ok(InstalledDefinition {
             definition,
             external: ExternalConfig::Absent,
@@ -1296,7 +1306,48 @@ fn read_live_registration(
     })
 }
 
-/// The account `cfg` says a service runs as, as the registration spells it: `None` is LocalSystem.
+/// The account the installed definition of service `id` shows for `live`, the one SCM names. SCM stores `HOST\name` as
+/// `.\name`, so another text need not be another account: `live` and `user`, the blob's, are compared by SID
+/// ([`compared`](identity::compared), by `lookup`) when their texts differ in more than ASCII case, which Windows
+/// ignores in a name. `resolve` gives the name of the blob's account ([`identity::resolve`]).
+/// - The same account shows as the blob spells it.
+/// - Another account shows by SCM's name, and one that no longer exists by that name marked so.
+/// - An account whose lookup failed otherwise is an error: whether it is the blob's is not known.
+///
+/// A blob's `user.id` that names no account has no spelling, so `live` stays; regenerating the definition reports it.
+fn shown_account(
+    id: &Id,
+    live: Option<String>,
+    user: &User,
+    resolve: impl FnOnce(&User) -> Result<Identity>,
+    lookup: impl Fn(&str, Option<identity::Written<'_>>) -> Result<Sid>,
+) -> Result<Option<String>> {
+    let unchecked = |e| Error::Step {
+        what: format!("check the account the service `{id}` is registered for"),
+        source: Box::new(e),
+    };
+    let Some(identity) = identity::known_account(resolve(user)).map_err(unchecked)? else {
+        return Ok(live);
+    };
+    let spelled = generate::spelled_account(user, &identity);
+    let (registered, named) = (account_text(&live), account_text(&spelled));
+    if registered.eq_ignore_ascii_case(named) {
+        return Ok(spelled);
+    }
+    let found = identity::compared(registered, named, written_user(user), lookup).map_err(unchecked)?;
+    Ok(match found {
+        identity::AccountMatch::Same => spelled,
+        identity::AccountMatch::Other(_) => live,
+        identity::AccountMatch::Missing => Some(identity::unmapped(registered)),
+    })
+}
+
+/// The name of a definition's account ([`ScmRegistration::account`]).
+fn account_text(account: &Option<String>) -> &str {
+    account.as_deref().unwrap_or("LocalSystem")
+}
+
+/// The account `cfg` says a service runs as, by the name SCM stores, a built-in's canonicalised: `None` is LocalSystem.
 fn registered_account(cfg: &ServiceConfig) -> Option<String> {
     cfg.account_name
         .as_ref()
@@ -1310,11 +1361,7 @@ fn registered_account(cfg: &ServiceConfig) -> Option<String> {
 /// The SID of the account the service `cfg` describes is registered as. `None` when no account has that
 /// name (a deleted account): nothing runs as it, so there is no one to name. Any other failure is an error.
 fn registered_account_sid(cfg: &ServiceConfig) -> Result<Option<Sid>> {
-    match identity::service_account_sid(registered_account(cfg).as_deref(), None) {
-        Ok(sid) => Ok(Some(sid)),
-        Err(Error::AccountLookup { .. }) => Ok(None),
-        Err(e) => Err(e),
-    }
+    identity::known_account(identity::service_account_sid(registered_account(cfg).as_deref(), None))
 }
 
 /// [`registered_account_sid`] of service `id` as SCM has it configured now. Its `None` (a deleted account) names no
@@ -1465,12 +1512,7 @@ fn apply(spec: &DaemonSpec, reg: &ScmRegistration, installed: Option<&ScmSnapsho
     let mut after = default_log::Step::Narrow;
     if let Some(installed) = installed {
         let config = installed.config()?;
-        before = accounts_kept_before_change(
-            generate::hosted(spec),
-            &registered_account(config),
-            &reg.account,
-            || registered_account_sid(config),
-        )?;
+        before = accounts_kept_before_change(generate::hosted(spec), account.sid(), || registered_account_sid(config))?;
         let step = if before.is_some() {
             default_log::Step::Widen
         } else {
@@ -1479,7 +1521,13 @@ fn apply(spec: &DaemonSpec, reg: &ScmRegistration, installed: Option<&ScmSnapsho
         let change = make_default_log(spec, account.sid(), before.as_slice(), step)?;
         after = change.map_or(default_log::Step::Narrow, |change| change.step_after());
     }
-    apply_gated(reg, password, installed.is_none(), preshutdown_was_set(installed))?;
+    apply_gated(
+        reg,
+        &account,
+        password,
+        installed.is_none(),
+        preshutdown_was_set(installed),
+    )?;
     make_default_log(spec, account.sid(), before.as_slice(), after).map(drop)
 }
 
@@ -1500,21 +1548,18 @@ fn preshutdown_was_set(installed: Option<&ScmSnapshot>) -> bool {
         .is_some_and(|blob| generate::sets_preshutdown(&blob.spec))
 }
 
-/// The registered account of a service, which its default log names beside the new account until a change of
-/// account lands: `lookup` is asked for it only where a log names it, a hosted service (`hosted`) whose
-/// account `new` differs from the `registered` one. Any other install names the new account alone, and asks the
-/// system nothing of the old one.
+/// The SID of the registered account of a service, which its default log names beside the `new` one until a change of
+/// account lands: `registered` looks it up, only for a hosted service (`hosted`), whose log names it. `None` when the
+/// two are one account, or nobody has the registered one.
 fn accounts_kept_before_change(
     hosted: bool,
-    registered: &Option<String>,
-    new: &Option<String>,
-    lookup: impl FnOnce() -> Result<Option<Sid>>,
+    new: &Sid,
+    registered: impl FnOnce() -> Result<Option<Sid>>,
 ) -> Result<Option<Sid>> {
-    if hosted && registered != new {
-        lookup()
-    } else {
-        Ok(None)
+    if !hosted {
+        return Ok(None);
     }
+    Ok(registered()?.filter(|registered| registered != new))
 }
 
 /// What a daemon is registered to log on with ([`Scm::logon`]).
@@ -1536,10 +1581,10 @@ fn prepare(account: &DaemonAccount, right: identity::Right) -> Result<()> {
     registry::register_event_source()
 }
 
-/// The name `desired` registers its daemon's account by.
+/// The name `desired` spells its daemon's account by.
 fn registered_name(desired: &WindowsDefinition) -> String {
     match desired {
-        WindowsDefinition::Service(desired) => desired.account.clone().unwrap_or_else(|| "LocalSystem".to_owned()),
+        WindowsDefinition::Service(desired) => account_text(&desired.account).to_owned(),
         WindowsDefinition::Task(desired) => match desired.account() {
             TaskAccount::Service(name) | TaskAccount::User(name) => name,
         },
@@ -1554,7 +1599,7 @@ fn daemon_account(desired: &WindowsDefinition, written: Option<identity::Written
     }
 }
 
-/// The account the service `reg` runs as, found by lookup alone (no service needed): what the gate grants rights
+/// The account the service `reg` runs as, found by lookup alone (no service needed): what [`prepare`] grants rights
 /// to and the check of its own `logs:` trusts.
 ///
 /// A user is told apart by [`generate::account_needs_password`], not by whether `reg.account` is `Some`: a
@@ -1601,13 +1646,20 @@ fn service_run(id: &Id) -> Result<default_log::Run> {
         .map_err(|e| to_error(&format!("query status for `{id}`"), e))
 }
 
-/// The service itself, written once [`prepare`] has seen to what it needs: `password` is what it logs on
-/// with. `was_set` says that the service it replaces was a plain one, whose pre-shutdown time goetia set
+/// The service itself, written once [`prepare`] has seen to what it needs: `account` and `password` are what
+/// it logs on with. `was_set` says that the service it replaces was a plain one, whose pre-shutdown time goetia set
 /// ([`generate::preshutdown_to_write`]).
-fn apply_gated(reg: &ScmRegistration, password: Option<String>, create: bool, was_set: bool) -> Result<()> {
+fn apply_gated(
+    reg: &ScmRegistration,
+    account: &DaemonAccount,
+    password: Option<String>,
+    create: bool,
+    was_set: bool,
+) -> Result<()> {
+    let account = account.service_name(reg.account.as_deref());
     let service = if create {
         let scm = open_scm(ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
-        let info = service_info(reg, password, None);
+        let info = service_info(reg, account, password, None);
         scm.create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG)
             .map_err(|e| to_error(&format!("create service `{}`", reg.name), e))?
     } else {
@@ -1619,7 +1671,7 @@ fn apply_gated(reg: &ScmRegistration, password: Option<String>, create: bool, wa
             .query_config()
             .map_err(|e| to_error(&format!("query configuration for `{}` to update it", reg.name), e))?
             .start_type;
-        let info = service_info(reg, password, Some(current_start_type));
+        let info = service_info(reg, account, password, Some(current_start_type));
         service
             .change_config(&info)
             .map_err(|e| to_error(&format!("update service `{}`", reg.name), e))?;
@@ -1677,13 +1729,14 @@ fn writes_after_service(preshutdown: Option<Duration>, create: bool) -> Vec<Writ
     writes
 }
 
-/// `ServiceInfo` for `reg`, for either `create_service` or `change_config`.
+/// `ServiceInfo` for `reg` run as `account`, for either `create_service` or `change_config`. `account` is the name SCM
+/// is given ([`DaemonAccount::service_name`]), `None` for `LocalSystem`.
 ///
 /// **`for_update` matters for `account`.** `windows-service`'s
 /// `RawServiceInfo` passes `account_name: None` through as a null
 /// `lpServiceStartName` for both APIs — but `CreateServiceW(NULL)` means
 /// "run as `LocalSystem`" while `ChangeServiceConfigW(NULL)` means "leave
-/// the account unchanged". `reg.account: None` means "we want
+/// the account unchanged". `account: None` means "we want
 /// `LocalSystem`" either way (see `generate::registration`'s own mapping),
 /// so on the update path a desired `LocalSystem` must be spelled out as the
 /// literal string, or a service whose spec changes from a real account back
@@ -1699,11 +1752,12 @@ fn writes_after_service(preshutdown: Option<Duration>, create: bool) -> Vec<Writ
 /// `set_start_type`'s raw `SERVICE_NO_CHANGE` call instead of this function.
 fn service_info(
     reg: &ScmRegistration,
+    account: Option<&str>,
     password: Option<String>,
     current_start_type: Option<ServiceStartType>,
 ) -> ServiceInfo {
     let for_update = current_start_type.is_some();
-    let account_name = match &reg.account {
+    let account_name = match account {
         Some(a) => Some(OsString::from(a)),
         None if for_update => Some(OsString::from("LocalSystem")),
         None => None,

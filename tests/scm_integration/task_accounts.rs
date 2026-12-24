@@ -247,9 +247,9 @@ fn asking_manager(host: &ServiceAccountHost) -> (Scm, Arc<Mutex<Vec<Vec<u8>>>>) 
     (host.manager().with_password_prompt(prompt), asked)
 }
 
-/// With the variable unset, a real user's task, named by `user.name` (also a name that starts as a SID string does)
-/// or by `user.id` (the SID string, which the task is registered with as it is), installs through the prompt, and
-/// `enable` and `disable` register it again through it: each asks for that account and registers the task as it.
+/// With the variable unset, a real user's task, named by `user.name` (as `.\name`, and by a name that starts as a SID
+/// string does) or by `user.id`, installs through the prompt, and `enable` and `disable` register it again through it:
+/// each asks for that account and registers the task for its SID.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(scm_group)] _group: &Group) {
     assert!(
@@ -265,7 +265,7 @@ fn a_real_users_task_installs_enables_and_disables_through_the_prompt(#[fixture(
         LocalUserGuard::PASSWORD,
     );
     for (user, written) in [
-        (&user, User::Name(user.name().to_owned())),
+        (&user, User::Name(format!(r".\{}", user.name()))),
         (&user, User::Id(AccountId::Sid(shown_sid(&user.sid())))),
         (&sid_like, User::Name(sid_like.name().to_owned())),
     ] {
@@ -376,7 +376,6 @@ fn a_real_users_service_is_registered_with_the_prompts_answer(#[fixture(scm_grou
         let base = support::base_fields(id.as_str(), vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()]);
         let spec = ServiceSpec::new(ServiceFields {
             common: DaemonFields {
-                // `.\`: SCM refuses a bare name with error 1057.
                 user: User::Name(format!(r".\{}", user.name())),
                 ..base.common
             },
@@ -550,7 +549,8 @@ fn a_real_users_daemon_changes_its_kind_through_the_prompt(#[fixture(scm_group)]
         .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
 }
 
-/// An install that finds a real user's task up to date reads no password (the task is not registered again) and
+/// Each spelling of a real user installs its task, a change of the spelling alone being an update, and registers it for
+/// the user's SID. An install that finds the task up to date reads no password (the task is not registered again) and
 /// still grants the account `SeBatchLogonRight`, which a task of it needs for a first start.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn an_up_to_date_install_of_a_real_users_task_needs_no_password_and_grants_the_batch_right(
@@ -565,24 +565,42 @@ fn an_up_to_date_install_of_a_real_users_task_needs_no_password_and_grants_the_b
     let id = &test_id();
     let host = ServiceAccountHost::new(id);
     let _guard = ServiceGuard::new(id.as_str());
-    let mgr = host.manager();
     let command = vec![host.exe.path_str(), PRINT_AND_EXIT.to_owned()];
-    assert_succeeded("install", &as_user("install", id, user.name(), &host, &command));
-    user.revoke("SeBatchLogonRight");
-    assert!(!user.holds("SeBatchLogonRight"), "the right is taken away");
-    let spec = task_spec(id, command, Some(SCHEDULE), User::Name(user.name().to_owned()), None);
+    for (nth, written) in user.spellings().into_iter().enumerate() {
+        let spec = task_spec(id, command.clone(), Some(SCHEDULE), written.clone(), None);
+        let installed = asking_manager(&host)
+            .0
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("install as {written:?}: {}", e.report()));
+        match nth {
+            0 => assert!(matches!(installed, Outcome::Create), "{written:?}: {installed:?}"),
+            _ => assert!(
+                matches!(installed, Outcome::Update { .. }),
+                "{written:?}: {installed:?}"
+            ),
+        }
+        assert_principal(id, &shown_sid(&user.sid()));
+        user.revoke("SeBatchLogonRight");
+        assert!(!user.holds("SeBatchLogonRight"), "the right is taken away");
 
-    let again = mgr.install(&spec, false).expect("install again without the password");
+        let again = host
+            .manager()
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("install as {written:?} again without the password: {}", e.report()));
 
-    assert!(matches!(again, Outcome::UpToDate), "{again:?}");
-    assert!(user.holds("SeBatchLogonRight"), "the install granted the right again");
-    // One that may ask, as the CLI's does on a console, asks nothing either: nothing is written.
-    let asking = host
-        .manager()
-        .with_password_prompt(NeverAsked)
-        .install(&spec, false)
-        .unwrap_or_else(|e| panic!("an up-to-date install that may ask: {}", e.report()));
-    assert!(matches!(asking, Outcome::UpToDate), "{asking:?}");
+        assert!(matches!(again, Outcome::UpToDate), "{written:?}: {again:?}");
+        assert!(
+            user.holds("SeBatchLogonRight"),
+            "{written:?}: the install granted the right again"
+        );
+        // One that may ask, as the CLI's does on a console, asks nothing either: nothing is written.
+        let asking = host
+            .manager()
+            .with_password_prompt(NeverAsked)
+            .install(&spec, false)
+            .unwrap_or_else(|e| panic!("an up-to-date install that may ask: {}", e.report()));
+        assert!(matches!(asking, Outcome::UpToDate), "{written:?}: {asking:?}");
+    }
 }
 
 /// A real user's task whose `logs:` is in goetia's log folder is refused before the password is asked: the person
@@ -1150,8 +1168,7 @@ fn an_account_change_during_a_pending_start_leaves_both_accounts_in_the_log_unti
         .unwrap_or_else(|e| panic!("install as LocalService: {}", e.report()));
     assert_eq!(accounts_of_default_log(id), std::slice::from_ref(&local_service));
 
-    // `StartService` returns once the service reports `RUNNING`, which the parked process does not do until it
-    // is released.
+    // On a thread, so that the test does not rely on when `StartService` returns.
     let name = id.to_string();
     let start = std::thread::spawn(move || {
         let scm = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).expect("open SCM");
@@ -1186,18 +1203,14 @@ fn an_account_change_during_a_pending_start_leaves_both_accounts_in_the_log_unti
         "a shim launched as the old account may still be about to open the log"
     );
 
-    // Releasing the process lets it register its handler and report `RUNNING`, which ends the start.
+    // Releasing the process lets it register its handler and report `RUNNING`.
     connection.shutdown(Shutdown::Write).expect("release the process");
     parked.disarm();
     start
         .join()
         .expect("the start thread")
         .unwrap_or_else(|e| panic!("the released service starts: {e}"));
-    assert_eq!(
-        mgr.status(id).expect("status").common().state,
-        State::Running,
-        "the start has ended"
-    );
+    support::scm_wait::wait_for_running(&mut support::scm_wait::open(id.as_str()), id.as_str());
 
     let again = mgr
         .install(&as_account("NetworkService"), false)

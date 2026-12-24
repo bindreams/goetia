@@ -82,7 +82,7 @@ fn create_maps_no_account_to_null_for_local_system() {
     // `CreateServiceW(NULL)` means LocalSystem -- `windows-service` passes
     // `account_name: None` through as null, which is exactly what's wanted
     // here. `current_start_type: None` signals "create".
-    let info = service_info(&dummy_reg(None), None, None);
+    let info = service_info(&dummy_reg(None), None, None, None);
     assert_eq!(info.account_name, None);
     assert_eq!(info.start_type, ServiceStartType::OnDemand);
 }
@@ -92,14 +92,14 @@ fn update_spells_out_local_system_explicitly() {
     // `ChangeServiceConfigW(NULL)` means "leave the account unchanged", not
     // LocalSystem -- see `service_info`'s doc comment. A desired
     // `LocalSystem` on the update path must therefore be the literal string.
-    let info = service_info(&dummy_reg(None), None, Some(ServiceStartType::OnDemand));
+    let info = service_info(&dummy_reg(None), None, None, Some(ServiceStartType::OnDemand));
     assert_eq!(info.account_name.as_deref(), Some(std::ffi::OsStr::new("LocalSystem")));
 }
 
 #[skuld::test]
 fn a_real_account_is_passed_through_on_both_paths() {
     for current_start_type in [None, Some(ServiceStartType::OnDemand)] {
-        let info = service_info(&dummy_reg(Some(r".\svc-account")), None, current_start_type);
+        let info = service_info(&dummy_reg(None), Some(r".\svc-account"), None, current_start_type);
         assert_eq!(
             info.account_name.as_deref(),
             Some(std::ffi::OsStr::new(r".\svc-account")),
@@ -110,19 +110,19 @@ fn a_real_account_is_passed_through_on_both_paths() {
 
 #[skuld::test]
 fn password_is_only_attached_when_given() {
-    let with_password = service_info(&dummy_reg(Some("svc")), Some("hunter2".to_string()), None);
+    let with_password = service_info(&dummy_reg(None), Some("svc"), Some("hunter2".to_string()), None);
     assert_eq!(
         with_password.account_password.as_deref(),
         Some(std::ffi::OsStr::new("hunter2"))
     );
 
-    let without_password = service_info(&dummy_reg(Some("svc")), None, None);
+    let without_password = service_info(&dummy_reg(None), Some("svc"), None, None);
     assert_eq!(without_password.account_password, None);
 }
 
 #[skuld::test]
 fn create_always_uses_demand_start() {
-    let info = service_info(&dummy_reg(None), None, None);
+    let info = service_info(&dummy_reg(None), None, None, None);
     assert_eq!(info.start_type, ServiceStartType::OnDemand);
 }
 
@@ -134,7 +134,7 @@ fn update_preserves_whatever_start_type_is_already_live() {
     // `SERVICE_NO_CHANGE`, so `service_info` must restate whatever
     // `current_start_type` already says.
     for start_type in [ServiceStartType::OnDemand, ServiceStartType::AutoStart] {
-        let info = service_info(&dummy_reg(None), None, Some(start_type));
+        let info = service_info(&dummy_reg(None), None, None, Some(start_type));
         assert_eq!(info.start_type, start_type);
     }
 }
@@ -2292,30 +2292,115 @@ fn begin_run_of_a_service_is_not_a_task() {
     }
 }
 
-/// An update looks the registered account up only for the one thing that needs it: the default log of a
-/// service that has one, when the account changes. A task, which has no such log here, and an account that
-/// stays are not looked up (a lookup is a call to the system, and may fail for a reason that has nothing to do
-/// with the install).
+/// What the installed definition of a service shows as its account, for what SCM names (`live`) and the blob's user: the
+/// blob's spelling while both name one account, by SID, and otherwise what SCM names. An account that cannot be looked
+/// up is an error.
 #[skuld::test]
-fn the_registered_account_is_looked_up_only_for_a_hosted_service_whose_account_changes() {
-    let old = Some(r"NT AUTHORITY\LocalService".to_string());
-    let new = Some(r"NT AUTHORITY\NetworkService".to_string());
+fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
+    use crate::backend::scm::sid::{sid_from_parts, system};
+    use identity::Written;
+
+    const ALICE: &str = "S-1-5-21-1-2-3-1001";
+    const BOB: &str = "S-1-5-21-1-2-3-1002";
+    const NOBODY: &str = "S-1-5-21-1-2-3-999999";
+    let missing = || Error::AccountLookup {
+        detail: "no such account".to_owned(),
+        source: None,
+    };
+    let unanswered = || Error::os("look up", std::io::Error::other("no domain controller"));
+    let by_id = |sid: &str| User::Id(AccountId::Sid(sid.to_owned()));
+    // The name of the blob's account.
+    let resolve = |user: &User| match user {
+        User::Id(AccountId::Sid(sid)) => match sid.as_str() {
+            ALICE => Ok(crate::backend::Identity {
+                user: r"HOST\alice".to_owned(),
+            }),
+            BOB => Err(unanswered()),
+            NOBODY => Err(missing()),
+            _ => panic!("`{sid}` was resolved"),
+        },
+        _ => identity::resolve(user),
+    };
+    // The SID of an account: of the blob's by how its spec wrote it, of SCM's by the name alone.
+    let lookup = |name: &str, written: Option<Written<'_>>| match (name, written) {
+        (r".\alice", None)
+        | ("alice", Some(Written::Name("alice")))
+        | (r"HOST\alice", Some(Written::Name(r"HOST\alice") | Written::Sid(ALICE))) => {
+            Ok(sid_from_parts(5, &[21, 1, 2, 3, 1001]))
+        }
+        (r".\carol", None) => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1003])),
+        ("LocalSystem", None) => Ok(system()),
+        (r".\gone", None | Some(Written::Name(r".\gone"))) => Err(missing()),
+        (r".\bob", None | Some(Written::Name(r".\bob"))) => Err(unanswered()),
+        _ => panic!("`{name}`, written as {written:?}, was looked up"),
+    };
+    let named = |name: &str| User::Name(name.to_owned());
+    let id = Id::try_from("frpc").unwrap();
+    // (what SCM names, the blob's user, what is shown)
+    for (live, user, shown) in [
+        (Some(r".\alice"), named(r"HOST\alice"), Some(r"HOST\alice")),
+        (Some(r".\alice"), named("alice"), Some("alice")),
+        (Some(r".\alice"), by_id(ALICE), Some(r"HOST\alice")),
+        (Some(r".\carol"), named("alice"), Some(r".\carol")),
+        (Some(r".\carol"), by_id(ALICE), Some(r".\carol")),
+        (Some(r".\alice"), User::Root, Some(r".\alice")),
+        (None, named("alice"), None),
+        (Some(r".\gone"), named("alice"), Some(r".\gone (no such account)")),
+        (Some(r".\alice"), named(r".\gone"), Some(r".\alice")),
+        // The same text is not looked up.
+        (Some(r".\same"), named(r".\same"), Some(r".\same")),
+        (None, User::Root, None),
+        // Nor is one that differs in case alone: Windows' names have none.
+        (Some(r"CORP\dave"), named(r"corp\DAVE"), Some(r"corp\DAVE")),
+        // A `user.id` that names no account has no spelling: the regenerated definition reports it.
+        (Some(r".\alice"), by_id(NOBODY), Some(r".\alice")),
+    ] {
+        let account = shown_account(&id, live.map(str::to_owned), &user, resolve, lookup).unwrap();
+        assert_eq!(account.as_deref(), shown, "{live:?} for {user:?}");
+    }
+
+    // Whether the two differ is not known.
+    for (live, user) in [
+        (r".\bob", named("alice")),
+        (r".\bob", User::Root),
+        (r".\alice", named(r".\bob")),
+        (r".\alice", by_id(BOB)),
+    ] {
+        let refused = shown_account(&id, Some(live.to_owned()), &user, resolve, lookup)
+            .expect_err("an account that could not be checked is an error")
+            .report()
+            .to_string();
+        assert!(
+            refused.contains("check the account the service `frpc` is registered for")
+                && refused.contains("no domain controller"),
+            "{live} for {user:?}: {refused}"
+        );
+    }
+}
+
+/// An update names the registered account in the default log beside the new one only when it is another, by SID (SCM
+/// stores `HOST\alice` as `.\alice`), and exists. A service that is not hosted has no such log, and its account is not
+/// looked up (a lookup is a call to the system, and may fail for a reason that has nothing to do with the install).
+#[skuld::test]
+fn the_registered_account_is_kept_only_for_a_hosted_service_whose_account_changes() {
+    let old = crate::backend::scm::sid::sid_from_parts(5, &[19]);
+    let new = crate::backend::scm::sid::sid_from_parts(5, &[20]);
     let never = || -> Result<Option<Sid>> { panic!("the registered account was looked up") };
-    let found = crate::backend::scm::sid::sid_from_parts(5, &[19]);
+    let kept = |new: &Sid, registered: Option<&Sid>| {
+        accounts_kept_before_change(true, new, || Ok(registered.cloned())).unwrap()
+    };
 
     assert_eq!(
-        accounts_kept_before_change(false, &old, &new, never).unwrap(),
+        accounts_kept_before_change(false, &new, never).unwrap(),
         None,
         "not hosted"
     );
-    assert_eq!(
-        accounts_kept_before_change(true, &old, &old, never).unwrap(),
-        None,
-        "unchanged"
-    );
-    assert_eq!(
-        accounts_kept_before_change(true, &old, &new, || Ok(Some(found.clone()))).unwrap(),
-        Some(found),
-        "hosted, changed"
+    assert_eq!(kept(&old, Some(&old)), None, "the same account");
+    assert_eq!(kept(&new, None), None, "the registered account is gone");
+    assert_eq!(kept(&new, Some(&old)), Some(old.clone()), "hosted, changed");
+    let unanswered = || Err(Error::os("resolve SID", std::io::Error::other("no domain controller")));
+    assert!(
+        accounts_kept_before_change(true, &new, unanswered).is_err(),
+        "not known to be the same"
     );
 }

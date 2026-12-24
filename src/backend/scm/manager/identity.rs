@@ -20,8 +20,9 @@ use windows_sys::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_INVALID_SID, ERROR_NONE_MAPPED, LocalFree, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authentication::Identity::{
-    LSA_OBJECT_ATTRIBUTES, LSA_UNICODE_STRING, LsaAddAccountRights, LsaClose, LsaNtStatusToWinError, LsaOpenPolicy,
-    POLICY_CREATE_ACCOUNT, POLICY_LOOKUP_NAMES,
+    LSA_HANDLE, LSA_OBJECT_ATTRIBUTES, LSA_UNICODE_STRING, LsaAddAccountRights, LsaClose, LsaFreeMemory,
+    LsaNtStatusToWinError, LsaOpenPolicy, LsaQueryInformationPolicy, POLICY_ACCOUNT_DOMAIN_INFO, POLICY_CREATE_ACCOUNT,
+    POLICY_LOOKUP_NAMES, POLICY_VIEW_LOCAL_INFORMATION, PolicyAccountDomainInformation,
 };
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{
@@ -105,9 +106,9 @@ fn refused_input(action: String, cause: impl Into<BoxError>) -> Error {
 // password ============================================================================================================
 
 /// What a [`PasswordPrompt`] is asked for: the password of real user `account`, whose SID is `sid`, which daemon
-/// `id`, a `kind`, is about to be registered to run as. `account` is unescaped and spelled as the daemon is registered
-/// with it: a task's `user.id` is the SID string, and a service's `user.id` the name it resolves to. `sid` is the
-/// account's, so every spelling of one account has the same: the manager asks once per SID.
+/// `id`, a `kind`, is about to be registered to run as. `account` is unescaped and spelled as the daemon's definition
+/// spells it: a `user.name` as written, a task's `user.id` the SID string, and a service's `user.id` the name it
+/// resolves to. `sid` is the account's, so every spelling of one account has the same: the manager asks once per SID.
 pub struct PasswordRequest<'a> {
     pub account: &'a str,
     pub sid: &'a [u8],
@@ -293,7 +294,7 @@ fn ask_ahead_from(
 
 /// `ConvertStringSidToSidW` + `LookupAccountSidW`: turn a `user.id` SID
 /// string into `DOMAIN\Name` (or bare `Name` for an unqualified/well-known
-/// SID), which is what `ServiceInfo::account_name` needs — SCM has no SID
+/// SID), which is how a service's definition spells it — SCM has no SID
 /// field.
 fn account_name_from_sid_string(sid_str: &str) -> Result<String> {
     resolve_sid_string(sid_str).map(|(_, name, _)| name)
@@ -340,11 +341,12 @@ pub(in crate::backend::scm) fn sid_of_principal(principal: &str) -> Result<Sid> 
 }
 
 /// The SID of the account a service registered as `account`
-/// ([`ScmRegistration::account`](crate::backend::scm::generate::ScmRegistration::account)) runs as: `None` is LocalSystem and a recognised built-in is its well-known SID, neither of which
-/// `LookupAccountNameW` resolves by the spelling goetia registers; a virtual account (`NT SERVICE\<name>`) is
-/// [`virtual_account_sid`], whether or not the service exists; any other account is looked up. A
-/// `written` `user.id` is the SID the spec gave, which the logon gate used too: the name it registers is not
-/// looked up again. A real user's SID is the one [`require_user_account`] found, which the caller keeps.
+/// ([`ScmRegistration::account`](crate::backend::scm::generate::ScmRegistration::account)) runs as: `None` is
+/// LocalSystem and a recognised built-in is its well-known SID, neither of which `LookupAccountNameW` resolves by the
+/// spelling a definition has; a virtual account (`NT SERVICE\<name>`) is [`virtual_account_sid`], whether or not the
+/// service exists; any other account is looked up. A `written` `user.id` is the SID the spec gave, which
+/// [`require_user_account`] uses too: the name it resolves to is not looked up. A real user's SID is the one
+/// [`require_user_account`] found, which the caller keeps.
 pub(crate) fn service_account_sid(account: Option<&str>, written: Option<Written>) -> Result<Sid> {
     if let Some(Written::Sid(sid)) = written {
         return sid_from_string(sid, Some("user.id"));
@@ -519,29 +521,52 @@ fn name_use_kind(use_: i32) -> &'static str {
     }
 }
 
-/// `LookupAccountNameW`: the reverse of [`account_name_from_sid_string`],
-/// needed because [`LsaAddAccountRights`] takes a `PSID`, not a name.
+/// The account `account_name` names, by `LookupAccountNameW`: the reverse of
+/// [`account_name_from_sid_string`], needed because [`LsaAddAccountRights`] takes a `PSID`, not a name.
 /// Returns the SID bytes — the pointer `LsaAddAccountRights` needs is
 /// `sid.as_ptr()`, valid exactly as long as the returned `Vec` is — and the
 /// `SID_NAME_USE` of what the name names. It refuses nothing by kind: a group
 /// or a domain resolves too.
 ///
-/// Strips a leading `.\` (SCM's shorthand for "an account on this
-/// machine", accepted by `CreateServiceW`/`ChangeServiceConfigW`) before
-/// looking up: `LookupAccountNameW` does not understand it and fails the
-/// sizing call with `ERROR_NONE_MAPPED` — confirmed empirically (`.\<local
-/// user>` fails, the bare name and a fully domain-qualified name both
-/// succeed). A bare local account name resolves against the local machine
-/// on its own, so dropping the prefix loses nothing.
+/// `.\name` is an account of this machine only ([`named_account`]).
 ///
 /// `field` is the spec field `account_name` came from, if any.
 pub(crate) fn sid_for_account_name(account_name: &str, field: Option<&str>) -> Result<(Sid, i32)> {
     let subject = subject(field, "account", account_name);
-    let account_name = account_name.strip_prefix(r".\").unwrap_or(account_name);
-    let wide_name = wide_null(account_name).map_err(|e| refused_input(format!("resolve SID for {subject}"), e))?;
-    let action = || format!("resolve SID for {subject}");
+    named_account(account_name, account_domain, |name| {
+        lookup_account_name(name, || format!("resolve SID for {subject}"))
+    })
+}
+
+/// [`sid_for_account_name`] over `look_up`, which looks one name up as `LookupAccountNameW` takes it, and `machine`,
+/// which gives this machine's account domain.
+///
+/// `LookupAccountNameW` does not take `.\name`, and finds the bare `name` in a wider scope too: `NT AUTHORITY`'s
+/// `LocalService`, or the user of the domain the machine is in. So `.\name` is looked up as `<account domain>\name`.
+/// Windows lets a local user have the computer's name, and the bare name is then the machine, a domain: a bare name
+/// that is a domain is looked up once more as `.\name`, and stays the domain when no account has that name.
+fn named_account(
+    account_name: &str,
+    machine: impl FnOnce() -> Result<String>,
+    mut look_up: impl FnMut(&str) -> Result<(Sid, i32)>,
+) -> Result<(Sid, i32)> {
+    if let Some(name) = account_name.strip_prefix(r".\") {
+        return look_up(&format!(r"{}\{name}", machine()?));
+    }
+    let found = look_up(account_name)?;
+    if found.1 != SidTypeDomain || account_name.contains(['\\', '@']) {
+        return Ok(found);
+    }
+    let local = known_account(look_up(&format!(r"{}\{account_name}", machine()?)))?;
+    Ok(local.unwrap_or(found))
+}
+
+/// `LookupAccountNameW` of `account_name`: the SID and `SID_NAME_USE` of what it names. `action` writes what the lookup
+/// was doing, for an error.
+fn lookup_account_name(account_name: &str, action: impl Fn() -> String) -> Result<(Sid, i32)> {
+    let wide_name = wide_null(account_name).map_err(|e| refused_input(action(), e))?;
     let mut use_ = 0;
-    let (bytes, _domain) = lookup_growing(action, |sid, sid_len, domain, domain_len| {
+    let (bytes, _domain) = lookup_growing(&action, |sid, sid_len, domain, domain_len| {
         // SAFETY: `wide_name` is a valid null-terminated wide string; each buffer is null with a zero
         // length or has exactly the length passed beside it (bytes for the SID, units for the domain);
         // the length and `use_` out-params are valid lvalues.
@@ -564,16 +589,15 @@ pub(crate) fn sid_for_account_name(account_name: &str, field: Option<&str>) -> R
 
 // user accounts only ==================================================================================================
 
-/// The SID of an account [`require_user_account`] found to be a user account. Only that function
-/// builds one, so a grant that takes one acts on the SID that was checked.
+/// An account [`require_user_account`] found to be a user account. Only that function builds one, so a grant that
+/// takes one acts on the SID that was checked.
 #[derive(Debug)]
-pub struct UserSid {
+pub struct UserAccount {
     sid: Sid,
-    /// The name of the account, for the grant's errors.
-    account: String,
+    name: String,
 }
 
-impl UserSid {
+impl UserAccount {
     /// The SID of the account.
     pub fn sid(&self) -> &Sid {
         &self.sid
@@ -585,7 +609,7 @@ impl UserSid {
 #[derive(Debug)]
 pub(crate) enum DaemonAccount {
     /// A user account, which [`require_user_account`] checked.
-    User(UserSid),
+    User(UserAccount),
     /// An account that is no user (LocalSystem, a built-in, a virtual account), which needs no password and is
     /// granted no right.
     Service(Sid),
@@ -596,6 +620,15 @@ impl DaemonAccount {
         match self {
             DaemonAccount::User(user) => user.sid(),
             DaemonAccount::Service(sid) => sid,
+        }
+    }
+
+    /// The name SCM is given for this account, which the service's definition spells `spelled`: a user's own name, any
+    /// other account as spelled.
+    pub(crate) fn service_name<'a>(&'a self, spelled: Option<&'a str>) -> Option<&'a str> {
+        match self {
+            DaemonAccount::User(user) => Some(&user.name),
+            DaemonAccount::Service(_) => spelled,
         }
     }
 }
@@ -609,28 +642,33 @@ pub enum Written<'a> {
     Sid(&'a str),
 }
 
-/// Refuses `account` unless it names a user account, and returns the SID it found. A
+/// Refuses `account` unless it names a user account, and returns the SID it found and the name Windows gives that SID
+/// (`DOMAIN\Name`), which is the same for every spelling of the account and which SCM takes: it refuses a bare name. A
 /// `SeServiceLogonRight` granted to a group, a domain or a machine would reach every account in it,
 /// and the right is what installing a service that runs as `account` grants. `written` is what the
 /// user wrote, for the refusal to quote; `None` names `account`. A `user.id` is resolved from the
 /// SID string, so its kind and its SID are those of the SID the user wrote, not of whatever
 /// `account` resolves to by name; any other `account` is looked up by name. Either way it changes
 /// nothing.
-pub fn require_user_account(account: &str, written: Option<Written>) -> Result<UserSid> {
+pub fn require_user_account(account: &str, written: Option<Written>) -> Result<UserAccount> {
     let (field, value) = match written {
         Some(Written::Name(name)) => (Some("user.name"), name),
         Some(Written::Sid(sid)) => (Some("user.id"), sid),
         None => (None, account),
     };
-    let (sid, account, use_) = match written {
-        Some(Written::Sid(sid_str)) => resolve_sid_string(sid_str)?,
+    let (sid, name, use_) = match written {
+        Some(Written::Sid(sid_str)) => resolve_sid_string(sid_str).map(|(sid, name, use_)| (sid, Some(name), use_))?,
         _ => {
             let (sid, use_) = sid_for_account_name(account, field)?;
-            (sid, account.to_string(), use_)
+            (sid, None, use_)
         }
     };
     if use_ == SidTypeUser {
-        return Ok(UserSid { sid, account });
+        let name = match name {
+            Some(name) => name,
+            None => account_name_of_sid(&sid)?,
+        };
+        return Ok(UserAccount { sid, name });
     }
     Err(Error::AccountLookup {
         detail: format!(
@@ -642,6 +680,55 @@ pub fn require_user_account(account: &str, written: Option<Written>) -> Result<U
     })
 }
 
+// Whose registration ==================================================================================================
+
+/// Whether the account a daemon is registered for is the one its blob's user names ([`compared`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::backend::scm) enum AccountMatch {
+    /// The same account, by its SID, however the two are spelled.
+    Same,
+    /// Another account, of this SID, or the blob's user names none.
+    Other(Sid),
+    /// The registration names no account.
+    Missing,
+}
+
+/// Compares the account a registration names as `registered` with the blob's user, whose definition spells it `named`
+/// and whose spec wrote it as `written`. `lookup` finds the SID of either, given `written` for the blob's and `None`
+/// for the registration's. An error when a lookup fails for another reason than "no such account": whether the two
+/// differ is then not known.
+pub(in crate::backend::scm) fn compared(
+    registered: &str,
+    named: &str,
+    written: Option<Written<'_>>,
+    lookup: impl Fn(&str, Option<Written<'_>>) -> Result<Sid>,
+) -> Result<AccountMatch> {
+    let Some(registered) = known_account(lookup(registered, None))? else {
+        return Ok(AccountMatch::Missing);
+    };
+    let named = known_account(lookup(named, written))?;
+    Ok(if named.as_ref() == Some(&registered) {
+        AccountMatch::Same
+    } else {
+        AccountMatch::Other(registered)
+    })
+}
+
+/// What the lookup of an account found, `None` when the system says no such account exists. Any other failure of the
+/// lookup is the error.
+pub(in crate::backend::scm) fn known_account<T>(lookup: Result<T>) -> Result<Option<T>> {
+    match lookup {
+        Ok(found) => Ok(Some(found)),
+        Err(Error::AccountLookup { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// How a definition shows the account `text` of a registration that names no account ([`AccountMatch::Missing`]).
+pub(in crate::backend::scm) fn unmapped(text: &str) -> String {
+    format!("{text} (no such account)")
+}
+
 // Logon rights ========================================================================================================
 
 fn nt_error(context: &str, status: i32) -> Error {
@@ -649,6 +736,59 @@ fn nt_error(context: &str, status: i32) -> Error {
     // cannot fail.
     let win32 = unsafe { LsaNtStatusToWinError(status) };
     Error::os(context, std::io::Error::from_raw_os_error(win32 as i32))
+}
+
+/// The machine's local security policy, open until this is dropped.
+struct Policy(LSA_HANDLE);
+
+impl Policy {
+    /// Opens it for `access`; `purpose` says what for, in an error.
+    fn open(access: i32, purpose: impl FnOnce() -> String) -> Result<Policy> {
+        let mut handle: LSA_HANDLE = 0;
+        let object_attributes = LSA_OBJECT_ATTRIBUTES::default();
+        // SAFETY: `object_attributes` is a valid, zeroed `LSA_OBJECT_ATTRIBUTES`
+        // (per its own `Default` impl); `systemname: null` targets the local
+        // system; `handle` is a valid out-param.
+        let status = unsafe { LsaOpenPolicy(std::ptr::null(), &object_attributes, access as u32, &mut handle) };
+        if status != 0 {
+            return Err(nt_error(
+                &format!("open the local security policy to {}", purpose()),
+                status,
+            ));
+        }
+        Ok(Policy(handle))
+    }
+}
+
+impl Drop for Policy {
+    fn drop(&mut self) {
+        // SAFETY: `open` opened the handle, and it is closed here alone.
+        unsafe {
+            LsaClose(self.0);
+        }
+    }
+}
+
+/// The name of the domain this machine's own accounts are in: the computer's, or on a domain controller the domain's.
+/// Any user may read it.
+fn account_domain() -> Result<String> {
+    const PURPOSE: &str = "read the name of this machine's account domain";
+    let policy = Policy::open(POLICY_VIEW_LOCAL_INFORMATION, || PURPOSE.to_owned())?;
+    let mut info: *mut std::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: `policy` is open; `info` is a valid out-param.
+    let status = unsafe { LsaQueryInformationPolicy(policy.0, PolicyAccountDomainInformation, &mut info) };
+    if status != 0 {
+        return Err(nt_error(PURPOSE, status));
+    }
+    // SAFETY: on success `info` points at a `POLICY_ACCOUNT_DOMAIN_INFO`, whose name is `Length` bytes of UTF-16 at
+    // `Buffer`; both are live until freed below, which is once, after the last read.
+    unsafe {
+        let name = (*info.cast::<POLICY_ACCOUNT_DOMAIN_INFO>()).DomainName;
+        let units = std::slice::from_raw_parts(name.Buffer, usize::from(name.Length) / 2);
+        let domain = String::from_utf16_lossy(units);
+        LsaFreeMemory(info);
+        Ok(domain)
+    }
 }
 
 /// A logon right an install grants the account its daemon runs as: what the account must hold for
@@ -676,32 +816,12 @@ impl Right {
 /// account that already has the right is unaffected, so this is safe to
 /// call again on a later install of the same account. `user` is the account [`require_user_account`]
 /// checked; the grant does no lookup of its own.
-pub fn grant_logon_right(user: &UserSid, right: Right) -> Result<()> {
-    let UserSid {
-        sid: sid_buf,
-        account: account_name,
-    } = user;
+pub fn grant_logon_right(user: &UserAccount, right: Right) -> Result<()> {
+    let UserAccount { sid: sid_buf, name } = user;
     let right_name = right.name();
-
-    let mut policy_handle: isize = 0;
-    let object_attributes = LSA_OBJECT_ATTRIBUTES::default();
-    // SAFETY: `object_attributes` is a valid, zeroed `LSA_OBJECT_ATTRIBUTES`
-    // (per its own `Default` impl); `systemname: null` targets the local
-    // system; `policy_handle` is a valid out-param.
-    let status = unsafe {
-        LsaOpenPolicy(
-            std::ptr::null(),
-            &object_attributes,
-            (POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES) as u32,
-            &mut policy_handle,
-        )
-    };
-    if status != 0 {
-        return Err(nt_error(
-            &format!("open the local security policy to grant `{account_name}` {right_name}"),
-            status,
-        ));
-    }
+    let policy = Policy::open(POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES, || {
+        format!("grant `{name}` {right_name}")
+    })?;
 
     // `LSA_UNICODE_STRING::Length`/`MaximumLength` are byte counts.
     let mut right_text: Vec<u16> = right_name.encode_utf16().collect();
@@ -712,23 +832,17 @@ pub fn grant_logon_right(user: &UserSid, right: Right) -> Result<()> {
         Buffer: right_text.as_mut_ptr(),
     };
 
-    // SAFETY: `policy_handle` was just opened with `POLICY_CREATE_ACCOUNT`;
+    // SAFETY: `policy` was opened with `POLICY_CREATE_ACCOUNT`;
     // `sid_buf` is a valid `PSID` buffer live for this call; `right` points
     // into `right_text`, which outlives this call.
-    let add_status = unsafe { LsaAddAccountRights(policy_handle, sid_buf.as_ptr() as PSID, &right, 1) };
-
-    // SAFETY: `policy_handle` was successfully opened above and is closed
-    // exactly once, after its last use.
-    unsafe {
-        LsaClose(policy_handle);
-    }
+    let add_status = unsafe { LsaAddAccountRights(policy.0, sid_buf.as_ptr() as PSID, &right, 1) };
 
     if add_status != 0 {
-        return Err(nt_error(&format!("grant `{account_name}` {right_name}"), add_status));
+        return Err(nt_error(&format!("grant `{name}` {right_name}"), add_status));
     }
     Ok(())
 }
 
 #[cfg(test)]
 #[path = "identity_tests.rs"]
-mod identity_tests;
+pub(in crate::backend::scm) mod identity_tests;

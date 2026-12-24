@@ -14,7 +14,7 @@ use windows::Win32::System::Variant::VariantTimeToSystemTime;
 use windows::core::HRESULT;
 
 use super::clock::local_to_system_in;
-use crate::backend::scm::instance::{InstanceId, TaskAccount, TaskPath};
+use crate::backend::scm::instance::{InstanceId, Principal, TaskPath};
 use crate::backend::scm::runs::unfinished_change;
 use crate::error::{Error, Result, find};
 
@@ -75,14 +75,14 @@ pub(crate) trait TaskApi: Send + Sync {
     fn names(&self) -> Result<Vec<String>>;
 
     /// Registers the task `xml` describes as `who`. `update` replaces an existing task, and a create
-    /// leaves one alone ([`Registration::Raced`]). `password` is for a [`TaskAccount::User`] only;
+    /// leaves one alone ([`Registration::Raced`]). `password` is for a [`Principal::User`] only;
     /// `None` keeps the credentials a task being updated has stored; a `password` Task Scheduler finds wrong is
     /// [`Error::TaskPasswordRejected`]. A create makes `\Goetia` first.
     fn register(
         &self,
         path: &TaskPath,
         xml: &str,
-        who: &TaskAccount,
+        who: &Principal,
         password: Option<&str>,
         update: bool,
     ) -> Result<Registration>;

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use goetia::backend::scm::manager::{PasswordPrompt, PasswordRequest};
 use goetia::error::PromptError;
-use goetia::spec::DaemonKind;
+use goetia::spec::{AccountId, DaemonKind, User};
 
 use super::{cleanup, cmd, install_lock};
 
@@ -32,6 +32,17 @@ impl LocalUserGuard {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The account in each spelling a `user:` may have on Windows: the bare name, `.\name`, `HOST\name` and the SID.
+    pub fn spellings(&self) -> [User; 4] {
+        let host = std::env::var("COMPUTERNAME").expect("Windows sets COMPUTERNAME");
+        [
+            User::Name(self.name.clone()),
+            User::Name(format!(r".\{}", self.name)),
+            User::Name(format!(r"{host}\{}", self.name)),
+            User::Id(AccountId::Sid(goetia::testing::shown_sid(&self.sid()))),
+        ]
     }
 
     pub fn sid(&self) -> Vec<u8> {
