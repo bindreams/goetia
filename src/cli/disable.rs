@@ -7,7 +7,7 @@ use clap::Args as ClapArgs;
 use super::ExitCode;
 use super::interactive::InteractiveArgs;
 use super::support::{IdVerbCall, run_id_verb};
-use crate::error::Result;
+use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
 
 #[derive(ClapArgs, Debug)]
@@ -19,12 +19,12 @@ pub struct Args {
     pub interactive: InteractiveArgs,
 }
 
-pub fn run(
+pub(crate) fn run(
     args: &Args,
     get_manager: &dyn Fn() -> Result<Box<dyn ServiceManager>>,
     is_elevated: &dyn Fn() -> bool,
     out: &mut dyn Write,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     run_id_verb(
         IdVerbCall {

@@ -21,7 +21,7 @@ use clap::Args as ClapArgs;
 use super::ExitCode;
 use super::refusal::{Lines, Mood, NotRefused};
 use super::support::{load_and_warn, print_error, print_line};
-use crate::error::Result;
+use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
 
 #[derive(ClapArgs, Debug)]
@@ -31,11 +31,11 @@ pub struct Args {
     pub file: PathBuf,
 }
 
-pub fn run(
+pub(crate) fn run(
     args: &Args,
     get_manager: &dyn Fn() -> Result<Box<dyn ServiceManager>>,
     out: &mut dyn Write,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     let spec = match load_and_warn(&args.file, err) {
         Ok(spec) => spec,
@@ -81,7 +81,7 @@ pub fn run(
             let _ = write!(out, "{spec_diff}");
         }
         NotRefused::Stale { from_version } => {
-            print_line(out, None, Some(spec.common().id.as_str()), |sink| {
+            print_line(out, Some(spec.common().id.as_str()), |sink| {
                 write!(sink, "would be regenerated (built by goetia {from_version})")
             });
         }

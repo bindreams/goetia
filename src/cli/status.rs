@@ -10,7 +10,7 @@ use clap::Args as ClapArgs;
 use super::ExitCode;
 use super::report::{self, DaemonReport, Report};
 use super::support::{parse_id, partition_installed, print_undetermined_warnings, print_unusable_warnings};
-use crate::error::{Error, Result};
+use crate::error::{Error, EscapedStream, Result};
 use crate::manager::ServiceManager;
 use crate::spec::DaemonKind;
 
@@ -20,12 +20,12 @@ pub struct Args {
     pub ids: Vec<String>,
 }
 
-pub fn run(
+pub(crate) fn run(
     args: &Args,
     json: bool,
     get_manager: &dyn Fn() -> Result<Box<dyn ServiceManager>>,
     out: &mut dyn Write,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     let mgr = match get_manager() {
         Ok(mgr) => mgr,
@@ -67,7 +67,7 @@ pub fn run(
 
 /// `report::unavailable` always maps to exit 1; taken from
 /// `report::exit_code` here so json and text agree.
-fn unavailable(e: Error, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+fn unavailable(e: Error, json: bool, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     let report = report::unavailable(e);
     if json {
         return report::emit(&report, out, err);
@@ -76,7 +76,7 @@ fn unavailable(e: Error, json: bool, out: &mut dyn Write, err: &mut dyn Write) -
     report::exit_code(&report)
 }
 
-fn status_all(mgr: &dyn ServiceManager, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+fn status_all(mgr: &dyn ServiceManager, json: bool, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     let (index, report) = match mgr.list().map(partition_installed) {
         Ok(index) => {
             let report = report::from_index(&index, &report::display_zone());
@@ -102,7 +102,7 @@ fn status_all(mgr: &dyn ServiceManager, json: bool, out: &mut dyn Write, err: &m
     report::exit_code(&report)
 }
 
-fn print_text(report: &Report, out: &mut dyn Write, err: &mut dyn Write) {
+fn print_text(report: &Report, out: &mut dyn Write, err: &mut EscapedStream<'_>) {
     print_daemons(report, out);
     report::print_errors(report, err);
 }

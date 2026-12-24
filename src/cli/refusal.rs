@@ -9,9 +9,9 @@ use std::io::Write;
 use std::ops::ControlFlow;
 
 use super::ExitCode;
-use super::support::print_line;
+use super::support::{Label, print_labeled, print_line};
 use crate::decide::{self, Outcome};
-use crate::error::{Reason, Sink};
+use crate::error::{EscapedStream, Reason, Sink};
 use crate::spec::Id;
 
 /// Whether the outcome happened or is the one the command would meet: `install` says `refused`,
@@ -48,7 +48,7 @@ impl Lines<'_> {
         &self,
         outcome: &'o Outcome,
         out: &mut dyn Write,
-        err: &mut dyn Write,
+        err: &mut EscapedStream<'_>,
     ) -> ControlFlow<ExitCode, NotRefused<'o>> {
         ControlFlow::Break(match outcome {
             Outcome::Conflict {
@@ -70,7 +70,7 @@ impl Lines<'_> {
         artifact_diff: &str,
         unclearable_recovery: Option<&str>,
         out: &mut dyn Write,
-        err: &mut dyn Write,
+        err: &mut EscapedStream<'_>,
     ) -> ExitCode {
         // `--force` is named only where it resolves the conflict (see `decide`).
         let line = match (unclearable_recovery, self.mood) {
@@ -85,7 +85,7 @@ impl Lines<'_> {
         ExitCode::Conflict
     }
 
-    fn foreign(&self, recovery: &str, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+    fn foreign(&self, recovery: &str, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
         let mood = refused(self.mood);
         self.emit("", out, err, |sink| {
             write!(sink, "{mood}: not a goetia-managed service. {recovery}")
@@ -93,7 +93,7 @@ impl Lines<'_> {
         ExitCode::Error
     }
 
-    fn other_daemon(&self, installed: &Id, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+    fn other_daemon(&self, installed: &Id, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
         let mood = refused(self.mood);
         self.emit("", out, err, |sink| {
             write!(sink, "{mood}: {}", decide::other_daemon_refusal(installed.as_str()))
@@ -101,7 +101,13 @@ impl Lines<'_> {
         ExitCode::Error
     }
 
-    fn unusable(&self, reason: &Reason, recovery: Option<&str>, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+    fn unusable(
+        &self,
+        reason: &Reason,
+        recovery: Option<&str>,
+        out: &mut dyn Write,
+        err: &mut EscapedStream<'_>,
+    ) -> ExitCode {
         let mood = refused(self.mood);
         self.emit("", out, err, |sink| {
             write!(sink, "{mood}: ")?;
@@ -117,11 +123,17 @@ impl Lines<'_> {
 
     /// Writes the line `body` writes, led by the id, to both streams: to `out` with `diff` under
     /// it, and to `err` as `error: <line>`.
-    fn emit(&self, diff: &str, out: &mut dyn Write, err: &mut dyn Write, body: impl Fn(&mut Sink) -> fmt::Result) {
+    fn emit(
+        &self,
+        diff: &str,
+        out: &mut dyn Write,
+        err: &mut EscapedStream<'_>,
+        body: impl Fn(&mut Sink) -> fmt::Result,
+    ) {
         let id = Some(self.id.as_str());
-        print_line(out, None, id, &body);
+        print_line(out, id, &body);
         let _ = write!(out, "{diff}");
-        print_line(err, Some("error"), id, &body);
+        print_labeled(err, Label::Error, id, &body);
     }
 }
 
