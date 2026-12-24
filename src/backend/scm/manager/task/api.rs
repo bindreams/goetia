@@ -106,10 +106,13 @@ pub(crate) trait TaskApi: Send + Sync {
 
     fn info(&self, path: &TaskPath) -> Result<TaskInfo>;
 
-    /// Starts the task now (`Run`) and returns the run it names, once that run is no longer queued: a run that has
-    /// begun is then listed until it ends. Never `RunEx` with
-    /// `TASK_RUN_IGNORE_CONSTRAINTS`: it bypasses `IgnoreNew`, so it would start a second instance
-    /// beside a run that is alive.
+    /// Asks for a start of the task (`Run`) and returns once Task Scheduler has accepted it: the run may still be
+    /// queued, or be none (`IgnoreNew`). Never `RunEx` with `TASK_RUN_IGNORE_CONSTRAINTS`: it bypasses `IgnoreNew`,
+    /// so it would start a second instance beside a run that is alive.
+    fn start(&self, path: &TaskPath) -> Result<()>;
+
+    /// [`Self::start`], and the run it names, once that run is no longer queued: a run that has begun is then listed
+    /// until it ends.
     fn run(&self, path: &TaskPath) -> Result<Started>;
 
     /// Asks Task Scheduler to end the run `instance`. A run that has ended is not listed, so it is

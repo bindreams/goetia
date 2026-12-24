@@ -537,6 +537,7 @@ fn a_query_of_a_missing_task_is_not_installed(#[fixture(scm_group)] _group: &Gro
     for result in [
         Com.instances(&path).map(drop),
         Com.info(&path).map(drop),
+        Com.start(&path),
         Com.run(&path).map(drop),
     ] {
         assert!(matches!(result, Err(Error::NotInstalled { .. })), "{result:?}");

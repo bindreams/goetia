@@ -179,8 +179,8 @@ fn unless_gone<T>(read: windows::core::Result<T>) -> windows::core::Result<Optio
     }
 }
 
-/// `read` of an instance (its `EnginePID`, its `State`, a `Refresh`), as `None` if the instance has ended: the entry stays in the
-/// listing a moment after the run, and no longer offers its pid. Any other failure is the read's.
+/// `read` of an instance (its `EnginePID`, its `State`, a `Refresh`), as `None` if the instance has ended: the entry
+/// stays in the listing a moment after the run, and no longer offers its pid. Any other failure is the read's.
 ///
 /// Measured (KB note "A listed instance's pid was always the action's own process, and the entry
 /// became unreadable before the pid was freed"): the end of a run is the only failure the read has,
@@ -274,6 +274,19 @@ fn started_pid(
 // The trait -----------------------------------------------------------------------------------------------------------
 
 impl Com {
+    /// `Run` of the task at `path`, and what `read` makes of the instance it returned. Never `RunEx` with
+    /// `TASK_RUN_IGNORE_CONSTRAINTS`: that flag bypasses `IgnoreNew`, which is what keeps a second instance from
+    /// starting beside a live one.
+    fn request_run<T>(&self, path: &TaskPath, read: impl Fn(&IRunningTask) -> windows::core::Result<T>) -> Result<T> {
+        Session::open()?
+            .with_task(path.as_str(), "start", |task| {
+                // SAFETY: a call on a live interface; no parameters for the action.
+                read(&unsafe { task.Run(&VARIANT::default())? })
+            })
+            .map_err(|e| disabled_run(e, path.name()))?
+            .ok_or_else(|| not_installed(path))
+    }
+
     fn register_at(
         &self,
         path: &str,
@@ -486,21 +499,18 @@ impl TaskApi for Com {
             .ok_or_else(|| not_installed(path))
     }
 
-    /// `Run`, never `RunEx` with `TASK_RUN_IGNORE_CONSTRAINTS`: that flag bypasses `IgnoreNew`, which
-    /// is what keeps a second instance from starting beside a live one.
+    fn start(&self, path: &TaskPath) -> Result<()> {
+        self.request_run(path, |_| Ok(()))
+    }
+
     fn run(&self, path: &TaskPath) -> Result<Started> {
-        let session = Session::open()?;
-        let (guid, pid) = session
-            .with_task(path.as_str(), "start", |task| {
-                // SAFETY: calls on live interfaces; no parameters for the action.
-                unsafe {
-                    let instance = task.Run(&VARIANT::default())?;
-                    let pid = started_pid(|| instance.State(), || instance.Refresh(), || instance.EnginePID())?;
-                    Ok((instance.InstanceGuid()?.to_string(), pid))
-                }
-            })
-            .map_err(|e| disabled_run(e, path.name()))?
-            .ok_or_else(|| not_installed(path))?;
+        let (guid, pid) = self.request_run(path, |instance| {
+            // SAFETY: calls on a live interface.
+            unsafe {
+                let pid = started_pid(|| instance.State(), || instance.Refresh(), || instance.EnginePID())?;
+                Ok((instance.InstanceGuid()?.to_string(), pid))
+            }
+        })?;
         Ok(Started {
             id: instance_id(&guid)?,
             pid,

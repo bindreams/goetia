@@ -29,6 +29,7 @@ pub(crate) enum Call {
     Delete(String),
     Instances(String),
     Info(String),
+    Start(String),
     Run(String),
     Stop(String, InstanceId),
 }
@@ -49,6 +50,7 @@ struct Script {
     delete: VecDeque<Reply<bool>>,
     instances: VecDeque<Reply<Vec<Instance>>>,
     info: VecDeque<Reply<TaskInfo>>,
+    start: VecDeque<Reply<()>>,
     run: VecDeque<Reply<Started>>,
     stop: VecDeque<Reply<()>>,
 }
@@ -100,6 +102,7 @@ impl Fake {
             ("delete", script.delete.len()),
             ("instances", script.instances.len()),
             ("info", script.info.len()),
+            ("start", script.start.len()),
             ("run", script.run.len()),
             ("stop", script.stop.len()),
         ];
@@ -133,6 +136,10 @@ impl Fake {
 
     pub(crate) fn on_info(&self, reply: Result<TaskInfo>) -> &Self {
         self.state(|s| &mut s.info, reply)
+    }
+
+    pub(crate) fn on_start(&self, reply: Result<()>) -> &Self {
+        self.state(|s| &mut s.start, reply)
     }
 
     pub(crate) fn on_run(&self, reply: Result<Started>) -> &Self {
@@ -235,6 +242,10 @@ impl TaskApi for Fake {
 
     fn info(&self, path: &TaskPath) -> Result<TaskInfo> {
         self.answer(Call::Info(path.as_str().to_owned()), |s| &mut s.info)
+    }
+
+    fn start(&self, path: &TaskPath) -> Result<()> {
+        self.answer(Call::Start(path.as_str().to_owned()), |s| &mut s.start)
     }
 
     fn run(&self, path: &TaskPath) -> Result<Started> {

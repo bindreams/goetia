@@ -13,7 +13,6 @@ use super::super::support::{
 use super::*;
 use crate::backend::Backend;
 use crate::backend::scm::manager::WindowsSnapshot;
-use crate::backend::scm::manager::task::api::Started;
 use crate::backend::scm::manager::task::fake::{Call, Fake};
 use crate::backend::scm::runs::MarkerCheck;
 use crate::backend::scm::runs::RunOutcome;
@@ -752,35 +751,15 @@ fn kill_of_an_idle_task_is_not_running() {
 
 // Start ===============================================================================================================
 
-/// `start` is `Run` and returns: never `RunEx` with `TASK_RUN_IGNORE_CONSTRAINTS` (the boundary has no
-/// such call), and nothing is read first or after.
+/// `start` only asks: it does not wait for the run to begin, as `run` does, and reads nothing first or after.
 #[skuld::test]
-fn start_calls_run_and_never_run_ex_with_ignore_constraints() {
+fn start_asks_for_a_start_and_follows_nothing() {
     let fake = Fake::new();
-    fake.on_run(Ok(Started {
-        id: instance_id(1),
-        pid: Some(4242),
-    }));
+    fake.on_start(Ok(()));
 
     scm(&fake).task_start(&id()).unwrap();
 
-    assert_eq!(fake.calls(), [Call::Run(PATH.to_owned())]);
-    fake.finish();
-}
-
-/// A task that was ignored (a live run, `IgnoreNew`) answers a `Run` with a GUID and no pid: a start
-/// that was accepted.
-#[skuld::test]
-fn a_start_that_started_nothing_is_still_a_start_that_was_accepted() {
-    let fake = Fake::new();
-    fake.on_run(Ok(Started {
-        id: instance_id(1),
-        pid: None,
-    }));
-
-    scm(&fake).task_start(&id()).unwrap();
-
-    assert_eq!(fake.calls(), [Call::Run(PATH.to_owned())]);
+    assert_eq!(fake.calls(), [Call::Start(PATH.to_owned())]);
     fake.finish();
 }
 
@@ -793,10 +772,7 @@ fn restart_stops_then_starts_and_starts_when_an_ended_instance_is_still_listed()
     // The entry is listed and its process is not there: no process has this pid.
     fake.on_instances(one(NO_SUCH_PID))
         .on_instances(one(NO_SUCH_PID))
-        .on_run(Ok(Started {
-            id: instance_id(2),
-            pid: Some(5252),
-        }));
+        .on_start(Ok(()));
     let manager = scm(&fake);
     let task = || WindowsSnapshot::Task(snapshot_of(&task_spec(None), false));
 
@@ -806,7 +782,7 @@ fn restart_stops_then_starts_and_starts_when_an_ended_instance_is_still_listed()
 
     assert_eq!(
         fake.calls(),
-        [instances_call(), instances_call(), Call::Run(PATH.to_owned())]
+        [instances_call(), instances_call(), Call::Start(PATH.to_owned())]
     );
     fake.finish();
 }
