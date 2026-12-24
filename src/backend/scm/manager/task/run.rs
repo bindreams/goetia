@@ -67,7 +67,7 @@ pub(super) fn identify(started: Option<&Started>, live: &[Instance], appeared: &
         // The instance `Run` named, by its GUID and in one place, whatever pid `Run` returned: a listed
         // instance is alive, so it is waited for even if its record has appeared (the shim writes it
         // before the process is gone). Not listed, a record of it is a run that began and ended before
-        // it was asked (`EnginePID` reads `SCHED_E_TASK_NOT_RUNNING`), and that run is ours.
+        // it was asked, and that run is ours.
         if let Some(instance) = live.iter().find(|instance| instance.id == started.id) {
             return Identity::Live {
                 id: started.id,
@@ -205,7 +205,7 @@ fn unrecorded(id: &Id, reason: &str, source: Option<Error>) -> Error {
     }
 }
 
-/// A run that began, whose exit goetia cannot establish because `what` failed with `cause`.
+/// A run that may have begun, whose exit goetia cannot establish because `what` failed with `cause`.
 fn unfollowed(id: &Id, what: &str, cause: Error) -> Error {
     unrecorded(id, &format!("goetia could not {what}"), Some(cause))
 }
@@ -235,7 +235,7 @@ impl Scm {
     ///
     /// 1. The pin is taken, which lists the records there are, and the log's length is measured: what
     ///    the request needs, before it is sent. A failure of either is the call's error with nothing sent.
-    /// 2. `Run` is asked for. A failure is the call's error.
+    /// 2. `Run` is asked for. A failure is the call's error; one to read an accepted start is as step 3's.
     /// 3. The runs that are alive are read, and the records that appeared after the pin, and
     ///    [`identify`] says which run was ours. A failure from here is a run that may have begun:
     ///    [`Error::RunUnrecorded`].
@@ -247,8 +247,9 @@ impl Scm {
     ///    Scheduler stops listing an instance a second before its shim ends. The same read ends every run that is
     ///    followed as ended, one whose process was gone at the open included.
     ///
-    /// There is no wait for a pid or for the listing to drop: every listed run has a pid (L1), and
-    /// starts are accepted while an ended run is listed (L2).
+    /// There is no wait here for a pid or for the listing to drop: [`TaskApi::run`](super::api::TaskApi::run) returns
+    /// once the run is no longer queued, every listed run has a pid (L1), and starts are accepted while an ended run is
+    /// listed (L2).
     pub(super) fn task_begin_run_with<P: Processes>(
         &self,
         snapshot: TaskSnapshot,
@@ -266,7 +267,10 @@ impl Scm {
             .map(|path| output::length_of(&path).map(|offset| (path, offset)))
             .transpose()?;
 
-        let started = self.tasks.run(&path)?;
+        let started = self
+            .tasks
+            .run(&path)?
+            .map_err(|e| unfollowed(&id, "tell which run it began", e))?;
 
         let live = live_runs(&*self.tasks, "run", &id, &path, |pid| processes.alive(pid))
             .map_err(|e| unfollowed(&id, "tell which run it began", e))?;

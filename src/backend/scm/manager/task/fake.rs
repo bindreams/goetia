@@ -29,6 +29,7 @@ pub(crate) enum Call {
     Delete(String),
     Instances(String),
     Info(String),
+    Start(String),
     Run(String),
     Stop(String, InstanceId),
 }
@@ -49,7 +50,8 @@ struct Script {
     delete: VecDeque<Reply<bool>>,
     instances: VecDeque<Reply<Vec<Instance>>>,
     info: VecDeque<Reply<TaskInfo>>,
-    run: VecDeque<Reply<Started>>,
+    start: VecDeque<Reply<()>>,
+    run: VecDeque<Reply<Result<Started>>>,
     stop: VecDeque<Reply<()>>,
 }
 
@@ -100,6 +102,7 @@ impl Fake {
             ("delete", script.delete.len()),
             ("instances", script.instances.len()),
             ("info", script.info.len()),
+            ("start", script.start.len()),
             ("run", script.run.len()),
             ("stop", script.stop.len()),
         ];
@@ -135,8 +138,18 @@ impl Fake {
         self.state(|s| &mut s.info, reply)
     }
 
+    pub(crate) fn on_start(&self, reply: Result<()>) -> &Self {
+        self.state(|s| &mut s.start, reply)
+    }
+
+    /// An accepted start that named this run, or one that was not accepted.
     pub(crate) fn on_run(&self, reply: Result<Started>) -> &Self {
-        self.state(|s| &mut s.run, reply)
+        self.state(|s| &mut s.run, reply.map(Ok))
+    }
+
+    /// An accepted start whose instance could not be read.
+    pub(crate) fn on_run_unread(&self, failed: crate::error::Error) -> &Self {
+        self.state(|s| &mut s.run, Ok(Err(failed)))
     }
 
     pub(crate) fn on_stop(&self, reply: Result<()>) -> &Self {
@@ -237,7 +250,11 @@ impl TaskApi for Fake {
         self.answer(Call::Info(path.as_str().to_owned()), |s| &mut s.info)
     }
 
-    fn run(&self, path: &TaskPath) -> Result<Started> {
+    fn start(&self, path: &TaskPath) -> Result<()> {
+        self.answer(Call::Start(path.as_str().to_owned()), |s| &mut s.start)
+    }
+
+    fn run(&self, path: &TaskPath) -> Result<Result<Started>> {
         self.answer(Call::Run(path.as_str().to_owned()), |s| &mut s.run)
     }
 

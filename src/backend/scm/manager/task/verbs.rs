@@ -367,7 +367,7 @@ impl Scm {
     /// A run that is alive makes it start nothing (`IgnoreNew`), which is no failure. A restart's start
     /// is [`Self::task_request_start_after_stop`], which refuses over a run that is alive.
     pub(in crate::backend::scm) fn task_start(&self, id: &Id) -> Result<()> {
-        self.tasks.run(&TaskPath::of(id)).map(|_| ())
+        self.tasks.start(&TaskPath::of(id))
     }
 
     /// The start of a restart: [`Self::task_request_start_after_stop_with`] over the machine's processes.

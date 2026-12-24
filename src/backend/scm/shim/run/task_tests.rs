@@ -1239,7 +1239,14 @@ impl TaskApi for StopsDuring {
         unreachable!("task mode reads its own task only")
     }
 
-    fn run(&self, _: &TaskPath) -> crate::error::Result<crate::backend::scm::manager::task::api::Started> {
+    fn start(&self, _: &TaskPath) -> crate::error::Result<()> {
+        unreachable!("task mode reads its own task only")
+    }
+
+    fn run(
+        &self,
+        _: &TaskPath,
+    ) -> crate::error::Result<crate::error::Result<crate::backend::scm::manager::task::api::Started>> {
         unreachable!("task mode reads its own task only")
     }
 
