@@ -14,9 +14,11 @@ pub mod budget;
 pub mod conformance;
 pub mod fake;
 pub(crate) mod flow;
+pub(crate) mod log_tail;
 pub(crate) mod output;
 
 pub use budget::Budget;
+pub use log_tail::{Excerpt, Line, LogPlace, LogTail, NoLog};
 
 use std::io::Write;
 use std::time::SystemTime;

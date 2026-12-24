@@ -1,0 +1,165 @@
+//! The tail of a log file, on real files in temporary directories.
+
+use std::fs;
+use std::io::Write as _;
+
+use tempfile::TempDir;
+
+use super::*;
+
+/// The plain open; what the Windows backend's refuses is tested beside it.
+fn open(path: &Path) -> io::Result<Option<File>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A log that holds `before`, and the directory it is in.
+fn log_holding(before: &[u8]) -> (TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.log");
+    fs::write(&path, before).unwrap();
+    (dir, path)
+}
+
+/// The lines of `since`, and whether the file was found emptied.
+#[track_caller]
+fn lines_of(excerpt: Excerpt) -> (Vec<Line>, bool) {
+    match excerpt {
+        Excerpt::Lines { lines, emptied, .. } => (lines, emptied),
+        other => panic!("expected lines: {other:?}"),
+    }
+}
+
+/// What a log that holds `before` at the mark shows once `added` is appended.
+#[track_caller]
+fn gained(before: &[u8], added: &[u8]) -> Vec<String> {
+    let (_dir, path) = log_holding(before);
+    let mark = FileMark::measure(path.clone(), open);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(added)
+        .unwrap();
+    let (lines, emptied) = lines_of(mark.since());
+    assert!(!emptied);
+    lines
+        .into_iter()
+        .map(|line| {
+            assert_eq!(line.cut, None);
+            String::from_utf8(line.bytes).unwrap()
+        })
+        .collect()
+}
+
+#[skuld::test]
+fn only_what_the_start_added_is_shown() {
+    assert_eq!(gained(b"old\nolder\n", b"new\nnewer\n"), ["new", "newer"]);
+    assert_eq!(gained(b"an old line's start, ", b"its end\nnew\n"), ["its end", "new"]);
+}
+
+#[skuld::test]
+fn the_last_ten_lines_are_shown_in_order() {
+    let added: String = (1..=25).map(|n| format!("line {n}\n")).collect();
+    let expected: Vec<String> = (16..=25).map(|n| format!("line {n}")).collect();
+    assert_eq!(gained(b"old\n", added.as_bytes()), expected);
+}
+
+/// The lines are found across the blocks the file is read in.
+#[skuld::test]
+fn long_and_empty_lines_are_told_apart_across_blocks() {
+    let line = "x".repeat(4000);
+    let added = format!("\n{line}\n\n{line}\n{line}\n");
+    assert_eq!(gained(b"", added.as_bytes()), ["", &line, "", &line, &line]);
+}
+
+#[skuld::test]
+fn a_last_line_without_newline_is_shown() {
+    assert_eq!(gained(b"", b"one\ntwo"), ["one", "two"]);
+}
+
+#[skuld::test]
+fn a_crlf_is_a_line_end_and_any_other_cr_is_text() {
+    assert_eq!(gained(b"", b"one\r\ntw\ro\r\nthree\r"), ["one", "tw\ro", "three\r"]);
+}
+
+#[skuld::test]
+fn a_file_that_gained_nothing_shows_no_line() {
+    assert_eq!(gained(b"old\n", b""), [""; 0]);
+}
+
+#[skuld::test]
+fn a_file_that_is_not_there_gained_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = FileMark::measure(dir.path().join("x.log"), open);
+    assert_eq!(lines_of(mark.since()), (vec![], false));
+}
+
+#[skuld::test]
+fn a_file_made_during_the_start_is_shown_from_its_beginning() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.log");
+    let mark = FileMark::measure(path.clone(), open);
+    fs::write(&path, "new\n").unwrap();
+    assert_eq!(lines_of(mark.since()), (vec![Line::new(b"new".to_vec(), 3)], false));
+}
+
+#[skuld::test]
+fn a_file_shorter_than_its_mark_is_read_from_its_beginning() {
+    let (_dir, path) = log_holding(b"old\nolder\n");
+    let mark = FileMark::measure(path.clone(), open);
+    fs::write(&path, "new\n").unwrap();
+    assert_eq!(lines_of(mark.since()), (vec![Line::new(b"new".to_vec(), 3)], true));
+}
+
+/// The CR of a long line's end is neither shown nor counted.
+#[skuld::test]
+fn a_long_line_is_cut() {
+    for end in ["\n", "\r\n", ""] {
+        let (_dir, path) = log_holding(b"");
+        let mark = FileMark::measure(path.clone(), open);
+        fs::write(&path, format!("{}{end}", "x".repeat(10_000))).unwrap();
+        let (lines, _) = lines_of(mark.since());
+        assert_eq!(
+            lines,
+            [Line {
+                bytes: vec![b'x'; 4096],
+                cut: Some(5904)
+            }],
+            "{end:?}"
+        );
+    }
+}
+
+#[skuld::test]
+fn a_line_of_the_longest_length_is_whole() {
+    let whole = vec![b'x'; 4096];
+    let line = Line::new(whole.clone(), 4096);
+    assert_eq!((line.bytes, line.cut), (whole, None));
+}
+
+/// Whichever of the two reads fails, the excerpt says so; the start's own error is not touched.
+#[skuld::test]
+fn a_file_that_cannot_be_opened_is_unread() {
+    fn refused(_: &Path) -> io::Result<Option<File>> {
+        Err(io::Error::other("refused"))
+    }
+    let (_dir, path) = log_holding(b"old\n");
+    let at_the_mark = FileMark::measure(path.clone(), refused);
+    let after = FileMark {
+        open: refused,
+        ..FileMark::measure(path.clone(), open)
+    };
+    for mark in [at_the_mark, after] {
+        match mark.since() {
+            Excerpt::Unread { place, error } => {
+                assert_eq!(place, LogPlace::File(path.clone()));
+                assert_eq!(error.report().to_string(), "refused");
+            }
+            other => panic!("expected an unread place: {other:?}"),
+        }
+    }
+}
