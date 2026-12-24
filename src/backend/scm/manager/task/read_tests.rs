@@ -15,6 +15,7 @@ use crate::decide::{self, ExternalConfig, Ownership};
 use crate::error::Error;
 use crate::manager::{Exit, Installed, State, Status};
 use crate::spec::{AccountId, DaemonSpec, Protocol, User};
+use windows::Win32::System::TaskScheduler::{TASK_STATE_READY, TASK_STATE_RUNNING};
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
 fn id() -> Id {
@@ -49,6 +50,7 @@ fn instance(n: u8, pid: u32) -> Instance {
 fn never_run() -> TaskInfo {
     TaskInfo {
         last_run: None,
+        state: TASK_STATE_READY,
         last_result: 0x0004_1303,
         next_run: None,
     }
@@ -106,6 +108,7 @@ fn a_task_that_is_armed_reports_enabled_and_its_next_run() {
     let fake = Fake::new();
     fake.on_instances(Ok(Vec::new())).on_info(Ok(TaskInfo {
         last_run: None,
+        state: TASK_STATE_READY,
         last_result: 0x0004_1303,
         next_run: Some(next),
     }));
@@ -526,6 +529,7 @@ fn a_listed_instance_with_a_live_process_is_running_with_its_pid() {
     let fake = Fake::new();
     fake.on_instances(Ok(vec![instance(1, 4242)])).on_info(Ok(TaskInfo {
         last_run: None,
+        state: TASK_STATE_RUNNING,
         last_result: 0x0004_1301,
         next_run: None,
     }));
@@ -546,6 +550,7 @@ fn a_listed_instance_whose_process_exited_is_idle_and_does_not_refuse_a_run() {
         .on_instances(Ok(vec![instance(1, 4242)]))
         .on_info(Ok(TaskInfo {
             last_run: None,
+            state: TASK_STATE_READY,
             last_result: 3,
             next_run: None,
         }));
