@@ -718,7 +718,7 @@ fn a_console_window_shows_the_colour_and_no_codes() {
 
     on_its_own_console("a_console_window_shows_the_colour_and_no_codes", || {
         let screen = open("CONOUT$");
-        turn_ansi_off(&screen);
+        let _restored = turn_ansi_off(&screen);
 
         // stdout is a pipe, as in `goetia ... > file`, which must not keep stderr's console from being asked.
         let output = with_color_vars(&["daemon", "bogus"], &[])
@@ -749,7 +749,7 @@ fn only_a_command_that_writes_colour_changes_the_consoles_mode() {
         write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
         let missing = dir.path().join("missing.yaml");
         let screen = open("CONOUT$");
-        turn_ansi_off(&screen);
+        let _restored = turn_ansi_off(&screen);
         let before = screen_mode(&screen);
 
         let show = |file: &Path| {

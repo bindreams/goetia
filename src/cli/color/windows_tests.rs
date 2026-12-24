@@ -4,7 +4,7 @@ use std::os::windows::io::AsHandle as _;
 use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
 
 use super::*;
-use crate::cli::console_mode::mode;
+use crate::console_mode::mode;
 use crate::testing::console::{on_its_own_console, open, turn_ansi_off};
 use crate::testing::terminal::Terminal;
 
@@ -13,7 +13,7 @@ use crate::testing::terminal::Terminal;
 fn a_console_takes_ansi_codes_once_it_was_asked() {
     on_its_own_console("a_console_takes_ansi_codes_once_it_was_asked", || {
         let screen = open("CONOUT$");
-        turn_ansi_off(&screen);
+        let _restored = turn_ansi_off(&screen);
         let before = mode(screen.as_handle()).unwrap();
 
         assert!(take_ansi(&screen));
@@ -34,7 +34,7 @@ fn a_console_that_cannot_be_changed_refuses_unless_it_takes_the_codes_already() 
         || {
             let screen = open("CONOUT$");
             let read_only = File::open("CONOUT$").expect("open CONOUT$ for reading");
-            turn_ansi_off(&screen);
+            let _restored = turn_ansi_off(&screen);
 
             assert!(!take_ansi(&read_only));
             assert!(take_ansi(&screen));

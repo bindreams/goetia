@@ -17,8 +17,6 @@
 //! which has no manager to ask. Linux and macOS never call it.
 
 mod color;
-#[cfg(windows)]
-mod console_mode;
 pub mod diff;
 pub mod disable;
 pub mod enable;

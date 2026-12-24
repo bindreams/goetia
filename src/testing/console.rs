@@ -3,16 +3,18 @@
 
 use std::fs::File;
 use std::io;
-use std::os::windows::io::AsRawHandle as _;
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
 use std::os::windows::process::CommandExt as _;
 use std::process::Command;
 
 use windows_sys::Win32::System::Console::{
-    CAPSLOCK_ON, CONSOLE_MODE, COORD, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, INPUT_RECORD, INPUT_RECORD_0,
-    KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED, ReadConsoleOutputAttribute,
-    ReadConsoleOutputCharacterW, SetConsoleMode, WriteConsoleInputW,
+    CAPSLOCK_ON, CONSOLE_MODE, COORD, ENABLE_VIRTUAL_TERMINAL_PROCESSING, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT,
+    KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED, ReadConsoleOutputAttribute, ReadConsoleOutputCharacterW,
+    WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+use crate::console_mode::{mode, set_mode};
 
 /// Set in a child of [`on_its_own_console`].
 const CHILD: &str = "GOETIA_PASSWORD_TEST_CHILD";
@@ -92,19 +94,37 @@ pub fn queue(keys: &File, records: &[INPUT_RECORD]) {
 
 /// The mode of the console `screen`.
 pub fn screen_mode(screen: &File) -> CONSOLE_MODE {
-    let mut mode = 0;
-    // SAFETY: `screen` is open; `mode` is a valid out-pointer.
-    let ok = unsafe { GetConsoleMode(screen.as_raw_handle(), &mut mode) };
-    assert_ne!(ok, 0, "read the screen's mode: {}", io::Error::last_os_error());
-    mode
+    mode(screen.as_handle()).unwrap_or_else(|e| panic!("read the screen's mode: {e}"))
+}
+
+/// Puts the console `screen`'s mode back to what it was, whatever changed it since.
+#[must_use = "dropping it puts the mode back"]
+pub struct ScreenModeRestore<'a> {
+    screen: &'a File,
+    before: CONSOLE_MODE,
+}
+
+impl Drop for ScreenModeRestore<'_> {
+    fn drop(&mut self) {
+        if let Err(e) = set_mode(self.screen.as_handle(), self.before) {
+            eprintln!("warning: put the screen's mode back: {e}");
+        }
+    }
+}
+
+/// Sets the mode of the console `screen`.
+pub fn set_screen_mode(screen: &File, mode: CONSOLE_MODE) -> ScreenModeRestore<'_> {
+    let restore = ScreenModeRestore {
+        screen,
+        before: screen_mode(screen),
+    };
+    set_mode(screen.as_handle(), mode).unwrap_or_else(|e| panic!("set the screen's mode: {e}"));
+    restore
 }
 
 /// Turns the console `screen`'s handling of ANSI codes off, as a console window starts with it.
-pub fn turn_ansi_off(screen: &File) {
-    let mode = screen_mode(screen) & !ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-    // SAFETY: `screen` is open.
-    let ok = unsafe { SetConsoleMode(screen.as_raw_handle(), mode) };
-    assert_ne!(ok, 0, "turn ANSI codes off: {}", io::Error::last_os_error());
+pub fn turn_ansi_off(screen: &File) -> ScreenModeRestore<'_> {
+    set_screen_mode(screen, screen_mode(screen) & !ENABLE_VIRTUAL_TERMINAL_PROCESSING)
 }
 
 /// The colours of the first cell of the console `screen`, as `FOREGROUND_RED` and its like.

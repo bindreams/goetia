@@ -14,11 +14,11 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 
-use super::console_mode::{mode, set_mode};
 use super::interactive::Console;
 use super::password_line::{failed, read_password};
 use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest};
 use crate::backend::scm::win32::win32_status;
+use crate::console_mode::{mode, set_mode};
 use crate::error::{PromptError, escape};
 
 /// What the command has to ask on ([`Console::of`]).

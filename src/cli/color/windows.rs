@@ -2,7 +2,7 @@ pub(super) use std::os::windows::io::AsHandle as AsStream;
 
 use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
 
-use crate::cli::console_mode::{mode, set_mode};
+use crate::console_mode::{mode, set_mode};
 
 /// Has a console `stream` handle ANSI codes, on its own handle, and says whether it does; it is left so when goetia
 /// exits. The legacy console cannot. What is no console, the pipe of a mintty terminal included, hands the codes on.
