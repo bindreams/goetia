@@ -713,12 +713,35 @@ fn a_control_character_in_a_usage_error_does_not_reach_a_terminal() {
 #[cfg(windows)]
 #[skuld::test]
 fn a_console_window_shows_the_colour_and_no_codes() {
-    use goetia::testing::console::{first_colour, on_its_own_console, open, screen_text, turn_ansi_off};
+    use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+
+    a_console_shows_the_colour_and_no_codes(
+        "a_console_window_shows_the_colour_and_no_codes",
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+    );
+}
+
+/// The same on a console whose processed output an earlier program left off, without which ANSI codes show as text.
+#[cfg(windows)]
+#[skuld::test]
+fn a_console_left_without_processed_output_shows_the_colour_and_no_codes() {
+    use windows_sys::Win32::System::Console::ENABLE_PROCESSED_OUTPUT;
+
+    a_console_shows_the_colour_and_no_codes(
+        "a_console_left_without_processed_output_shows_the_colour_and_no_codes",
+        ENABLE_PROCESSED_OUTPUT,
+    );
+}
+
+/// The check of the calling `test`, on a console with the mode bits `off` turned off.
+#[cfg(windows)]
+fn a_console_shows_the_colour_and_no_codes(test: &str, off: u32) {
+    use goetia::testing::console::{first_colour, on_its_own_console, open, screen_mode, screen_text, set_screen_mode};
     use windows_sys::Win32::System::Console::{FOREGROUND_BLUE, FOREGROUND_GREEN, FOREGROUND_RED};
 
-    on_its_own_console("a_console_window_shows_the_colour_and_no_codes", || {
+    on_its_own_console(test, || {
         let screen = open("CONOUT$");
-        let _restored = turn_ansi_off(&screen);
+        let _restored = set_screen_mode(&screen, screen_mode(&screen) & !off);
 
         // stdout is a pipe, as in `goetia ... > file`, which must not keep stderr's console from being asked.
         let output = with_color_vars(&["daemon", "bogus"], &[])
