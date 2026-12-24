@@ -633,18 +633,13 @@ fn job_number(stderr: &[u8]) -> Option<u64> {
 }
 
 /// Whether `stderr`, of a `systemctl start` that failed, says that systemd ran `unit`'s start job and the unit did not
-/// start: its own failure, a dependency's, or an `Assert*=` that did not hold. The other ends of a job (cancelled,
-/// timed out in the queue, collected) do not say that nothing runs.
+/// start: the one end of a job `systemctl` gives a reason for ("because ..."). The others say nothing of the unit's
+/// process: a failed dependency leaves a unit that is running as it is, and a failed `Assert*=` or a reached
+/// `StartLimitBurst=` (a bare "failed") one that is still stopping. Nor does a job that was cancelled, timed out in the
+/// queue or was collected.
 fn job_failed(stderr: &[u8], unit: &str) -> bool {
     let said = String::from_utf8_lossy(stderr);
-    enqueued(stderr)
-        && [
-            format!("Job for {unit} failed"),
-            format!("A dependency job for {unit} failed"),
-            format!("Assertion failed on job for {unit}."),
-        ]
-        .iter()
-        .any(|end| said.contains(end))
+    enqueued(stderr) && said.contains(&format!("Job for {unit} failed because "))
 }
 
 /// Whether [`Systemctl::run_verb`] takes its bounded path under `budget` — the one whose `systemctl`
