@@ -17,7 +17,7 @@ pub(crate) mod link;
 #[cfg(windows)]
 pub mod manager;
 pub mod parameters;
-// The run records of a task: written by the shim, read by `run` and status.
+// The run records of a task: written by the shim, read by `run` and `stop`.
 #[cfg(windows)]
 pub(crate) mod runs;
 pub(crate) mod shim;

@@ -1,4 +1,4 @@
-//! The record the shim writes for each run of a task, and that `run` and status read.
+//! The record the shim writes for each run of a task, and that `run` and `stop` read.
 //!
 //! One file per run, `<ProgramData>\Goetia\runs\<id>\<instance>.json`, named by the 32 hex digits of
 //! the instance GUID Task Scheduler gave the run. It is written to `<instance>.json.tmp` and renamed to its
@@ -950,13 +950,13 @@ impl Runs {
 /// reader sees a whole file or none. The rename is refused if `to` exists ([`files::rename_to`]). A failure
 /// removes the temp, best effort: one that stays is pruned by a later write, and a failure to remove it that is no
 /// handle's hold is in the error ([`after_cleanup`]).
+///
+/// It is not flushed to the disk: Windows ends a stopped run's shim after a second, and a flush can take longer. The
+/// file outlives the shim without one, and nobody reads the record of a run from before the machine last started.
 fn put(dir: &Dir, temp: &OsStr, to: &OsStr, stored: &impl Serialize) -> io::Result<()> {
     let body = serde_json::to_vec(stored).map_err(io::Error::other)?;
     let mut file = files::create_temp(dir, temp)?;
-    let landed = file
-        .write_all(&body)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| files::rename_to(dir, &file, to));
+    let landed = file.write_all(&body).and_then(|()| files::rename_to(dir, &file, to));
     drop(file);
     landed.map_err(|failed| after_cleanup(failed, temp, files::delete(dir, temp)))
 }
