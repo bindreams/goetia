@@ -997,23 +997,26 @@ fn report_of_a_start_that_left_no_process() {
     );
 }
 
+/// systemd may be trying again by now, or have left a process behind: goetia adds no claim to the manager's words.
 #[skuld::test]
-fn report_of_a_start_that_left_no_process_ends_in_the_managers_account() {
-    let failed = Error::NotStarted {
-        id: id(),
-        keep_alive: false,
-        source: Some(Box::new(Error::Command {
-            command: "systemctl start x".to_string(),
-            status: exit_status(1),
-            stderr: "Job for x.service failed.\n".to_string(),
-        })),
-    };
-    let report = failed.report().to_string();
-    assert!(
-        report.starts_with("`x` did not start: the manager accepted the start, but no process is running: "),
-        "{report}"
-    );
-    assert!(report.ends_with(": Job for x.service failed.\n"), "{report}");
+fn report_of_a_start_the_manager_accounts_for_is_its_account_alone() {
+    for keep_alive in [false, true] {
+        let failed = Error::NotStarted {
+            id: id(),
+            keep_alive,
+            source: Some(Box::new(Error::Command {
+                command: "systemctl start x".to_string(),
+                status: exit_status(1),
+                stderr: "Job for x.service failed.\n".to_string(),
+            })),
+        };
+        let report = failed.report().to_string();
+        assert!(
+            report.starts_with("`x` did not start: `systemctl start x` failed ("),
+            "{report}"
+        );
+        assert!(report.ends_with("): Job for x.service failed.\n"), "{report}");
+    }
 }
 
 /// The log is what the CLI prints under the error, and never part of its text; it is found under the words a verb

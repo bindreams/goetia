@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::backend::scm::default_log::path_in;
 use crate::backend::scm::folder::logs_folder;
-use crate::backend::scm::test_support::blob_of;
+use crate::backend::scm::test_support::{blob_of, spent, unbounded};
 use crate::error::Error;
 use crate::manager::{Excerpt, LogPlace, NoLog};
 use crate::spec::{DaemonFields, DaemonSpec, Protocol, ServiceFields, ServiceSpec};
@@ -92,6 +92,7 @@ fn the_logs_shown_are_those_the_shim_wrote() {
                 "frpc",
                 Some(&logging_to(logs.map(PathBuf::as_path))),
                 Ok(dir.path().to_path_buf()),
+                unbounded(),
             );
             if logs == Some(&own) && !fell_back {
                 append(&own, "to its own");
@@ -99,7 +100,11 @@ fn the_logs_shown_are_those_the_shim_wrote() {
                 append(&default, "to the default");
             }
 
-            assert_eq!(shown(mark.since()), expected, "logs: {logs:?}, fell back: {fell_back}");
+            assert_eq!(
+                shown(mark.since(unbounded())),
+                expected,
+                "logs: {logs:?}, fell back: {fell_back}"
+            );
         }
     }
 }
@@ -109,9 +114,14 @@ fn the_logs_shown_are_those_the_shim_wrote() {
 fn a_daemons_log_that_gained_nothing_is_still_shown() {
     let (dir, default) = program_data();
 
-    let mark = LogMark::of_service("frpc", Some(&logging_to(None)), Ok(dir.path().to_path_buf()));
+    let mark = LogMark::of_service(
+        "frpc",
+        Some(&logging_to(None)),
+        Ok(dir.path().to_path_buf()),
+        unbounded(),
+    );
 
-    assert_eq!(shown(mark.since()), [(default, vec![])]);
+    assert_eq!(shown(mark.since(unbounded())), [(default, vec![])]);
 }
 
 /// Metadata that does not decode leaves the default log, where a shim says that it does not. It does not say
@@ -120,10 +130,13 @@ fn a_daemons_log_that_gained_nothing_is_still_shown() {
 fn a_service_whose_metadata_does_not_decode_shows_the_default_log() {
     let (dir, default) = program_data();
 
-    let mark = LogMark::of_service("frpc", None, Ok(dir.path().to_path_buf()));
+    let mark = LogMark::of_service("frpc", None, Ok(dir.path().to_path_buf()), unbounded());
     append(&default, "cannot decode");
 
-    assert_eq!(shown(mark.since()), [(default, vec!["cannot decode".to_string()])]);
+    assert_eq!(
+        shown(mark.since(unbounded())),
+        [(default, vec!["cannot decode".to_string()])]
+    );
 }
 
 /// The default log beside the daemon's own is left out where it says nothing, and that it was emptied is something.
@@ -131,11 +144,16 @@ fn a_service_whose_metadata_does_not_decode_shows_the_default_log() {
 fn a_default_log_emptied_during_the_start_is_shown_beside_the_daemons_own() {
     let (dir, default) = program_data();
     let own = dir.path().join("own.log");
-    let mark = LogMark::of_service("frpc", Some(&logging_to(Some(&own))), Ok(dir.path().to_path_buf()));
+    let mark = LogMark::of_service(
+        "frpc",
+        Some(&logging_to(Some(&own))),
+        Ok(dir.path().to_path_buf()),
+        unbounded(),
+    );
 
     fs::write(&default, "").unwrap();
 
-    let shown = mark.since().0;
+    let shown = mark.since(unbounded()).0;
     let [
         Excerpt::Lines { emptied: false, .. },
         Excerpt::Lines {
@@ -156,12 +174,17 @@ fn a_default_log_that_cannot_be_located_is_unread() {
     let dir = tempfile::tempdir().unwrap();
     let own = dir.path().join("own.log");
     for logs in [None, Some(own.as_path())] {
-        let mark = LogMark::of_service("frpc", Some(&logging_to(logs)), Err(Error::blob("not located")));
+        let mark = LogMark::of_service(
+            "frpc",
+            Some(&logging_to(logs)),
+            Err(Error::blob("not located")),
+            unbounded(),
+        );
         if logs.is_some() {
             append(&own, "to its own");
         }
 
-        let mut tail = mark.since();
+        let mut tail = mark.since(unbounded());
 
         let Some(Excerpt::Unread {
             place: LogPlace::File(path),
@@ -176,12 +199,42 @@ fn a_default_log_that_cannot_be_located_is_unread() {
     }
 }
 
+/// A `logs:` on a share that does not answer uses up the time of the start. The default log is still read: it is where
+/// the shim, which cannot open the other either, says so.
+#[skuld::test]
+fn a_daemons_log_that_is_not_read_in_time_leaves_the_default_log() {
+    let (dir, default) = program_data();
+    let own = dir.path().join("own.log");
+    for (marked, read) in [(spent(), spent()), (unbounded(), spent())] {
+        let mark = LogMark::of_service(
+            "frpc",
+            Some(&logging_to(Some(&own))),
+            Ok(dir.path().to_path_buf()),
+            marked,
+        );
+        append(&own, "to its own");
+        append(&default, "fell back");
+
+        let mut tail = mark.since(read);
+
+        let Excerpt::Unread { place, error } = tail.0.remove(0) else {
+            panic!("the daemon's own log was read, with {tail:?}");
+        };
+        assert_eq!(place, LogPlace::File(own.clone()));
+        assert!(
+            matches!(&*error, Error::RawOs { os } if os.kind() == std::io::ErrorKind::TimedOut),
+            "{error:?}"
+        );
+        assert_eq!(shown(tail), [(default.clone(), vec!["fell back".to_string()])]);
+    }
+}
+
 /// `protocol: native`: goetia is not between the service and SCM.
 #[skuld::test]
 fn a_native_service_has_no_log() {
     let program_data = Err(Error::blob("not asked for"));
-    let shown = LogMark::of_service("frpc", Some(&blob_of(Protocol::Native)), program_data)
-        .since()
+    let shown = LogMark::of_service("frpc", Some(&blob_of(Protocol::Native)), program_data, unbounded())
+        .since(unbounded())
         .0;
 
     assert!(

@@ -1033,8 +1033,8 @@ fn a_decodable_blob_decides_whether_a_service_runs_a_shim() {
     }
 }
 
-/// A blob that will not decode leaves the image's file name to decide: a shim host is a shim, an exe of
-/// the user's own is not, and an image that could not be read is unknown. Each answer carries the
+/// A blob that will not decode leaves the image's file name to decide: a shim host is a shim. Any other exe
+/// is unknown, since a `StandaloneShim` host can have any name, and so is an image that could not be read. Each answer carries the
 /// decode error, so that no caller can drop it.
 #[skuld::test]
 fn an_undecodable_blob_leaves_the_registered_image_to_decide_and_travels_with_the_answer() {
@@ -1044,7 +1044,7 @@ fn an_undecodable_blob_leaves_the_registered_image_to_decide_and_travels_with_th
 
     for (registered, answer) in [
         (Some(shim.as_str()), ShimKind::Shim),
-        (Some(r"C:\bin\frpc.exe"), ShimKind::NotShim),
+        (Some(r"C:\bin\frpc.exe"), ShimKind::Unknown),
         (None, ShimKind::Unknown),
     ] {
         let said = shim_answer(Err(&corrupt), || image(registered));

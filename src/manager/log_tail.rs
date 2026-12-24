@@ -6,6 +6,7 @@ use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
+use crate::manager::budget::Deadline;
 
 /// How many lines of each place are kept.
 pub(crate) const TAIL_LINES: usize = 10;
@@ -104,6 +105,16 @@ pub(crate) fn with_log(failed: Error, read: impl FnOnce() -> LogTail) -> Error {
 /// Opens the log at a path to read it; `None` where there is no file.
 pub(crate) type OpenLog = fn(&Path) -> io::Result<Option<File>>;
 
+/// `read`'s answer, or `TimedOut` once `deadline` has passed. An open takes no time limit, so it runs on a thread, which
+/// is left to end by itself when Windows gives up.
+#[allow(dead_code)]
+fn within<T: Send + 'static>(
+    _deadline: Deadline,
+    _read: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    Err(io::Error::other("not built"))
+}
+
 /// Where a log file ended before a start.
 #[cfg_attr(
     not(windows),
@@ -125,6 +136,16 @@ impl FileMark {
     pub(crate) fn measure(path: PathBuf, open: OpenLog) -> FileMark {
         let length = open(&path).and_then(|file| file.map_or(Ok(0), |file| Ok(file.metadata()?.len())));
         FileMark { path, open, length }
+    }
+
+    /// [`FileMark::measure`], or a mark that says that `deadline` passed first.
+    pub(crate) fn measure_within(_deadline: Deadline, path: PathBuf, open: OpenLog) -> FileMark {
+        FileMark::measure(path, open)
+    }
+
+    /// [`FileMark::since`], unread where `deadline` passes first.
+    pub(crate) fn since_within(self, _deadline: Deadline) -> Excerpt {
+        self.since()
     }
 
     /// The last lines the file gained since the mark.

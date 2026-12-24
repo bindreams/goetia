@@ -2,10 +2,14 @@
 
 use std::fs;
 use std::io::Write as _;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
 use super::*;
+use crate::backend::standby::test_hook;
+use crate::manager::Budget;
 
 /// The plain open; what the Windows backend's refuses is tested beside it.
 fn open(path: &Path) -> io::Result<Option<File>> {
@@ -227,4 +231,81 @@ fn a_start_that_failed_in_another_way_has_no_log_read() {
     let failed = with_log(Error::NotRunning { id: "x".to_string() }, || panic!("read"));
 
     assert!(matches!(failed, Error::NotRunning { .. }), "{failed:?}");
+}
+
+/// A read that does not answer, as an open on a network share that is gone, is given up at the deadline. The test ends
+/// it.
+#[skuld::test]
+fn a_read_that_does_not_answer_is_left_at_the_deadline() {
+    let (release, held) = mpsc::channel::<()>();
+    let deadline = Budget::Bounded(Duration::from_millis(50)).start();
+
+    let ended = within(deadline, move || {
+        _ = held.recv();
+        Ok(())
+    });
+
+    assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    drop(release);
+}
+
+#[skuld::test]
+fn a_read_is_not_begun_after_the_deadline() {
+    let ended = within(Budget::Immediate.start(), || -> io::Result<()> { panic!("read") });
+
+    assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
+}
+
+/// With no bound the caller waits itself, so the read needs no thread.
+#[skuld::test]
+fn a_read_within_its_time_gives_its_answer() {
+    let hour = Budget::Bounded(Duration::from_secs(3600));
+    for budget in [hour, Budget::Unbounded] {
+        assert_eq!(within(budget.start(), || Ok(7)).unwrap(), 7, "{budget:?}");
+        let refused = within(budget.start(), || Err::<(), _>(io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied,
+            "{budget:?}"
+        );
+    }
+
+    let _none = test_hook::threads(0);
+    assert_eq!(within(Budget::Unbounded.start(), || Ok(7)).unwrap(), 7);
+    let refused = within(hour.start(), || Ok(7)).unwrap_err();
+    assert!(refused.to_string().contains("no thread may be made"), "{refused}");
+}
+
+#[skuld::test]
+fn a_read_that_dies_is_an_error() {
+    let ended = within(
+        Budget::Bounded(Duration::from_secs(3600)).start(),
+        || -> io::Result<()> { std::panic::resume_unwind(Box::new(())) },
+    );
+
+    assert!(ended.unwrap_err().to_string().contains("without an answer"));
+}
+
+/// Each read has its own chance to run out, and either leaves the log unread.
+#[skuld::test]
+fn a_file_not_read_in_time_is_unread() {
+    let (spent, hour) = (
+        Budget::Immediate.start(),
+        Budget::Bounded(Duration::from_secs(3600)).start(),
+    );
+    for (mark, read, in_time) in [(hour, hour, true), (spent, hour, false), (hour, spent, false)] {
+        let (_dir, path) = log_holding(b"old\n");
+        let marked = FileMark::measure_within(mark, path.clone(), open);
+        fs::write(&path, "old\nnew\n").unwrap();
+
+        let excerpt = marked.since_within(read);
+
+        let ran_out = matches!(&excerpt, Excerpt::Unread { place, error }
+            if *place == LogPlace::File(path)
+                && matches!(&**error, Error::RawOs { os } if os.kind() == io::ErrorKind::TimedOut));
+        assert_eq!(ran_out, !in_time, "{excerpt:?}");
+        if in_time {
+            assert_eq!(lines_of(excerpt).0, [Line::new(b"new".to_vec(), 3)]);
+        }
+    }
 }

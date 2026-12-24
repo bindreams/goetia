@@ -2126,15 +2126,19 @@ fn a_stopped_before_running_start_is_not_started() {
     let id = Id::try_from("frpc").unwrap();
     let corrupt = std::sync::Arc::new(Error::blob("corrupt"));
     let (plain, native) = (blob_of(Protocol::Plain), blob_of(Protocol::Native));
-    for (blob, reported, not_started) in [
-        (Ok(&plain), Reported::shim_failure(Some(216)), true),
-        (Ok(&plain), Reported::Refused, true),
-        (Ok(&native), Reported::from_daemon_code(7), true),
-        (Err(&corrupt), Reported::Refused, true),
-        (Ok(&plain), Reported::incomplete_stop(), false),
-        (Err(&corrupt), Reported::incomplete_stop(), false),
+    let its_own = Some(r"C:\bin\frpc.exe");
+    for (blob, image, reported, not_started) in [
+        (Ok(&plain), None, Reported::shim_failure(Some(216)), true),
+        (Ok(&plain), None, Reported::Refused, true),
+        (Ok(&native), None, Reported::from_daemon_code(7), true),
+        (Err(&corrupt), None, Reported::Refused, true),
+        (Err(&corrupt), its_own, Reported::Refused, true),
+        (Ok(&plain), None, Reported::incomplete_stop(), false),
+        (Err(&corrupt), None, Reported::incomplete_stop(), false),
+        // The exe can be a shim host by another name.
+        (Err(&corrupt), its_own, Reported::incomplete_stop(), false),
     ] {
-        let answer = shim_answer(blob, || None);
+        let answer = shim_answer(blob, || image.map(str::to_string));
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
 
         let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_refused).unwrap_err();
@@ -2147,6 +2151,7 @@ fn a_stopped_before_running_start_is_not_started() {
         let said = err.report().to_string();
         assert!(said.contains("failed start"), "{said}");
         assert_eq!(said.contains("corrupt"), blob.is_err(), "{said}");
+        assert_eq!(said.contains("may still be running"), !not_started, "{said}");
     }
 }
 

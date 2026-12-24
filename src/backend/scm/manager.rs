@@ -714,7 +714,7 @@ impl Scm {
         // A start that does not wait learns of no failure.
         let mark = budget
             .waits()
-            .then(|| LogMark::of_service(snapshot.id().as_str(), snapshot.blob().ok(), program_data()));
+            .then(|| LogMark::of_service(snapshot.id().as_str(), snapshot.blob().ok(), program_data(), deadline));
         let answer = runs_a_shim(&snapshot);
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
@@ -723,7 +723,7 @@ impl Scm {
             self.forget_refused(|| configured_account_sid(&id))
         })
         .map_err(|failed| match mark {
-            Some(mark) => with_log(failed, || mark.since()),
+            Some(mark) => with_log(failed, || mark.since(deadline)),
             None => failed,
         })
     }
