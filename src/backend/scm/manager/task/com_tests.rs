@@ -1,7 +1,8 @@
 //! The real Task Scheduler behind [`Com`]. Every test that registers real tasks is in the `scm` group
 //! and runs on CI; they hold the machine-wide install lock, as every verb that registers or removes a
 //! task does: the tests of one binary run as separate processes, and the folder `\Goetia` is created
-//! and removed with its tasks. The tests that take no group (`unless_gone`, `unless_ended`, `started_pid`) touch nothing.
+//! and removed with its tasks. The tests that take no group (`unless_gone`, `unless_ended`,
+//! `started_pid`, `begun`) touch nothing.
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, SCHED_E_TASK_NOT_RUNNING, WIN32_ERROR};
 use windows::Win32::System::TaskScheduler::TASK_STATE_RUNNING;
@@ -362,6 +363,18 @@ fn a_queued_run_that_never_began_or_has_ended_has_no_pid() {
     let started = started_from(vec![Ok(TASK_STATE_QUEUED)], vec![Err(not_running())], None);
 
     assert_eq!(started.unwrap(), None);
+}
+
+/// The start was accepted: the program may run, so the error must not read as a start that failed.
+#[skuld::test]
+fn a_started_instance_that_cannot_be_read_leaves_the_run_in_doubt() {
+    let unread = begun("x", Err(error_of(ERROR_ACCESS_DENIED))).unwrap_err();
+    let nameless = begun("x", Ok((String::new(), Some(4242)))).unwrap_err();
+
+    for failed in [unread, nameless] {
+        assert!(matches!(failed, Error::RunUnrecorded { .. }), "{failed:?}");
+        assert!(failed.is_indeterminate(), "{failed:?}");
+    }
 }
 
 #[skuld::test]

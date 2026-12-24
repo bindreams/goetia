@@ -27,6 +27,7 @@ use windows::core::{BSTR, HRESULT, IUnknown};
 use super::api::{Instance, Registered, Registration, Started, TaskApi, TaskInfo, disabled_run, ole_date};
 #[cfg(any(test, feature = "testing"))]
 use super::clock::{local_to_system, system_to_local};
+use super::run::unfollowed;
 use crate::backend::scm::instance::{InstanceId, Principal, TASK_FOLDER, TaskPath};
 use crate::error::{Error, Result};
 
@@ -251,7 +252,8 @@ const QUEUED_PACE: Duration = Duration::from_millis(10);
 ///
 /// `Run` can return while the instance is still queued. It then has a pid of 0 and is not listed, exactly as if
 /// nothing had started, so a queued instance is refreshed until it is not queued, with no cap: it runs, or Task
-/// Scheduler answers that it is not running.
+/// Scheduler answers that it is not running. Of the conditions a hand edit can set, an absent network keeps it queued
+/// until there is one; an idle condition does not hold back a `Run`.
 fn started_pid(
     mut state: impl FnMut() -> windows::core::Result<TASK_STATE>,
     mut refresh: impl FnMut() -> windows::core::Result<()>,
@@ -271,17 +273,30 @@ fn started_pid(
     }
 }
 
+/// The run of the task `name` that an accepted `Run` named, from the `read` of its instance. A failed read leaves the
+/// run in doubt ([`Error::RunUnrecorded`]): its program may run.
+fn begun(name: &str, read: windows::core::Result<(String, Option<u32>)>) -> Result<Started> {
+    read.map_err(|e| Error::os("read the run it began", e))
+        .and_then(|(guid, pid)| {
+            Ok(Started {
+                id: instance_id(&guid)?,
+                pid,
+            })
+        })
+        .map_err(|e| unfollowed(name, "tell which run it began", e))
+}
+
 // The trait -----------------------------------------------------------------------------------------------------------
 
 impl Com {
     /// `Run` of the task at `path`, and what `read` makes of the instance it returned. Never `RunEx` with
     /// `TASK_RUN_IGNORE_CONSTRAINTS`: that flag bypasses `IgnoreNew`, which is what keeps a second instance from
     /// starting beside a live one.
-    fn request_run<T>(&self, path: &TaskPath, read: impl Fn(&IRunningTask) -> windows::core::Result<T>) -> Result<T> {
+    fn request_run<T>(&self, path: &TaskPath, read: impl Fn(&IRunningTask) -> T) -> Result<T> {
         Session::open()?
             .with_task(path.as_str(), "start", |task| {
                 // SAFETY: a call on a live interface; no parameters for the action.
-                read(&unsafe { task.Run(&VARIANT::default())? })
+                Ok(read(&unsafe { task.Run(&VARIANT::default())? }))
             })
             .map_err(|e| disabled_run(e, path.name()))?
             .ok_or_else(|| not_installed(path))
@@ -500,21 +515,20 @@ impl TaskApi for Com {
     }
 
     fn start(&self, path: &TaskPath) -> Result<()> {
-        self.request_run(path, |_| Ok(()))
+        self.request_run(path, |_| ())
     }
 
     fn run(&self, path: &TaskPath) -> Result<Started> {
-        let (guid, pid) = self.request_run(path, |instance| {
+        let read = self.request_run(path, |instance| {
             // SAFETY: calls on a live interface.
             unsafe {
+                // Before the refreshes: one that fails blanks the instance.
+                let guid = instance.InstanceGuid()?.to_string();
                 let pid = started_pid(|| instance.State(), || instance.Refresh(), || instance.EnginePID())?;
-                Ok((instance.InstanceGuid()?.to_string(), pid))
+                Ok((guid, pid))
             }
         })?;
-        Ok(Started {
-            id: instance_id(&guid)?,
-            pid,
-        })
+        begun(path.name(), read)
     }
 
     fn stop(&self, path: &TaskPath, instance: &InstanceId) -> Result<()> {

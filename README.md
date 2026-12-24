@@ -925,6 +925,10 @@ Windows: the host records how each run ended (see
 [the service host](#the-service-host-on-windows)), and `run` reads its run's
 record.
 
+On Windows, a task edited by hand to run only with a network stays queued while
+there is none. `run` then waits for the run to begin, and prints nothing
+meanwhile. Ctrl+C ends the wait but leaves the run queued.
+
 On macOS, one case is not covered by `run`'s own checks:
 
 > macOS: if `goetia daemon run` is killed with SIGKILL while it is starting the
