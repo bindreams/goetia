@@ -1,7 +1,7 @@
 //! What became of a launch launchd named by its pid: the one way `run` and `start` tell it.
 //!
 //! A pid is a number: between launchd giving it and goetia reading the process, the launch can end and the
-//! number pass to another process. So the pid is registered first ([`Watch::add_launch`]), and a read of it
+//! number pass to another process. So the pid is registered first ([`Watch::add_launch`](super::watch::Watch::add_launch)), and a read of it
 //! counts only if the watch shows no exit after it ([`seen`]): from the registration on it is one process. That it
 //! is a launch of the job is told in one of two ways:
 //!
