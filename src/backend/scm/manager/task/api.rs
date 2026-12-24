@@ -47,6 +47,9 @@ pub(crate) struct Registered {
 /// one changed and changed back between its two reads. A 0 that is no exit can then still pass for one: two runs in a
 /// row, each beginning just after a read of the state, the first over by the next read of it. `last_run` shows the
 /// first only if the run before it began in another second: it has whole seconds.
+///
+/// A queued run that was cancelled leaves, until the next run, just what an exit of 0 leaves: a 0, a state with no run
+/// in flight, and the time it was queued as `last_run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskInfo {
     /// `None` if the task never ran.

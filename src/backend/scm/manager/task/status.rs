@@ -29,7 +29,7 @@ pub(super) const CLOSED: u32 = 0xC000_013A;
 ///
 /// A 0 is an exit only in a `state` known to mean that no run is in flight: Task Scheduler also gives it while a run is
 /// queued, and for a moment as one ends, whatever that run exits with. In any other state, an unknown one too, there is
-/// no result yet.
+/// no result yet. A queued run that was cancelled leaves a 0 in those states too, which nothing here tells from an exit.
 pub(super) fn exit_of(last_result: i32, state: TASK_STATE) -> Option<Exit> {
     match last_result {
         NOT_RUN | RUNNING => None,
