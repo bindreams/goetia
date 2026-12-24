@@ -138,6 +138,13 @@ impl Entry {
             .ok_or_else(|| lacks("a time"))
     }
 
+    /// When journald took the entry in: its `__MONOTONIC_TIMESTAMP`, in microseconds of the clock [`ManagerStart`] is on.
+    fn monotonic(&self) -> Result<u64> {
+        self.get("__MONOTONIC_TIMESTAMP")
+            .and_then(|micros| micros.parse().ok())
+            .ok_or_else(|| lacks("a monotonic time"))
+    }
+
     /// Where the entry is in the journal.
     pub(super) fn cursor(&self) -> Result<Cursor> {
         self.get("__CURSOR")
@@ -220,7 +227,12 @@ impl ManagerStart {
 ///
 /// Its number alone does not name it. Numbers restart with the manager, and a container's manager can restart within
 /// one boot of the kernel, whose id the container has, so a journal that outlives the container has older jobs of the
-/// same number.
+/// same number. An entry stored before the manager started is of one of those, and is passed over: every journald that
+/// stores this manager's entries was started by it. The bound is not the moment of the request, since a request can join
+/// a job that is already running.
+///
+/// It does not hold where the monotonic clock goes back between two managers: a container given a time namespace with
+/// another offset at each start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Job {
     number: u64,
@@ -249,7 +261,11 @@ impl Job {
         deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
-        journal.follow(Scope::Manager, &self.query(unit), None, check, deadline, draws)
+        let entries = journal.follow(Scope::Manager, &self.query(unit), None, check, deadline, draws)?;
+        Ok(Box::new(OfThisManager {
+            entries,
+            manager: self.manager,
+        }))
     }
 
     /// The manager's entries of this job of `unit`, as [`Journal::read_after`] gives them.
@@ -260,7 +276,34 @@ impl Job {
         deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Entries>> {
-        journal.read_after(Scope::Manager, &self.query(unit), None, deadline, draws)
+        let entries = journal.read_after(Scope::Manager, &self.query(unit), None, deadline, draws)?;
+        Ok(Box::new(OfThisManager {
+            entries,
+            manager: self.manager,
+        }))
+    }
+}
+
+/// The entries of a query that were stored since `manager` started.
+struct OfThisManager<T: ?Sized> {
+    entries: Box<T>,
+    manager: ManagerStart,
+}
+
+impl<T: Entries + ?Sized> Entries for OfThisManager<T> {
+    fn next(&mut self) -> Result<Option<Entry>> {
+        while let Some(entry) = self.entries.next()? {
+            if entry.monotonic()? >= self.manager.0 {
+                return Ok(Some(entry));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<T: Follower + ?Sized> Follower for OfThisManager<T> {
+    fn stop(&self) -> Stop {
+        self.entries.stop()
     }
 }
 
