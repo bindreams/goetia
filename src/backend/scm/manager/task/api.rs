@@ -55,7 +55,8 @@ pub(crate) struct TaskInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Started {
     pub id: InstanceId,
-    /// `None` for a `Run` that started nothing: an action that cannot start still returns a GUID.
+    /// `None` for a `Run` that started nothing (an action that cannot start still returns a GUID), and for a run
+    /// that ended before its pid was read.
     pub pid: Option<u32>,
 }
 
@@ -105,10 +106,16 @@ pub(crate) trait TaskApi: Send + Sync {
 
     fn info(&self, path: &TaskPath) -> Result<TaskInfo>;
 
-    /// Starts the task now (`Run`) and returns the run it names. Never `RunEx` with
-    /// `TASK_RUN_IGNORE_CONSTRAINTS`: it bypasses `IgnoreNew`, so it would start a second instance
-    /// beside a run that is alive.
-    fn run(&self, path: &TaskPath) -> Result<Started>;
+    /// Asks for a start of the task (`Run`) and returns once Task Scheduler has accepted it: the run may still be
+    /// queued, or be none (`IgnoreNew`). Never `RunEx` with `TASK_RUN_IGNORE_CONSTRAINTS`: it bypasses `IgnoreNew`,
+    /// so it would start a second instance beside a run that is alive.
+    fn start(&self, path: &TaskPath) -> Result<()>;
+
+    /// [`Self::start`], then a wait, with no cap, while the run that `Run` named is queued, and that run. The outer
+    /// error is a start that was not accepted. The inner one is a failed read of an accepted start, whose program may
+    /// run. A run that has begun is listed until it ends or is stopped: a stopped one leaves the listing up to a
+    /// second before its process ends.
+    fn run(&self, path: &TaskPath) -> Result<Result<Started>>;
 
     /// Asks Task Scheduler to end the run `instance`. A run that has ended is not listed, so it is
     /// found nothing to stop and the call is `Ok`. A run that ends between the listing and the `Stop`

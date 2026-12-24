@@ -293,7 +293,7 @@ pub fn run_task(id: &Id) -> Result<()> {
     use crate::backend::scm::instance::TaskPath;
     use crate::backend::scm::manager::task::{Com, TaskApi as _};
 
-    Com.run(&TaskPath::of(id)).map(drop)
+    Com.start(&TaskPath::of(id))
 }
 
 /// The removal's marker of the task `id`'s run records, placed as an uninstall or an account change that

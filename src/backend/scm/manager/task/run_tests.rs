@@ -309,6 +309,20 @@ fn a_failed_run_is_the_calls_error_and_reads_nothing() {
     assert_eq!(fake.calls(), [Call::Run(PATH.to_owned())]);
 }
 
+/// The start was accepted, so the program may run: this must not read as a start that failed.
+#[skuld::test]
+fn an_accepted_start_that_cannot_be_read_leaves_the_run_unrecorded() {
+    let (_dir, _path, runs) = records();
+    let fake = Fake::new();
+    fake.on_run_unread(Error::os("read the instance", io::Error::other("busy")));
+
+    let failed = failure(begin(&fake, &task_spec(None), runs, Machine::new(&fake, &[])));
+
+    assert!(matches!(failed, Error::RunUnrecorded { .. }), "{failed:?}");
+    assert!(failed.report().to_string().contains("busy"), "{failed}");
+    assert_eq!(fake.calls(), [Call::Run(PATH.to_owned())]);
+}
+
 /// The run began and goetia cannot tell which it was: the run may have happened.
 #[skuld::test]
 fn a_listing_that_fails_after_the_start_leaves_the_run_unrecorded() {
