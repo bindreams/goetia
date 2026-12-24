@@ -27,6 +27,8 @@ use serde_json::Value;
 #[cfg(feature = "cli")]
 use crate::support::cleanup::remove_or_warn;
 use crate::support::cleanup::{DirGuard, FileGuard, warn_left_behind};
+#[cfg(feature = "cli")]
+use crate::support::dispatch::{dispatch_get_manager, no_host};
 use crate::support::tasks::{mkfifo, status_until, task_status};
 #[cfg(feature = "cli")]
 use crate::support::wait;
@@ -282,21 +284,10 @@ struct RmInRoot<L> {
 /// thing under test is the exit code a shell sees, and `IdVerbCall::absent_is_success` turns
 /// `Error::NotInstalled` — and only that variant — into `0` and "nothing to do" on the way there.
 #[cfg(feature = "cli")]
-fn uninstall_via_cli(id: &str) -> (ExitCode, String, String) {
-    let args = goetia::cli::uninstall::Args {
-        ids: vec![id.to_string()],
-        no_stop: false,
-    };
+fn uninstall_via_cli(id: &str) -> (i32, String, String) {
     let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(Systemd::new())) };
-    let mut out = Vec::new();
-    let mut err = Vec::new();
     // Truthful, not a stub: the group's elevation check is this test's own precondition.
-    let code = goetia::cli::uninstall::run(&args, &get_manager, &|| true, &mut out, &mut err);
-    (
-        code,
-        String::from_utf8(out).expect("stdout is UTF-8"),
-        String::from_utf8(err).expect("stderr is UTF-8"),
-    )
+    dispatch_get_manager(&["goetia", "daemon", "uninstall", id], &get_manager, &|| true, &no_host)
 }
 
 // Step 1: conformance =================================================================================================
@@ -948,21 +939,13 @@ fn a_restart_with_no_budget_restarts_behind_a_stop_that_has_to_wait(#[fixture(sy
     mgr.start(&spec.common().id, Budget::DEFAULT).expect("start");
     let before = main_pid(guard.id());
     let mut holder = StopHolder::start(guard.id());
-    let args = goetia::cli::restart::Args {
-        ids: vec![guard.id().to_string()],
-        wait: goetia::cli::wait::WaitArgs {
-            timeout: Some(Duration::ZERO),
-            no_timeout: false,
-        },
-    };
     let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(Systemd::new())) };
-    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let restart = ["goetia", "daemon", "restart", "--timeout", "0", guard.id()];
 
     // Truthful, not a stub: the group's elevation check is this test's own precondition.
-    let code = goetia::cli::restart::run(&args, &get_manager, &|| true, &mut out, &mut err);
+    let (code, out, err) = dispatch_get_manager(&restart, &get_manager, &|| true, &no_host);
 
-    let (out, err) = (String::from_utf8_lossy(&out), String::from_utf8_lossy(&err));
-    assert_eq!(code, ExitCode::Success, "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(code, ExitCode::Success.code(), "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(
         queued_job_types(guard.id()),
         ["restart"],
@@ -1526,7 +1509,7 @@ fn uninstall_refuses_an_id_whose_fragment_is_gone_but_whose_dropin_remains(#[fix
 
     let (code, out, err) = uninstall_via_cli(guard.id());
 
-    assert_ne!(code, ExitCode::Success, "stdout:\n{out}\nstderr:\n{err}");
+    assert_ne!(code, ExitCode::Success.code(), "stdout:\n{out}\nstderr:\n{err}");
     assert!(!out.contains("not installed (nothing to do)"), "{out}");
     assert!(
         dropin_dir(guard.id()).exists(),
@@ -1553,7 +1536,7 @@ fn uninstall_refuses_an_id_whose_fragment_is_gone_but_whose_enablement_link_rema
 
     let (code, out, err) = uninstall_via_cli(&id);
 
-    assert_ne!(code, ExitCode::Success, "stdout:\n{out}\nstderr:\n{err}");
+    assert_ne!(code, ExitCode::Success.code(), "stdout:\n{out}\nstderr:\n{err}");
     assert!(!out.contains("not installed (nothing to do)"), "{out}");
     assert!(fs::symlink_metadata(&link).is_ok(), "and the link survives, unremoved");
 }
@@ -1878,7 +1861,7 @@ fn uninstall_refuses_an_id_whose_only_artifact_is_a_control_dropin(#[fixture(sys
 
     // Non-vacuity: with nothing at the id at all, this is the `0` the assertion below rejects.
     let (code, _out, _err) = uninstall_via_cli(guard.id());
-    assert_eq!(code, ExitCode::Success, "an empty id is `nothing to do`");
+    assert_eq!(code, ExitCode::Success.code(), "an empty id is `nothing to do`");
 
     // The `/run` root this time, so the two `.control` tests never share a directory to clean up.
     let (dir, _cleanup) = seed_control_dropin("/run/systemd/system.control", guard.id());
@@ -1887,7 +1870,7 @@ fn uninstall_refuses_an_id_whose_only_artifact_is_a_control_dropin(#[fixture(sys
     let context = format!("stdout:\n{out}\nstderr:\n{err}");
     assert_ne!(
         code,
-        ExitCode::Success,
+        ExitCode::Success.code(),
         "`uninstall && echo confirmed gone` must not print here: {context}"
     );
     assert!(

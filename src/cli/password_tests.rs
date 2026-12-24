@@ -1,21 +1,18 @@
 use std::fs::File;
 use std::io::{IsTerminal as _, PipeReader, PipeWriter, Read as _};
-use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle as _, OwnedHandle};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::os::windows::io::{AsHandle, AsRawHandle};
 
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Console::{
     ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer, GetStdHandle, INPUT_RECORD, MOUSE_EVENT, STD_ERROR_HANDLE,
     STD_HANDLE, STD_INPUT_HANDLE, SetConsoleCP, SetConsoleOutputCP, SetStdHandle,
 };
-use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 
 use super::*;
-use crate::backend::scm::wide::wide_null;
 use crate::elevation::test_support::process_user_sid;
 use crate::spec::{DaemonKind, Id};
 use crate::testing::console::{ctrl_c, key, on_its_own_console, open, queue};
+use crate::testing::terminal::Terminal;
 
 /// The account and the daemon come from the manifest or the registered task: the line names both and the daemon's
 /// kind, escaped.
@@ -310,40 +307,11 @@ fn the_prompt_reads_with_a_read_only_stdin() {
 /// console.
 #[skuld::test]
 fn an_msys_pty_pipe_is_no_console() {
-    static SERIAL: AtomicU32 = AtomicU32::new(0);
-    let name = format!(
-        r"\\.\pipe\msys-goetia{}x{}-pty0-from-master",
-        std::process::id(),
-        SERIAL.fetch_add(1, Ordering::Relaxed)
-    );
-    let wide = wide_null(&name).unwrap();
-    // SAFETY: `wide` is NUL-terminated; no security attributes. The handle is checked, then owned.
-    let server = unsafe {
-        CreateNamedPipeW(
-            wide.as_ptr(),
-            PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_BYTE,
-            1,
-            0,
-            0,
-            0,
-            std::ptr::null(),
-        )
-    };
-    assert_ne!(
-        server,
-        INVALID_HANDLE_VALUE,
-        "create {name}: {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: a valid handle `CreateNamedPipeW` just returned and nothing else owns.
-    let _server = unsafe { OwnedHandle::from_raw_handle(server) };
-    let client = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&name)
-        .unwrap_or_else(|e| panic!("open {name}: {e}"));
+    let terminal = Terminal::open();
 
-    assert!(client.is_terminal(), "std calls an MSYS pty pipe a terminal");
-    assert!(!is_console(client.as_handle()));
+    assert!(
+        terminal.program_end.is_terminal(),
+        "std calls an MSYS pty pipe a terminal"
+    );
+    assert!(!is_console(terminal.program_end.as_handle()));
 }

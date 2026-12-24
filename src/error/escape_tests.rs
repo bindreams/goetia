@@ -72,7 +72,7 @@ fn layout_mode_keeps_a_carriage_return_only_before_a_line_feed() {
 fn streamed(chunks: &[&[u8]]) -> Vec<u8> {
     let mut sink = Vec::new();
     {
-        let mut stream = EscapedStream::new(&mut sink);
+        let mut stream = EscapedStream::new(&mut sink, Styling::Plain);
         for chunk in chunks {
             std::io::Write::write_all(&mut stream, chunk).unwrap();
         }
@@ -181,7 +181,7 @@ fn a_flush_keeps_a_held_tail_and_a_crlf_split_by_it_stays_whole() {
     let probe = Probe::default();
     let mut inner = probe.clone();
     {
-        let mut stream = EscapedStream::new(&mut inner);
+        let mut stream = EscapedStream::new(&mut inner, Styling::Plain);
         std::io::Write::write_all(&mut stream, b"a\r").unwrap();
         std::io::Write::flush(&mut stream).unwrap();
         assert_eq!(probe.0.borrow().0, b"a", "the carriage return is still held");
@@ -272,7 +272,7 @@ impl std::io::Write for Failing {
 #[skuld::test]
 fn a_failing_inner_stream_returns_its_own_error_from_write_and_flush() {
     let mut inner = Failing;
-    let mut stream = EscapedStream::new(&mut inner);
+    let mut stream = EscapedStream::new(&mut inner, Styling::Plain);
 
     let e = std::io::Write::write_all(&mut stream, b"text").unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
@@ -285,4 +285,61 @@ fn a_failing_inner_stream_returns_its_own_error_from_write_and_flush() {
     let e = std::io::Write::flush(&mut stream).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::StorageFull, "{e}");
     assert_eq!(e.to_string(), "the disk is full");
+}
+
+/// What a stream writes for `before` and then a styled `lead` with `rest` after it, and in how many writes of the inner
+/// stream the styled part comes.
+#[cfg(feature = "cli")]
+fn led(styling: Styling, before: &[u8], lead: &str, rest: &str) -> (String, usize) {
+    struct Counting(Vec<u8>, usize);
+    impl std::io::Write for Counting {
+        fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(text);
+            self.1 += 1;
+            Ok(text.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut inner = Counting(Vec::new(), 0);
+    let mut stream = EscapedStream::new(&mut inner, styling);
+    std::io::Write::write_all(&mut stream, before).unwrap();
+    stream.write_led(RED, lead, rest).unwrap();
+    drop(stream);
+    (String::from_utf8(inner.0).unwrap(), inner.1)
+}
+
+#[cfg(feature = "cli")]
+const RED: Style = anstyle::AnsiColor::Red.on_default();
+
+/// goetia's own style passes, and what is inside and after it is escaped as ever. One write, so that no other program's
+/// output lands between a colour and its reset.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_styled_lead_and_what_follows_are_escaped_and_written_at_once() {
+    let (lead, rest) = ("a\x1b[0m\u{202e}:", " b\x1b[2J\n");
+    let (escaped_lead, escaped_rest) = (r"a\u{1b}[0m\u{202e}:", concat!(r" b\u{1b}[2J", "\n"));
+
+    assert_eq!(
+        led(Styling::Styled, b"", lead, rest),
+        (format!("\x1b[31m{escaped_lead}\x1b[0m{escaped_rest}"), 1)
+    );
+    assert_eq!(
+        led(Styling::Plain, b"", lead, rest),
+        (format!("{escaped_lead}{escaped_rest}"), 1)
+    );
+}
+
+/// What was held for the next write is not continued by a styled lead: it is written before it, as at the stream's end.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_held_tail_is_settled_before_a_styled_lead() {
+    for (before, settled) in [(&b"ok\r"[..], r"ok\u{d}"), (b"ok\xe2\x80", "ok\u{fffd}"), (b"ok", "ok")] {
+        let (text, _) = led(Styling::Styled, before, "x", "\n");
+        assert_eq!(text, format!("{settled}\x1b[31mx\x1b[0m\n"), "{before:?}");
+        // Not a CRLF, though a line feed is the first thing after the held return.
+        let (text, _) = led(Styling::Styled, before, "\n", "");
+        assert_eq!(text, format!("{settled}\x1b[31m\n\x1b[0m"), "{before:?}");
+    }
 }

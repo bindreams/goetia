@@ -33,6 +33,8 @@ use crate::launchd::{
 };
 use crate::support::cron_oracle::assert_next_run_strict;
 #[cfg(feature = "cli")]
+use crate::support::dispatch::{dispatch_get_manager, no_host};
+#[cfg(feature = "cli")]
 use crate::support::tasks::ChildGuard;
 use crate::support::tasks::{
     Held, Lines, assert_same_text, id_of, run_task, sh, status_with_result, task_status, with_logs,
@@ -675,26 +677,13 @@ fn restart_of_a_running_task_ends_it_and_starts_a_new_run(#[fixture(launchd_grou
         .common
         .pid
         .expect("a running task has a pid");
-    let args = goetia::cli::restart::Args {
-        ids: vec![id.clone()],
-        wait: goetia::cli::wait::WaitArgs {
-            timeout: None,
-            no_timeout: false,
-        },
-    };
     let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(Launchd::new())) };
-    let (mut out, mut err) = (Vec::new(), Vec::new());
 
     // Truthful, not a stub: the group's elevation check is this test's own precondition.
-    let code = goetia::cli::restart::run(&args, &get_manager, &|| true, &mut out, &mut err);
+    let (code, out, err) =
+        dispatch_get_manager(&["goetia", "daemon", "restart", &id], &get_manager, &|| true, &no_host);
 
-    assert_eq!(
-        code,
-        ExitCode::Success,
-        "stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out),
-        String::from_utf8_lossy(&err)
-    );
+    assert_eq!(code, ExitCode::Success.code(), "stdout:\n{out}\nstderr:\n{err}");
     held.wait_started();
     let status = task_status(&mgr, &task_id);
     assert_eq!(status.common.state, State::Running, "{status:?}");
@@ -785,13 +774,12 @@ fn run_streams_the_logs_file_and_returns_the_exit_code(#[fixture(launchd_group)]
 
     #[cfg(feature = "cli")]
     {
-        let args = goetia::cli::run::Args { id: id.clone() };
         let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(Launchd::new())) };
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let run = ["goetia", "daemon", "run", &id];
         // Truthful, not a stub: the group's elevation check is this test's own precondition.
-        let code = goetia::cli::run::run(&args, &get_manager, &|| true, &mut out, &mut err);
-        assert_eq!(code, ExitCode::Run(3), "stderr:\n{}", String::from_utf8_lossy(&err));
-        assert_eq!(String::from_utf8_lossy(&out), "out-line\nerr-line\n");
+        let (code, out, err) = dispatch_get_manager(&run, &get_manager, &|| true, &no_host);
+        assert_eq!(code, ExitCode::Run(3).code(), "stderr:\n{err}");
+        assert_eq!(out, "out-line\nerr-line\n");
     }
     assert_no_hold_pending(&id);
 }

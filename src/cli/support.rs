@@ -5,50 +5,75 @@ use std::fmt::{self, Write as _};
 use std::io::Write;
 use std::path::Path;
 
+use anstyle::{AnsiColor, Style};
+use clap::builder::Styles;
+
 use super::ExitCode;
-use crate::error::{Error, Reason, Result, Sink, escape};
+use crate::error::{Error, EscapedStream, Reason, Result, Sink, escape};
 use crate::manager::{Installed, ServiceManager, State, Status};
 use crate::spec::{DaemonSpec, Id, Warning};
 
 /// Load and resolve a manifest, printing every [`Warning`] it produced to
 /// `err`. Every subcommand that parses a manifest calls this rather than
 /// `spec::load`, so a warning is never silently dropped.
-pub(crate) fn load_and_warn(file: &Path, err: &mut dyn Write) -> Result<DaemonSpec> {
+pub(crate) fn load_and_warn(file: &Path, err: &mut EscapedStream<'_>) -> Result<DaemonSpec> {
     let (spec, warnings) = crate::spec::load(file)?;
     print_warnings(&warnings, err);
     Ok(spec)
 }
 
-/// `prefix` and then what `body` writes through a [`Sink`], which escapes it. `prefix` is written
-/// as it is: the caller has escaped it.
-fn render_line(prefix: &str, body: impl FnOnce(&mut Sink) -> fmt::Result) -> String {
-    let mut line = prefix.to_string();
+/// What a line on stderr is, said by the word it starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Label {
+    Error,
+    Warning,
+}
+
+impl Label {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Label::Error => "error",
+            Label::Warning => "warning",
+        }
+    }
+
+    pub(crate) fn style(self) -> Style {
+        match self {
+            // The one clap gives its own `error:`.
+            Label::Error => *Styles::styled().get_error(),
+            Label::Warning => AnsiColor::Yellow.on_default().bold(),
+        }
+    }
+}
+
+/// Writes one line to `to`: `scope: ` (when there is one), then `body`. The scope and what `body` writes
+/// through its [`Sink`] are escaped.
+pub(crate) fn print_line(to: &mut dyn Write, scope: Option<&str>, body: impl FnOnce(&mut Sink) -> fmt::Result) {
+    let _ = writeln!(to, "{}", render_line(scope, body));
+}
+
+/// [`print_line`] with `label: ` before it, in the label's style where `err` is styled.
+pub(crate) fn print_labeled(
+    err: &mut EscapedStream<'_>,
+    label: Label,
+    scope: Option<&str>,
+    body: impl FnOnce(&mut Sink) -> fmt::Result,
+) {
+    let line = format!(" {}\n", render_line(scope, body));
+    let _ = err.write_led(label.style(), &format!("{}:", label.word()), &line);
+}
+
+/// `scope: `, when there is one, and then what `body` writes, both escaped.
+fn render_line(scope: Option<&str>, body: impl FnOnce(&mut Sink) -> fmt::Result) -> String {
+    let mut line = scope.map(|scope| format!("{}: ", escape(scope))).unwrap_or_default();
     body(&mut Sink::new(&mut line, true)).expect("writing to a String cannot fail");
     line
 }
 
-/// Writes one line to `to`: `label: ` and `scope: ` (each when there is one), then `body`. The
-/// scope and what `body` writes through its [`Sink`] are escaped; `label` is written as it is.
-pub(crate) fn print_line(
-    to: &mut dyn Write,
-    label: Option<&str>,
-    scope: Option<&str>,
-    body: impl FnOnce(&mut Sink) -> fmt::Result,
-) {
-    let _ = writeln!(to, "{}", render_line(&line_prefix(label, scope), body));
-}
-
-/// `label: ` and `scope: `, each when there is one; the scope's text is escaped.
-fn line_prefix(label: Option<&str>, scope: Option<&str>) -> String {
-    let label = label.map(|label| format!("{label}: "));
-    let scope = scope.map(|scope| format!("{}: ", escape(scope)));
-    label.into_iter().chain(scope).collect()
-}
-
 /// Writes `error: [id: ]what` and the report of `e`, which says what failed; `what` is goetia's
 /// own words that lead it (`enable: `).
-pub(crate) fn print_error(err: &mut dyn Write, id: Option<&str>, what: &str, e: &Error) {
-    print_line(err, Some("error"), id, |sink| {
+pub(crate) fn print_error(err: &mut EscapedStream<'_>, id: Option<&str>, what: &str, e: &Error) {
+    print_labeled(err, Label::Error, id, |sink| {
         sink.write_str(what)?;
         e.write_report(sink)
     });
@@ -58,10 +83,10 @@ pub(crate) fn print_error(err: &mut dyn Write, id: Option<&str>, what: &str, e: 
 /// `warning: <message>` for a manifest-level one. Only the drive-relative
 /// `-f` advisory (`spec::resolve`'s `absolutize`) takes the second arm: it
 /// belongs to no daemon.
-pub(crate) fn print_warnings(warnings: &[Warning], err: &mut dyn Write) {
+pub(crate) fn print_warnings(warnings: &[Warning], err: &mut EscapedStream<'_>) {
     for warning in warnings {
         let id = warning.id.as_ref().map(Id::as_str);
-        print_line(err, Some("warning"), id, |sink| sink.write_str(&warning.message));
+        print_labeled(err, Label::Warning, id, |sink| sink.write_str(&warning.message));
     }
 }
 
@@ -146,9 +171,9 @@ pub(crate) fn partition_installed(installed: Vec<Installed>) -> InstalledIndex {
     }
 }
 
-pub(crate) fn print_unusable_warnings(unusable: &BTreeMap<String, Reason>, err: &mut dyn Write) {
+pub(crate) fn print_unusable_warnings(unusable: &BTreeMap<String, Reason>, err: &mut EscapedStream<'_>) {
     for (name, reason) in unusable {
-        print_line(err, Some("warning"), Some(name), |sink| {
+        print_labeled(err, Label::Warning, Some(name), |sink| {
             reason.installed_but_unusable().write_to(sink)
         });
     }
@@ -156,9 +181,9 @@ pub(crate) fn print_unusable_warnings(unusable: &BTreeMap<String, Reason>, err: 
 
 /// Report the `undetermined` half, as [`print_unusable_warnings`] does the
 /// other. An aggregate's `reason` is a complete sentence and stands alone.
-pub(crate) fn print_undetermined_warnings(undetermined: &[UndeterminedEntry], err: &mut dyn Write) {
+pub(crate) fn print_undetermined_warnings(undetermined: &[UndeterminedEntry], err: &mut EscapedStream<'_>) {
     for entry in undetermined {
-        print_line(err, Some("warning"), entry.name.as_deref(), |sink| {
+        print_labeled(err, Label::Warning, entry.name.as_deref(), |sink| {
             if entry.name.is_some() {
                 sink.write_str("installation state could not be determined: ")?;
             }
@@ -187,7 +212,7 @@ pub(crate) fn state_str(state: State) -> &'static str {
 pub(crate) fn require_elevation(
     subcommand: &str,
     is_elevated: &dyn Fn() -> bool,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> std::result::Result<(), ExitCode> {
     if is_elevated() {
         return Ok(());
@@ -252,7 +277,7 @@ pub(crate) struct WordedVerbCall<'a> {
 }
 
 /// [`run_worded_verb`] for a verb whose word is the same for every id.
-pub(crate) fn run_id_verb(call: IdVerbCall<'_>, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+pub(crate) fn run_id_verb(call: IdVerbCall<'_>, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     run_worded_verb(
         WordedVerbCall {
             subcommand: call.subcommand,
@@ -277,7 +302,7 @@ pub(crate) fn run_id_verb(call: IdVerbCall<'_>, out: &mut dyn Write, err: &mut d
 ///
 /// Every id is parsed *before* `verb` is called for any of them, so a bad id
 /// at position N cannot surface after ids `1..N-1` were already mutated.
-pub(crate) fn run_worded_verb(call: WordedVerbCall<'_>, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+pub(crate) fn run_worded_verb(call: WordedVerbCall<'_>, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     let ids: std::result::Result<Vec<Id>, Error> = call.ids.iter().map(|s| parse_id(s)).collect();
     let ids = match ids {
         Ok(ids) => ids,

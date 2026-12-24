@@ -19,7 +19,7 @@ use clap::Args as ClapArgs;
 use super::ExitCode;
 use super::support::{WordedVerbCall, run_worded_verb};
 use super::wait::{self, WaitArgs};
-use crate::error::{Error, Result};
+use crate::error::{Error, EscapedStream, Result};
 use crate::manager::budget::{self, Deadline, budget_for};
 use crate::manager::{Budget, ServiceManager, Step};
 use crate::spec::Id;
@@ -33,12 +33,12 @@ pub struct Args {
     pub wait: WaitArgs,
 }
 
-pub fn run(
+pub(crate) fn run(
     args: &Args,
     get_manager: &dyn Fn() -> Result<Box<dyn ServiceManager>>,
     is_elevated: &dyn Fn() -> bool,
     out: &mut dyn Write,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     run_worded_verb(
         WordedVerbCall {

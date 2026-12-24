@@ -40,6 +40,8 @@ use crate::support::cleanup::DirGuard;
 use crate::support::cleanup::{remove_or_warn, warn_left_behind};
 use crate::support::cron_oracle::assert_next_run;
 #[cfg(feature = "cli")]
+use crate::support::dispatch::{dispatch_get_manager, no_host};
+#[cfg(feature = "cli")]
 use crate::support::tasks::{ChildGuard, mkfifo};
 use crate::support::tasks::{
     Held, Lines, assert_same_text, id_of, run_task, sh, status_with_result, task_status, with_logs,
@@ -766,30 +768,17 @@ fn restart_of_a_running_task_ends_it_and_starts_a_new_run(#[fixture(systemd_grou
         .expect("install");
     mgr.start(&task_id, Budget::DEFAULT).expect("start");
     held.wait_started();
-    let restart = |timeout: Option<Duration>| {
-        let args = goetia::cli::restart::Args {
-            ids: vec![id.clone()],
-            wait: goetia::cli::wait::WaitArgs {
-                timeout,
-                no_timeout: false,
-            },
-        };
+    let restart = |flags: &[&str]| {
+        let args = [&["goetia", "daemon", "restart", id.as_str()], flags].concat();
         let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(Systemd::new())) };
-        let (mut out, mut err) = (Vec::new(), Vec::new());
         // Truthful, not a stub: the group's elevation check is this test's own precondition.
-        let code = goetia::cli::restart::run(&args, &get_manager, &|| true, &mut out, &mut err);
-        assert_eq!(
-            code,
-            ExitCode::Success,
-            "stdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&out),
-            String::from_utf8_lossy(&err)
-        );
+        let (code, out, err) = dispatch_get_manager(&args, &get_manager, &|| true, &no_host);
+        assert_eq!(code, ExitCode::Success.code(), "stdout:\n{out}\nstderr:\n{err}");
     };
 
-    restart(None);
+    restart(&[]);
     held.wait_started();
-    restart(Some(Duration::ZERO));
+    restart(&["--timeout", "0"]);
     held.wait_started();
 
     let runs = started_invocations(&id);
@@ -910,13 +899,12 @@ fn run_streams_journal_output_and_returns_the_exit_code(#[fixture(systemd_group)
 
     #[cfg(feature = "cli")]
     {
-        let args = goetia::cli::run::Args { id: id.clone() };
         let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(Systemd::new())) };
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let run = ["goetia", "daemon", "run", &id];
         // Truthful, not a stub: the group's elevation check is this test's own precondition.
-        let code = goetia::cli::run::run(&args, &get_manager, &|| true, &mut out, &mut err);
-        assert_eq!(code, ExitCode::Run(3), "stderr:\n{}", String::from_utf8_lossy(&err));
-        assert_eq!(String::from_utf8_lossy(&out), "out-line\nerr-line\n");
+        let (code, out, err) = dispatch_get_manager(&run, &get_manager, &|| true, &no_host);
+        assert_eq!(code, ExitCode::Run(3).code(), "stderr:\n{err}");
+        assert_eq!(out, "out-line\nerr-line\n");
     }
 }
 
@@ -1204,14 +1192,12 @@ fn run_of_a_task_as_a_regular_uid_shows_its_output_on_persistent_storage(#[fixtu
     mgr.install(&TaskSpec::new(fields).expect("a task as an account").into(), false)
         .expect("install");
 
-    let args = goetia::cli::run::Args { id: id.clone() };
     let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(Systemd::new())) };
-    let (mut out, mut err) = (Vec::new(), Vec::new());
     // Truthful, not a stub: the group's elevation check is this test's own precondition.
-    let code = goetia::cli::run::run(&args, &get_manager, &|| true, &mut out, &mut err);
+    let (code, out, err) = dispatch_get_manager(&["goetia", "daemon", "run", &id], &get_manager, &|| true, &no_host);
 
-    assert_eq!(code, ExitCode::Run(2), "stderr:\n{}", String::from_utf8_lossy(&err));
-    assert_eq!(String::from_utf8_lossy(&out), "one\ntwo\n");
+    assert_eq!(code, ExitCode::Run(2).code(), "stderr:\n{err}");
+    assert_eq!(out, "one\ntwo\n");
     let unit = format!("_SYSTEMD_UNIT={}", unit_of(&id));
     let lines = |system: bool| {
         let mut args = vec!["-a", "-o", "json", "--no-pager", unit.as_str(), "_TRANSPORT=stdout"];
