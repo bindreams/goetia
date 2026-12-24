@@ -2170,6 +2170,41 @@ fn a_stopped_before_running_start_is_not_started() {
     }
 }
 
+/// `StartServiceW` can say itself that the service did not start. A start it refused to try is not that, nor is one
+/// goetia does not wait for.
+#[cfg(windows)]
+#[skuld::test]
+fn a_start_that_windows_tried_and_failed_is_not_started() {
+    use crate::backend::scm::manager::{shim_answer, start_on};
+    use crate::backend::scm::test_support::blob_of;
+    use crate::error::{Error, StartAccount};
+    use crate::spec::Id;
+
+    let id = Id::try_from("frpc").unwrap();
+    for protocol in [Protocol::Plain, Protocol::Native] {
+        let blob = blob_of(protocol);
+        let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
+        let start = |code, budget: Budget| {
+            let mut fake = FakeScm::new([]).rejecting_start(code);
+            start_on(&mut fake, &id, budget, unbounded(), &answer, never_refused).unwrap_err()
+        };
+        for (code, tried) in [(2, true), (216, true), (1053, true), (1058, false), (1068, false)] {
+            let err = start(code, Budget::Unbounded);
+
+            assert_eq!(
+                matches!(err.cause(), Error::NotStarted { id, account: StartAccount::Manager(_) } if id == "frpc"),
+                tried,
+                "{code}: {err:?}"
+            );
+            assert_eq!(err.raw_os_error(), Some(code), "{err:?}");
+            let said = err.report().to_string();
+            assert!(said.ends_with(&format!("(os error {code})")), "{said}");
+        }
+        let unwaited = start(1053, Budget::Immediate);
+        assert!(matches!(unwaited, Error::Os { .. }), "{unwaited:?}");
+    }
+}
+
 #[skuld::test]
 fn a_managed_service_that_reaches_running_is_a_started_service() {
     let mut fake = FakeScm::new([Some(Observed::Running)]);

@@ -964,6 +964,14 @@ fn a_log_that_is_not_there_is_none() {
     }
 }
 
+/// A share that is not there says nothing of the log on it, which may be there and hold lines.
+#[skuld::test]
+fn a_log_on_a_share_that_cannot_be_reached_is_an_error() {
+    let share = format!(r"\\localhost\goetia-no-share-{}", std::process::id());
+    let opened = read(&Path::new(&share).join("x.log"));
+    assert!(opened.is_err(), "{opened:?}");
+}
+
 /// A device's name in a folder is the device on some versions of Windows and a file that is not there on others.
 #[skuld::test]
 fn a_devices_name_in_a_folder_opens_nothing() {

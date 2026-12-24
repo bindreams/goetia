@@ -168,6 +168,43 @@ fn a_default_log_emptied_during_the_start_is_shown_beside_the_daemons_own() {
     assert_eq!((path, lines.len()), (&default, 0));
 }
 
+/// A log that was moved away and made again is another file, however long it is by the time it is read.
+#[skuld::test]
+fn a_log_replaced_during_the_start_is_shown_from_its_beginning() {
+    let (dir, default) = program_data();
+    let own = dir.path().join("own.log");
+    fs::write(&own, "an earlier run\r\n").unwrap();
+    let mark = LogMark::of_service(
+        "frpc",
+        Some(&logging_to(Some(&own))),
+        Ok(dir.path().to_path_buf()),
+        unbounded(),
+    );
+    for log in [&own, &default] {
+        fs::rename(log, log.with_extension("old")).unwrap();
+        fs::write(log, "the reason of this run\r\nand more\r\n").unwrap();
+    }
+
+    let shown = mark.since(unbounded()).0;
+
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    for (excerpt, log) in shown.iter().zip([&own, &default]) {
+        let Excerpt::File {
+            path,
+            lines,
+            emptied: true,
+        } = excerpt
+        else {
+            panic!("{excerpt:?}");
+        };
+        let lines: Vec<_> = lines.iter().map(|line| String::from_utf8_lossy(&line.bytes)).collect();
+        assert_eq!(
+            (path, &lines[..]),
+            (log, &["the reason of this run".into(), "and more".into()][..])
+        );
+    }
+}
+
 /// Where `%ProgramData%` cannot be located the default log is told as unread, after the daemon's own.
 #[skuld::test]
 fn a_default_log_that_cannot_be_located_is_unread() {

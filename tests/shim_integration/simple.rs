@@ -226,6 +226,12 @@ fn a_command_that_cannot_run_shows_the_shims_line(#[fixture(scm_group)] _group: 
             matches!(places.as_slice(), [place] if if own_log { *place == own } else { place.ends_with(&default) }),
             "own log: {own_log}: {failed}"
         );
+        for of_another_place in ["could not be read", "was emptied"] {
+            assert!(
+                !failed.stderr.contains(of_another_place),
+                "own log: {own_log}: {failed}"
+            );
+        }
         assert!(
             failed
                 .stderr
