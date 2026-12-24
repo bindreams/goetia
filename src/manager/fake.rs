@@ -21,7 +21,7 @@ use crate::error::{Error, Reason, Result};
 use crate::manager::budget;
 use crate::manager::flow;
 use crate::manager::{
-    Budget, DaemonStatus, Exit, Installed, RunInFlight, ServiceManager, State, Status, Step, TaskStatus,
+    Budget, DaemonStatus, Exit, Installed, LogTail, RunInFlight, ServiceManager, State, Status, Step, TaskStatus,
 };
 use crate::spec::{DaemonFields, DaemonKind, DaemonSpec, Id, ServiceFields, ServiceSpec, User};
 
@@ -210,6 +210,12 @@ struct Store {
     /// What `installed` warns of at an id, if seeded: see [`Fake::seed_installed_warning`].
     installed_warnings: BTreeMap<String, String>,
     prepared: Vec<(Vec<Step>, Budget)>,
+    /// Whether a start of the id that did not start is of a `restart: always` daemon: see
+    /// [`Fake::seed_start_not_started`].
+    not_started: BTreeMap<String, bool>,
+    /// What `log_since` answers at an id, once: see [`Fake::seed_start_log`].
+    start_logs: BTreeMap<String, LogTail>,
+    log_reads: Vec<(&'static str, String, usize)>,
     /// What a run of each task does, by id; absent means a clean exit and no output.
     run_scripts: BTreeMap<String, RunScript>,
 }
@@ -482,6 +488,25 @@ impl Fake {
     pub fn seed_start_in_doubt(&self, id: &str) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         state.start_in_doubt.insert(id.to_string());
+    }
+
+    /// Test-only seeding: a waited start of `id` fails as [`Error::NotStarted`], leaving the state as it was.
+    pub fn seed_start_not_started(&self, id: &str, keep_alive: bool) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        state.not_started.insert(id.to_string(), keep_alive);
+    }
+
+    /// Test-only seeding: what the log of `id` gains during its next start that did not start. The log of an id
+    /// without it, read, fails the test.
+    pub fn seed_start_log(&self, id: &str, log: LogTail) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        state.start_logs.insert(id.to_string(), log);
+    }
+
+    /// Every read of a log: `mark` or `since`, the id, and how many [`Fake::calls`] came before the mark.
+    pub fn log_reads(&self) -> Vec<(&'static str, String, usize)> {
+        let state = self.state.lock().expect("Fake mutex poisoned");
+        state.log_reads.clone()
     }
 
     /// [`Fake::seed_start_in_doubt`]'s mirror for `stop`.
@@ -963,6 +988,8 @@ impl crate::backend::Backend for Fake {
     type InstallScope = FakeScope;
     type Reservation = ();
     type Run = FakeRun;
+    /// The id, and how many [`Fake::calls`] came before the mark.
+    type LogMark = (String, usize);
 
     /// Records the steps asked for, and fails if they include the step [`Fake::seed_prepare_fails`]
     /// named. Makes nothing ready: the fake draws nothing.
@@ -1261,6 +1288,7 @@ impl crate::backend::Backend for Fake {
         state.calls.push(("start", id.as_str().to_string()));
         in_doubt(&state, id)?;
         let stalls = state.start_stalls.contains(id.as_str());
+        let not_started = state.not_started.get(id.as_str()).copied();
         let entry = state.confirm(&snapshot)?;
         // A task's start requests a run and reads no budget: nothing to stall, nothing to wait for.
         if snapshot.kind() == DaemonKind::Task {
@@ -1273,9 +1301,30 @@ impl crate::backend::Backend for Fake {
         }
         // Request-only establishes nothing, here as in every real backend.
         if budget.waits() {
+            if let Some(keep_alive) = not_started {
+                return Err(Error::NotStarted {
+                    id: id.to_string(),
+                    keep_alive,
+                    source: None,
+                });
+            }
             entry.state = State::Running;
         }
         Ok(())
+    }
+
+    fn mark_log(&self, snapshot: &Artifact) -> (String, usize) {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        let mark = (snapshot.id().to_string(), state.calls.len());
+        state.log_reads.push(("mark", mark.0.clone(), mark.1));
+        mark
+    }
+
+    fn log_since(&self, (id, calls): (String, usize), _reservation: &mut ()) -> LogTail {
+        let mut state = self.state.lock().expect("Fake mutex poisoned");
+        let log = state.start_logs.remove(&id);
+        state.log_reads.push(("since", id.clone(), calls));
+        log.unwrap_or_else(|| panic!("the log of `{id}` was read: `Fake::seed_start_log` it"))
     }
 
     /// Only once [`Fake::seed_native_restart`]ed. Request-only, so it settles

@@ -383,6 +383,18 @@ pub(crate) fn disable<B: Backend>(b: &B, id: &Id) -> Result<()> {
 
 // status and list =====================================================================================================
 
+/// [`Backend::start`], and under a start that did not start, what the daemon's log gained during it
+/// ([`Error::WithLogTail`]). No log is read of a start that does not wait, which learns of no failure, nor of a task's,
+/// which reports none.
+pub(crate) fn start<B: Backend>(
+    b: &B,
+    snapshot: B::Snapshot,
+    budget: Budget,
+    reservation: &mut B::Reservation,
+) -> Result<()> {
+    b.start(snapshot, budget, reservation)
+}
+
 pub(crate) fn status<B: Backend>(b: &B, id: &Id) -> Result<Status> {
     let snapshot = owned(b, id)?;
     let blob = snapshot.blob().map_err(Error::kept)?;

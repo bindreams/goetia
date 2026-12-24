@@ -103,7 +103,7 @@ use crate::backend::{
 };
 use crate::decide::Outcome;
 use crate::error::{Error, Reason, Result};
-use crate::manager::{Budget, Installed, RunInFlight, State, Status, Step, flow};
+use crate::manager::{Budget, Installed, LogTail, RunInFlight, State, Status, Step, flow};
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, User};
 
 /// Where systemd looks for system unit files. Never overridden — the integration tests run for real
@@ -168,6 +168,7 @@ impl Backend for Systemd {
     type InstallScope = CreatedDirs;
     type Reservation = Held;
     type Run = Run;
+    type LogMark = ();
 
     /// Before anything is read or written: the gate is where no manager to ask refuses too. Its
     /// answer holds for the `daemon-reload` after the write, which draws on the same reservation.
@@ -366,6 +367,12 @@ impl Backend for Systemd {
             mgr.systemctl
                 .request_restart_impl(snapshot.id().as_str(), &mut Held::default())
         })
+    }
+
+    fn mark_log(&self, _snapshot: &Fragment) {}
+
+    fn log_since(&self, _mark: (), _reservation: &mut Held) -> LogTail {
+        LogTail::default()
     }
 
     /// The plain request-only start. `restart` never issues it here — see

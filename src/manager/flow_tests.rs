@@ -5,7 +5,9 @@ use crate::decide::{self, ExternalConfig, Outcome};
 use crate::error::Error;
 use crate::manager::fake::fake_tests::mk;
 use crate::manager::fake::{Fake, generate};
-use crate::manager::{Budget, Exit, Installed, RunInFlight, ServiceManager, State, Step};
+use crate::manager::{
+    Budget, Excerpt, Exit, Installed, Line, LogPlace, LogTail, RunInFlight, ServiceManager, State, Step,
+};
 use crate::spec::{DaemonFields, DaemonSpec, Id, ServiceFields, ServiceSpec, User};
 use crate::testing::service_fields;
 
@@ -1423,6 +1425,111 @@ fn start_answers_the_kind_it_started() {
     assert_eq!(start("frpc").unwrap(), Some(DaemonKind::Service));
     assert_eq!(start("nightly").unwrap(), Some(DaemonKind::Task));
     assert_eq!(start("broken").unwrap(), None);
+}
+
+// the log of a start ==================================================================================================
+
+/// `frpc`, installed, whose start does not start and whose log gained one line.
+fn not_starting() -> Fake {
+    let fake = Fake::new();
+    fake.install(&mk("frpc"), false).unwrap();
+    fake.seed_start_not_started("frpc", false);
+    fake.seed_start_log("frpc", a_log());
+    fake
+}
+
+fn a_log() -> LogTail {
+    LogTail(vec![Excerpt::Lines {
+        place: LogPlace::File("/var/log/frpc.log".into()),
+        lines: vec![Line::new(b"why".to_vec(), 3)],
+        emptied: false,
+    }])
+}
+
+fn start_frpc(fake: &Fake, budget: Budget) -> Result<Option<DaemonKind>> {
+    ServiceManager::start(fake, &Id::try_from("frpc").unwrap(), budget)
+}
+
+/// The mark is read before the start is sent, so that nothing the start added is missed.
+#[skuld::test]
+fn a_start_that_did_not_start_carries_what_its_log_gained() {
+    let alone = not_starting();
+    let prepared = not_starting();
+    for (fake, failed) in [
+        (&alone, start_frpc(&alone, Budget::DEFAULT).unwrap_err()),
+        (
+            &prepared,
+            prepared
+                .prepare(&[Step::Start], Budget::DEFAULT)
+                .unwrap()
+                .start(&Id::try_from("frpc").unwrap(), Budget::DEFAULT)
+                .unwrap_err(),
+        ),
+    ] {
+        assert!(matches!(failed.cause(), Error::NotStarted { .. }), "{failed:?}");
+        let log = failed.log_tail().expect("the start's log");
+        assert!(
+            matches!(&log.0[..], [Excerpt::Lines { lines, .. }] if lines[0].bytes == b"why"),
+            "{log:?}"
+        );
+        assert_eq!(
+            fake.log_reads(),
+            [("mark", "frpc".to_string(), 0), ("since", "frpc".to_string(), 0)]
+        );
+    }
+}
+
+/// A backend that reads no log adds nothing to the failure.
+#[skuld::test]
+fn a_start_that_did_not_start_with_no_log_to_read_is_as_it_was() {
+    let fake = not_starting();
+    fake.seed_start_log("frpc", LogTail::default());
+
+    let failed = start_frpc(&fake, Budget::DEFAULT).unwrap_err();
+
+    assert!(matches!(failed, Error::NotStarted { .. }), "{failed:?}");
+}
+
+/// Only a start seen to fail has its log read: `log_since` of the Fake fails the test where it is not seeded.
+#[skuld::test]
+fn a_start_with_any_other_end_reads_no_log() {
+    let started = Fake::new();
+    let stalled = Fake::new();
+    stalled.seed_start_stalls("frpc");
+    let in_doubt = Fake::new();
+    in_doubt.seed_start_in_doubt("frpc");
+    for (fake, ends_well) in [(started, true), (stalled, false), (in_doubt, false)] {
+        fake.install(&mk("frpc"), false).unwrap();
+
+        let ended = start_frpc(&fake, Budget::DEFAULT);
+
+        assert_eq!(ended.is_ok(), ends_well, "{ended:?}");
+        assert_eq!(fake.log_reads(), [("mark", "frpc".to_string(), 0)], "{ended:?}");
+    }
+}
+
+/// Neither learns of a failure, so neither pays for a mark.
+#[skuld::test]
+fn a_start_that_does_not_wait_and_a_tasks_start_mark_no_log() {
+    for budget in [Budget::Immediate, Budget::Bounded(Duration::ZERO)] {
+        let fake = not_starting();
+        start_frpc(&fake, budget).unwrap();
+        assert!(fake.log_reads().is_empty(), "{budget:?}");
+    }
+
+    let fake = Fake::new();
+    fake.install(&a_task("nightly"), false).unwrap();
+    ServiceManager::start(&fake, &Id::try_from("nightly").unwrap(), Budget::DEFAULT).unwrap();
+    assert!(fake.log_reads().is_empty());
+}
+
+/// Its kind is not known, and a service's failure must not lose its log for that.
+#[skuld::test]
+fn a_start_of_a_definition_that_does_not_decode_marks_its_log() {
+    let fake = Fake::new();
+    fake.seed_unusable("broken");
+    ServiceManager::start(&fake, &Id::try_from("broken").unwrap(), Budget::DEFAULT).unwrap();
+    assert_eq!(fake.log_reads(), [("mark", "broken".to_string(), 0)]);
 }
 
 /// `run` needs the task's state and nothing else `status` reads: a read that fails for another part of

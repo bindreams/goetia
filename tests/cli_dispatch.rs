@@ -16,7 +16,10 @@ use clap::Parser as _;
 use clap::error::ErrorKind;
 use goetia::cli::{self, Cli, Command, DaemonCommand, Stream, Styling};
 use goetia::manager::fake::Fake;
-use goetia::manager::{Budget, Exit, Installed, RunInFlight, Sequence, ServiceManager, State, Status, Step};
+use goetia::manager::{
+    Budget, Excerpt, Exit, Installed, Line, LogPlace, LogTail, RunInFlight, Sequence, ServiceManager, State, Status,
+    Step,
+};
 use goetia::shim::HostCommand;
 use goetia::spec::{DaemonSpec, Id, Protocol, Restart, ServiceFields, ServiceSpec, StopAction, StopSignal};
 use goetia::testing::service_fields;
@@ -4367,6 +4370,72 @@ fn install_start_prepares_one_sequence_for_the_install_and_the_start() {
         fake.status(&Id::try_from("frpc").unwrap()).unwrap().common().enabled,
         "--enable reached the manager"
     );
+}
+
+/// Each verb that starts a service prints what its log gained, under its error and outside its text.
+#[skuld::test]
+fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = manifest.to_str().unwrap();
+    for (args, lead) in [
+        (
+            &["goetia", "daemon", "start", "frpc"][..],
+            "error: frpc: `frpc` did not start: ",
+        ),
+        (
+            &["goetia", "daemon", "restart", "frpc"],
+            "error: frpc: stopped but failed to restart: `frpc` did not start: ",
+        ),
+        (
+            &["goetia", "daemon", "install", "--force", "--file", manifest, "--start"],
+            "error: frpc: start: `frpc` did not start: ",
+        ),
+    ] {
+        let fake = Fake::new();
+        fake.install(&mk("frpc"), false).unwrap();
+        fake.seed_start_not_started("frpc", false);
+        fake.seed_start_log("frpc", a_line_in_the_log());
+
+        let (code, out, err) = dispatch_elevated(args, &fake);
+
+        assert_eq!(code, 1, "{args:?}\nstdout:\n{out}\nstderr:\n{err}");
+        let (error, block) = err.split_once('\n').expect("two lines or more");
+        assert!(error.starts_with(lead), "{args:?}: {err}");
+        assert_eq!(
+            block, "last lines of the journal for frpc.service since the start:\n    why\n",
+            "{args:?}"
+        );
+    }
+}
+
+fn a_line_in_the_log() -> LogTail {
+    LogTail(vec![Excerpt::Lines {
+        place: LogPlace::Journal {
+            unit: "frpc.service".to_string(),
+        },
+        lines: vec![Line {
+            bytes: b"why".to_vec(),
+            cut: None,
+        }],
+        emptied: false,
+    }])
+}
+
+#[skuld::test]
+fn only_the_id_that_did_not_start_has_its_log_printed() {
+    let fake = Fake::new();
+    for id in ["frpc", "frps"] {
+        fake.install(&mk(id), false).unwrap();
+    }
+    fake.seed_start_not_started("frpc", false);
+    fake.seed_start_log("frpc", a_line_in_the_log());
+
+    let (code, out, err) = dispatch_elevated(&["goetia", "daemon", "start", "frpc", "frps"], &fake);
+
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(out, "frps: started\n");
+    assert_eq!(err.matches("last lines of").count(), 1, "{err}");
 }
 
 #[skuld::test]

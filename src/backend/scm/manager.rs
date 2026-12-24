@@ -159,7 +159,7 @@ use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
 use crate::error::{Error, PromptAbsence, Reason, Result, carried_composite, os_error_in, target_failed};
 use crate::manager::budget::{self, Deadline};
-use crate::manager::{Budget, DaemonStatus, Installed, RunInFlight, State, Status, Step};
+use crate::manager::{Budget, DaemonStatus, Installed, LogTail, RunInFlight, State, Status, Step};
 use crate::shim::HostCommand;
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, Protocol, User};
 
@@ -784,6 +784,7 @@ impl Backend for Scm {
     type InstallScope = Option<InstallLock>;
     type Reservation = ();
     type Run = TaskRun;
+    type LogMark = ();
 
     fn begin_install(
         &self,
@@ -985,6 +986,12 @@ impl Backend for Scm {
             WindowsSnapshot::Service(snapshot) => self.service_start(snapshot, budget),
             WindowsSnapshot::Task(snapshot) => self.task_start(snapshot.id()),
         }
+    }
+
+    fn mark_log(&self, _snapshot: &WindowsSnapshot) {}
+
+    fn log_since(&self, _mark: (), _reservation: &mut ()) -> LogTail {
+        LogTail::default()
     }
 
     /// A task's start does not depend on what its stop left listed: an ended run that is still listed

@@ -18,7 +18,9 @@ use std::sync::Arc;
 use crate::blob::Blob;
 use crate::decide::ExternalConfig;
 use crate::error::{Error, Result};
-use crate::manager::{Budget, Exit, Installed, RunInFlight, Sequence, ServiceManager, State, Status, Step, flow};
+use crate::manager::{
+    Budget, Exit, Installed, LogTail, RunInFlight, Sequence, ServiceManager, State, Status, Step, flow,
+};
 use crate::spec::{DaemonKind, DaemonSpec, Id, StopAction};
 
 /// A marked artifact's metadata as `read` decoded it, or the failure kept in its place. Shared, so
@@ -64,6 +66,8 @@ pub(crate) trait Backend {
     type Reservation: 'static;
     /// A run [`Self::begin_run`] began: what a `run` follows to its end.
     type Run: RunHandle;
+    /// Where each place that keeps a daemon's log ended when [`Self::mark_log`] read it.
+    type LogMark;
 
     // Primitives ------------------------------------------------------------------------------------------------------
 
@@ -225,6 +229,14 @@ pub(crate) trait Backend {
     fn request_restart(&self) -> Option<NativeRestart<Self>> {
         None
     }
+
+    /// Where the service's log ends now, read before a waited start is sent. A read that fails is kept in the mark for
+    /// [`Self::log_since`] to tell: it does not stop the start.
+    fn mark_log(&self, snapshot: &Self::Snapshot) -> Self::LogMark;
+
+    /// What each place gained since `mark`, read once a start failed as [`Error::NotStarted`]: at most
+    /// [`TAIL_LINES`](crate::manager::log_tail::TAIL_LINES) lines each. No place at all where this backend reads none.
+    fn log_since(&self, mark: Self::LogMark, reservation: &mut Self::Reservation) -> LogTail;
 
     /// See [`ServiceManager::request_start_after_stop`].
     fn request_start_after_stop(&self, snapshot: Self::Snapshot, reservation: &mut Self::Reservation) -> Result<()>;
@@ -511,7 +523,7 @@ impl<B: Backend> ServiceManager for B {
         let snapshot = flow::owned(self, id)?;
         let kind = flow::kind_of(&snapshot).ok();
         let mut reservation = flow::reserved(self, id, &[Step::Start], budget)?;
-        Backend::start(self, snapshot, budget, &mut reservation)?;
+        flow::start(self, snapshot, budget, &mut reservation)?;
         Ok(kind)
     }
 
@@ -611,7 +623,7 @@ impl<B: Backend> Sequence for Reserved<'_, B> {
     fn start(&mut self, id: &Id, budget: Budget) -> Result<()> {
         let snapshot = flow::owned(self.backend, id)?;
         self.spend(&[Step::Start]);
-        Backend::start(self.backend, snapshot, budget, &mut self.reservation)
+        flow::start(self.backend, snapshot, budget, &mut self.reservation)
     }
 
     /// Spends [`Step::RequestStartAfterStop`] or, failing that, [`Step::Start`], which counts the
