@@ -205,6 +205,42 @@ fn a_start_that_joined_an_in_flight_job_follows_that_runs_invocation() {
     assert_eq!(run.invocation, "inv-in-flight");
 }
 
+/// A container's manager starts again within one boot, and counts its jobs from the start again, so a journal that
+/// outlives the container can have an older run under the number of this one: one that ended, or one that never did,
+/// where the container was killed.
+#[skuld::test]
+fn a_run_of_an_older_manager_under_the_same_job_number_is_not_the_run() {
+    let older = || starting(7, "older", "c0").stored_at(999);
+    let ended = || job_ended(7, "older", "failed").stored_at(999);
+    let ours = || starting(7, "inv", "c1");
+    for (what, older) in [
+        ("one that ended", vec![older(), ended()]),
+        ("one that never ended", vec![older()]),
+        ("the end alone", vec![ended()]),
+    ] {
+        let followed = JournalFake::new(Vec::new()).follows(older.iter().cloned().chain([ours()]).collect());
+        let run = begin(&followed, &gate_then([start()])).expect("begin_run");
+        assert_eq!(run.invocation, "inv", "{what}, followed");
+
+        let read = JournalFake::new(Vec::new())
+            .follows(older.clone())
+            .then_reads(older.iter().cloned().chain([ours()]).collect());
+        let run = begin(&read, &gate_then([start(), no_jobs()])).expect("begin_run");
+        assert_eq!(run.invocation, "inv", "{what}, read after the job ended");
+
+        let canceled = JournalFake::new(Vec::new())
+            .follows(older.clone())
+            .then_reads(older.clone());
+        let e = begin(&canceled, &gate_then([start(), no_jobs()]))
+            .err()
+            .expect("no run began");
+        assert!(
+            matches!(e, Error::RequestInDoubt { reached: true, .. }),
+            "{what}: {e:?}"
+        );
+    }
+}
+
 #[skuld::test]
 fn a_job_end_before_a_starting_entry_is_run_not_started_and_never_takes_the_previous_invocation() {
     // The refused start's entries carry the invocation of the last run that did start.
@@ -254,6 +290,14 @@ fn a_journal_failure_after_the_request_is_in_doubt_and_reached() {
                 ("JOB_ID", "7"),
                 ("__CURSOR", "c1"),
                 ("__MONOTONIC_TIMESTAMP", "2000"),
+            ])]),
+        ),
+        (
+            "the start does not say when it was stored",
+            JournalFake::new(Vec::new()).follows(vec![Entry::of(&[
+                ("MESSAGE_ID", STARTING),
+                ("JOB_ID", "7"),
+                ("INVOCATION_ID", "inv"),
             ])]),
         ),
     ] {

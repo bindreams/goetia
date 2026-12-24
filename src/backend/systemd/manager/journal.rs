@@ -159,6 +159,14 @@ impl Entry {
         Ok(Entry { fields })
     }
 
+    /// This entry, stored `micros` after the kernel's boot.
+    #[cfg(test)]
+    pub(super) fn stored_at(mut self, micros: u64) -> Entry {
+        self.fields
+            .insert("__MONOTONIC_TIMESTAMP".to_string(), micros.to_string().into_bytes());
+        self
+    }
+
     #[cfg(test)]
     pub(super) fn of(fields: &[(&str, &str)]) -> Entry {
         Entry {

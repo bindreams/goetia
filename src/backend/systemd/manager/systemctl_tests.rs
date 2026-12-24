@@ -2271,6 +2271,8 @@ fn any_other_failure_to_ask_the_manager_is_a_refusal() {
 #[skuld::test]
 fn every_probe_switches_colour_off() {
     let colours = "c() { [ \"$SYSTEMD_COLORS\" = 0 ] && echo \"$1\" || printf '\\033[0;1;39m%s\\033[0m\\n' \"$1\"; }; ";
-    let script = format!("{colours}if [ \"$1\" = show ]; then c Version=257; c UserspaceTimestampMonotonic=1; else c 'systemd 257'; fi");
+    let script = format!(
+        "{colours}if [ \"$1\" = show ]; then c Version=257; c UserspaceTimestampMonotonic=1; else c 'systemd 257'; fi"
+    );
     assert!(real_sh(&script, "systemctl").supported(&mut Held::default()).is_ok());
 }

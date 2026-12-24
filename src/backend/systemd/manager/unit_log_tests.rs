@@ -249,6 +249,63 @@ fn the_lines_are_those_of_the_start_alone() {
     }
 }
 
+/// A container's manager starts again within one boot, and counts its jobs from the start again. A journal that outlives
+/// the container then has jobs of the same number from before: one that failed, or one that never ended, where the
+/// container was killed.
+#[skuld::test]
+fn a_job_of_an_older_manager_is_not_the_start() {
+    let before = |entry: Entry| entry.stored_at(999);
+    let older = || before(starting("starting before", "7", "older"));
+    let older_failed = || before(failed("failed before"));
+    let ours = || starting("starting", "7", "ours");
+    for (what, of_the_job, expected) in [
+        (
+            "one that failed",
+            vec![older(), older_failed(), ours(), failed("failed")],
+            vec!["systemd[1]: starting", "systemd[1]: failed"],
+        ),
+        (
+            "one that never ended",
+            vec![older(), ours(), failed("failed")],
+            vec!["systemd[1]: starting", "systemd[1]: failed"],
+        ),
+        (
+            "one that failed, and this start has no Starting entry",
+            vec![older(), older_failed(), failed("failed")],
+            vec!["systemd[1]: failed"],
+        ),
+        (
+            "one that never ended, and this start has no Starting entry",
+            vec![older(), failed("failed")],
+            vec!["systemd[1]: failed"],
+        ),
+    ] {
+        let journal = no_journal()
+            .follows_then_fails(of_the_job)
+            .then_reads(vec![failed("failed")]);
+        assert_eq!(text_of(found(&journal)), expected, "{what}");
+    }
+}
+
+/// A start can join a start job that is already running, whose "Starting" entry is older than the request. It is of
+/// this manager, from the moment the manager started.
+#[skuld::test]
+fn a_start_that_joined_a_running_job_shows_the_lines_of_that_job() {
+    for micros in [1000, 1001] {
+        let journal = no_journal()
+            .follows(vec![
+                starting("starting", "7", "ours").stored_at(micros),
+                failed("failed"),
+            ])
+            .then_reads(vec![failed("failed")]);
+        assert_eq!(
+            text_of(found(&journal)),
+            ["systemd[1]: starting", "systemd[1]: failed"],
+            "{micros}"
+        );
+    }
+}
+
 /// Without a "Starting" entry of the start there is nothing to say which other lines are its own: the end alone is
 /// shown, and never the lines of the try that a restart stopped.
 #[skuld::test]
@@ -390,6 +447,13 @@ fn a_journal_that_cannot_be_read_is_unread() {
         (
             "a follower that ends",
             found(&no_journal().follows_then_ends(vec![starting("starting", "7", "ours")])),
+        ),
+        (
+            "an entry of the job that does not say when it was stored",
+            found(&no_journal().follows(vec![of_the_manager(
+                "failed",
+                &[("JOB_ID", "7"), ("JOB_RESULT", "failed")],
+            )])),
         ),
         ("the lines", found(&followed().then_fails())),
         (
