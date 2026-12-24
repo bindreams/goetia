@@ -2173,7 +2173,7 @@ reports that the service did not start, exits `1`. On Linux and Windows the erro
 is followed by the last lines the daemon's log gained during the start:
 
 ```text
-error: sample: `sample` did not start: the manager accepted the start, but no process is running: `systemctl start sample.service` failed (exit status: 1): Job for sample.service failed because the control process exited with error code.
+error: sample: `sample` did not start: `systemctl start sample.service` failed (exit status: 1): Job for sample.service failed because the control process exited with error code.
 See "systemctl status sample.service" and "journalctl -xeu sample.service" for details.
 last lines of the journal for sample.service since the start:
     systemd[1]: Starting sample.service - sample...
@@ -2194,17 +2194,34 @@ At most 10 lines of each log are shown, and at most 4096 bytes of each line. A
 log that gained nothing, that was emptied, or that goetia cannot read, is named
 with that fact, and the exit code stays `1`.
 
+goetia reads the logs within `--timeout`. Once a start has failed on systemd, it
+waits at most 10 seconds for the journal, also with `--no-timeout`. The journal
+normally has the entries within milliseconds. Where units print thousands of
+lines without a pause, it can be seconds behind, and the error of a failed start
+comes that much later. A log it could not read by then is named as one that
+could not be read. On Windows a `logs:` file is also looked at before the start.
+If it is on a network share that does not answer, the start is sent only once
+`--timeout` has run out, so the command usually exits `4`, with no log. With
+`--no-timeout` it is sent once Windows gives up on the share. A disk of the
+machine itself that stops answering is not covered: goetia waits for it,
+whatever `--timeout` says.
+
 With `restart: on-failure` or `always`, systemd goes on trying after a failed
-start. The lines shown end where its next try begins. goetia reads the journal within `--timeout`:
-if that runs out first, the start is still sent, and the journal is named as one
-that could not be read.
+start. The lines shown end where its next try begins.
+
+If the journal has no "Starting" entry for the start, only systemd's "Failed to
+start" line is shown. That is so when systemd refused to try, for example a
+`restart: never` service started more than five times in ten seconds, and when
+the journal does not keep systemd's `info` messages. `journalctl -u <id>` shows
+what else there is. A line that a drop-in's command, such as `ExecStartPre=`,
+wrote can reach the journal after goetia has read it, and is then missing.
 
 On Windows, a service whose metadata goetia cannot read is shown with its
 `%ProgramData%\Goetia\logs\<id>.log`: its `logs:` and `protocol` are not known.
 
-systemd can also refuse a start without running it, for example because a unit
-that a drop-in names in `Requires=` failed. The daemon may be running all the
-same, so the error is `systemctl`'s own message, with exit code `1` and no log.
+When a unit that a drop-in names in `Requires=` fails, systemd drops the start.
+The daemon may be running all the same, so the error is `systemctl`'s own
+message, with exit code `1` and no log.
 
 No log is shown with `--timeout 0`, which does not wait to see the start fail,
 when [the wait runs out](#when-the-wait-runs-out), or on Windows when
