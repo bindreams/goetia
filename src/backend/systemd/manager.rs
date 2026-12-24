@@ -94,7 +94,6 @@ use journal::{Journal, Journalctl};
 pub(crate) use run::{JournalOutput, Run};
 use systemctl::{Held, StartOutcome, Systemctl};
 pub(crate) use task::Fragment;
-use unit_log::UnitLogMark;
 
 use crate::backend::created_dirs::{self, CreatedDirs};
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
@@ -359,18 +358,14 @@ impl Backend for Systemd {
         // Derived at verb entry. It bounds only the wait for the job, never whether the job is
         // enqueued — see `run_verb`.
         let deadline = budget.start();
-        let mark = budget
-            .waits()
-            .then(|| UnitLogMark::read(self.journal.as_ref(), id, deadline));
         let started = self
             .systemctl
             .start_impl(id, snapshot.restart_always(), budget, deadline, reservation)?;
-        match (started, mark) {
-            (StartOutcome::Started, _) => Ok(()),
-            (StartOutcome::JobFailed { failed, .. }, Some(mark)) => Err(with_log(failed, || {
-                LogTail(vec![mark.since(self.journal.as_ref(), deadline)])
+        match started {
+            StartOutcome::Started => Ok(()),
+            StartOutcome::JobFailed { job, failed } => Err(with_log(failed, || {
+                LogTail(vec![unit_log::failed_start(self.journal.as_ref(), id, job, deadline)])
             })),
-            (StartOutcome::JobFailed { failed, .. }, None) => Err(failed),
         }
     }
 

@@ -401,14 +401,8 @@ impl Journal for Fake {
         Ok(Box::new(self.live(script, matches)))
     }
 
-    fn tail(&self, matches: &[Match], _deadline: Deadline) -> Result<Option<Cursor>> {
-        self.record(
-            ["tail".to_string()]
-                .into_iter()
-                .chain(Fake::arguments(matches))
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
+    fn tail(&self) -> Result<Option<Cursor>> {
+        self.record("tail".to_string());
         let mut state = self.state.lock().unwrap();
         state.tails += 1;
         if self.tail_fails {
@@ -417,7 +411,7 @@ impl Journal for Fake {
         Ok(state.tail.as_deref().map(Cursor::of))
     }
 
-    fn sync(&self, _deadline: Deadline) -> Result<()> {
+    fn sync(&self) -> Result<()> {
         self.record("sync".to_string());
         self.state.lock().unwrap().syncs += 1;
         if self.sync_fails {

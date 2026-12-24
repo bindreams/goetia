@@ -13,7 +13,7 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 use super::{Cursor, Entries, Entry, Follower, Journal, Match, RotationCheck, Scope, Stop};
-use crate::backend::bounded::{self, Finished, Reservation, Role};
+use crate::backend::bounded::{self, Finished, Reservation};
 use crate::backend::client::{Client as _, ClientError, Real, Wait};
 use crate::backend::systemd::manager::systemctl::environment;
 use crate::error::{Error, Result};
@@ -30,7 +30,7 @@ pub(in crate::backend::systemd::manager) struct Journalctl {
     program: Vec<String>,
     /// Where the journal's files are, which `program` reads.
     directories: Vec<PathBuf>,
-    /// Runs `journalctl --sync`.
+    /// Runs `journalctl --sync` to completion.
     client: Real,
 }
 
@@ -303,13 +303,13 @@ impl Journal for Journalctl {
         matches: &[Match],
         after: Option<&Cursor>,
         check: RotationCheck,
-        _deadline: Deadline,
+        deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
         Ok(Box::new(self.query(
             arguments(scope, &["-f", "-n", "all"], after, matches),
             QueryKind::Follow(check),
-            Budget::Unbounded.start(),
+            deadline,
             drawn(draws)?,
         )?))
     }
@@ -330,32 +330,22 @@ impl Journal for Journalctl {
         )?))
     }
 
-    fn tail(&self, matches: &[Match], deadline: Deadline) -> Result<Option<Cursor>> {
+    fn tail(&self) -> Result<Option<Cursor>> {
         // Before any request: a failure here sends nothing, so it draws on no reservation.
         let mut lines = self.query(
-            arguments(Scope::Output, &["-n", "1"], None, matches),
+            arguments(Scope::Output, &["-n", "1"], None, &[]),
             QueryKind::Read,
-            deadline,
+            Budget::Unbounded.start(),
             diagnostics()?,
         )?;
         lines.next()?.map(|entry| entry.cursor()).transpose()
     }
 
-    fn sync(&self, deadline: Deadline) -> Result<()> {
-        if deadline.expired() {
-            return Err(ran_out());
-        }
-        let wait = match deadline.at() {
-            None => Wait::ToCompletion,
-            Some(_) => Wait::Bounded {
-                role: Role::UncountedQuery,
-                deadline,
-            },
-        };
+    fn sync(&self) -> Result<()> {
         let command = format!("{} --sync", self.program.join(" "));
         let finished = self
             .client
-            .run(&["--sync"], wait, &mut Reservation::default())
+            .run(&["--sync"], Wait::ToCompletion, &mut Reservation::default())
             .map_err(|error| {
                 let (ClientError::NotRun(source)
                 | ClientError::MayHaveRun(source)
@@ -365,8 +355,7 @@ impl Journal for Journalctl {
         match finished {
             Finished::Exited { status, .. } if status.success() => Ok(()),
             Finished::Exited { status, capture } => Err(Error::command(command, status, &capture.stderr)),
-            Finished::Expired => Err(ran_out()),
-            Finished::Left(_) => unreachable!("only a request is left running"),
+            Finished::Expired | Finished::Left(_) => unreachable!("a run to completion does not expire"),
         }
     }
 }

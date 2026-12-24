@@ -106,7 +106,7 @@ impl Systemd {
         // has no use for it.
         let output_from = match logs {
             Some(_) => None,
-            None => self.journal.tail(&[], Budget::Unbounded.start())?,
+            None => self.journal.tail()?,
         };
         let job = self.systemctl.start_job(id.as_str(), reservation)?;
 
@@ -339,7 +339,7 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobE
     }
     match job_ended.try_recv() {
         Ok(Ok(())) => {
-            journal.sync(Budget::Unbounded.start())?;
+            journal.sync()?;
             let mut entries = journal.read_after(Scope::Manager, &query, None, Budget::Unbounded.start(), draws)?;
             while let Some(entry) = entries.next()? {
                 if let Some(started) = started_by(&entry, id)? {
@@ -744,7 +744,7 @@ fn rest(
     out: &mut dyn Write,
     exit_recorded: bool,
 ) -> Result<()> {
-    journal.sync(Budget::Unbounded.start())?;
+    journal.sync()?;
     let after = selection.found.as_ref().map_or(from, |(_, last)| Some(last));
     let mut entries = journal.read_after(Scope::Output, query, after, Budget::Unbounded.start(), draws)?;
     while let Some(entry) = entries.next()? {

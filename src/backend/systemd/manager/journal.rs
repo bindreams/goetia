@@ -46,17 +46,14 @@ pub(super) const FAILED_WITH_RESULT: &str = "d9b373ed55a64feb8242e02dbe79a49c";
 /// entry of its own.
 pub(super) const DEACTIVATED: &str = "7ad2d189f7e94e70a38c781354912448";
 
-/// "Failed to start `<unit>`": the unit's start job failed.
-pub(super) const START_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
-
 /// "Scheduled restart job": the manager is about to start a unit again under `Restart=`. Carries the `INVOCATION_ID`
 /// of the run that ended.
 pub(super) const RESTART_SCHEDULED: &str = "5eb03494b6584870a536b337290809b3";
 
 // Match / Entry =======================================================================================================
 
-/// What `journalctl` is asked to read: one `FIELD=value` match, or [`Match::of_unit`]. An entry is read when it holds, for each
-/// field a query matches on, one of the query's values: matches on one field are alternatives.
+/// What `journalctl` is asked to read: one `FIELD=value` match, or [`Match::of_unit`]. An entry is read when it
+/// holds, for each field a query matches on, one of the query's values: matches on one field are alternatives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Match {
     name: &'static str,
@@ -248,7 +245,7 @@ pub(super) trait Journal: Send + Sync {
 
     /// Every entry `matches` select after `cursor` (from the start of the boot for a query on
     /// `JOB_ID`, and of the journal otherwise, with none), once the journal holds everything written
-    /// before the call ([`Journal::sync`] is the caller's to have made). They are given as they are read,
+    /// before the call: what the journal lacks of it ([`Journal::sync`]) is missing. They are given as they are read,
     /// so an `Err` can come after some of them. It is one where `deadline` passes before the last. Draws a temp file
     /// as [`Journal::follow`] does.
     ///
@@ -263,14 +260,13 @@ pub(super) trait Journal: Send + Sync {
         draws: &mut Reservation,
     ) -> Result<Box<dyn Entries>>;
 
-    /// Where the entries `matches` select end now: the cursor of the newest one, in every journal the reader
-    /// may open ([`Scope::Output`]); `None` where there is none. What is written after the call is after the
-    /// cursor. `Err` where `deadline` passes first.
-    fn tail(&self, matches: &[Match], deadline: Deadline) -> Result<Option<Cursor>>;
+    /// Where the journal ends now: the cursor of its newest entry, in every journal the reader may
+    /// open ([`Scope::Output`]); `None` for a journal with no entry. What is written after the call is
+    /// after the cursor.
+    fn tail(&self) -> Result<Option<Cursor>>;
 
-    /// Waits until journald has stored everything sent to it before the call (`journalctl --sync`). `Err` where
-    /// `deadline` passes first.
-    fn sync(&self, deadline: Deadline) -> Result<()>;
+    /// Waits until journald has stored everything sent to it before the call (`journalctl --sync`).
+    fn sync(&self) -> Result<()>;
 }
 
 /// The entries of one query, as they are read. Dropping it ends the `journalctl` behind it.

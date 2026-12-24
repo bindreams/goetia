@@ -632,14 +632,15 @@ fn job_number(stderr: &[u8]) -> Option<u64> {
     std::str::from_utf8(&digits).ok()?.parse().ok()
 }
 
-/// Whether `stderr`, of a `systemctl start` that failed, says that systemd ran `unit`'s start job and the unit did not
-/// start: the one end of a job `systemctl` gives a reason for ("because ..."). The others say nothing of the unit's
-/// process: a failed dependency leaves a unit that is running as it is, and a failed `Assert*=` or a reached
-/// `StartLimitBurst=` (a bare "failed") one that is still stopping. Nor does a job that was cancelled, timed out in the
-/// queue or was collected.
-fn job_failed(stderr: &[u8], unit: &str) -> bool {
-    let said = String::from_utf8_lossy(stderr);
-    enqueued(stderr) && said.contains(&format!("Job for {unit} failed because "))
+/// The start job of `unit` that `stderr`, of a `systemctl start` that failed, says systemd ended as failed. `systemctl`
+/// adds a reason ("because ...") where it knows one; it knows none for a reached `StartLimitBurst=`, nor where the unit
+/// is being tried again by the time it asks. `None` for any other end: a failed dependency or `Assert*=`, or a job that
+/// was cancelled, timed out in the queue or was collected.
+fn job_failed(stderr: &[u8], unit: &str) -> Option<u64> {
+    let job = job_number(stderr)?;
+    String::from_utf8_lossy(stderr)
+        .contains(&format!("Job for {unit} failed"))
+        .then_some(job)
 }
 
 /// Whether [`Systemctl::run_verb`] takes its bounded path under `budget` — the one whose `systemctl`
@@ -759,7 +760,6 @@ pub(super) enum StartOutcome {
     Started,
     /// systemd ended the start job `job` with the unit not started: `failed` is the [`Error::NotStarted`] of it.
     JobFailed {
-        #[allow(dead_code)]
         job: u64,
         failed: Error,
     },
@@ -791,11 +791,11 @@ impl Systemctl {
             }
             Finished::Exited { status, capture } => {
                 let failure = failed("start", &unit, status, &capture);
-                if !job_failed(&capture.stderr, &unit) {
+                let Some(job) = job_failed(&capture.stderr, &unit) else {
                     return Err(failure);
-                }
+                };
                 Ok(StartOutcome::JobFailed {
-                    job: job_number(&capture.stderr).unwrap_or_default(),
+                    job,
                     failed: Error::NotStarted {
                         id: id.to_string(),
                         keep_alive,
