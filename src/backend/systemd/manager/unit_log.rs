@@ -10,21 +10,22 @@ use crate::manager::budget::Deadline;
 use crate::manager::log_tail::{LINE_BYTES, TAIL_LINES};
 use crate::manager::{Excerpt, Line, LogPlace};
 
-/// Where the journal ended before a start of a unit.
+/// Where a unit's entries in the journal ended before a start of it.
 pub(crate) struct UnitLogMark {
     unit: String,
-    /// `None` for a journal that had no entry.
+    /// Its newest entry; `None` where it had none, and everything the journal holds of it is of the start.
     end: Result<Option<Cursor>>,
 }
 
 impl UnitLogMark {
-    /// Reads where the journal ends, for a start of `id`'s service. Synced first: what was written before the start and
+    /// Reads where the journal's entries of `id`'s service end. Synced first: what was written before the start and
     /// not yet stored would be after the cursor.
     pub(super) fn read(journal: &dyn Journal, id: &str, deadline: Deadline) -> UnitLogMark {
-        UnitLogMark {
-            unit: unit_name(id, UnitKind::Service),
-            end: journal.sync(deadline).and_then(|()| journal.tail(&[], deadline)),
-        }
+        let unit = unit_name(id, UnitKind::Service);
+        let end = journal
+            .sync(deadline)
+            .and_then(|()| journal.tail(&[Match::of_unit(&unit)], deadline));
+        UnitLogMark { unit, end }
     }
 
     /// The last lines the journal gained of the unit since.
