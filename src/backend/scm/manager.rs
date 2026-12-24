@@ -96,6 +96,7 @@
 
 pub(in crate::backend::scm) mod identity;
 pub(in crate::backend::scm) mod registry;
+mod service_log;
 pub(crate) mod task;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use identity::service_account_sid;
@@ -126,6 +127,7 @@ use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
 use self::identity::{Answer, DaemonAccount};
 use self::registry::RegistryReadOutcome;
+use self::service_log::LogMark;
 use self::task::{Com, Purpose, TaskApi, TaskRun, TaskSnapshot, combined, refuse_held_records_at, task_beside, which};
 use super::exit_status::ERROR_SERVICE_DOES_NOT_EXIST;
 use super::wait::{
@@ -784,7 +786,7 @@ impl Backend for Scm {
     type InstallScope = Option<InstallLock>;
     type Reservation = ();
     type Run = TaskRun;
-    type LogMark = ();
+    type LogMark = LogMark;
 
     fn begin_install(
         &self,
@@ -988,10 +990,20 @@ impl Backend for Scm {
         }
     }
 
-    fn mark_log(&self, _snapshot: &WindowsSnapshot) {}
+    fn mark_log(&self, snapshot: &WindowsSnapshot) -> LogMark {
+        match snapshot {
+            WindowsSnapshot::Service(snapshot) => LogMark::of_service(
+                snapshot.id().as_str(),
+                runs_a_shim(snapshot).kind,
+                snapshot.blob().ok().and_then(|blob| blob.spec.common().logs.as_deref()),
+                program_data(),
+            ),
+            WindowsSnapshot::Task(_) => LogMark::None,
+        }
+    }
 
-    fn log_since(&self, _mark: ()) -> LogTail {
-        LogTail::default()
+    fn log_since(&self, mark: LogMark) -> LogTail {
+        mark.since()
     }
 
     /// A task's start does not depend on what its stop left listed: an ended run that is still listed

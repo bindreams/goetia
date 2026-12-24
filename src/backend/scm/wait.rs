@@ -808,6 +808,27 @@ impl std::fmt::Display for IncompleteStop {
 
 impl std::error::Error for IncompleteStop {}
 
+/// A service that a start left `STOPPED` before it reached `RUNNING`, by what SCM recorded: it did not start. The
+/// record of [`IncompleteStop`] is not one, since its daemon may still be running.
+#[derive(Debug)]
+pub(crate) struct StoppedBeforeRunning {
+    reason: String,
+}
+
+impl Composite for StoppedBeforeRunning {
+    fn pieces(&self) -> Pieces<'_> {
+        Pieces::new().text(self.reason.clone())
+    }
+}
+
+impl std::fmt::Display for StoppedBeforeRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.pieces(), f)
+    }
+}
+
+impl std::error::Error for StoppedBeforeRunning {}
+
 /// What a wait for `STOPPED` came to, judged: a confirmed `STOPPED` whose record is the shim's
 /// incomplete-stop one is the failure [`IncompleteStop`] when `shim` says the record is to be judged, and
 /// any other record, or a service found gone, which has none, is a stop. `shim` is whether the service

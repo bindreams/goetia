@@ -370,6 +370,17 @@ pub(crate) fn open_appending(path: &Path, make: bool) -> io::Result<AppendOutcom
     Ok(AppendOutcome::Opened(file))
 }
 
+/// Opens the log at `path` to read it; `None` where there is no file. The folder is opened as a directory, links to
+/// it and on the way followed, and must be a file system's; the file is opened by its name in that folder. So a path
+/// that names a pipe or another device opens neither, and a link at the name is refused, as the shim refuses it.
+pub(crate) fn open_for_reading(path: &Path) -> io::Result<Option<File>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The refusal of a default log that is a link, which goetia did not make: the install's and the shim's.
 fn link_error(path: &Path) -> io::Error {
     io::Error::other(format!(

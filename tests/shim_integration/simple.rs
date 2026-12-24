@@ -11,10 +11,15 @@ use goetia::error::Error;
 use goetia::manager::conformance;
 use goetia::manager::{Budget, Installed, RunInFlight, ServiceManager as _, State};
 use goetia::shim::{CheckPermissions, StandaloneShim};
+use goetia::spec::{DaemonSpec, ServiceSpec};
+use goetia::testing::service_fields;
 use windows_service::service::ServiceAccess;
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
-use crate::common::{LogDir, ShimGuard, UNIT_DIR_EXCLUSIVE, conformance_mk, fixture_command, manager, simple_spec};
+use crate::common::{
+    LogDir, ShimGuard, UNIT_DIR_EXCLUSIVE, conformance_mk, fixture_command, fixture_command_with_exe, manager,
+    simple_spec,
+};
 use crate::deny::Denied;
 use crate::support::{self, Group, scm_group};
 
@@ -182,6 +187,62 @@ fn list_ignores_foreign_services(#[fixture(scm_group)] _group: &Group) {
         !support::may_account_for(&installed, &id),
         "a foreign service must never appear in list"
     );
+}
+
+/// A program Windows cannot run: `start` fails, and under it is the shim's line that says why, from the log it is in
+/// alone. Once the program can run the same command starts it, and shows no log.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
+fn a_command_that_cannot_run_shows_the_shims_line(#[fixture(scm_group)] _group: &Group) {
+    for own_log in [false, true] {
+        let id = support::random_test_id();
+        let logs = LogDir::new();
+        let _guard = ShimGuard::new(&id);
+        let exe = logs.path().join("x.exe");
+        std::fs::write(&exe, "not a program").expect("write the program");
+        let command = fixture_command_with_exe(exe.to_str().expect("a UTF-8 path"), "report", &["1"]);
+        let mut fields = service_fields(simple_spec(&id, command, &logs));
+        if !own_log {
+            fields.common.logs = None;
+        }
+        let spec = ServiceSpec::new(fields).map(DaemonSpec::from).expect("a spec");
+        manager().install(&spec, false).expect("install");
+        let start = || support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", "start", &id]);
+
+        let failed = start();
+
+        assert_eq!(failed.code, Some(1), "own log: {own_log}: {failed}");
+        assert!(
+            failed.stderr.contains(&format!("`{id}` did not start")),
+            "own log: {own_log}: {failed}"
+        );
+        let places: Vec<&str> = failed
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with("last lines of ") || line.contains("gained no lines"))
+            .collect();
+        let own = format!("last lines of {} since the start:", logs.path_for(&id).display());
+        let default = format!(r"\Goetia\logs\{id}.log since the start:");
+        assert!(
+            matches!(places.as_slice(), [place] if if own_log { *place == own } else { place.ends_with(&default) }),
+            "own log: {own_log}: {failed}"
+        );
+        assert!(
+            failed
+                .stderr
+                .lines()
+                .any(|line| line.starts_with("    ") && line.contains(": spawn ") && line.ends_with("(os error 216)")),
+            "own log: {own_log}: {failed}"
+        );
+
+        std::fs::copy(support::current_exe_str(), &exe).expect("put a program there");
+        let started = start().expect_ok();
+
+        assert!(started.stdout.contains("started"), "own log: {own_log}: {started}");
+        assert!(
+            !started.stderr.contains("last lines of"),
+            "own log: {own_log}: {started}"
+        );
+    }
 }
 
 // The host the manager registers ======================================================================================

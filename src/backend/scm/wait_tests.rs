@@ -2065,6 +2065,82 @@ fn a_managed_service_that_stops_before_running_is_a_failed_start_whatever_it_rec
     }
 }
 
+/// A `STOPPED` before `RUNNING` is told apart from every failure that does not say the service did not start: a
+/// tree that may still run, a paused service, a refused start and a service that is gone.
+#[skuld::test]
+fn stopped_before_running_is_its_own_outcome() {
+    use crate::error::carried_composite;
+
+    let after = |observed| FakeScm::new([Some(observed)]);
+    let stopped = |reported| after(Observed::Stopped).stopped_after(reported);
+    let rows = [
+        (Protocol::Plain, stopped(Reported::shim_failure(Some(216))), Some("216")),
+        (Protocol::Plain, stopped(Reported::Refused), Some("refused")),
+        (
+            Protocol::Plain,
+            after(Observed::Stopped)
+                .already_running(QueriedState::StartPending)
+                .stopped_by_scm_with_wait_hint(2000),
+            Some("never connected"),
+        ),
+        (Protocol::Native, stopped(Reported::from_daemon_code(7)), Some("7")),
+        (Protocol::Native, stopped(Reported::Clean), Some("failed start")),
+        (Protocol::Plain, stopped(Reported::incomplete_stop()), None),
+        (Protocol::Plain, after(Observed::Paused), None),
+        (
+            Protocol::Plain,
+            after(Observed::Failed(ERROR_SERVICE_MARKED_FOR_DELETE)).gone_at_arm(2),
+            None,
+        ),
+        (Protocol::Plain, FakeScm::new([]).rejecting_start(1058), None),
+    ];
+    for (kind, mut fake, reason) in rows {
+        let err = start_via_notify(&mut fake, unbounded(), kind).unwrap_err();
+
+        let stopped = carried_composite::<StoppedBeforeRunning>(&err).map(ToString::to_string);
+        assert_eq!(stopped.is_some(), reason.is_some(), "{kind:?}, {reason:?}: {err}");
+        if let (Some(stopped), Some(reason)) = (stopped, reason) {
+            assert!(stopped.contains(reason), "{kind:?}: {stopped}");
+        }
+    }
+}
+
+/// What the start of a service says when it stopped before it ran: that it did not start, over SCM's record, whether
+/// or not its metadata could be read. A tree that may still be running is not that.
+#[cfg(windows)]
+#[skuld::test]
+fn a_stopped_before_running_start_is_not_started() {
+    use crate::backend::scm::manager::{shim_answer, start_on};
+    use crate::backend::scm::test_support::blob_of;
+    use crate::error::Error;
+    use crate::spec::Id;
+
+    let id = Id::try_from("frpc").unwrap();
+    let corrupt = std::sync::Arc::new(Error::blob("corrupt"));
+    let (plain, native) = (blob_of(Protocol::Plain), blob_of(Protocol::Native));
+    for (blob, reported, not_started) in [
+        (Ok(&plain), Reported::shim_failure(Some(216)), true),
+        (Ok(&plain), Reported::Refused, true),
+        (Ok(&native), Reported::from_daemon_code(7), true),
+        (Err(&corrupt), Reported::Refused, true),
+        (Ok(&plain), Reported::incomplete_stop(), false),
+    ] {
+        let answer = shim_answer(blob, || None);
+        let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
+
+        let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_refused).unwrap_err();
+
+        assert_eq!(
+            matches!(err.cause(), Error::NotStarted { id, keep_alive: false, .. } if id == "frpc"),
+            not_started,
+            "{reported:?}: {err:?}"
+        );
+        let said = err.report().to_string();
+        assert!(said.contains("failed start"), "{said}");
+        assert_eq!(said.contains("corrupt"), blob.is_err(), "{said}");
+    }
+}
+
 #[skuld::test]
 fn a_managed_service_that_reaches_running_is_a_started_service() {
     let mut fake = FakeScm::new([Some(Observed::Running)]);

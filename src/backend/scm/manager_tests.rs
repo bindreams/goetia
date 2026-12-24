@@ -2060,7 +2060,7 @@ fn a_create_writes_the_marker_before_the_preshutdown_time_and_an_update_after_it
 }
 
 /// A snapshot of the service `frpc` with the blob a read left it: `Ok` for one that decoded, `Err` for one that did not.
-fn snapshot_of(blob: Decoded) -> ScmSnapshot {
+pub(super) fn snapshot_of(blob: Decoded) -> ScmSnapshot {
     ScmSnapshot::new(Id::try_from("frpc").unwrap(), blob, (Parameters::default(), None))
 }
 
