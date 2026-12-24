@@ -10,10 +10,20 @@ use tempfile::TempDir;
 use super::*;
 use crate::backend::standby::test_hook;
 
+#[cfg(windows)]
+use crate::backend::scm::default_log::open_for_reading as open;
+
 /// The plain open; what the Windows backend's refuses is tested beside it.
-fn open(path: &Path) -> io::Result<Option<File>> {
+#[cfg(unix)]
+fn open(path: &Path) -> io::Result<Option<LogFile<(u64, u64)>>> {
+    use std::os::unix::fs::MetadataExt as _;
+
     match File::open(path) {
-        Ok(file) => Ok(Some(file)),
+        Ok(file) => {
+            let metadata = file.metadata()?;
+            let id = (metadata.dev(), metadata.ino());
+            Ok(Some(LogFile { file, id }))
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -212,7 +222,7 @@ fn a_long_line_is_cut_between_characters() {
 /// Whichever of the two reads fails, the excerpt says so; the start's own error is not touched.
 #[skuld::test]
 fn a_file_that_cannot_be_opened_is_unread() {
-    fn refused(_: &Path) -> io::Result<Option<File>> {
+    fn refused<Id>(_: &Path) -> io::Result<Option<LogFile<Id>>> {
         Err(io::Error::other("refused"))
     }
     let (_dir, path) = log_holding(b"old\n");

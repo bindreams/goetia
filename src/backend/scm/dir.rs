@@ -37,16 +37,17 @@ use windows_sys::Wdk::Storage::FileSystem::{
     RtlDosPathNameToNtPathName_U_WithStatus,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_MORE_FILES, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_OBJECT_NAME_INVALID,
-    STATUS_REPARSE_POINT_NOT_RESOLVED, UNICODE_STRING,
+    ERROR_NO_MORE_FILES, HANDLE, NO_ERROR, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+    STATUS_OBJECT_NAME_INVALID, STATUS_REPARSE_POINT_NOT_RESOLVED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_TYPE_DISK,
-    FileDispositionInfoEx, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
-    GetFileType, GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC,
+    FILE_TYPE_UNKNOWN, FileDispositionInfoEx, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE,
+    SetFileInformationByHandle, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::RtlFreeUnicodeString;
@@ -432,7 +433,15 @@ impl ParentDir {
 /// Refuses `file`, open on the directory `path`, unless a file system has it.
 fn require_file_system(file: &File, path: &Path) -> io::Result<()> {
     // SAFETY: a live handle.
-    if unsafe { GetFileType(file.as_raw_handle() as HANDLE) } != FILE_TYPE_DISK {
+    let kind = unsafe { GetFileType(file.as_raw_handle() as HANDLE) };
+    if kind == FILE_TYPE_UNKNOWN {
+        // Also what a failed query answers. One that did not fail leaves `NO_ERROR`.
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() != Some(NO_ERROR as i32) {
+            return Err(e);
+        }
+    }
+    if kind != FILE_TYPE_DISK {
         return Err(io::Error::new(
             io::ErrorKind::NotADirectory,
             format!("{} is not a folder of a file system", path.display()),

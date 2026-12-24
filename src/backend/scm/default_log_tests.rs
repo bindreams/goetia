@@ -914,7 +914,7 @@ fn a_held_log_is_deleted_when_its_name_is_deleted_and_not_when_it_is_moved() {
 /// What is read of the log at `path`; `None` where there is none.
 fn read(path: &Path) -> io::Result<Option<String>> {
     open_for_reading(path)?
-        .map(|mut file| {
+        .map(|LogFile { mut file, .. }| {
             let mut text = String::new();
             file.read_to_string(&mut text).map(|_| text)
         })

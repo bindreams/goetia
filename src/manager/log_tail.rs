@@ -17,8 +17,9 @@ pub struct LogTail(pub Vec<Excerpt>);
 /// What one place gained during a start.
 #[derive(Debug)]
 pub enum Excerpt {
-    /// The last lines the file at `path` gained, none if it gained none. `emptied` is whether it was found shorter
-    /// than before the start, so that `lines` are read from its beginning.
+    /// The last lines the file at `path` gained, none if it gained none. `emptied` is whether what it held
+    /// before the start is gone: it was found shorter, was another file, or was not there. `lines` are then read from its
+    /// beginning.
     File {
         path: PathBuf,
         lines: Vec<Line>,

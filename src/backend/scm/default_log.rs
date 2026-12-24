@@ -15,15 +15,18 @@ use std::path::{Path, PathBuf};
 
 use windows_service::service::ServiceState;
 use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_OPEN};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, STATUS_DELETE_PENDING};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, STATUS_DELETE_PENDING,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, SYNCHRONIZE,
 };
 
 use super::dir::{Dir, SHARE_ALL, SYNCHRONOUS_IO, io_error};
+use super::file_mark::LogFile;
 use super::folder::logs_folder;
 use super::link::{is_link, standard_info};
-use super::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, ObjectId, index_at};
+use super::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, ObjectId, index_at, object_id};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};
 use crate::spec::Id;
@@ -396,7 +399,7 @@ pub(crate) fn open_appending(path: &Path, make: bool) -> io::Result<AppendOutcom
 /// it and on the way followed, and must be a file system's; the file is opened by its name in that folder. So a path
 /// that names a pipe or another device opens neither, and a link at the name is refused, as the shim refuses it. The
 /// name is the one Windows makes of `path`, as it does when the shim opens it: a dot at its end is dropped, say.
-pub(crate) fn open_for_reading(path: &Path) -> io::Result<Option<File>> {
+pub(crate) fn open_for_reading(path: &Path) -> io::Result<Option<LogFile<ObjectId>>> {
     let absolute = std::path::absolute(path)?;
     let (Some(folder), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(io::Error::other(format!("{} does not name a file", path.display())));
@@ -415,11 +418,22 @@ pub(crate) fn open_for_reading(path: &Path) -> io::Result<Option<File>> {
     });
     match opened {
         Ok(file) if is_link(&file)? => Err(io::Error::other(format!(
-            "{} is a link, which the daemon's log does not follow",
+            "{} is a link, which goetia does not follow for the daemon's log",
             path.display()
         ))),
-        Ok(file) => Ok(Some(file)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(file) => {
+            let id = object_id(&file)?;
+            Ok(Some(LogFile { file, id }))
+        }
+        // Not `ErrorKind::NotFound`, which is also a share or a drive that cannot be reached.
+        Err(e)
+            if matches!(
+                e.raw_os_error().map(|code| code as u32),
+                Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+            ) =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(e),
     }
 }

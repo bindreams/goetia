@@ -11,8 +11,16 @@ use crate::manager::budget::{Budget, Deadline};
 use crate::manager::log_tail::{LINE_BYTES, TAIL_LINES};
 use crate::manager::{Excerpt, Line, LogPlace};
 
+/// A log open to be read.
+#[derive(Debug)]
+pub(crate) struct LogFile<Id> {
+    pub(crate) file: File,
+    /// Which file it is, whatever its name: another file at the same path has another.
+    pub(crate) id: Id,
+}
+
 /// Opens the log at a path to read it; `None` where there is no file.
-pub(crate) type OpenLog = fn(&Path) -> io::Result<Option<File>>;
+pub(crate) type OpenLog<Id> = fn(&Path) -> io::Result<Option<LogFile<Id>>>;
 
 /// `read`'s answer, or `TimedOut` once `deadline` has passed. An open takes no time limit, so it runs on a thread, which
 /// is left to end by itself when Windows gives up.
@@ -45,26 +53,37 @@ fn within<T: Send + 'static>(
 }
 
 /// Where a log file ended before a start.
-pub(crate) struct FileMark {
+pub(crate) struct FileMark<Id> {
     path: PathBuf,
-    open: OpenLog,
-    /// A file that is not there is empty.
-    length: io::Result<u64>,
+    open: OpenLog<Id>,
+    /// `None` where there was no file.
+    end: io::Result<Option<End<Id>>>,
 }
 
-impl FileMark {
+/// Where one file ended.
+struct End<Id> {
+    id: Id,
+    length: u64,
+}
+
+impl<Id: PartialEq + Send + 'static> FileMark<Id> {
     /// Reads where the file at `path` ends. A failure is kept for [`FileMark::since`].
-    pub(crate) fn measure(path: PathBuf, open: OpenLog) -> FileMark {
+    pub(crate) fn measure(path: PathBuf, open: OpenLog<Id>) -> FileMark<Id> {
         FileMark::measure_within(Budget::Unbounded.start(), path, open)
     }
 
     /// [`FileMark::measure`], or a mark that says that `deadline` passed first.
-    pub(crate) fn measure_within(deadline: Deadline, path: PathBuf, open: OpenLog) -> FileMark {
+    pub(crate) fn measure_within(deadline: Deadline, path: PathBuf, open: OpenLog<Id>) -> FileMark<Id> {
         let measured = path.clone();
-        let length = within(deadline, move || {
-            open(&measured)?.map_or(Ok(0), |file| Ok(file.metadata()?.len()))
+        let end = within(deadline, move || {
+            open(&measured)?
+                .map(|LogFile { file, id }| {
+                    let length = file.metadata()?.len();
+                    Ok(End { id, length })
+                })
+                .transpose()
         });
-        FileMark { path, open, length }
+        FileMark { path, open, end }
     }
 
     /// The last lines the file gained since the mark.
@@ -74,8 +93,8 @@ impl FileMark {
 
     /// [`FileMark::since`], unread where `deadline` passes first.
     pub(crate) fn since_within(self, deadline: Deadline) -> Excerpt {
-        let FileMark { path, open, length } = self;
-        let gained = length.and_then(|marked| {
+        let FileMark { path, open, end } = self;
+        let gained = end.and_then(|marked| {
             let path = path.clone();
             within(deadline, move || gained_since(marked, open(&path)?))
         });
@@ -89,15 +108,19 @@ impl FileMark {
     }
 }
 
-/// The last lines of `file` past `marked`, or of all of it where it is shorter than that, which the flag says.
-fn gained_since(marked: u64, file: Option<File>) -> io::Result<(Vec<Line>, bool)> {
-    let Some(mut file) = file else {
-        return Ok((Vec::new(), marked > 0));
+/// The last lines of `log` past `marked`, or of all of it where it is shorter than that or another file, which the flag
+/// says. It says so of a file that is gone too.
+fn gained_since<Id: PartialEq>(marked: Option<End<Id>>, log: Option<LogFile<Id>>) -> io::Result<(Vec<Line>, bool)> {
+    let Some(LogFile { mut file, id }) = log else {
+        return Ok((Vec::new(), marked.is_some()));
     };
     // Read once: what is written from here on is not of the start.
     let length = file.metadata()?.len();
-    let emptied = length < marked;
-    let from = if emptied { 0 } else { marked };
+    let (from, emptied) = match marked {
+        None => (0, false),
+        Some(end) if end.id == id && end.length <= length => (end.length, false),
+        Some(_) => (0, true),
+    };
     let lines = line_spans(&mut file, from, length)?
         .into_iter()
         .rev()

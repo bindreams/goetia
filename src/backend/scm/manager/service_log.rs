@@ -7,6 +7,7 @@ use crate::backend::scm::default_log::{self, LogKind};
 use crate::backend::scm::file_mark::FileMark;
 use crate::backend::scm::folder::logs_folder;
 use crate::backend::scm::generate;
+use crate::backend::scm::shim::acl::ObjectId;
 use crate::blob::Blob;
 use crate::error::{Error, Result};
 use crate::manager::budget::Deadline;
@@ -19,14 +20,14 @@ pub(super) enum LogMark {
     /// Of any other service, one whose metadata does not decode included.
     Shim {
         /// The daemon's own log, where it is not the default one.
-        own: Option<FileMark>,
+        own: Option<FileMark<ObjectId>>,
         default: DefaultLog,
     },
 }
 
 /// The default log, before a start.
 pub(super) enum DefaultLog {
-    Marked(FileMark),
+    Marked(FileMark<ObjectId>),
     /// The machine's `%ProgramData%` could not be located.
     Unlocated {
         /// The log's path, with the variable for the folder.
