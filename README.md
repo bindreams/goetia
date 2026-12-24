@@ -2191,8 +2191,20 @@ last lines of the journal for sample.service since the start:
 | launchd                                | None.                                                                                                                                           |
 
 At most 10 lines of each log are shown, and at most 4096 bytes of each line. A
-log that gained nothing, or that goetia cannot read, is named with that fact, and
-the exit code stays `1`.
+log that gained nothing, that was emptied, or that goetia cannot read, is named
+with that fact, and the exit code stays `1`.
+
+With `restart: on-failure` or `always`, systemd goes on trying after a failed
+start. The lines shown end where its next try begins. goetia reads the journal within `--timeout`:
+if that runs out first, the start is still sent, and the journal is named as one
+that could not be read.
+
+On Windows, a service whose metadata goetia cannot read is shown with its
+`%ProgramData%\Goetia\logs\<id>.log`: its `logs:` and `protocol` are not known.
+
+systemd can also refuse a start without running it, for example because a unit
+that a drop-in names in `Requires=` failed. The daemon may be running all the
+same, so the error is `systemctl`'s own message, with exit code `1` and no log.
 
 No log is shown with `--timeout 0`, which does not wait to see the start fail,
 when [the wait runs out](#when-the-wait-runs-out), or on Windows when
