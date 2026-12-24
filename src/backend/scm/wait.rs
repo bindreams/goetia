@@ -815,6 +815,12 @@ pub(crate) struct StoppedBeforeRunning {
     reason: String,
 }
 
+impl StoppedBeforeRunning {
+    fn error(reason: String) -> io::Error {
+        carry(io::ErrorKind::Other, StoppedBeforeRunning { reason })
+    }
+}
+
 impl Composite for StoppedBeforeRunning {
     fn pieces(&self) -> Pieces<'_> {
         Pieces::new().text(self.reason.clone())
@@ -1035,7 +1041,8 @@ const STOPPING: &str = "the service is stopping (STOP_PENDING), so it cannot be 
 /// still be running, so that is a failed start; a shim failure or refusal is a failed start returning
 /// `Err`. A `protocol: native` service speaks SCM itself, and stopping with a service-specific code
 /// before `Running` is how it reports a failed start, so for it any `Stopped` before `Running` is a
-/// failed start. Neither blocks forever.
+/// failed start. Neither blocks forever. A failed start is [`StoppedBeforeRunning`] in the error, except
+/// the incomplete stop, which is [`IncompleteStop`].
 ///
 /// Critical ordering: arm the settled mask ([`WantState::RunningPausedOrStopped`]) strictly AFTER
 /// issuing `start`, and decide on the status the arm returns and the notifications after it. A
@@ -1099,13 +1106,13 @@ fn stopped_before_running(
             // no shim connected to SCM. Must precede `daemon_ran`, which `(0, 0)` would satisfy.
             let failed_scm_start = joined_a_start && (exit.win32, exit.specific) == (0, 0) && wait_hint != 0;
             if failed_scm_start {
-                return Err(io::Error::other(
-                    "service stopped before reaching Running (failed start): the shim never connected to SCM, so no daemon ran",
+                return Err(StoppedBeforeRunning::error(
+                    "service stopped before reaching Running (failed start): the shim never connected to SCM, so no daemon ran".to_string(),
                 ));
             }
             // The shim's `(0, SHIM_REFUSED)` says it started no daemon, though its Win32 code is 0.
             if exit.is_refusal() {
-                return Err(io::Error::other(format!(
+                return Err(StoppedBeforeRunning::error(format!(
                     "service stopped with goetia-shim's refusal record (Win32 0, service-specific {SHIM_REFUSED}; failed start): the shim refused to start the daemon, so no daemon ran; see the shim's log"
                 )));
             }
@@ -1132,7 +1139,7 @@ fn stopped_before_running(
         // means it ran: only the shim's records identify a failed start.
         Protocol::Native => {}
     }
-    Err(io::Error::other(format!(
+    Err(StoppedBeforeRunning::error(format!(
         "service stopped before reaching Running (failed start): it recorded {exit}"
     )))
 }

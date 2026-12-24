@@ -131,8 +131,8 @@ use self::service_log::LogMark;
 use self::task::{Com, Purpose, TaskApi, TaskRun, TaskSnapshot, combined, refuse_held_records_at, task_beside, which};
 use super::exit_status::ERROR_SERVICE_DOES_NOT_EXIST;
 use super::wait::{
-    EndProcessOutcome, IncompleteStop, ProcessWaitFailure, SettleError, StopAndAwaitExitOutcome, StopSent, Waited,
-    end_on_incomplete_stop, end_process,
+    EndProcessOutcome, IncompleteStop, ProcessWaitFailure, SettleError, StopAndAwaitExitOutcome, StopSent,
+    StoppedBeforeRunning, Waited, end_on_incomplete_stop, end_process,
 };
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::scm::default_log;
@@ -998,7 +998,7 @@ impl Backend for Scm {
                 snapshot.blob().ok().and_then(|blob| blob.spec.common().logs.as_deref()),
                 program_data(),
             ),
-            WindowsSnapshot::Task(_) => LogMark::None,
+            WindowsSnapshot::Task(_) => LogMark::Task,
         }
     }
 
@@ -1153,7 +1153,8 @@ pub(crate) fn read_spec_blob(id: &str) -> Result<Option<Blob>> {
 /// The wait of `start` once SCM is open: a request alone without a budget to wait with, otherwise
 /// [`start_via_notify`](super::wait::start_via_notify) in the vocabulary `answer` ([`runs_a_shim`])
 /// gives it. A start SCM refuses because the account cannot log on is [`Error::ServiceLogonFailed`], after
-/// `refused`, which forgets the prompt's answer for the account ([`Scm::forget_refused`]).
+/// `refused`, which forgets the prompt's answer for the account ([`Scm::forget_refused`]). A service that stopped
+/// before it ran is [`Error::NotStarted`] over what SCM recorded.
 pub(super) fn start_on<A: super::wait::ScmActor>(
     actor: &mut A,
     id: &Id,
@@ -1169,8 +1170,18 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
         return super::wait::request_start(actor).map_err(|e| start_refused(id, e, refused));
     }
     let (kind, unreadable) = start_kind(answer);
-    let waited = super::wait::start_via_notify(actor, deadline, kind)
-        .map_err(|e| failed_start(id, start_refused(id, e, refused), kind, unreadable.clone()))?;
+    let waited = super::wait::start_via_notify(actor, deadline, kind).map_err(|e| {
+        let failed = match carried_composite::<StoppedBeforeRunning>(&e) {
+            Some(_) => Error::NotStarted {
+                id: id.to_string(),
+                // `install` refuses `restart: always` here.
+                keep_alive: false,
+                source: Some(Box::new(Error::RawOs { os: e })),
+            },
+            None => start_refused(id, e, refused),
+        };
+        failed_start(id, failed, kind, unreadable.clone())
+    })?;
     match waited {
         Waited::Confirmed => Ok(()),
         Waited::Expired => Err(failed_start(

@@ -4,31 +4,85 @@
 use std::path::{Path, PathBuf};
 
 use super::ShimKind;
-use crate::error::Result;
-use crate::manager::LogTail;
+use crate::backend::scm::default_log::{self, LogKind};
+use crate::backend::scm::folder::logs_folder;
+use crate::error::{Error, Result};
+use crate::manager::log_tail::FileMark;
+use crate::manager::{Excerpt, LogPlace, LogTail, NoLog};
 
 /// Where a service's logs ended before a start.
 pub(crate) enum LogMark {
-    /// No log is read.
-    None,
+    /// Of a task, whose start waits for nothing.
+    Task,
+    /// Of a service that runs no shim.
+    Native { id: String },
+    /// Of a service that runs a shim, or may.
+    Shim {
+        /// The daemon's own log, where it is not the default one.
+        own: Option<FileMark>,
+        default: DefaultLog,
+    },
+}
+
+/// The default log, before a start.
+pub(crate) enum DefaultLog {
+    Marked(FileMark),
+    /// The machine's `%ProgramData%` could not be located.
+    Unlocated {
+        /// The log's path, with the variable for the folder.
+        path: PathBuf,
+        error: Error,
+    },
 }
 
 impl LogMark {
     /// Reads where the logs of the service `id` end: those its shim writes, for a `shim` or what may be one. `logs`
     /// is the daemon's `logs:`, `None` too where its metadata does not decode: the shim cannot read it either, and
     /// writes that to the default log. `program_data` is the machine's `%ProgramData%`.
-    pub(super) fn of_service(
-        _id: &str,
-        _shim: ShimKind,
-        _logs: Option<&Path>,
-        _program_data: Result<PathBuf>,
-    ) -> LogMark {
-        LogMark::None
+    pub(super) fn of_service(id: &str, shim: ShimKind, logs: Option<&Path>, program_data: Result<PathBuf>) -> LogMark {
+        if shim == ShimKind::NotShim {
+            return LogMark::Native { id: id.to_string() };
+        }
+        let mark = |path| FileMark::measure(path, default_log::open_for_reading);
+        let default = |program_data: &Path| default_log::path_in(&logs_folder(program_data), id);
+        let located = program_data.map(|found| default(&found));
+        let own = match default_log::daemon_log(located.as_ref().ok().cloned(), logs) {
+            Some((path, LogKind::Own)) => Some(mark(path)),
+            Some((_, LogKind::Default)) | None => None,
+        };
+        LogMark::Shim {
+            own,
+            default: match located {
+                Ok(path) => DefaultLog::Marked(mark(path)),
+                Err(error) => DefaultLog::Unlocated {
+                    path: default(Path::new("%ProgramData%")),
+                    error,
+                },
+            },
+        }
     }
 
-    /// What each gained since.
+    /// What each gained since: the daemon's log, and the default log beside its own where the shim fell back on it.
     pub(super) fn since(self) -> LogTail {
-        LogTail::default()
+        let (own, default) = match self {
+            LogMark::Task => return LogTail::default(),
+            LogMark::Native { id } => return LogTail(vec![Excerpt::NoLog(NoLog::NativeService { id })]),
+            LogMark::Shim { own, default } => (own, default),
+        };
+        let default = match default {
+            DefaultLog::Marked(mark) => mark.since(),
+            DefaultLog::Unlocated { path, error } => Excerpt::Unread {
+                place: LogPlace::File(path),
+                error: Box::new(error),
+            },
+        };
+        let unused = own.is_some() && matches!(&default, Excerpt::Lines { lines, .. } if lines.is_empty());
+        LogTail(
+            own.map(FileMark::since)
+                .into_iter()
+                .chain((!unused).then_some(default))
+                .collect(),
+        )
     }
 }
 
