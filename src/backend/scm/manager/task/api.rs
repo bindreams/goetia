@@ -9,6 +9,7 @@
 use std::time::SystemTime;
 
 use windows::Win32::Foundation::{SCHED_E_TASK_DISABLED, SCHED_E_TASK_NOT_RUNNING, SYSTEMTIME};
+use windows::Win32::System::TaskScheduler::TASK_STATE;
 use windows::Win32::System::Time::TIME_ZONE_INFORMATION;
 use windows::Win32::System::Variant::VariantTimeToSystemTime;
 use windows::core::HRESULT;
@@ -40,12 +41,23 @@ pub(crate) struct Registered {
     pub enabled: Option<bool>,
 }
 
-/// Task Scheduler's own record of a task's runs.
+/// Task Scheduler's own record of a task's runs, as it gave it.
+///
+/// `last_run`, `state` and `last_result` were read twice in a row with the same answers, so they belong together unless
+/// one changed and changed back between its two reads. A 0 that is no exit can then still pass for one: two runs in a
+/// row, each beginning just after a read of the state, the first over by the next read of it. `last_run` shows the
+/// first only if the run before it began in another second: it has whole seconds.
+///
+/// A queued run that was cancelled leaves, until the next run, just what an exit of 0 leaves: a 0, a state with no run
+/// in flight, and the time it was queued as `last_run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskInfo {
     /// `None` if the task never ran.
     pub last_run: Option<SystemTime>,
-    /// The raw `LastTaskResult`: an exit code, or a `SCHED_S_*` status.
+    /// The task's state when the rest was read. It says what a `last_result` of 0 is worth.
+    pub state: TASK_STATE,
+    /// `LastTaskResult` as it was given: an exit code, a `SCHED_S_*` status, or a 0 that is no program's exit, which
+    /// Task Scheduler gives while a run is queued and for a moment as one ends.
     pub last_result: i32,
     /// `None` if no trigger will fire.
     pub next_run: Option<SystemTime>,
