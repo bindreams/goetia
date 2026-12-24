@@ -266,7 +266,8 @@ fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
     let (read, metadata) = match opened {
         Ok(file) => {
             let read = read_permissions(&file, &folder)?;
-            // The type last: once the permissions are goetia's, no other account can open the folder to make it a link.
+            // The type last: once the permissions are goetia's, no other account can open the folder anew to make it a
+            // link. One that has it open from before still can, while it is empty.
             (Some(read), file.metadata().map_err(type_unread)?)
         }
         // By name: where the folder may not be opened, the folder it is in still says what it is.

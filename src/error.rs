@@ -340,7 +340,8 @@ pub enum Error {
 
     /// A folder goetia makes for itself exists and is not as goetia makes it (its owner, whether its
     /// permissions are inherited, and its entries), or goetia may not read whether it is, or a link or a file is in
-    /// its place. It is refused, never repaired: goetia cannot tell who made it or what is in it.
+    /// its place. It is refused, never repaired: goetia cannot tell who made it or what is in it. Nor can it see who has
+    /// the folder open, which is why it may ask to move the folder aside ([`OwnFolderRemedy::MoveAside`]).
     #[error("{}", Written(self))]
     FolderNotAsMade {
         path: PathBuf,
