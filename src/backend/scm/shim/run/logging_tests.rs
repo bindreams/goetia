@@ -44,6 +44,15 @@ fn failure_line_is_the_id_in_brackets_then_the_message() {
     assert_eq!(failure_line("svc", "boom"), "goetia-shim[svc]: boom");
 }
 
+/// A text from elsewhere cannot start a line of its own, or command the terminal the log is read on.
+#[skuld::test]
+fn failure_line_escapes_esc_and_lf() {
+    assert_eq!(
+        failure_line("svc", "a\ngoetia-shim[other]: b\u{1b}[2J"),
+        r"goetia-shim[svc]: a\u{a}goetia-shim[other]: b\u{1b}[2J"
+    );
+}
+
 #[skuld::test]
 fn a_failure_goes_to_the_default_file_first_then_the_event_log_gets_the_same_line() {
     let fake = FakeGuard::new();

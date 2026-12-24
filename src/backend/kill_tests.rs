@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::*;
+use crate::message::Styling;
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -208,8 +209,9 @@ impl KillTarget for Scripted {
         Ok(())
     }
 
-    fn notice(&mut self, line: &str) {
-        self.log.borrow_mut().push(format!("notice {line}"));
+    fn notice(&mut self, message: &Message) {
+        let text = message.compose(Styling::Plain);
+        self.log.borrow_mut().push(format!("notice {}", text.trim_end()));
     }
 
     fn await_exit(&mut self, process: &Held, deadline: Deadline) -> io::Result<Waited> {
@@ -314,7 +316,7 @@ fn a_wait_for_a_process_that_has_not_exited_says_why_before_it_blocks() {
             "service_pid",
             "force_end 100",
             "await_exit 100 for the notice",
-            "notice frpc: waiting for process 100 to exit",
+            "notice [INFO] Waiting for process 100 of `frpc` to exit.",
             "await_exit 100",
             "await_recorded 100",
             "close 100",
@@ -339,8 +341,8 @@ fn a_process_that_has_exited_by_the_time_of_the_wait_is_not_announced() {
 #[skuld::test]
 fn the_waiting_notice_names_the_service_and_the_process() {
     assert_eq!(
-        waiting_notice("frpc", 4242, None),
-        "frpc: waiting for process 4242 to exit"
+        waiting_notice("frpc", 4242, None).compose(Styling::Plain),
+        "[INFO] Waiting for process 4242 of `frpc` to exit.\n"
     );
 }
 
@@ -351,8 +353,10 @@ fn the_waiting_notice_names_a_failed_terminate() {
             "frpc",
             4242,
             Some(&io::Error::other("The handle is invalid. (os error 6)"))
-        ),
-        "frpc: waiting for process 4242 to exit, and terminating it failed: The handle is invalid. (os error 6)"
+        )
+        .compose(Styling::Plain),
+        "[INFO] Waiting for process 4242 of `frpc` to exit, and terminating it failed: The handle is invalid. \
+         (os error 6)\n"
     );
 }
 
@@ -361,7 +365,7 @@ fn the_waiting_notice_names_a_failed_terminate() {
 /// own alike.
 #[skuld::test]
 fn a_wait_for_the_manager_to_record_the_exit_says_why_before_it_blocks() {
-    let notice = "notice frpc: waiting for the manager to stop reporting process 100";
+    let notice = "notice [INFO] `frpc`: waiting for the manager to stop reporting process 100.";
     let signalled = Scripted::new([Some(100), Some(100)], [Open::Found]).lagging_record();
     let ended = Scripted::new([Some(100), Some(100)], [Open::Found])
         .disowning()
@@ -404,7 +408,7 @@ fn a_wait_for_the_record_of_a_process_gone_before_it_was_opened_says_why_before_
             "service_pid",
             "open 100",
             "await_recorded 100 unheld",
-            "notice frpc: waiting for the manager to stop reporting process 100",
+            "notice [INFO] `frpc`: waiting for the manager to stop reporting process 100.",
             "await_recorded 100 unheld",
         ])
     );

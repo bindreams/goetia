@@ -5,23 +5,26 @@
 
 use std::fmt;
 use std::io;
+use std::sync::{LazyLock, OnceLock};
 
 use anstyle::{AnsiColor, Style};
 
 #[cfg(feature = "cli")]
 use crate::error::escape_keeping_layout;
-use crate::error::{Line, Sink, Voice, escape};
+use crate::error::{Line, Pieces, Sink, Voice, escape};
 
 /// Whether a stream is written in colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Styling {
     Plain,
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))]
     Styled,
 }
 
 /// What a message is, said by the word it starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Label {
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))]
     Error,
     Warning,
     Info,
@@ -61,6 +64,8 @@ pub(crate) struct Message {
     block: String,
     /// Each one line.
     hints: Vec<String>,
+    /// Whether what was written before it left its line open.
+    ends_a_line: bool,
 }
 
 impl Message {
@@ -82,8 +87,26 @@ impl Message {
             body,
             block: String::new(),
             hints: Vec::new(),
+            ends_a_line: false,
         };
         hints.iter().fold(message, |message, hint| message.hint(hint))
+    }
+
+    /// [`new`](Message::new) of a message made of `pieces`.
+    pub(crate) fn of(label: Label, pieces: &Pieces) -> Message {
+        Message::new(label, |sink| pieces.write_to(sink))
+    }
+
+    /// [`new`](Message::new) of a message that is goetia's own words.
+    pub(crate) fn said(label: Label, text: impl Into<String>) -> Message {
+        Message::of(label, &Pieces::new().text(text.into()))
+    }
+
+    /// The message after a text that may share its terminal and, if `left_open`, did not end its line.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn after_a_line(mut self, left_open: bool) -> Message {
+        self.ends_a_line = left_open;
+        self
     }
 
     /// Adds `text` under the message, `level` levels in. Its line feeds and tabs are kept, and each line after its
@@ -118,6 +141,9 @@ impl Message {
         for hint in &self.hints {
             out.push_str(&format!("{} {hint}\n", styled(HINT_STYLE, HINT)));
         }
+        if self.ends_a_line {
+            out.insert(0, '\n');
+        }
         out
     }
 }
@@ -139,6 +165,48 @@ fn sentence(line: &str, first: Voice, last: Voice) -> String {
         text.push('.');
     }
     text
+}
+
+// Notices =============================================================================================================
+
+/// The styling of this process's stderr for the messages the library writes itself. Plain until the program that owns
+/// the process says otherwise.
+struct NoticeStyling(OnceLock<LazyLock<Styling, Box<dyn FnOnce() -> Styling + Send>>>);
+
+static NOTICES: NoticeStyling = NoticeStyling::new();
+
+impl NoticeStyling {
+    const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    #[cfg(any(feature = "cli", test))]
+    fn set(&self, styling: impl FnOnce() -> Styling + Send + 'static) {
+        let first = self.0.set(LazyLock::new(Box::new(styling))).is_ok();
+        debug_assert!(first, "the styling of the notices is set once, by the program's `main`");
+    }
+
+    fn get(&self) -> Styling {
+        self.0.get().map_or(Styling::Plain, |styling| **styling)
+    }
+}
+
+/// Has every notice of this process written as `styling` says, which is asked at the first one: to ask may change the
+/// console's mode.
+#[cfg(feature = "cli")]
+pub(crate) fn style_notices(styling: impl FnOnce() -> Styling + Send + 'static) {
+    NOTICES.set(styling);
+}
+
+/// Whether a notice about to be written to stderr is in colour.
+pub(crate) fn notice_styling() -> Styling {
+    NOTICES.get()
+}
+
+/// Writes `message` to this process's stderr. A failed write is ignored: `eprintln!` would panic on one, and no notice
+/// decides what goetia does.
+pub(crate) fn notice(message: &Message) {
+    let _ = write_notice(&mut io::stderr(), notice_styling(), message);
 }
 
 /// Writes `message` to `out` with one write.

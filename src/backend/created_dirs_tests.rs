@@ -5,6 +5,7 @@ use nix::unistd::{Gid, Uid, chown};
 
 use super::*;
 use crate::error::Error;
+use crate::message::Styling;
 use crate::testing::elevation::ELEVATED;
 use crate::testing::groups::root_dirs;
 
@@ -1729,17 +1730,17 @@ fn drop_keeps_the_directories_while_a_panic_unwinds(#[fixture(root_dirs)] _root:
 fn a_directory_that_could_not_be_removed_is_described_by_how_it_was_made() {
     let at = Path::new("/var/lib/app");
 
-    let undone = removal_failure(at, "it holds a file", Removal::AfterFailure);
-    let unplaced = removal_failure(at, "it holds a file", Removal::Unplaced);
+    let undone = removal_warning(at, "it holds a file", Removal::AfterFailure).compose(Styling::Plain);
+    let unplaced = removal_warning(at, "it holds a file", Removal::Unplaced).compose(Styling::Plain);
 
     assert_eq!(
         undone,
-        "could not remove /var/lib/app, which the failed install created: it holds a file"
+        "[WARNING] Could not remove /var/lib/app, which the failed install created: it holds a file.\n"
     );
     assert!(unplaced.contains("never put in place"), "{unplaced}");
     assert!(!unplaced.contains("failed install"), "{unplaced}");
     assert!(
-        unplaced.contains("/var/lib/app") && unplaced.ends_with("it holds a file"),
+        unplaced.contains("/var/lib/app") && unplaced.ends_with("it holds a file.\n"),
         "{unplaced}"
     );
 }
@@ -1750,7 +1751,13 @@ fn a_directory_that_could_not_be_removed_is_described_by_how_it_was_made() {
 fn a_warning_escapes_the_paths_it_names() {
     let path = Path::new("/var/lib/a\nerror: b\u{1b}[2J");
 
-    let line = warning_line(format_args!("could not remove {}", path.display()));
+    let warning = removal_warning(path, "it is in use", Removal::AfterFailure).compose(Styling::Plain);
 
-    assert_eq!(line, r"warning: could not remove /var/lib/a\u{a}error: b\u{1b}[2J");
+    assert_eq!(
+        warning,
+        format!(
+            "[WARNING] Could not remove {}, which the failed install created: it is in use.\n",
+            r"/var/lib/a\u{a}error: b\u{1b}[2J"
+        )
+    );
 }

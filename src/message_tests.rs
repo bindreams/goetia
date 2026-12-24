@@ -34,18 +34,21 @@ fn only_the_label_and_the_word_hint_are_styled() {
     );
 }
 
+struct Writes(Vec<String>);
+
+impl io::Write for Writes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.push(String::from_utf8(bytes.to_vec()).unwrap());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[skuld::test]
 fn a_message_is_one_write() {
-    struct Writes(Vec<String>);
-    impl io::Write for Writes {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.push(String::from_utf8(bytes.to_vec()).unwrap());
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
     let message = message(Label::Error, "it broke \x1b").hint("mend it").hint("or not");
     for styling in [Styling::Plain, Styling::Styled] {
         let mut writes = Writes(Vec::new());
@@ -170,4 +173,52 @@ fn control_characters_are_escaped_in_every_part() {
             "{styling:?}"
         );
     }
+}
+
+#[skuld::test]
+fn a_notice_is_labelled_escaped_and_one_write() {
+    let message = Message::said(Label::Info, "waiting for a\n[ERROR] forged\x1b[2J").hint("wait");
+    let mut writes = Writes(Vec::new());
+
+    write_notice(&mut writes, Styling::Plain, &message).unwrap();
+
+    assert_eq!(
+        writes.0,
+        ["[INFO] Waiting for a\\u{a}[ERROR] forged\\u{1b}[2J.\nHint: Wait.\n"]
+    );
+}
+
+/// The line break is the notice's own: it goes where the notice goes.
+#[skuld::test]
+fn a_notice_after_an_open_line_starts_a_line_of_its_own() {
+    let message = || Message::said(Label::Info, "it broke");
+    assert_eq!(
+        message().after_a_line(true).compose(Styling::Plain),
+        "\n[INFO] It broke.\n"
+    );
+    assert_eq!(
+        message().after_a_line(false).compose(Styling::Plain),
+        "[INFO] It broke.\n"
+    );
+}
+
+/// The styling is asked for at the first notice and not before: on Windows, to ask changes the console's mode.
+#[skuld::test]
+fn a_notice_is_plain_until_main_says_otherwise() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let styling = NoticeStyling::new();
+    assert_eq!(styling.get(), Styling::Plain);
+
+    let asked = Arc::new(AtomicUsize::new(0));
+    let asks = Arc::clone(&asked);
+    styling.set(move || {
+        asks.fetch_add(1, Ordering::SeqCst);
+        Styling::Styled
+    });
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "no notice was written yet");
+
+    assert_eq!((styling.get(), styling.get()), (Styling::Styled, Styling::Styled));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
 }

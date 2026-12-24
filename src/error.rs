@@ -1293,7 +1293,7 @@ impl Error {
     /// or a log says, and the [`hints`](Error::hints), never count.
     ///
     /// Exhaustive on purpose, like [`is_indeterminate`](Error::is_indeterminate).
-    #[cfg(any(feature = "cli", test))]
+    #[cfg(feature = "cli")]
     pub(crate) fn names_daemon(&self, id: &str) -> bool {
         let own = match self {
             Error::InstalledUnreadable { id: named, .. }
@@ -1566,6 +1566,7 @@ impl Error {
     }
 
     /// Writes [`report`](Error::report) into `out`, which decides how it is escaped.
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))]
     pub(crate) fn write_report(&self, out: &mut Sink) -> fmt::Result {
         report::write_report(self, out)
     }

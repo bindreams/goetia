@@ -1034,12 +1034,7 @@ impl Backend for Scm {
 
     /// Starts the task and holds the run it began (see [`Scm::task_begin_run_with`]). A service is not
     /// a task: `run` has refused it before it gets here.
-    fn begin_run(
-        &self,
-        snapshot: WindowsSnapshot,
-        _reservation: &mut (),
-        _notes: &mut dyn std::io::Write,
-    ) -> Result<TaskRun> {
+    fn begin_run(&self, snapshot: WindowsSnapshot, _reservation: &mut ()) -> Result<TaskRun> {
         match snapshot {
             WindowsSnapshot::Service(snapshot) => Err(Error::NotATask {
                 id: snapshot.id().to_string(),
@@ -2933,7 +2928,7 @@ fn unreadable_parts(name: String, e: Error) -> Unreadable {
 }
 
 /// The text an entry that *names* its one service carries, rendered by `cli::support` after that
-/// name: `warning: MsSecFlt: installation state could not be determined: <this>`.
+/// name: ``[WARNING] `MsSecFlt`: installation state could not be determined: <this>``.
 ///
 /// `detail` is [`registry::read_parameters`]'s own rendering of what failed, carried through rather
 /// than replaced by a static sentence: it names the key, the operation and the Win32 error, which is

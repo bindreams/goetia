@@ -460,7 +460,7 @@ pub(crate) fn find<'a, T>(e: &'a Dyn, found: &impl Fn(&'a Dyn) -> Option<T>) -> 
 }
 
 /// [`Error::names_daemon`] for any error under one: what [`write_chain`] writes of `e` and its `source()` chain.
-#[cfg(any(feature = "cli", test))]
+#[cfg(feature = "cli")]
 pub(super) fn names_daemon(e: &Dyn, id: &str) -> bool {
     match seen(e) {
         Seen::Ours(ours) => ours.names_daemon(id),
@@ -473,7 +473,7 @@ pub(super) fn names_daemon(e: &Dyn, id: &str) -> bool {
 }
 
 /// Whether `text` has `id` in backticks.
-#[cfg(any(feature = "cli", test))]
+#[cfg(feature = "cli")]
 pub(super) fn quotes(text: &str, id: &str) -> bool {
     text.contains(&format!("`{id}`"))
 }

@@ -77,6 +77,7 @@ use crate::backend::launchd::state::{Evidence, Launch, PrintedJob, exit_of, laun
 use crate::backend::{OutputSource, RunHandle};
 use crate::error::{Error, Result};
 use crate::manager::{Budget, Exit, Step, flow, output};
+use crate::message::{Label, Message, notice_styling, write_notice};
 use crate::spec::Id;
 
 /// A run of a task that [`Launchd::begin_task_run`] resumed: the process it is, watched.
@@ -133,6 +134,8 @@ impl Launchd {
     /// before it (while the job is loaded), are their own errors: no hold exists. Any later failure is
     /// [`stranded_hold`].
     ///
+    /// `err` is where it is said that a scheduled run is waited for.
+    ///
     /// The window is opened here, before the watch, which only joins it: the signals are taken over before
     /// the queue is made, and the window's pipe is there to register on it. It has three kinds of holder:
     /// the opening `window`, dropped once the watch has joined; the watch, which the record is read
@@ -143,7 +146,7 @@ impl Launchd {
         &self,
         snapshot: Plist,
         reservation: &mut Reservation,
-        notes: &mut dyn Write,
+        err: &mut dyn Write,
     ) -> Result<Run> {
         let path = snapshot.job()?.location.path.clone();
         let Plist { id, blob, .. } = snapshot;
@@ -158,7 +161,7 @@ impl Launchd {
             id: &id,
             watch: &watch,
             logs,
-            notes,
+            err,
         };
         let mut own: Option<Reservation> = None;
         loop {
@@ -176,13 +179,21 @@ impl Launchd {
     }
 }
 
+/// What is said before the wait for a scheduled run of `id`.
+fn waiting_notice(id: &Id) -> Message {
+    Message::said(
+        Label::Info,
+        format!("waiting for a scheduled run of `{id}` to end before starting this one"),
+    )
+}
+
 /// What one `run` holds across its passes.
 struct Attempt<'a> {
     launchd: &'a Launchd,
     id: &'a Id,
     watch: &'a Watch,
     logs: Option<PathBuf>,
-    notes: &'a mut dyn Write,
+    err: &'a mut dyn Write,
 }
 
 impl Attempt<'_> {
@@ -300,7 +311,8 @@ impl Attempt<'_> {
     /// interrupt. `None`: it has ended, and another pass is to be made.
     fn wait_for_exit(&mut self, registered: Registered) -> Result<Option<Run>> {
         let id = self.id;
-        self.note();
+        // The run does not depend on it, so a failed write is ignored.
+        let _ = write_notice(self.err, notice_styling(), &waiting_notice(id));
         match registered.exit().map_err(|e| stranded_hold(id, e))? {
             Woke::Interrupted(interrupts) => Err(stranded_hold(
                 id,
@@ -311,21 +323,6 @@ impl Attempt<'_> {
                 ),
             )),
             Woke::Exited(_) | Woke::Exec => Ok(None),
-        }
-    }
-
-    /// Writes the note that a scheduled run is waited for. The run does not depend on it: a note that
-    /// cannot be written is a warning, as other failures of goetia's side channels are.
-    fn note(&mut self) {
-        let note = format!(
-            "note: a scheduled run of `{}` is in progress; waiting for it to end before starting this run\n",
-            self.id
-        );
-        if let Err(e) = output::show(self.notes, note.as_bytes()) {
-            eprintln!(
-                "warning: the note that a scheduled run is being waited for could not be written: {}",
-                e.report()
-            );
         }
     }
 

@@ -15,6 +15,7 @@ use crate::backend::{
 use crate::decide::{self, ExternalConfig, Outcome, Ownership};
 use crate::error::{Error, Reason, Result};
 use crate::manager::{Budget, Exit, Installed, State, Status, Step, output};
+use crate::message::{Message, notice_styling, write_notice};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
 // Ownership ===========================================================================================================
@@ -25,7 +26,7 @@ struct Found<S> {
     external: ExternalConfig,
     snapshot: Option<S>,
     /// [`InstalledDefinition::warning`](crate::backend::InstalledDefinition::warning) of the read, if one was made.
-    warning: Option<String>,
+    warning: Option<Message>,
 }
 
 /// Classify `read` as `decide` wants it. A foreign id is never compared.
@@ -76,7 +77,7 @@ impl RegenerationFailure {
 /// A marked service's ownership: its embedded spec must name the requested id, and is regenerated
 /// against the snapshot and compared with what is installed. The last of the three is the read's
 /// [`InstalledDefinition::warning`](crate::backend::InstalledDefinition::warning).
-fn judge<B: Backend>(b: &B, snapshot: &B::Snapshot) -> (Ownership, ExternalConfig, Option<String>) {
+fn judge<B: Backend>(b: &B, snapshot: &B::Snapshot) -> (Ownership, ExternalConfig, Option<Message>) {
     let id = snapshot.id();
     let unusable = |reason, recovery| {
         (
@@ -306,7 +307,7 @@ struct Plan<S> {
     /// What a write takes.
     snapshot: Option<S>,
     /// The read's warning, which nothing has said yet.
-    warning: Option<String>,
+    warning: Option<Message>,
 }
 
 impl<S> Plan<S> {
@@ -318,9 +319,9 @@ impl<S> Plan<S> {
 }
 
 /// Writes `warning`, if any, to `err`. A failed write is ignored: it fails nothing the install does.
-fn warn(warning: Option<String>, err: &mut dyn Write) {
+fn warn(warning: Option<Message>, err: &mut dyn Write) {
     if let Some(warning) = warning {
-        let _ = writeln!(err, "{warning}");
+        let _ = write_notice(err, notice_styling(), &warning);
     }
 }
 
@@ -477,12 +478,17 @@ pub(crate) fn list<B: Backend>(b: &B) -> Result<Vec<Installed>> {
 // run =================================================================================================================
 
 /// Runs the idle task `id` once and follows the run: its output to `out` until it ends, then how it
-/// ended. See [`ServiceManager::run`](crate::manager::ServiceManager::run).
+/// ended. What goetia says of the run goes to stderr. See [`ServiceManager::run`](crate::manager::ServiceManager::run).
 ///
 /// The state is read once, before the request: a task found running is refused without anything
 /// being reserved or sent. The thread that waits for the run is made before the request too, so a
 /// start that was sent is never left unwatched for want of one.
 pub(crate) fn run<B: Backend>(b: &B, id: &Id, out: &mut dyn Write) -> Result<Exit> {
+    run_with(b, id, out, &mut io::stderr())
+}
+
+/// [`run`], with what goetia says of the run's output written to `err`.
+fn run_with<B: Backend>(b: &B, id: &Id, out: &mut dyn Write, err: &mut dyn Write) -> Result<Exit> {
     let snapshot = owned(b, id)?;
     if kind_of(&snapshot)? != DaemonKind::Task {
         return Err(Error::NotATask { id: id.to_string() });
@@ -495,8 +501,8 @@ pub(crate) fn run<B: Backend>(b: &B, id: &Id, out: &mut dyn Write) -> Result<Exi
     let mut reservation = reserved(b, id, &[Step::Start], Budget::Immediate)?;
     let waiter = Waiter::<B::Run>::spawn(id)?;
 
-    match b.begin_run(snapshot, &mut reservation, out) {
-        Ok(run) => waiter.follow(run, id, out),
+    match b.begin_run(snapshot, &mut reservation) {
+        Ok(run) => waiter.follow(run, id, out, err),
         Err(e) => {
             waiter.abandon();
             Err(e)
@@ -584,13 +590,13 @@ impl<R: RunHandle> Waiter<R> {
     /// its error is returned, with the output's failure beside it if that failed too ([`Error::Both`],
     /// or an [`Error::OutputAlsoFailed`] around a wait whose outcome is open, so that it stays open). Otherwise a
     /// failure to show the output is returned, naming the exit.
-    fn follow(self, run: R, id: &Id, out: &mut dyn Write) -> Result<Exit> {
+    fn follow(self, run: R, id: &Id, out: &mut dyn Write, err: &mut dyn Write) -> Result<Exit> {
         let source = run.output();
         // The thread is alive until it has a run or its sender is dropped: this cannot fail.
         let handed = self.hand_over.send(run).is_ok();
         debug_assert!(handed, "the wait thread ended before it was given the run");
 
-        let shown = output::stream(source, id, out, &self.ended, &self.exit_recorded);
+        let shown = output::stream(source, id, out, err, &self.ended, &self.exit_recorded);
         let waited = match self.thread.join() {
             Ok(Some(waited)) => waited,
             Ok(None) => unreachable!("the wait thread was given the run"),

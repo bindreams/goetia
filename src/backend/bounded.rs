@@ -27,8 +27,9 @@ pub(crate) use spares::test_hook;
 pub(crate) use spares::{Reaper, Reservation};
 
 use crate::backend::unreaped::release_unreaped;
-use crate::error::{Chain, within};
+use crate::error::{Chain, Pieces, within};
 use crate::manager::budget::{Budget, Deadline};
+use crate::message::{Label, Message, notice};
 use cosca::identity::Liveness;
 
 // command =============================================================================================================
@@ -488,7 +489,7 @@ impl LeftRequest for LeftChild {
         if fate == Fate::Kill
             && let Some(warning) = end_left(&self.child, self.refused_for)
         {
-            eprintln!("{warning}");
+            notice(&warning);
         }
         self.reaper.reap(self.child);
     }
@@ -533,31 +534,30 @@ fn end(child: &cosca::Child, bound: Duration) -> Ended {
 /// [`end`] for the child of a [`Left`]: what to say on stderr if either kill failed. It says which
 /// failed and what became of the other, not what became of the child: the tree kill may have ended the
 /// root, and the child is released to its reaper either way.
-fn end_left(child: &cosca::Child, bound: Duration) -> Option<String> {
+fn end_left(child: &cosca::Child, bound: Duration) -> Option<Message> {
     let Ended { root, tree } = end(child, bound);
     let refused = match root {
         Ok(_) => {
             let tree = tree.err()?;
-            return Some(format!(
-                "warning: the root of a request left running was killed or had exited, but the kill of its tree failed: {}",
-                Chain(&tree)
+            return Some(Message::of(
+                Label::Warning,
+                &Pieces::new()
+                    .text("the root of a request left running was killed or had exited, but the kill of its tree failed: ")
+                    .cause(&tree),
             ));
         }
         Err(refused) => refused,
     };
-    let said = match tree {
-        Ok(()) => format!(
-            "warning: the kill of a request left running failed, and its tree was sent the kill: {}",
-            Chain(&refused)
-        ),
-        Err(tree) => format!(
-            "warning: the kill of a request left running failed, and the kill of its tree failed too: {}; \
-             the tree: {}",
-            Chain(&refused),
-            Chain(&tree)
-        ),
+    let said = Pieces::new().text("the kill of a request left running failed, and ");
+    let said = match &tree {
+        Ok(()) => said.text("its tree was sent the kill: ").cause(&refused),
+        Err(tree) => said
+            .text("the kill of its tree failed too: ")
+            .cause(&refused)
+            .text("; the tree: ")
+            .cause(tree),
     };
-    Some(said)
+    Some(Message::of(Label::Warning, &said))
 }
 
 /// How [`kill_root`] ended the root.

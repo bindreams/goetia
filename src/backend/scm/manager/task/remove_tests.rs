@@ -25,6 +25,7 @@ use crate::backend::scm::runs::RunOutcome;
 use crate::backend::scm::sid::system;
 use crate::backend::scm::test_support::{registered_task, task_host, task_spec, task_spec_as};
 use crate::manager::budget::Deadline;
+use crate::message::Styling;
 use crate::spec::User;
 use crate::testing::groups::{Group, scm_group};
 
@@ -1458,18 +1459,18 @@ fn the_notice_of_left_records_says_what_was_left_by_whom_and_what_removes_it() {
     let dir = Path::new(r"C:\ProgramData\Goetia\runs\nightly");
 
     assert_eq!(
-        left_notice(&id(), pin, PauseKind::Held),
+        left_notice(&id(), pin, PauseKind::Held).compose(Styling::Plain),
         format!(
-            "the run records of `nightly` were left: {} is held by {RECORD_HOLDERS}; `goetia daemon uninstall nightly` \
-             removes them once it is released",
+            "[WARNING] The run records of `nightly` were left: {} is held by {RECORD_HOLDERS}.\nHint: `goetia daemon \
+             uninstall nightly` removes them once it is released.\n",
             pin.display()
         )
     );
     assert_eq!(
-        left_notice(&id(), dir, PauseKind::Emptying),
+        left_notice(&id(), dir, PauseKind::Emptying).compose(Styling::Plain),
         format!(
-            "the run records of `nightly` were left: {} was not yet empty, and nothing is known to hold what is in it; \
-             `goetia daemon uninstall nightly` removes them",
+            "[WARNING] The run records of `nightly` were left: {} was not yet empty, and nothing is known to hold what is \
+             in it.\nHint: `goetia daemon uninstall nightly` removes them.\n",
             dir.display()
         )
     );
@@ -1482,17 +1483,17 @@ fn the_notice_of_a_left_marker_says_the_records_are_gone_and_what_removes_the_ma
     let marker = Path::new(r"C:\ProgramData\Goetia\runs\nightly~removing");
 
     assert_eq!(
-        left_notice(&id(), marker, PauseKind::Marker),
+        left_notice(&id(), marker, PauseKind::Marker).compose(Styling::Plain),
         format!(
-            "the run records of `nightly` were removed, but the removal's marker {} was left: another program has it \
-             open; `goetia daemon uninstall nightly` removes it once it is closed",
+            "[WARNING] The run records of `nightly` were removed, but the removal's marker {} was left: another program \
+             has it open.\nHint: `goetia daemon uninstall nightly` removes it once it is closed.\n",
             marker.display()
         )
     );
     assert_eq!(
-        wait_note(marker, PauseKind::Marker),
+        wait_note(marker, PauseKind::Marker).compose(Styling::Plain),
         format!(
-            "waiting for the removal's marker {} to be closed by the program that has it open",
+            "[INFO] Waiting for the removal's marker {} to be closed by the program that has it open.\n",
             marker.display()
         )
     );

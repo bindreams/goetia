@@ -1218,6 +1218,7 @@ fn run_of_a_task_as_a_regular_uid_shows_its_output_on_persistent_storage(#[fixtu
 /// allows a unit 200 messages per hour here (its limit is `RateLimitBurst` scaled up by the disk's free
 /// space); the first run's 50000 lines use that up, so the second run's marker is dropped. Journald's
 /// limit on the manager's own entries is a separate one, which a few entries a run do not reach.
+#[cfg(feature = "cli")]
 #[skuld::test(labels = [JOURNALD_CONFIG], serial = JOURNALD_CONFIG)]
 fn a_dropped_marker_is_noted_and_the_runs_exit_is_still_reported(#[fixture(systemd_group)] _group: &Group) {
     let _journald = JournaldConf::set(
@@ -1241,13 +1242,17 @@ RateLimitBurst=200
     let (exit, _) = run_task(&mgr, &task_id);
     assert_eq!(exit, Exit::Code(0));
 
-    let (exit, out) = run_task(&mgr, &task_id);
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_goetia"))
+        .args(["daemon", "run", id.as_str()])
+        .output()
+        .expect("spawn goetia");
 
-    assert_eq!(exit, Exit::Code(0));
-    let out = String::from_utf8_lossy(&out);
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{said}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "", "{said}");
     assert!(
-        out.starts_with("note: the marker line of this run is not in the journal") && out.lines().count() == 1,
-        "{out}"
+        said.starts_with("[INFO] The output of this run is not shown: its marker line is not in the journal.\n"),
+        "{said}"
     );
 }
 

@@ -2275,12 +2275,7 @@ fn begin_run_of_a_service_is_not_a_task() {
         (Parameters::default(), None),
     );
 
-    match crate::backend::Backend::begin_run(
-        &Scm::new(),
-        WindowsSnapshot::Service(snapshot),
-        &mut (),
-        &mut Vec::new(),
-    ) {
+    match crate::backend::Backend::begin_run(&Scm::new(), WindowsSnapshot::Service(snapshot), &mut ()) {
         Err(Error::NotATask { id }) => assert_eq!(id, "frpc"),
         Err(other) => panic!("{other:?}"),
         Ok(_) => panic!("a service began a run"),

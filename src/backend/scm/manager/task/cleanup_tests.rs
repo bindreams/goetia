@@ -4,6 +4,7 @@ use super::super::support::{Machine, PATH, instance, instance_id};
 use super::*;
 use crate::backend::scm::manager::task::fake::{Call, Fake};
 use crate::error::Error;
+use crate::message::Styling;
 
 fn id() -> Id {
     Id::try_from("nightly").unwrap()
@@ -181,10 +182,16 @@ fn a_disable_that_failed_is_warned_of_unless_the_task_is_not_there() {
         &path,
         Err(Error::os("disable the task", std::io::Error::other("denied"))),
     )
-    .expect("a failure is told");
-    assert!(told.starts_with("warning: disable the task"), "{told}");
+    .expect("a failure is told")
+    .compose(Styling::Plain);
+    assert!(
+        told.starts_with(&format!(
+            "[WARNING] Could not disable the task `{PATH}`, so a scheduled run can still start: "
+        )),
+        "{told}"
+    );
     assert!(!told.contains("left behind"), "{told}");
-    assert!(told.contains(PATH) && told.contains("denied"), "{told}");
+    assert!(told.contains("denied"), "{told}");
 }
 
 /// Disabling is best effort: a task that is not there, or that cannot be disabled, is still deleted, and

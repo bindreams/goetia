@@ -1114,7 +1114,7 @@ fn lock_is_exclusive(#[fixture(scm_group)] _group: &Group) {
 /// ends it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_goetia_waiting_for_the_install_lock_says_so_on_stderr(#[fixture(scm_group)] _group: &Group) {
-    const NOTE: &str = r"waiting for the install lock `Global\goetia-shim` to be released";
+    const NOTE: &str = r"[INFO] Waiting for the install lock `Global\goetia-shim` to be released.";
     let mut child = None;
     let mut rest = None;
     probing_the_lock_during_an_install(|_lock| {

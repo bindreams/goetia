@@ -241,10 +241,7 @@ pub(in crate::backend::scm) mod system {
         /// Says on stderr why nothing returns while `id`'s process runs, and why it is still
         /// running if ending it failed.
         pub(in crate::backend::scm) fn notice(&self, id: &str, terminate_failed: Option<&io::Error>) {
-            eprintln!(
-                "{}",
-                crate::backend::kill::waiting_notice(id, self.pid, terminate_failed)
-            );
+            crate::message::notice(&crate::backend::kill::waiting_notice(id, self.pid, terminate_failed));
         }
 
         /// Ends the process through this handle, never by pid, and does not wait for it: a process

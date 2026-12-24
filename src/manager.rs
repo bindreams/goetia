@@ -204,8 +204,8 @@ pub trait ServiceManager {
     /// request: a run begun between that read and the request is one the request may join, which the
     /// manager decides. No request is sent after a refusal.
     ///
-    /// Everything the run wrote before it ended has been written to `out` when `run` returns. A task
-    /// with no `logs` file has no output to show: one note says so, and `run` waits for the run to end.
+    /// Everything the run wrote before it ended has been written to `out` when `run` returns, and nothing else is. A task
+    /// with no `logs` file has no output to show: a notice on this process's stderr says so, and `run` waits for the run to end.
     /// [`Error::RunNotStarted`] means the manager ended the start before a run began (no Starting entry);
     /// [`Error::RunUnrecorded`] that the run's exit could not be established; a wait that lost track of
     /// the run is [`Error::RequestInDoubt`], which does not say it ended. If showing the

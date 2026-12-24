@@ -49,7 +49,7 @@ use std::io::Write;
 
 use clap::{Parser, Subcommand};
 
-pub use color::{ColorEnv, ColorWhen, StdStreams, Stream, Styling, color_when};
+pub use color::{ColorEnv, ColorWhen, StdStreams, Stream, Styling, color_when, style_notices};
 /// What `dispatch`'s `is_elevated` should be for a real run, so a crate embedding the CLI needs no
 /// dependency of its own to supply it.
 pub use cosca::elevation::is_elevated;

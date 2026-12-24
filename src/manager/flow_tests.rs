@@ -201,7 +201,7 @@ fn an_install_read_ahead_says_whether_it_writes() {
 /// by the read that decides.
 #[skuld::test]
 fn an_install_that_read_ahead_warns_once() {
-    const WARNING: &str = "warning: the account could not be checked";
+    const WARNING: &str = "the account could not be checked";
     let fake = Fake::new();
     fake.seed_installed_as("frpc", &mk_as("frpc", "svc"));
     fake.seed_installed_warning("frpc", WARNING);
@@ -212,14 +212,17 @@ fn an_install_that_read_ahead_warns_once() {
 
     assert!(matches!(outcome, Outcome::Update { .. }), "{outcome:?}");
     assert_eq!(fake.read_ahead(), [true], "it read ahead");
-    assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "[WARNING] The account could not be checked.\n"
+    );
 }
 
 /// An install that fails after it read ahead never makes the read that decides, so what the read ahead warned of is
 /// said with the failure, which it may explain.
 #[skuld::test]
 fn an_install_that_fails_after_it_read_ahead_says_what_that_read_warned_of() {
-    const WARNING: &str = "warning: the account could not be checked";
+    const WARNING: &str = "the account could not be checked";
     let fake = Fake::new();
     fake.seed_installed_as("frpc", &mk_as("frpc", "svc"));
     fake.seed_installed_warning("frpc", WARNING);
@@ -231,14 +234,17 @@ fn an_install_that_fails_after_it_read_ahead_says_what_that_read_warned_of() {
 
     assert!(matches!(failed, Error::NoManager { .. }), "{failed:?}");
     assert_eq!(fake.read_ahead(), [true], "it read ahead");
-    assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "[WARNING] The account could not be checked.\n"
+    );
 }
 
 /// An install whose read under the scope fails says what the read ahead of it warned of; one whose later read fails, after
 /// a write that raced, has said it by then. Either way once.
 #[skuld::test]
 fn an_install_whose_read_fails_says_once_what_an_earlier_read_warned_of() {
-    const WARNING: &str = "warning: the account could not be checked";
+    const WARNING: &str = "the account could not be checked";
     // The first read is the one ahead of the scope.
     for (races, failing_read) in [(0, 2), (1, 3)] {
         let fake = Fake::new();
@@ -258,7 +264,7 @@ fn an_install_whose_read_fails_says_once_what_an_earlier_read_warned_of() {
         assert_eq!(fake.read_ahead(), [true], "read {failing_read}: it read ahead");
         assert_eq!(
             String::from_utf8(err).unwrap(),
-            format!("{WARNING}\n"),
+            "[WARNING] The account could not be checked.\n",
             "read {failing_read}"
         );
     }
@@ -267,7 +273,7 @@ fn an_install_whose_read_fails_says_once_what_an_earlier_read_warned_of() {
 /// A preview says what its read of the installed definition warned of, once.
 #[skuld::test]
 fn a_preview_warns_once() {
-    const WARNING: &str = "warning: the account could not be checked";
+    const WARNING: &str = "the account could not be checked";
     let fake = Fake::new();
     fake.seed_installed_as("frpc", &mk_as("frpc", "svc"));
     fake.seed_installed_warning("frpc", WARNING);
@@ -276,7 +282,10 @@ fn a_preview_warns_once() {
     let outcome = preview_with(&fake, &mk("frpc"), &mut err).unwrap();
 
     assert!(matches!(outcome, Outcome::Update { .. }), "{outcome:?}");
-    assert_eq!(String::from_utf8(err).unwrap(), format!("{WARNING}\n"));
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "[WARNING] The account could not be checked.\n"
+    );
 }
 
 /// The write must notice the id changed since it was read. A flow that retried the write with the
@@ -1303,6 +1312,15 @@ fn run_of(fake: &Fake, id: &str) -> (Result<crate::manager::Exit>, String) {
     (result, String::from_utf8(out).unwrap())
 }
 
+/// The task `nightly` over a fake, whose runs write a line to a log in the directory.
+fn a_task_that_writes() -> (tempfile::TempDir, Fake) {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    fake.install(&a_task("nightly"), false).unwrap();
+    fake.seed_run_writes("nightly", &dir.path().join("job.log"), "a line\n");
+    (dir, fake)
+}
+
 /// An `out` that refuses every write.
 struct Refuses;
 
@@ -1473,22 +1491,6 @@ fn run_streams_what_the_run_wrote_after_the_start_request() {
     assert_eq!(out, "this run\n");
 }
 
-/// `begin_run` writes to the same `out` the run's output goes to, before the run's own lines.
-#[skuld::test]
-fn run_hands_out_to_begin_run_as_its_notes_writer() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("job.log");
-    let fake = Fake::new();
-    fake.install(&a_task("nightly"), false).unwrap();
-    fake.seed_run_note("nightly", "note: from begin_run\n");
-    fake.seed_run_writes("nightly", &log, "this run\n");
-
-    let (result, out) = run_of(&fake, "nightly");
-
-    assert_eq!(result.unwrap(), Exit::Code(0));
-    assert_eq!(out, "note: from begin_run\nthis run\n");
-}
-
 /// A run whose marker the log never held shows the note, and its exit is the run's, untouched.
 #[skuld::test]
 fn a_run_whose_marker_is_missing_is_a_note_and_its_real_exit() {
@@ -1500,11 +1502,18 @@ fn a_run_whose_marker_is_missing_is_a_note_and_its_real_exit() {
     fake.seed_run_marker("nightly", "goetia-run", "goetia-run 0123456789abcdef0123456789abcdef");
     fake.seed_run_exit("nightly", Exit::Code(3));
 
-    let (result, out) = run_of(&fake, "nightly");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let result = run_with(&fake, &Id::try_from("nightly").unwrap(), &mut out, &mut err);
 
     assert_eq!(result.unwrap(), Exit::Code(3));
-    assert!(out.starts_with("note: the marker line of this run is not in "), "{out}");
-    assert!(!out.contains("nobody's"), "{out}");
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "",
+        "the output holds the program's bytes only"
+    );
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.starts_with("[INFO] The output of this run is not shown: "), "{err}");
+    assert!(!err.contains("nobody's"), "{err}");
 }
 
 /// The wait found no exit: its error is the result, and no note about a marker comes beside it.
@@ -1547,8 +1556,7 @@ fn a_failed_begin_run_is_the_error() {
 
 #[skuld::test]
 fn a_failing_stream_still_waits_for_the_run() {
-    let fake = Fake::new();
-    fake.install(&a_task("nightly"), false).unwrap();
+    let (_dir, fake) = a_task_that_writes();
     fake.seed_run_exit("nightly", Exit::Code(3));
 
     let result = fake.run(&Id::try_from("nightly").unwrap(), &mut Refuses);
@@ -1592,8 +1600,7 @@ fn a_wait_error_and_a_stream_error_are_both_reported_and_an_open_outcome_stays_o
         ("a lost journal", in_doubt, true),
         ("a run that did not start", not_started, false),
     ] {
-        let fake = Fake::new();
-        fake.install(&a_task("nightly"), false).unwrap();
+        let (_dir, fake) = a_task_that_writes();
         fake.seed_run_wait_fails("nightly", wait);
 
         let e = fake
@@ -1632,8 +1639,7 @@ impl std::io::Write for RefusesWith {
 fn the_output_that_also_failed_is_a_cause_found_beside_an_open_wait() {
     use crate::error::error_tests::finds_os_code;
 
-    let fake = Fake::new();
-    fake.install(&a_task("nightly"), false).unwrap();
+    let (_dir, fake) = a_task_that_writes();
     fake.seed_run_wait_fails("nightly", || Error::RequestInDoubt {
         request: "systemctl start nightly.service".to_string(),
         reached: true,
@@ -1658,8 +1664,7 @@ fn the_output_that_also_failed_is_a_cause_found_beside_an_open_wait() {
 
 #[skuld::test]
 fn a_stream_error_after_a_good_wait_names_the_exit() {
-    let fake = Fake::new();
-    fake.install(&a_task("nightly"), false).unwrap();
+    let (_dir, fake) = a_task_that_writes();
     fake.seed_run_exit("nightly", Exit::Code(3));
 
     let e = fake

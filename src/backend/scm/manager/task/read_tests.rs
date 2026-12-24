@@ -14,6 +14,7 @@ use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
 use crate::error::Error;
 use crate::manager::{Exit, Installed, State, Status};
+use crate::message::Styling;
 use crate::spec::{AccountId, DaemonSpec, Protocol, User};
 use windows::Win32::System::TaskScheduler::{TASK_STATE_READY, TASK_STATE_RUNNING};
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
@@ -439,10 +440,10 @@ fn a_read_whose_account_could_not_be_checked_warns_naming_the_task_and_the_failu
         .unwrap();
 
     assert_eq!(
-        unchecked.warning,
+        unchecked.warning.map(|warning| warning.compose(Styling::Plain)),
         Some(format!(
-            "warning: the account the task `nightly` is registered for could not be checked, so it is taken to be \
-             the one its user names: {}",
+            "[WARNING] The account the task `nightly` is registered for could not be checked, so goetia takes it to \
+             be the one its user names: {}\n",
             denied(OLD_SID).report()
         ))
     );

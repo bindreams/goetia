@@ -21,8 +21,9 @@ use crate::backend::scm::task_xml::{TaskXml, Token, account_of, extract_from_dat
 use crate::backend::{Decoded, Identity, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry, Unnamed};
 use crate::blob::Blob;
 use crate::decide::ExternalConfig;
-use crate::error::{Error, Reason, Result};
+use crate::error::{Error, Pieces, Reason, Result};
 use crate::manager::{Installed, State, Status};
+use crate::message::{Label, Message};
 use crate::spec::{DaemonSpec, Id};
 
 /// What `read` saw of a task goetia marked: its stored definition, as Task Scheduler gave it.
@@ -158,12 +159,16 @@ fn classify(registered: Registered) -> ReadOutcome<Unnamed<Registered>> {
     ReadOutcome::Marked(Unnamed { blob, body: registered })
 }
 
-/// The line that says the account the task `id` is registered for could not be checked, `failed` being why.
-fn unchecked_warning(id: &Id, failed: &Error) -> String {
-    format!(
-        "warning: the account the task `{id}` is registered for could not be checked, so it is taken to be the one \
-         its user names: {}",
-        failed.report()
+/// The warning that the account the task `id` is registered for could not be checked, `failed` being why.
+fn unchecked_warning(id: &Id, failed: &Error) -> Message {
+    Message::of(
+        Label::Warning,
+        &Pieces::new()
+            .text(format!(
+                "the account the task `{id}` is registered for could not be checked, so goetia takes it to be the one \
+                 its user names: "
+            ))
+            .cause(failed),
     )
 }
 

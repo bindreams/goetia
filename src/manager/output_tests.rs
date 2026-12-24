@@ -38,6 +38,7 @@ impl Write for Shown {
 pub(crate) struct Streaming {
     end: Sender<()>,
     shown: Receiver<Vec<u8>>,
+    said: Receiver<Vec<u8>>,
     thread: std::thread::JoinHandle<Result<()>>,
     seen: String,
 }
@@ -45,11 +46,16 @@ pub(crate) struct Streaming {
 impl Streaming {
     pub(crate) fn start(source: OutputSource) -> Self {
         let (end, ended) = run_end();
-        let (tx, shown) = crossbeam_channel::unbounded();
-        let thread = std::thread::spawn(move || stream(source, &id(), &mut Shown(tx), &ended, &AtomicBool::new(true)));
+        let (out, shown) = crossbeam_channel::unbounded();
+        let (err, said) = crossbeam_channel::unbounded();
+        let thread = std::thread::spawn(move || {
+            let exit_recorded = AtomicBool::new(true);
+            stream(source, &id(), &mut Shown(out), &mut Shown(err), &ended, &exit_recorded)
+        });
         Self {
             end,
             shown,
+            said,
             thread,
             seen: String::new(),
         }
@@ -62,6 +68,12 @@ impl Streaming {
             self.seen.push_str(std::str::from_utf8(&chunk).unwrap());
         }
         assert_eq!(self.seen, expected);
+    }
+
+    /// Blocks until goetia has said `expected`, its next message, beside the output.
+    pub(crate) fn says(&self, expected: &str) {
+        let message = self.said.recv().expect("the stream ended before it said it");
+        assert_eq!(std::str::from_utf8(&message).unwrap(), expected);
     }
 
     /// Blocks until the stream itself waits for the run's end, which goes on. Only for a stream whose
@@ -102,22 +114,27 @@ fn append(path: &Path, text: &str) {
     file.write_all(text.as_bytes()).unwrap();
 }
 
-/// Everything `stream` writes for `source` when the run has already ended.
-fn streamed_after_the_end(source: OutputSource) -> (Result<()>, String) {
+/// What `stream` shows of `source` when the run has already ended, and what goetia says beside it.
+fn streamed(source: OutputSource, exit_recorded: bool) -> (Result<()>, String, String) {
     let (end, ended) = run_end();
     drop(end);
-    let mut out = Vec::new();
-    let result = stream(source, &id(), &mut out, &ended, &AtomicBool::new(true));
-    (result, String::from_utf8(out).unwrap())
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let result = stream(
+        source,
+        &id(),
+        &mut out,
+        &mut err,
+        &ended,
+        &AtomicBool::new(exit_recorded),
+    );
+    (result, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
-/// [`streamed_after_the_end`] for a run whose wait did not find its exit.
-fn streamed_after_an_unrecorded_end(source: OutputSource) -> (Result<()>, String) {
-    let (end, ended) = run_end();
-    drop(end);
-    let mut out = Vec::new();
-    let result = stream(source, &id(), &mut out, &ended, &AtomicBool::new(false));
-    (result, String::from_utf8(out).unwrap())
+/// [`streamed`], where goetia has nothing to say.
+fn streamed_after_the_end(source: OutputSource) -> (Result<()>, String) {
+    let (result, out, said) = streamed(source, true);
+    assert_eq!(said, "");
+    (result, out)
 }
 
 // LogFile =============================================================================================================
@@ -222,8 +239,11 @@ fn a_truncated_file_is_noted_and_read_from_its_start() {
 
     std::fs::write(&path, "c\n").unwrap();
 
-    let note = format!("note: {} was truncated; showing it from its start\n", path.display());
-    streaming.shows(&format!("aaaa\nbbbb\n{note}c\n"));
+    streaming.says(&format!(
+        "[INFO] The log {} was truncated; showing it from its start.\n",
+        path.display()
+    ));
+    streaming.shows("aaaa\nbbbb\nc\n");
     streaming.ends().unwrap();
 }
 
@@ -269,6 +289,7 @@ fn a_failed_write_ends_the_stream_with_its_error() {
         },
         &id(),
         &mut Refuses,
+        &mut Vec::new(),
         &ended,
         &AtomicBool::new(true),
     )
@@ -305,8 +326,8 @@ fn marked(path: PathBuf, offset: u64, inv: &str) -> OutputSource {
 /// The note of a run whose marker is not in its file.
 fn no_marker_note(path: &Path) -> String {
     format!(
-        "note: the marker line of this run is not in {}, so its output is not shown: the run ended before it \
-         wrote its marker, or the file was emptied or replaced after the run began\n",
+        "[INFO] The output of this run is not shown: its marker line is not in {}. The run ended before it wrote that \
+         line, or the file was emptied or replaced.\n",
         path.display()
     )
 }
@@ -398,10 +419,10 @@ fn no_marker_is_a_note_and_nothing_else() {
     let path = log_in(dir.path());
     append(&path, "goetia-run another\nits line\nplain line\n");
 
-    let (result, out) = streamed_after_the_end(marked(path.clone(), 0, "ours"));
+    let (result, out, said) = streamed(marked(path.clone(), 0, "ours"), true);
 
     result.unwrap();
-    assert_eq!(out, no_marker_note(&path));
+    assert_eq!((out.as_str(), said), ("", no_marker_note(&path)));
 }
 
 #[skuld::test]
@@ -409,10 +430,10 @@ fn a_file_the_run_never_created_has_no_marker_either() {
     let dir = tempfile::tempdir().unwrap();
     let path = log_in(dir.path());
 
-    let (result, out) = streamed_after_the_end(marked(path.clone(), 0, "ours"));
+    let (result, out, said) = streamed(marked(path.clone(), 0, "ours"), true);
 
     result.unwrap();
-    assert_eq!(out, no_marker_note(&path));
+    assert_eq!((out.as_str(), said), ("", no_marker_note(&path)));
 }
 
 /// A file emptied while our run shows keeps the state it was in: lines after the truncation are
@@ -427,8 +448,11 @@ fn a_truncated_marked_file_goes_on_with_the_state_it_was_in() {
 
     std::fs::write(&path, "c\n").unwrap();
 
-    let note = format!("note: {} was truncated; showing it from its start\n", path.display());
-    streaming.shows(&format!("aaaa\nbbbb\n{note}c\n"));
+    streaming.says(&format!(
+        "[INFO] The log {} was truncated; showing it from its start.\n",
+        path.display()
+    ));
+    streaming.shows("aaaa\nbbbb\nc\n");
     streaming.ends().unwrap();
 }
 
@@ -569,9 +593,9 @@ fn finish_rereads_from_the_start_only_where_an_earlier_start_is_possible() {
     result.unwrap();
     assert_eq!(out, "1\n2\n");
 
-    let (result, out) = streamed_after_the_end(source(false));
+    let (result, out, said) = streamed(source(false), true);
     result.unwrap();
-    assert_eq!(out, no_marker_note(&path));
+    assert_eq!((out.as_str(), said), ("", no_marker_note(&path)));
 }
 
 /// What a run's output begins after is the file's length, and a file that is not there is empty.
@@ -594,10 +618,10 @@ fn a_marker_in_neither_part_of_the_file_is_the_note() {
     let offset = std::fs::metadata(&path).unwrap().len();
     append(&path, "b2\n");
 
-    let (result, out) = streamed_after_the_end(marked(path.clone(), offset, RUN_A));
+    let (result, out, said) = streamed(marked(path.clone(), offset, RUN_A), true);
 
     result.unwrap();
-    assert_eq!(out, no_marker_note(&path));
+    assert_eq!((out.as_str(), said), ("", no_marker_note(&path)));
 }
 
 /// The wait found no exit, so the stream shows no note about a marker beside that failure: the run's
@@ -608,10 +632,10 @@ fn no_marker_is_no_note_when_the_waits_exit_is_not_recorded() {
     let path = log_in(dir.path());
     append(&path, &format!("goetia-run {RUN_B}\nb1\n"));
 
-    let (result, out) = streamed_after_an_unrecorded_end(marked(path, 0, RUN_A));
+    let (result, out, said) = streamed(marked(path, 0, RUN_A), false);
 
     result.unwrap();
-    assert_eq!(out, "");
+    assert_eq!((out.as_str(), said.as_str()), ("", ""));
 }
 
 // Partial lines -------------------------------------------------------------------------------------------------------
@@ -676,10 +700,38 @@ fn a_marker_line_begun_but_not_ended_ends_the_output() {
 // None ================================================================================================================
 
 #[skuld::test]
-fn no_output_source_writes_the_note_and_returns_on_end() {
-    let mut streaming = Streaming::start(OutputSource::None);
+fn no_output_source_says_so_shows_nothing_and_returns_on_end() {
+    let streaming = Streaming::start(OutputSource::None);
 
-    streaming.shows("note: `nightly` has no `logs` file, so its output is not shown; waiting for the run to end\n");
+    streaming.says("[INFO] `nightly` has no `logs` file, so its output is not shown. Waiting for the run to end.\n");
 
-    streaming.ends().unwrap();
+    let (result, out) = streaming.ends_with_output();
+    result.unwrap();
+    assert_eq!(out, "");
+}
+
+/// The run does not depend on what goetia says of it.
+#[skuld::test]
+fn a_notice_that_cannot_be_written_does_not_end_the_stream() {
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+    }
+    let (end, ended) = run_end();
+    drop(end);
+
+    stream(
+        OutputSource::None,
+        &id(),
+        &mut Vec::new(),
+        &mut Closed,
+        &ended,
+        &AtomicBool::new(true),
+    )
+    .unwrap();
 }

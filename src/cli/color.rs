@@ -108,7 +108,11 @@ pub(crate) type LazyStyling = LazyCell<Styling, Box<dyn FnOnce() -> Styling>>;
 /// `take_ansi` has the stream take ANSI codes if it can and says whether it does. It is called when the styling is first
 /// read, and only when the codes may be written.
 pub(crate) fn styling(choice: Choice, take_ansi: impl FnOnce() -> bool + 'static) -> LazyStyling {
-    LazyCell::new(Box::new(move || match choice {
+    LazyCell::new(Box::new(move || chosen(choice, take_ansi)))
+}
+
+fn chosen(choice: Choice, take_ansi: impl FnOnce() -> bool) -> Styling {
+    match choice {
         Choice::Plain => Styling::Plain,
         Choice::IfAnsi => {
             if take_ansi() {
@@ -121,7 +125,7 @@ pub(crate) fn styling(choice: Choice, take_ansi: impl FnOnce() -> bool + 'static
             take_ansi();
             Styling::Styled
         }
-    }))
+    }
 }
 
 // The streams =========================================================================================================
@@ -177,6 +181,13 @@ impl StdStreams {
         let (out, err) = (&mut self.out, &mut self.err);
         (Stream::lazy(&mut out.0, &out.1), Stream::lazy(&mut err.0, &err.1))
     }
+}
+
+/// Colours the notices the library writes to stderr itself as [`StdStreams`] colours stderr. For a program's `main`,
+/// once: a library's caller that does not call it gets them plain.
+pub fn style_notices(when: ColorWhen, env: &ColorEnv) {
+    let choice = decide(when, env, io::stderr().is_terminal());
+    crate::message::style_notices(move || chosen(choice, || platform::take_ansi(&io::stderr())));
 }
 
 fn styling_of(stream: impl IsTerminal + platform::AsStream + 'static, when: ColorWhen, env: &ColorEnv) -> LazyStyling {
