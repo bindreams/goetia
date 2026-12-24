@@ -19,8 +19,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::TaskScheduler::{
     IRegisteredTask, IRunningTask, ITaskFolder, ITaskService, TASK_CREATE, TASK_ENUM_HIDDEN, TASK_LOGON_NONE,
-    TASK_LOGON_PASSWORD, TASK_LOGON_SERVICE_ACCOUNT, TASK_STATE, TASK_STATE_QUEUED, TASK_STATE_RUNNING, TASK_UPDATE,
-    TaskScheduler,
+    TASK_LOGON_PASSWORD, TASK_LOGON_SERVICE_ACCOUNT, TASK_STATE, TASK_STATE_QUEUED, TASK_UPDATE, TaskScheduler,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, HRESULT, IUnknown};
@@ -28,7 +27,6 @@ use windows::core::{BSTR, HRESULT, IUnknown};
 use super::api::{Instance, Registered, Registration, Started, TaskApi, TaskInfo, disabled_run, ole_date};
 #[cfg(any(test, feature = "testing"))]
 use super::clock::{local_to_system, system_to_local};
-use super::status::RUNNING;
 use crate::backend::scm::instance::{InstanceId, Principal, TASK_FOLDER, TaskPath};
 use crate::error::{Error, Result};
 
@@ -240,16 +238,12 @@ fn instance_of(guid: &str, pid: u32) -> Result<Instance> {
     })
 }
 
-/// The `LastTaskResult` of a task whose state was `before` and `after` it was read. A 0 is a program's exit only when no
-/// run was in flight: Task Scheduler also gives it while a run is queued, and for a moment as one ends, whatever that
-/// run exits with. It then reads as a run that is running.
-fn result_between(before: TASK_STATE, result: i32, after: TASK_STATE) -> i32 {
-    let in_flight = |state| matches!(state, TASK_STATE_QUEUED | TASK_STATE_RUNNING);
-    if result == 0 && (in_flight(before) || in_flight(after)) {
-        RUNNING
-    } else {
-        result
-    }
+/// What `read` gives of a task's runs, read again until two reads in a row have the same last run, state and result: a
+/// run that begins or ends during one read would leave its values of different runs. No cap: each further read needs one
+/// of the three to have changed. The next run is the last read's and is not compared: Task Scheduler draws that of a
+/// trigger with a random delay anew on every read.
+fn steady(mut read: impl FnMut() -> windows::core::Result<TaskInfo>) -> windows::core::Result<TaskInfo> {
+    read()
 }
 
 /// The pace of [`started_pid`]'s re-reads of a queued instance. Each read decides; the pace only keeps the loop
@@ -513,24 +507,17 @@ impl TaskApi for Com {
         let session = Session::open()?;
         session
             .with_task(path.as_str(), "read the runs of", |task| {
-                // SAFETY: calls on a live interface.
-                unsafe {
-                    loop {
-                        let last_run = task.LastRunTime()?;
-                        let before = task.State()?;
-                        let result = task.LastTaskResult()?;
-                        let after = task.State()?;
-                        let next_run = task.NextRunTime()?;
-                        // A run that began meanwhile makes the result and the time those of two runs.
-                        if task.LastRunTime()? == last_run {
-                            return Ok(TaskInfo {
-                                last_run: ole_date(last_run),
-                                last_result: result_between(before, result, after),
-                                next_run: ole_date(next_run),
-                            });
-                        }
+                steady(|| {
+                    // SAFETY: calls on a live interface.
+                    unsafe {
+                        Ok(TaskInfo {
+                            last_run: ole_date(task.LastRunTime()?),
+                            state: task.State()?,
+                            last_result: task.LastTaskResult()?,
+                            next_run: ole_date(task.NextRunTime()?),
+                        })
                     }
-                }
+                })
             })?
             .ok_or_else(|| not_installed(path))
     }

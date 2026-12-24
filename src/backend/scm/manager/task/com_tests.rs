@@ -2,10 +2,10 @@
 //! and runs on CI; they hold the machine-wide install lock, as every verb that registers or removes a
 //! task does: the tests of one binary run as separate processes, and the folder `\Goetia` is created
 //! and removed with its tasks. The tests that take no group (`unless_gone`, `unless_ended`,
-//! `started_pid`) touch nothing.
+//! `steady`, `started_pid`) touch nothing.
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, SCHED_E_TASK_NOT_RUNNING, WIN32_ERROR};
-use windows::Win32::System::TaskScheduler::{TASK_STATE_DISABLED, TASK_STATE_READY};
+use windows::Win32::System::TaskScheduler::{TASK_STATE_READY, TASK_STATE_RUNNING};
 
 use super::*;
 use crate::backend::scm::manager::task::cleanup::remove_task;
@@ -395,17 +395,102 @@ fn a_listed_instance_with_no_guid_is_a_failed_read() {
     assert!(matches!(failed, Err(Error::Os { .. })), "{failed:?}");
 }
 
-/// Task Scheduler gives 0 while a run is queued and as one ends, whatever it exits with.
+/// What [`steady`] makes of `reads`, one for each read, and how many of them it did not ask for.
+fn steady_over(reads: Vec<windows::core::Result<TaskInfo>>) -> (windows::core::Result<TaskInfo>, usize) {
+    let mut reads = reads.into_iter();
+    let info = steady(|| reads.next().expect("a stated read"));
+    (info, reads.count())
+}
+
+/// What a task says after a run that exited with 31.
+fn ended() -> TaskInfo {
+    TaskInfo {
+        last_run: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(2_000)),
+        state: TASK_STATE_READY,
+        last_result: 31,
+        next_run: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000)),
+    }
+}
+
+/// What a task says for a moment as such a run ends.
+fn ending() -> TaskInfo {
+    TaskInfo {
+        state: TASK_STATE_RUNNING,
+        last_result: 0,
+        ..ended()
+    }
+}
+
+/// The first read is of two moments; the second and the third agree.
 #[skuld::test]
-fn a_zero_is_a_result_only_when_no_run_is_in_flight() {
-    for idle in [TASK_STATE_READY, TASK_STATE_DISABLED] {
-        assert_eq!(result_between(idle, 0, idle), 0, "{idle:?}");
-        for in_flight in [TASK_STATE_QUEUED, TASK_STATE_RUNNING] {
-            for (before, after) in [(in_flight, idle), (idle, in_flight), (in_flight, in_flight)] {
-                assert_eq!(result_between(before, 0, after), RUNNING, "{before:?} {after:?}");
-                assert_eq!(result_between(before, 31, after), 31, "{before:?} {after:?}");
-            }
-        }
+fn a_task_that_changes_while_it_is_read_is_read_again_until_two_reads_agree() {
+    let torn = [
+        (
+            "the last run",
+            TaskInfo {
+                last_run: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_999)),
+                ..ended()
+            },
+        ),
+        (
+            "the state",
+            TaskInfo {
+                state: TASK_STATE_RUNNING,
+                ..ended()
+            },
+        ),
+        (
+            "the result",
+            TaskInfo {
+                last_result: 0,
+                ..ended()
+            },
+        ),
+    ];
+    for (changed, first) in torn {
+        let (info, unread) = steady_over(vec![Ok(first), Ok(ended()), Ok(ended())]);
+
+        assert_eq!((info.unwrap(), unread), (ended(), 0), "{changed} changed");
+    }
+}
+
+/// Task Scheduler draws the next run of a trigger with a random delay anew on every read.
+#[skuld::test]
+fn a_next_run_that_differs_between_two_reads_is_no_change_and_the_newer_one_is_given() {
+    let later = TaskInfo {
+        next_run: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_001)),
+        ..ended()
+    };
+
+    let (info, unread) = steady_over(vec![Ok(ended()), Ok(later.clone())]);
+
+    assert_eq!((info.unwrap(), unread), (later, 0));
+}
+
+/// A run in flight is an answer: nothing waits for it to end.
+#[skuld::test]
+fn a_task_that_does_not_change_is_read_twice() {
+    let (info, unread) = steady_over(vec![Ok(ending()), Ok(ending())]);
+
+    assert_eq!((info.unwrap(), unread), (ending(), 0));
+}
+
+/// Only two reads in a row are of one moment.
+#[skuld::test]
+fn a_read_that_equals_one_before_the_last_is_not_the_answer() {
+    let (info, unread) = steady_over(vec![Ok(ending()), Ok(ended()), Ok(ending()), Ok(ending())]);
+
+    assert_eq!((info.unwrap(), unread), (ending(), 0));
+}
+
+#[skuld::test]
+fn a_read_of_the_runs_that_fails_fails() {
+    let denied = || error_of(ERROR_ACCESS_DENIED);
+
+    for reads in [vec![Err(denied())], vec![Ok(ended()), Err(denied())]] {
+        let (info, unread) = steady_over(reads);
+
+        assert_eq!((info.unwrap_err().code(), unread), (denied().code(), 0));
     }
 }
 

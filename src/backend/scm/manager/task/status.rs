@@ -1,10 +1,12 @@
 //! A task's status from what Task Scheduler says of it and what is alive. Pure.
 
+use windows::Win32::System::TaskScheduler::TASK_STATE;
+
 use super::api::{Instance, TaskInfo};
 use crate::manager::{DaemonStatus, Exit, State, TaskStatus};
 
 /// `SCHED_S_TASK_RUNNING`: what `LastTaskResult` reads while a run is in flight.
-pub(super) const RUNNING: i32 = 0x0004_1301;
+const RUNNING: i32 = 0x0004_1301;
 /// `SCHED_S_TASK_HAS_NOT_RUN`: what `LastTaskResult` reads before the first run.
 const NOT_RUN: i32 = 0x0004_1303;
 /// `SCHED_S_TASK_TERMINATED`: what `LastTaskResult` reads after any `Stop`, whatever the program
@@ -24,7 +26,7 @@ pub(super) const CLOSED: u32 = 0xC000_013A;
 /// them on its own. After a stop the result is `TERMINATED` whatever the shim ends with, so a stop
 /// that could not end everything (1003) shows as stopped here: the run's record, and the log, say
 /// more.
-pub(super) fn exit_of(last_result: i32) -> Option<Exit> {
+pub(super) fn exit_of(last_result: i32, _state: TASK_STATE) -> Option<Exit> {
     match last_result {
         NOT_RUN | RUNNING => None,
         TERMINATED => Some(Exit::Code(CLOSED as i32)),
@@ -53,7 +55,7 @@ pub(super) fn task_status(info: &TaskInfo, live: &[Instance], armed: bool) -> Ta
             pid,
             enabled: armed,
         },
-        last_result: exit_of(info.last_result),
+        last_result: exit_of(info.last_result, info.state),
         last_run: info.last_run,
         next_run: info.next_run.filter(|_| armed),
     }

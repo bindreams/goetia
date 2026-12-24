@@ -9,6 +9,7 @@
 use std::time::SystemTime;
 
 use windows::Win32::Foundation::{SCHED_E_TASK_DISABLED, SCHED_E_TASK_NOT_RUNNING, SYSTEMTIME};
+use windows::Win32::System::TaskScheduler::TASK_STATE;
 use windows::Win32::System::Time::TIME_ZONE_INFORMATION;
 use windows::Win32::System::Variant::VariantTimeToSystemTime;
 use windows::core::HRESULT;
@@ -45,8 +46,10 @@ pub(crate) struct Registered {
 pub(crate) struct TaskInfo {
     /// `None` if the task never ran.
     pub last_run: Option<SystemTime>,
-    /// `LastTaskResult`, of the run that `last_run` is the start of: an exit code, or a `SCHED_S_*` status, which is
-    /// `SCHED_S_TASK_RUNNING` while a run is in flight.
+    /// The task's state when the rest was read. It says what a `last_result` of 0 is worth.
+    pub state: TASK_STATE,
+    /// `LastTaskResult` as it was given: an exit code, a `SCHED_S_*` status, or a 0 that is no program's exit, which
+    /// Task Scheduler gives while a run is queued and for a moment as one ends.
     pub last_result: i32,
     /// `None` if no trigger will fire.
     pub next_run: Option<SystemTime>,
