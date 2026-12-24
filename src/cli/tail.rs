@@ -1,6 +1,7 @@
 //! The block under a start that did not start: what the daemon's logs gained during it.
 
 use std::io::Write as _;
+use std::path::Path;
 
 use crate::error::{EscapedStream, escape};
 use crate::manager::{Excerpt, Line, LogPlace, LogTail, NoLog};
@@ -17,40 +18,59 @@ pub(crate) fn print_log_tail(err: &mut EscapedStream<'_>, log: &LogTail) {
 /// line feed in a path is no layout.
 fn block(excerpt: &Excerpt) -> String {
     match excerpt {
-        Excerpt::Lines {
-            place,
+        Excerpt::File {
+            path,
             lines,
             emptied: true,
-        } if lines.is_empty() => {
-            format!("{} was emptied or removed during the start\n", named(place))
-        }
-        Excerpt::Lines { place, lines, .. } if lines.is_empty() => {
-            format!("{} gained no lines during the start\n", named(place))
-        }
-        Excerpt::Lines { place, lines, emptied } => {
-            let when = if *emptied {
-                ", which was emptied or replaced during the start"
+        } => {
+            let file = file(path);
+            if lines.is_empty() {
+                format!("{file} was emptied or removed during the start\n")
             } else {
-                " since the start"
-            };
-            let lines: String = lines.iter().map(indented).collect();
-            format!("last lines of {}{when}:\n{lines}", named(place))
+                format!(
+                    "last lines of {file}, which was emptied or replaced during the start:\n{}",
+                    indented(lines)
+                )
+            }
         }
+        Excerpt::File {
+            path,
+            lines,
+            emptied: false,
+        } => gained(&file(path), lines),
+        Excerpt::Journal { unit, lines } => gained(&journal(unit), lines),
         Excerpt::NoLog(NoLog::NativeService { id }) => format!("goetia keeps no log of `{}`\n", escape(id)),
         Excerpt::Unread { place, error } => {
-            format!("{} could not be read: {}\n", named(place), error.report())
+            let place = match place {
+                LogPlace::File(path) => file(path),
+                LogPlace::Journal { unit } => journal(unit),
+            };
+            format!("{place} could not be read: {}\n", error.report())
         }
     }
 }
 
-fn named(place: &LogPlace) -> String {
-    match place {
-        LogPlace::File(path) => escape(&path.display().to_string()),
-        LogPlace::Journal { unit } => format!("the journal for {}", escape(unit)),
+fn gained(place: &str, lines: &[Line]) -> String {
+    if lines.is_empty() {
+        format!("{place} gained no lines during the start\n")
+    } else {
+        format!("last lines of {place} since the start:\n{}", indented(lines))
     }
 }
 
-fn indented(line: &Line) -> String {
+fn file(path: &Path) -> String {
+    escape(&path.display().to_string())
+}
+
+fn journal(unit: &str) -> String {
+    format!("the journal for {}", escape(unit))
+}
+
+fn indented(lines: &[Line]) -> String {
+    lines.iter().map(indented_line).collect()
+}
+
+fn indented_line(line: &Line) -> String {
     let text = String::from_utf8_lossy(&line.bytes);
     match line.cut {
         Some(left_out) => format!("    {text}... ({left_out} more bytes)\n"),

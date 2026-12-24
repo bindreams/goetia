@@ -347,7 +347,7 @@ impl Backend for Systemd {
         self.disable_units(&snapshot).map(|()| EnableOutcome::Done)
     }
 
-    /// Under a failed start is the unit's journal alone: a `logs` file holds only what the program writes, and a start
+    /// A failed start shows the unit's journal only: a `logs` file holds only what the program writes, and a start
     /// fails on systemd before the program runs.
     fn start(&self, snapshot: Fragment, budget: Budget, reservation: &mut Held) -> Result<()> {
         let id = snapshot.id().as_str();
@@ -358,9 +358,7 @@ impl Backend for Systemd {
         // Derived at verb entry. It bounds only the wait for the job, never whether the job is
         // enqueued — see `run_verb`.
         let deadline = budget.start();
-        let started = self
-            .systemctl
-            .start_impl(id, snapshot.restart_always(), budget, deadline, reservation)?;
+        let started = self.systemctl.start_impl(id, budget, deadline, reservation)?;
         match started {
             StartOutcome::Started => Ok(()),
             StartOutcome::JobFailed { job, failed } => Err(with_log(failed, || {

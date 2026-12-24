@@ -88,11 +88,7 @@ fn written(message: &str, run: Option<&str>) -> Entry {
 #[track_caller]
 fn lines_of(excerpt: Excerpt) -> Vec<Line> {
     match excerpt {
-        Excerpt::Lines {
-            place: LogPlace::Journal { unit },
-            lines,
-            emptied: false,
-        } if unit == "x.service" => lines,
+        Excerpt::Journal { unit, lines } if unit == "x.service" => lines,
         other => panic!("expected lines of the unit's journal: {other:?}"),
     }
 }
@@ -552,7 +548,7 @@ fn a_start_whose_job_failed_carries_the_units_journal() {
     assert!(matches!(failed.cause(), Error::NotStarted { .. }), "{failed:?}");
     let log = failed.log_tail().expect("the start's log");
     assert!(
-        matches!(&log.0[..], [Excerpt::Lines { place: LogPlace::Journal { .. }, lines, .. }]
+        matches!(&log.0[..], [Excerpt::Journal { lines, .. }]
             if lines[1].bytes == b"systemd[1]: Failed to start x.service"),
         "{log:?}"
     );

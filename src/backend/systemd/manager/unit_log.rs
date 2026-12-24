@@ -22,15 +22,10 @@ pub(super) fn failed_start(journal: &dyn Journal, id: &str, job: Job, deadline: 
     let latest = Budget::DEFAULT.start();
     let deadline = if deadline.ends_before(latest) { deadline } else { latest };
     let lines = lines_of_job(journal, &unit, job, deadline);
-    let place = LogPlace::Journal { unit };
     match lines {
-        Ok(lines) => Excerpt::Lines {
-            place,
-            lines,
-            emptied: false,
-        },
+        Ok(lines) => Excerpt::Journal { unit, lines },
         Err(e) => Excerpt::Unread {
-            place,
+            place: LogPlace::Journal { unit },
             error: Box::new(e),
         },
     }

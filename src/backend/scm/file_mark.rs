@@ -79,11 +79,10 @@ impl FileMark {
             let path = path.clone();
             within(deadline, move || gained_since(marked, open(&path)?))
         });
-        let place = LogPlace::File(path);
         match gained {
-            Ok((lines, emptied)) => Excerpt::Lines { place, lines, emptied },
+            Ok((lines, emptied)) => Excerpt::File { path, lines, emptied },
             Err(e) => Excerpt::Unread {
-                place,
+                place: LogPlace::File(path),
                 error: Box::new(Error::RawOs { os: e }),
             },
         }

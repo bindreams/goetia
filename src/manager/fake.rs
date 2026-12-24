@@ -17,7 +17,7 @@ use crate::backend::{
 };
 use crate::blob::{self, Blob};
 use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{Error, Reason, Result};
+use crate::error::{Error, Reason, Result, StartAccount};
 use crate::manager::budget;
 use crate::manager::flow;
 use crate::manager::{
@@ -1286,8 +1286,7 @@ impl crate::backend::Backend for Fake {
                 log,
                 failed: Box::new(Error::NotStarted {
                     id: id.to_string(),
-                    keep_alive: false,
-                    source: None,
+                    account: StartAccount::NoProcess { keep_alive: false },
                 }),
             });
         }

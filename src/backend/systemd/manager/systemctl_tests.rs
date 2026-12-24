@@ -423,7 +423,6 @@ fn each_budget_takes_its_path() {
         )]);
         let started = on_booted(fake.clone()).start_impl(
             "x",
-            false,
             budget,
             budget.start(),
             &mut Held::of(&[Step::Start], budget).unwrap(),
@@ -515,7 +514,6 @@ fn a_watched_request_that_may_have_run_is_in_doubt() {
     let start = |error: ClientError| {
         on_booted(gate_then([fail(&["start"], error)])).start_impl(
             "x",
-            false,
             Budget::Bounded(Duration::from_secs(10)),
             Budget::Unbounded.start(),
             &mut Held::of(&[Step::Start], Budget::DEFAULT).unwrap(),
@@ -553,7 +551,6 @@ fn a_watched_request_lost_after_its_announcement_reached_the_manager() {
     let e = on_booted(gate_then([fail(&["start"], lost(true))]))
         .start_impl(
             "x",
-            false,
             Budget::Bounded(Duration::from_secs(10)),
             Budget::Unbounded.start(),
             &mut Held::of(&[Step::Start], Budget::DEFAULT).unwrap(),
@@ -761,24 +758,21 @@ fn a_start_whose_job_failed_did_not_start() {
         "Job for x.service failed.",
         "Job for x.service failed.\nSee \"systemctl status x.service\" and \"journalctl -xeu x.service\" for details.",
     ] {
-        for keep_alive in [false, true] {
-            let ended = start_that_said(keep_alive, &format!("{queued}{said}\n"));
-            let Ok(StartOutcome::JobFailed { job, failed }) = ended else {
-                panic!("{said}: {ended:?}");
-            };
-            assert_eq!(job, job_of_the_gate(7));
-            let Error::NotStarted {
-                id,
-                keep_alive: kept,
-                source: Some(source),
-            } = &failed
-            else {
-                panic!("{said}: {failed:?}");
-            };
-            assert_eq!((id.as_str(), *kept), ("x", keep_alive));
-            assert!(matches!(&**source, Error::Command { .. }), "{source:?}");
-            assert!(failed.report().to_string().ends_with(said), "{}", failed.report());
-        }
+        let ended = start_that_said(&format!("{queued}{said}\n"));
+        let Ok(StartOutcome::JobFailed { job, failed }) = ended else {
+            panic!("{said}: {ended:?}");
+        };
+        assert_eq!(job, job_of_the_gate(7));
+        let Error::NotStarted {
+            id,
+            account: StartAccount::Manager(words),
+        } = &failed
+        else {
+            panic!("{said}: {failed:?}");
+        };
+        assert_eq!(id, "x");
+        assert!(matches!(&**words, Error::Command { .. }), "{words:?}");
+        assert!(failed.report().to_string().ends_with(said), "{}", failed.report());
     }
 }
 
@@ -795,16 +789,15 @@ fn a_start_that_failed_with_no_failed_job_is_systemctls_error() {
         "Job for x.service failed.\n".to_string(),
         "Failed to start x.service: Unit x.service is masked.\n".to_string(),
     ] {
-        let ended = start_that_said(false, &stderr);
+        let ended = start_that_said(&stderr);
         assert!(matches!(ended, Err(Error::Command { .. })), "{stderr}: {ended:?}");
     }
 }
 
 /// How the start of `x` ends when `systemctl` exits 1 and says `stderr`.
-fn start_that_said(keep_alive: bool, stderr: &str) -> Result<StartOutcome> {
+fn start_that_said(stderr: &str) -> Result<StartOutcome> {
     on_booted(gate_then([reply(&["start"], exited(1, "", stderr))])).start_impl(
         "x",
-        keep_alive,
         Budget::Unbounded,
         Budget::Unbounded.start(),
         &mut Held::default(),
@@ -917,7 +910,6 @@ fn every_path() -> Vec<Way> {
         paths.push(Way::request(format!("start {budget:?}"), move |s: &Systemctl| {
             s.start_impl(
                 "x",
-                false,
                 budget,
                 budget.start(),
                 &mut Held::of(&[Step::Start], budget).unwrap(),

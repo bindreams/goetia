@@ -58,8 +58,8 @@ fn shown(tail: LogTail) -> Vec<(PathBuf, Vec<String>)> {
     tail.0
         .into_iter()
         .map(|excerpt| match excerpt {
-            Excerpt::Lines {
-                place: LogPlace::File(path),
+            Excerpt::File {
+                path,
                 lines: gained,
                 emptied: false,
             } => (path, lines(gained)),
@@ -155,9 +155,9 @@ fn a_default_log_emptied_during_the_start_is_shown_beside_the_daemons_own() {
 
     let shown = mark.since(unbounded()).0;
     let [
-        Excerpt::Lines { emptied: false, .. },
-        Excerpt::Lines {
-            place,
+        Excerpt::File { emptied: false, .. },
+        Excerpt::File {
+            path,
             lines,
             emptied: true,
         },
@@ -165,7 +165,7 @@ fn a_default_log_emptied_during_the_start_is_shown_beside_the_daemons_own() {
     else {
         panic!("{shown:?}");
     };
-    assert_eq!((place, lines.len()), (&LogPlace::File(default), 0));
+    assert_eq!((path, lines.len()), (&default, 0));
 }
 
 /// Where `%ProgramData%` cannot be located the default log is told as unread, after the daemon's own.

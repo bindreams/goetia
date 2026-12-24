@@ -17,13 +17,15 @@ pub struct LogTail(pub Vec<Excerpt>);
 /// What one place gained during a start.
 #[derive(Debug)]
 pub enum Excerpt {
-    /// The last lines `place` gained, none if it gained none. `emptied` is whether it was found shorter than before
-    /// the start, so that `lines` are read from its beginning.
-    Lines {
-        place: LogPlace,
+    /// The last lines the file at `path` gained, none if it gained none. `emptied` is whether it was found shorter
+    /// than before the start, so that `lines` are read from its beginning.
+    File {
+        path: PathBuf,
         lines: Vec<Line>,
         emptied: bool,
     },
+    /// The last lines systemd's journal gained by and about `unit`, none if it gained none.
+    Journal { unit: String, lines: Vec<Line> },
     /// Nothing goetia reads keeps the daemon's log.
     NoLog(NoLog),
     /// `place` could not be read, before the start or after it.

@@ -1546,7 +1546,7 @@ fn a_failed_start_shows_one_try_of_a_unit_systemd_goes_on_trying(#[fixture(syste
         let failed = mgr.start(&spec.common().id, Budget::DEFAULT).unwrap_err();
 
         let log = failed.log_tail().unwrap_or_else(|| panic!("{already}: {failed:?}"));
-        let [goetia::manager::Excerpt::Lines { lines, .. }] = &log.0[..] else {
+        let [goetia::manager::Excerpt::Journal { lines, .. }] = &log.0[..] else {
             panic!("{already}: {log:?}");
         };
         let shown: Vec<_> = lines.iter().map(|line| String::from_utf8_lossy(&line.bytes)).collect();

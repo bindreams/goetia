@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::StartAccount;
 
 #[skuld::test]
 fn a_line_of_the_longest_length_is_whole() {
@@ -10,8 +11,7 @@ fn a_line_of_the_longest_length_is_whole() {
 fn not_started() -> Error {
     Error::NotStarted {
         id: "x".to_string(),
-        keep_alive: false,
-        source: None,
+        account: StartAccount::NoProcess { keep_alive: false },
     }
 }
 

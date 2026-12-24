@@ -146,18 +146,10 @@ pub enum Error {
     )]
     AmbiguousInstall { id: String, paths: [PathBuf; 2] },
 
-    /// The manager accepted a start, and the service did not start, before the deadline. With `source`, that is
-    /// the manager's own account and goetia adds nothing to it: a process of a unit with `SendSIGKILL=no` can be
-    /// left, and a restart policy may start the service again. Without, goetia read that no process runs.
-    /// Determinate, unlike [`WaitTimeout`](Error::WaitTimeout). `keep_alive` is whether the daemon is
-    /// `restart: always`, for which a missing process is abnormal.
-    #[error("`{id}` did not start{}", no_process_note(source.is_some(), *keep_alive))]
-    NotStarted {
-        id: String,
-        keep_alive: bool,
-        #[source]
-        source: Option<Box<Error>>,
-    },
+    /// The manager took a start, and the service did not start, before the deadline: `account` says how that is
+    /// known. Determinate, unlike [`WaitTimeout`](Error::WaitTimeout).
+    #[error("{}", Written(self))]
+    NotStarted { id: String, account: StartAccount },
 
     /// `failed`, a start that did not start, with `log`: what the daemon's logs gained during it. The message
     /// and the class are those of `failed`; the CLI prints `log` under it ([`log_tail`](Error::log_tail)).
@@ -1259,6 +1251,7 @@ impl Error {
                 Some(manager_unread_after_open_refused_message(*pid, open_refused))
             }
             Error::OutputAlsoFailed { id, shown, .. } => Some(output_also_failed_message(id, shown)),
+            Error::NotStarted { id, account } => Some(not_started_message(id, account)),
             Error::WithLogTail { failed, .. } => Some(Pieces::new().cause(&**failed)),
             Error::RawOs { os } => Some(raw_os_message(os)),
             Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
@@ -1285,7 +1278,6 @@ impl Error {
             | Error::ConcurrentChange { .. }
             | Error::QuarantineStranded { .. }
             | Error::AmbiguousInstall { .. }
-            | Error::NotStarted { .. }
             | Error::StartUnconfirmed { .. }
             | Error::StopUnconfirmed { .. }
             | Error::KillUnconfirmed { .. }
@@ -1678,13 +1670,28 @@ fn put_back_found(found: PutBackFound) -> &'static str {
     }
 }
 
-/// What [`Error::NotStarted`] says of the process: nothing where the manager gave its own account.
-fn no_process_note(accounted: bool, keep_alive: bool) -> &'static str {
-    match (accounted, keep_alive) {
-        (true, _) => "",
-        (false, false) => ": the manager accepted the start, but no process is running",
-        (false, true) => {
-            ": the manager accepted the start, but no process is running, and `restart: always` means it should have one"
+/// How it is known that a service did not start: see [`Error::NotStarted`].
+#[derive(Debug)]
+pub enum StartAccount {
+    /// The manager's own account. goetia adds no claim that no process runs.
+    Manager(Box<Error>),
+    /// goetia read that no process runs. `keep_alive` is whether the daemon is `restart: always`, for which a missing
+    /// process is abnormal.
+    NoProcess { keep_alive: bool },
+}
+
+/// [`Error::NotStarted`]'s message.
+fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
+    let message = Pieces::new().text(format!("`{id}` did not start: "));
+    match account {
+        StartAccount::Manager(said) => message.cause(&**said),
+        StartAccount::NoProcess { keep_alive } => {
+            let message = message.text("the manager accepted the start, but no process is running");
+            if *keep_alive {
+                message.text(", and `restart: always` means it should have one")
+            } else {
+                message
+            }
         }
     }
 }

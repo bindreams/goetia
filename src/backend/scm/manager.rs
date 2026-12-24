@@ -159,7 +159,7 @@ use crate::backend::{
 };
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{Error, PromptAbsence, Reason, Result, carried_composite, os_error_in, target_failed};
+use crate::error::{Error, PromptAbsence, Reason, Result, StartAccount, carried_composite, os_error_in, target_failed};
 use crate::manager::budget::{self, Deadline};
 use crate::manager::log_tail::with_log;
 use crate::manager::{Budget, DaemonStatus, Installed, RunInFlight, State, Status, Step};
@@ -1176,9 +1176,7 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
         let failed = match carried_composite::<StoppedBeforeRunning>(&e) {
             Some(_) => Error::NotStarted {
                 id: id.to_string(),
-                // `install` refuses `restart: always` here.
-                keep_alive: false,
-                source: Some(Box::new(Error::RawOs { os: e })),
+                account: StartAccount::Manager(Box::new(Error::RawOs { os: e })),
             },
             None => start_refused(id, e, refused),
         };

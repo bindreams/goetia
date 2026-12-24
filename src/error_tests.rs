@@ -6,7 +6,7 @@ use std::error::Error as _;
 
 use super::{
     BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderKind, PromptAbsence, PutBackFound,
-    RunReading, SharedError, VersionReading,
+    RunReading, SharedError, StartAccount, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::manager::LogTail;
@@ -175,8 +175,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         },
         Error::NotStarted {
             id: id(),
-            keep_alive: false,
-            source: None,
+            account: StartAccount::NoProcess { keep_alive: false },
         },
         Error::LoadedJob {
             id: id(),
@@ -827,6 +826,10 @@ fn every_variant_written_from_its_pieces_is_classified_and_renders_as_them() {
             shown: boxed(not_installed()),
             source: boxed(not_installed()),
         },
+        Error::NotStarted {
+            id: "x".to_string(),
+            account: StartAccount::Manager(boxed(not_installed())),
+        },
         Error::WithLogTail {
             log: LogTail::default(),
             failed: boxed(not_installed()),
@@ -977,8 +980,7 @@ fn report_of_a_start_that_left_no_process() {
     assert_eq!(
         Error::NotStarted {
             id: id(),
-            keep_alive: false,
-            source: None,
+            account: StartAccount::NoProcess { keep_alive: false },
         }
         .report()
         .to_string(),
@@ -987,8 +989,7 @@ fn report_of_a_start_that_left_no_process() {
     assert_eq!(
         Error::NotStarted {
             id: id(),
-            keep_alive: true,
-            source: None,
+            account: StartAccount::NoProcess { keep_alive: true },
         }
         .report()
         .to_string(),
@@ -1000,23 +1001,20 @@ fn report_of_a_start_that_left_no_process() {
 /// systemd may be trying again by now, or have left a process behind: goetia adds no claim to the manager's words.
 #[skuld::test]
 fn report_of_a_start_the_manager_accounts_for_is_its_account_alone() {
-    for keep_alive in [false, true] {
-        let failed = Error::NotStarted {
-            id: id(),
-            keep_alive,
-            source: Some(Box::new(Error::Command {
-                command: "systemctl start x".to_string(),
-                status: exit_status(1),
-                stderr: "Job for x.service failed.\n".to_string(),
-            })),
-        };
-        let report = failed.report().to_string();
-        assert!(
-            report.starts_with("`x` did not start: `systemctl start x` failed ("),
-            "{report}"
-        );
-        assert!(report.ends_with("): Job for x.service failed.\n"), "{report}");
-    }
+    let failed = Error::NotStarted {
+        id: id(),
+        account: StartAccount::Manager(Box::new(Error::Command {
+            command: "systemctl start x".to_string(),
+            status: exit_status(1),
+            stderr: "Job for x.service failed.\n".to_string(),
+        })),
+    };
+    let report = failed.report().to_string();
+    assert!(
+        report.starts_with("`x` did not start: `systemctl start x` failed ("),
+        "{report}"
+    );
+    assert!(report.ends_with("): Job for x.service failed.\n"), "{report}");
 }
 
 /// The log is what the CLI prints under the error, and never part of its text; it is found under the words a verb
@@ -1025,8 +1023,7 @@ fn report_of_a_start_the_manager_accounts_for_is_its_account_alone() {
 fn a_log_tail_changes_nothing_of_the_failure_it_is_added_to() {
     let failed = || Error::NotStarted {
         id: id(),
-        keep_alive: true,
-        source: Some(Box::new(Error::RawOs {
+        account: StartAccount::Manager(Box::new(Error::RawOs {
             os: std::io::Error::from_raw_os_error(2),
         })),
     };

@@ -53,7 +53,7 @@ use crate::decide::Outcome;
 use crate::error::{Error, Result};
 use crate::manager::flow::NOTHING_TO_ARM;
 use crate::manager::{Budget, DaemonStatus, RunInFlight, State, Status, TaskStatus};
-use crate::spec::{DaemonKind, DaemonSpec, Id, Restart};
+use crate::spec::{DaemonKind, DaemonSpec, Id};
 
 use super::discover::{self, foreign_timer_recovery, timer_is_foreign};
 use super::standin::{
@@ -108,11 +108,6 @@ impl Fragment {
 
     pub(super) fn timer(&self) -> Option<&Timer> {
         self.body.timer.as_ref()
-    }
-
-    /// Whether the metadata says `restart: always`; not where it does not decode.
-    pub(super) fn restart_always(&self) -> bool {
-        matches!(&self.blob, Ok(blob) if matches!(&blob.spec, DaemonSpec::Service(service) if service.restart == Restart::Always))
     }
 
     /// Which kind of daemon the job's metadata says it is: `None` where that is not known.

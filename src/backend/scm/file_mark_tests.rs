@@ -31,7 +31,7 @@ fn log_holding(before: &[u8]) -> (TempDir, PathBuf) {
 #[track_caller]
 fn lines_of(excerpt: Excerpt) -> (Vec<Line>, bool) {
     match excerpt {
-        Excerpt::Lines { lines, emptied, .. } => (lines, emptied),
+        Excerpt::File { lines, emptied, .. } => (lines, emptied),
         other => panic!("expected lines: {other:?}"),
     }
 }

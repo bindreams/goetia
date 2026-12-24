@@ -85,7 +85,7 @@ impl LogMark {
             },
         };
         let unused =
-            own.is_some() && matches!(&default, Excerpt::Lines { lines, emptied: false, .. } if lines.is_empty());
+            own.is_some() && matches!(&default, Excerpt::File { lines, emptied: false, .. } if lines.is_empty());
         LogTail(
             own.map(|own| own.since_within(deadline))
                 .into_iter()

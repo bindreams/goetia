@@ -2120,7 +2120,7 @@ fn stopped_before_running_is_its_own_outcome() {
 fn a_stopped_before_running_start_is_not_started() {
     use crate::backend::scm::manager::{shim_answer, start_on};
     use crate::backend::scm::test_support::blob_of;
-    use crate::error::Error;
+    use crate::error::{Error, StartAccount};
     use crate::spec::Id;
 
     let id = Id::try_from("frpc").unwrap();
@@ -2144,7 +2144,7 @@ fn a_stopped_before_running_start_is_not_started() {
         let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_refused).unwrap_err();
 
         assert_eq!(
-            matches!(err.cause(), Error::NotStarted { id, keep_alive: false, .. } if id == "frpc"),
+            matches!(err.cause(), Error::NotStarted { id, account: StartAccount::Manager(_) } if id == "frpc"),
             not_started,
             "{reported:?}: {err:?}"
         );

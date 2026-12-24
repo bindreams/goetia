@@ -8,7 +8,7 @@ use std::process::ExitStatus;
 use crate::backend::bounded::{Capture, Finished, Reservation, Role};
 use crate::backend::client::{Client, ClientError, Real, Wait};
 use crate::backend::systemd::SYSTEMD_FLOOR;
-use crate::error::{Error, Result, VersionReading};
+use crate::error::{Error, Result, StartAccount, VersionReading};
 use crate::manager::budget::{self, Deadline};
 use crate::manager::{Budget, DaemonStatus, State, Step};
 
@@ -789,11 +789,10 @@ impl Systemctl {
     /// Every generated service carries `Type=exec` (see `generate::units`'s doc comment for why), so a
     /// bounded `systemctl start` confirms the `exec` itself succeeded — not merely that systemd forked
     /// the process. A missing executable or missing user comes back as a failed job, which is
-    /// [`Error::NotStarted`] ([`job_failed`]) over systemd's words; `keep_alive` is that error's.
+    /// [`Error::NotStarted`] ([`job_failed`]) over systemd's words.
     pub(super) fn start_impl(
         &self,
         id: &str,
-        keep_alive: bool,
         budget: Budget,
         deadline: Deadline,
         held: &mut Held,
@@ -813,8 +812,7 @@ impl Systemctl {
                     job: Job::new(number, manager),
                     failed: Error::NotStarted {
                         id: id.to_string(),
-                        keep_alive,
-                        source: Some(Box::new(failure)),
+                        account: StartAccount::Manager(Box::new(failure)),
                     },
                 })
             }

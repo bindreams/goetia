@@ -17,8 +17,7 @@ use clap::error::ErrorKind;
 use goetia::cli::{self, Cli, Command, DaemonCommand, Stream, Styling};
 use goetia::manager::fake::Fake;
 use goetia::manager::{
-    Budget, Excerpt, Exit, Installed, Line, LogPlace, LogTail, RunInFlight, Sequence, ServiceManager, State, Status,
-    Step,
+    Budget, Excerpt, Exit, Installed, Line, LogTail, RunInFlight, Sequence, ServiceManager, State, Status, Step,
 };
 use goetia::shim::HostCommand;
 use goetia::spec::{DaemonSpec, Id, Protocol, Restart, ServiceFields, ServiceSpec, StopAction, StopSignal};
@@ -4409,15 +4408,12 @@ fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
 }
 
 fn a_line_in_the_log() -> LogTail {
-    LogTail(vec![Excerpt::Lines {
-        place: LogPlace::Journal {
-            unit: "frpc.service".to_string(),
-        },
+    LogTail(vec![Excerpt::Journal {
+        unit: "frpc.service".to_string(),
         lines: vec![Line {
             bytes: b"why".to_vec(),
             cut: None,
         }],
-        emptied: false,
     }])
 }
 

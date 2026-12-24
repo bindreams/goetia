@@ -10,34 +10,36 @@ fn printed(styling: Styling, excerpts: Vec<Excerpt>) -> String {
     String::from_utf8(out).unwrap()
 }
 
-fn file() -> LogPlace {
-    LogPlace::File(PathBuf::from("/var/log/x.log"))
+fn path() -> PathBuf {
+    PathBuf::from("/var/log/x.log")
 }
 
-fn journal() -> LogPlace {
-    LogPlace::Journal {
-        unit: "x.service".to_string(),
+fn lines(lines: &[&[u8]]) -> Vec<Line> {
+    lines
+        .iter()
+        .map(|line| Line::new(line.to_vec(), line.len() as u64))
+        .collect()
+}
+
+fn file(gained: &[&[u8]]) -> Excerpt {
+    Excerpt::File {
+        path: path(),
+        lines: lines(gained),
+        emptied: false,
     }
 }
 
-fn lines(place: LogPlace, lines: &[&[u8]]) -> Excerpt {
-    Excerpt::Lines {
-        place,
-        lines: lines
-            .iter()
-            .map(|line| Line::new(line.to_vec(), line.len() as u64))
-            .collect(),
-        emptied: false,
+fn journal(gained: &[&[u8]]) -> Excerpt {
+    Excerpt::Journal {
+        unit: "x.service".to_string(),
+        lines: lines(gained),
     }
 }
 
 #[skuld::test]
 fn each_place_has_a_header_and_its_lines_indented() {
     assert_eq!(
-        printed(
-            Styling::Plain,
-            vec![lines(journal(), &[b"one", b"", b"two"]), lines(file(), &[b"three"])]
-        ),
+        printed(Styling::Plain, vec![journal(&[b"one", b"", b"two"]), file(&[b"three"])]),
         "last lines of the journal for x.service since the start:\n    one\n    \n    two\n\
          last lines of /var/log/x.log since the start:\n    three\n"
     );
@@ -46,7 +48,7 @@ fn each_place_has_a_header_and_its_lines_indented() {
 #[skuld::test]
 fn a_place_that_gained_nothing_is_one_line() {
     assert_eq!(
-        printed(Styling::Plain, vec![lines(file(), &[]), lines(journal(), &[])]),
+        printed(Styling::Plain, vec![file(&[]), journal(&[])]),
         "/var/log/x.log gained no lines during the start\n\
          the journal for x.service gained no lines during the start\n"
     );
@@ -54,16 +56,13 @@ fn a_place_that_gained_nothing_is_one_line() {
 
 #[skuld::test]
 fn a_log_emptied_during_the_start_is_said_to_be() {
-    let emptied = |lines| Excerpt::Lines {
-        place: file(),
-        lines,
+    let emptied = |gained: &[&[u8]]| Excerpt::File {
+        path: path(),
+        lines: lines(gained),
         emptied: true,
     };
     assert_eq!(
-        printed(
-            Styling::Plain,
-            vec![emptied(vec![Line::new(b"one".to_vec(), 3)]), emptied(vec![])]
-        ),
+        printed(Styling::Plain, vec![emptied(&[b"one"]), emptied(&[])]),
         "last lines of /var/log/x.log, which was emptied or replaced during the start:\n    one\n\
          /var/log/x.log was emptied or removed during the start\n"
     );
@@ -73,7 +72,7 @@ fn a_log_emptied_during_the_start_is_said_to_be() {
 fn a_place_with_no_log_and_one_that_cannot_be_read_are_one_line_each() {
     let no_log = Excerpt::NoLog(NoLog::NativeService { id: "x".to_string() });
     let unread = Excerpt::Unread {
-        place: file(),
+        place: LogPlace::File(path()),
         error: Box::new(Error::RawOs {
             os: std::io::Error::other("denied"),
         }),
@@ -88,9 +87,13 @@ fn a_place_with_no_log_and_one_that_cannot_be_read_are_one_line_each() {
 #[skuld::test]
 fn the_block_is_escaped_and_never_styled() {
     for styling in [Styling::Plain, Styling::Styled] {
-        let place = LogPlace::File(PathBuf::from("/a\nb.log"));
+        let hostile = Excerpt::File {
+            path: PathBuf::from("/a\nb.log"),
+            lines: lines(&[b"\x1b[31mred\ta\rb \xff"]),
+            emptied: false,
+        };
         assert_eq!(
-            printed(styling, vec![lines(place, &[b"\x1b[31mred\ta\rb \xff"])]),
+            printed(styling, vec![hostile]),
             "last lines of /a\\u{a}b.log since the start:\n    \\u{1b}[31mred\ta\\u{d}b \u{fffd}\n",
             "{styling:?}"
         );
@@ -99,8 +102,8 @@ fn the_block_is_escaped_and_never_styled() {
 
 #[skuld::test]
 fn a_cut_line_says_how_much_was_left_out() {
-    let cut = Excerpt::Lines {
-        place: file(),
+    let cut = Excerpt::File {
+        path: path(),
         lines: vec![Line {
             bytes: b"xxx".to_vec(),
             cut: Some(5904),
