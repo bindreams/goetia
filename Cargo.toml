@@ -132,7 +132,8 @@ libc = "0.2"
 # "that component is a symlink" and nothing else. Also unconditional, and the
 # same version the launchd backend already takes. `dir` and `user` are for `backend::created_dirs`, which
 # reads a directory it made through its descriptor and names the account that can write a log directory.
-nix = { version = "0.32", features = ["fs", "dir", "user"] }
+# `poll` is for `journalctl`'s output, which a start reads until its deadline.
+nix = { version = "0.32", features = ["fs", "dir", "user", "poll"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Unconditional (not behind the `cli` feature): the launchd backend itself

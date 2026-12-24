@@ -392,22 +392,23 @@ pub(crate) fn start<B: Backend>(
     budget: Budget,
     reservation: &mut B::Reservation,
 ) -> Result<()> {
+    // First: the reads of the log are part of what the caller waits for.
+    let deadline = budget.start();
     let mark = (budget.waits() && !matches!(kind_of(&snapshot), Ok(DaemonKind::Task)))
-        .then(|| b.mark_log(&snapshot, Budget::Unbounded.start()));
-    b.start(snapshot, budget, budget.start(), reservation)
-        .map_err(|failed| {
-            let Some(mark) = mark.filter(|_| matches!(failed.cause(), Error::NotStarted { .. })) else {
-                return failed;
-            };
-            let log = b.log_since(mark, Budget::Unbounded.start());
-            if log.0.is_empty() {
-                return failed;
-            }
-            Error::WithLogTail {
-                log,
-                failed: Box::new(failed),
-            }
-        })
+        .then(|| b.mark_log(&snapshot, deadline));
+    b.start(snapshot, budget, deadline, reservation).map_err(|failed| {
+        let Some(mark) = mark.filter(|_| matches!(failed.cause(), Error::NotStarted { .. })) else {
+            return failed;
+        };
+        let log = b.log_since(mark, deadline);
+        if log.0.is_empty() {
+            return failed;
+        }
+        Error::WithLogTail {
+            log,
+            failed: Box::new(failed),
+        }
+    })
 }
 
 pub(crate) fn status<B: Backend>(b: &B, id: &Id) -> Result<Status> {

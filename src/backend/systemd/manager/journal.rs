@@ -240,7 +240,8 @@ pub(super) trait Journal: Send + Sync {
     /// Every entry `matches` select after `cursor` (from the start of the boot for a query on
     /// `JOB_ID`, and of the journal otherwise, with none), once the journal holds everything written
     /// before the call ([`Journal::sync`] is the caller's to have made). They are given as they are read,
-    /// so an `Err` can come after some of them. Draws a temp file as [`Journal::follow`] does.
+    /// so an `Err` can come after some of them. It is one where `deadline` passes before the last. Draws a temp file
+    /// as [`Journal::follow`] does.
     ///
     /// "Every" holds across a journal rotation. With a `cursor`, systemd 255.0 can skip the first, as
     /// [`Journal::follow`] says.
@@ -255,10 +256,11 @@ pub(super) trait Journal: Send + Sync {
 
     /// Where the entries `matches` select end now: the cursor of the newest one, in every journal the reader
     /// may open ([`Scope::Output`]); `None` where there is none. What is written after the call is after the
-    /// cursor.
+    /// cursor. `Err` where `deadline` passes first.
     fn tail(&self, matches: &[Match], deadline: Deadline) -> Result<Option<Cursor>>;
 
-    /// Waits until journald has stored everything sent to it before the call (`journalctl --sync`).
+    /// Waits until journald has stored everything sent to it before the call (`journalctl --sync`). `Err` where
+    /// `deadline` passes first.
     fn sync(&self, deadline: Deadline) -> Result<()>;
 }
 
