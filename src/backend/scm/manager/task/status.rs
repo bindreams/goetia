@@ -4,7 +4,7 @@ use super::api::{Instance, TaskInfo};
 use crate::manager::{DaemonStatus, Exit, State, TaskStatus};
 
 /// `SCHED_S_TASK_RUNNING`: what `LastTaskResult` reads while a run is in flight.
-const RUNNING: i32 = 0x0004_1301;
+pub(super) const RUNNING: i32 = 0x0004_1301;
 /// `SCHED_S_TASK_HAS_NOT_RUN`: what `LastTaskResult` reads before the first run.
 const NOT_RUN: i32 = 0x0004_1303;
 /// `SCHED_S_TASK_TERMINATED`: what `LastTaskResult` reads after any `Stop`, whatever the program

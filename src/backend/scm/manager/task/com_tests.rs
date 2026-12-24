@@ -5,7 +5,7 @@
 //! `started_pid`) touch nothing.
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, SCHED_E_TASK_NOT_RUNNING, WIN32_ERROR};
-use windows::Win32::System::TaskScheduler::TASK_STATE_RUNNING;
+use windows::Win32::System::TaskScheduler::{TASK_STATE_DISABLED, TASK_STATE_READY};
 
 use super::*;
 use crate::backend::scm::manager::task::cleanup::remove_task;
@@ -393,6 +393,36 @@ fn a_listed_instance_with_no_guid_is_a_failed_read() {
     let failed = instance_of("not a guid", 4242);
 
     assert!(matches!(failed, Err(Error::Os { .. })), "{failed:?}");
+}
+
+/// Task Scheduler gives 0 while a run is queued and as one ends: only a task with no run in flight has a result.
+#[skuld::test]
+fn a_run_in_flight_has_no_result_whatever_task_scheduler_gives() {
+    let idle = [TASK_STATE_READY, TASK_STATE_DISABLED];
+    for given in [0, 31] {
+        for in_flight in [TASK_STATE_QUEUED, TASK_STATE_RUNNING] {
+            for idle in idle {
+                assert_eq!(
+                    result_between(in_flight, given, idle),
+                    RUNNING,
+                    "a run that ends: {in_flight:?} {given}"
+                );
+                assert_eq!(
+                    result_between(idle, given, in_flight),
+                    RUNNING,
+                    "a run that begins: {in_flight:?} {given}"
+                );
+            }
+            assert_eq!(
+                result_between(in_flight, given, in_flight),
+                RUNNING,
+                "{in_flight:?} {given}"
+            );
+        }
+        for idle in idle {
+            assert_eq!(result_between(idle, given, idle), given, "{idle:?}");
+        }
+    }
 }
 
 fn not_running() -> windows::core::Error {

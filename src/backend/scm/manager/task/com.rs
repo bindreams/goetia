@@ -19,7 +19,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::TaskScheduler::{
     IRegisteredTask, IRunningTask, ITaskFolder, ITaskService, TASK_CREATE, TASK_ENUM_HIDDEN, TASK_LOGON_NONE,
-    TASK_LOGON_PASSWORD, TASK_LOGON_SERVICE_ACCOUNT, TASK_STATE, TASK_STATE_QUEUED, TASK_UPDATE, TaskScheduler,
+    TASK_LOGON_PASSWORD, TASK_LOGON_SERVICE_ACCOUNT, TASK_STATE, TASK_STATE_QUEUED, TASK_STATE_RUNNING, TASK_UPDATE,
+    TaskScheduler,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, HRESULT, IUnknown};
@@ -27,6 +28,7 @@ use windows::core::{BSTR, HRESULT, IUnknown};
 use super::api::{Instance, Registered, Registration, Started, TaskApi, TaskInfo, disabled_run, ole_date};
 #[cfg(any(test, feature = "testing"))]
 use super::clock::{local_to_system, system_to_local};
+use super::status::RUNNING;
 use crate::backend::scm::instance::{InstanceId, Principal, TASK_FOLDER, TaskPath};
 use crate::error::{Error, Result};
 
@@ -236,6 +238,17 @@ fn instance_of(guid: &str, pid: u32) -> Result<Instance> {
         id: instance_id(guid)?,
         pid,
     })
+}
+
+/// The `LastTaskResult` of a task whose state was `before` and `after` it was read. While a run is queued, and for a
+/// moment as one ends, Task Scheduler gives 0, which is no program's exit: a run in flight reads as one that is running.
+fn result_between(before: TASK_STATE, result: i32, after: TASK_STATE) -> i32 {
+    let in_flight = |state| matches!(state, TASK_STATE_QUEUED | TASK_STATE_RUNNING);
+    if in_flight(before) || in_flight(after) {
+        RUNNING
+    } else {
+        result
+    }
 }
 
 /// The pace of [`started_pid`]'s re-reads of a queued instance. Each read decides; the pace only keeps the loop
@@ -501,9 +514,12 @@ impl TaskApi for Com {
             .with_task(path.as_str(), "read the runs of", |task| {
                 // SAFETY: calls on a live interface.
                 unsafe {
+                    let before = task.State()?;
+                    let result = task.LastTaskResult()?;
+                    let after = task.State()?;
                     Ok(TaskInfo {
                         last_run: ole_date(task.LastRunTime()?),
-                        last_result: task.LastTaskResult()?,
+                        last_result: result_between(before, result, after),
                         next_run: ole_date(task.NextRunTime()?),
                     })
                 }

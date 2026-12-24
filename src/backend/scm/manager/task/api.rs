@@ -45,7 +45,8 @@ pub(crate) struct Registered {
 pub(crate) struct TaskInfo {
     /// `None` if the task never ran.
     pub last_run: Option<SystemTime>,
-    /// The raw `LastTaskResult`: an exit code, or a `SCHED_S_*` status.
+    /// `LastTaskResult`: an exit code, or a `SCHED_S_*` status, which is `SCHED_S_TASK_RUNNING` while a run is in
+    /// flight.
     pub last_result: i32,
     /// `None` if no trigger will fire.
     pub next_run: Option<SystemTime>,
