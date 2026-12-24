@@ -466,7 +466,7 @@ fn first_of(mut follower: Box<dyn Follower>) -> Vec<Entry> {
 #[skuld::test]
 fn every_query_passes_dash_a() {
     let journal = sh(ECHO);
-    let job = [Match::new("UNIT", "x.service"), Match::new("JOB_ID", "7")];
+    let job = [Match::new("UNIT", "x.service"), Match::of_number(7)];
     let unit = [Match::new("UNIT", "x.service")];
     let cursor = Cursor::of("s=1;i=2");
 
@@ -545,7 +545,7 @@ fn a_follow_starts_from_the_beginning_or_after_its_cursor_and_job_numbers_are_bo
         journal
             .follow(
                 Scope::Manager,
-                &[unit[0].clone(), Match::new("JOB_ID", "7")],
+                &[unit[0].clone(), Match::of_number(7)],
                 None,
                 RotationCheck::AtStart,
                 Budget::Unbounded.start(),
@@ -607,11 +607,11 @@ fn only_the_managers_queries_read_the_system_journal_alone_and_from_pid_1() {
 }
 
 /// With no cursor a read starts at the start of the journal, and of the boot for a query on a job
-/// number, which restarts with each boot.
+/// number.
 #[skuld::test]
 fn a_read_after_no_cursor_starts_at_the_start_and_binds_a_job_to_the_boot() {
     let journal = sh(ECHO);
-    let job = [Match::new("UNIT", "x.service"), Match::new("JOB_ID", "7")];
+    let job = [Match::new("UNIT", "x.service"), Match::of_number(7)];
 
     let of_a_job = args_of(read_after(&journal, Scope::Manager, &job, None).expect("read_after"));
     let of_a_unit = args_of(read_after(&journal, Scope::Output, &job[..1], None).expect("read_after"));

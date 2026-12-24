@@ -95,7 +95,7 @@ fn real_sh(script: &str, arg0: &str) -> Systemctl {
 /// that answers one verb only.
 fn gate_held() -> Held {
     Held {
-        gate_passed: true,
+        passed: ManagerStart::parse(MANAGER_START),
         ..Held::default()
     }
 }
@@ -108,12 +108,28 @@ fn watching() -> Held {
     }
 }
 
+/// When the manager of [`gate_passes`] started: entries stamped later are of its jobs.
+pub(in crate::backend::systemd::manager) const MANAGER_START: &str = "1000";
+
+/// The gate's question to the manager, answered with its version.
+fn shows(version: &str) -> Entry {
+    let shown = format!("Version={version}\nUserspaceTimestampMonotonic={MANAGER_START}\n");
+    reply(&SHOW, exited(0, &shown, ""))
+}
+
+const SHOW: [&str; 3] = ["show", "--property=Version", "--property=UserspaceTimestampMonotonic"];
+
 /// The version gate's two probes, passing.
 pub(in crate::backend::systemd::manager) fn gate_passes() -> Vec<Entry> {
     vec![
         reply(&["--version"], exited(0, "systemd 257 (257)\n", "")),
-        reply(&["show", "--property=Version", "--value"], exited(0, "257\n", "")),
+        shows("257"),
     ]
+}
+
+/// The job `number` of the manager of [`gate_passes`].
+pub(in crate::backend::systemd::manager) fn job_of_the_gate(number: u64) -> Job {
+    Job::new(number, ManagerStart::parse(MANAGER_START).unwrap())
 }
 
 /// The version gate's two probes, refusing: systemd 254 is older than the floor.
@@ -747,9 +763,10 @@ fn a_start_whose_job_failed_did_not_start() {
     ] {
         for keep_alive in [false, true] {
             let ended = start_that_said(keep_alive, &format!("{queued}{said}\n"));
-            let Ok(StartOutcome::JobFailed { job: 7, failed }) = ended else {
+            let Ok(StartOutcome::JobFailed { job, failed }) = ended else {
                 panic!("{said}: {ended:?}");
             };
+            assert_eq!(job, job_of_the_gate(7));
             let Error::NotStarted {
                 id,
                 keep_alive: kept,
@@ -962,7 +979,11 @@ fn evidence_known_without_asking_refuses_every_path_before_anything_runs() {
     for (host, evidence) in hosts {
         let fake = Fake::new([]);
         let systemctl = Systemctl::new(Box::new(fake.clone()), host);
-        assert_no_manager(systemctl.require_supported(&mut Held::default()), evidence, "the gate");
+        assert_no_manager(
+            systemctl.require_supported(&mut Held::default()).map(drop),
+            evidence,
+            "the gate",
+        );
         for Way { name, run, .. } in every_path() {
             assert_no_manager(run(&systemctl), evidence, &name);
         }
@@ -1168,7 +1189,7 @@ fn start_job_asks_for_the_run_and_answers_the_job_number() {
         .start_job("x", &mut gate_held())
         .expect("start_job");
 
-    assert_eq!(job, 91);
+    assert_eq!(job, job_of_the_gate(91));
     assert_eq!(
         fake.calls(),
         [["start", "--no-block", "--show-transaction", "--", "x.service"]]
@@ -1881,17 +1902,14 @@ fn two_versions(manager: &str, client: &str) -> Vec<Entry> {
         client => exited(0, &format!("systemd {client} ({client})\n"), ""),
     };
     let manager = match manager {
-        "none" => exited(1, "", ""),
-        manager => exited(0, &format!("{manager}\n"), ""),
+        "none" => reply(&SHOW, exited(1, "", "")),
+        manager => shows(manager),
     };
-    vec![
-        reply(&["--version"], client),
-        reply(&["show", "--property=Version", "--value"], manager),
-    ]
+    vec![reply(&["--version"], client), manager]
 }
 
 /// [`Systemctl::supported`], with `probes` the replies on a booted host.
-fn supported_by(probes: impl IntoIterator<Item = Entry>) -> Result<()> {
+fn supported_by(probes: impl IntoIterator<Item = Entry>) -> Result<ManagerStart> {
     on_booted(Fake::new(probes)).supported(&mut Held::default())
 }
 
@@ -1920,6 +1938,28 @@ fn both_the_running_systemd_and_the_client_must_be_255_or_newer() {
         refused("249", "252"),
         "goetia requires systemd 255 or newer, but the running systemd is 249 and the `systemctl` client is 252."
     );
+}
+
+/// The manager's start is read with its version. Without it no job of the manager's can be told from an older one, so
+/// nothing is requested. systemd writes 0 for a time that was never set.
+#[skuld::test]
+fn a_manager_that_does_not_say_when_it_started_is_refused() {
+    let shown = |start: &str| {
+        let version = reply(&["--version"], exited(0, "systemd 257 (257)\n", ""));
+        supported_by([version, reply(&SHOW, exited(0, &format!("Version=257\n{start}"), ""))])
+    };
+    assert_eq!(
+        shown("UserspaceTimestampMonotonic=12345\n").unwrap(),
+        ManagerStart::parse("12345").unwrap()
+    );
+    for start in ["", "0", "-", "n/a"].map(|value| format!("UserspaceTimestampMonotonic={value}\n")) {
+        let e = shown(&start).expect_err(&start);
+        assert!(
+            matches!(&e, Error::IncompleteAnswer { missing, .. } if missing == &["UserspaceTimestampMonotonic"]),
+            "{start}: {e:?}"
+        );
+    }
+    assert!(matches!(shown(""), Err(Error::IncompleteAnswer { .. })));
 }
 
 /// A client that cannot say its version cannot be vouched for, whatever the manager says.
@@ -2142,7 +2182,7 @@ fn a_chroot_systemctl_reports_is_refused_and_cannot_be_silenced() {
          echo 'systemd 257 (257)'"
     );
     assert_no_manager(
-        real_sh(&script, "systemctl").supported(&mut Held::default()),
+        real_sh(&script, "systemctl").supported(&mut Held::default()).map(drop),
         notice,
         notice,
     );
@@ -2212,7 +2252,7 @@ fn any_other_failure_to_ask_the_manager_is_a_refusal() {
     );
     let msg = supported_by([version(), failing]).unwrap_err().report().to_string();
     assert!(
-        msg.contains("`systemctl show --property=Version --value` failed"),
+        msg.contains("`systemctl show --property=Version --property=UserspaceTimestampMonotonic` failed"),
         "{msg}"
     );
     assert!(msg.contains("Connection timed out"), "{msg}");
@@ -2231,6 +2271,6 @@ fn any_other_failure_to_ask_the_manager_is_a_refusal() {
 #[skuld::test]
 fn every_probe_switches_colour_off() {
     let colours = "c() { [ \"$SYSTEMD_COLORS\" = 0 ] && echo \"$1\" || printf '\\033[0;1;39m%s\\033[0m\\n' \"$1\"; }; ";
-    let script = format!("{colours}[ \"$1\" = show ] && c 257 || c 'systemd 257'");
+    let script = format!("{colours}if [ \"$1\" = show ]; then c Version=257; c UserspaceTimestampMonotonic=1; else c 'systemd 257'; fi");
     assert!(real_sh(&script, "systemctl").supported(&mut Held::default()).is_ok());
 }

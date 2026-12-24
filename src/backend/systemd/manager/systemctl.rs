@@ -12,6 +12,7 @@ use crate::error::{Error, Result, VersionReading};
 use crate::manager::budget::{self, Deadline};
 use crate::manager::{Budget, DaemonStatus, State, Step};
 
+use super::journal::{Job, ManagerStart};
 use super::{UnitKind, unit_name};
 
 // Held ================================================================================================================
@@ -25,10 +26,10 @@ use super::{UnitKind, unit_name};
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     pub(super) draws: Reservation,
-    /// The gate passed on this reservation, so its remaining steps do not ask it again: `restart`'s
-    /// two legs, `uninstall`'s stop, `disable` and `daemon-reload`, and `install --start`'s install,
+    /// Set once the gate has passed on this reservation, to what it found, so its remaining steps do not ask it again:
+    /// `restart`'s two legs, `uninstall`'s stop, `disable` and `daemon-reload`, and `install --start`'s install,
     /// `--enable` and start share one pair of probes. A refusal is not kept, since it ends the verb.
-    gate_passed: bool,
+    passed: Option<ManagerStart>,
 }
 
 impl Held {
@@ -49,7 +50,7 @@ impl Held {
         let needed: usize = steps.iter().map(|step| listeners(*step, budget)).sum();
         Ok(Held {
             draws: Reservation::of_listeners(needed)?,
-            gate_passed: false,
+            passed: None,
         })
     }
 }
@@ -502,13 +503,13 @@ impl Systemctl {
 /// Refuse a systemd older than [`SYSTEMD_FLOOR`]. Asked before goetia writes a unit, and by
 /// [`Systemctl::door`] before every request.
 impl Systemctl {
-    pub(super) fn require_supported(&self, held: &mut Held) -> Result<()> {
-        if held.gate_passed {
-            return Ok(());
+    pub(super) fn require_supported(&self, held: &mut Held) -> Result<ManagerStart> {
+        if let Some(manager) = held.passed {
+            return Ok(manager);
         }
-        self.supported(held)?;
-        held.gate_passed = true;
-        Ok(())
+        let manager = self.supported(held)?;
+        held.passed = Some(manager);
+        Ok(manager)
     }
 }
 
@@ -527,7 +528,10 @@ impl Systemctl {
     /// [`answered`] refuse there — and any other failure to read the manager's version is a
     /// refusal too: a manager that is running and could not be asked is not one goetia can vouch
     /// for.
-    fn supported(&self, held: &mut Held) -> Result<()> {
+    ///
+    /// The answer is when the manager started, asked for with its version so that a request needs no `systemctl` more
+    /// to name its job ([`Job`]).
+    fn supported(&self, held: &mut Held) -> Result<ManagerStart> {
         let (status, capture) = self.completed(Purpose::Probe, &["--version"], held)?;
         if !status.success() {
             return Err(Error::Step {
@@ -537,22 +541,32 @@ impl Systemctl {
         }
         let client = String::from_utf8_lossy(&capture.stdout);
         let client = client.lines().next().unwrap_or_default();
-        let (status, manager) = self.completed(Purpose::Probe, &["show", "--property=Version", "--value"], held)?;
+        const SHOW: [&str; 3] = ["show", "--property=Version", "--property=UserspaceTimestampMonotonic"];
+        let command = || format!("systemctl {}", SHOW.join(" "));
+        let (status, manager) = self.completed(Purpose::Probe, &SHOW, held)?;
         if !status.success() {
             return Err(Error::Step {
                 what: format!("goetia cannot tell whether the running systemd is {SYSTEMD_FLOOR}+"),
-                source: Box::new(Error::command(
-                    "systemctl show --property=Version --value",
-                    status,
-                    &manager.stderr,
-                )),
+                source: Box::new(Error::command(command(), status, &manager.stderr)),
             });
         }
-        let reported = String::from_utf8_lossy(&manager.stdout);
+        let shown = String::from_utf8_lossy(&manager.stdout);
+        let value = |property: &str| {
+            shown
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .find_map(|(name, value)| (name == property).then_some(value))
+        };
         refusal(
             reading(Source::Client, client),
-            reading(Source::Manager, reported.trim()),
-        )
+            reading(Source::Manager, value("Version").unwrap_or_default()),
+        )?;
+        value("UserspaceTimestampMonotonic")
+            .and_then(ManagerStart::parse)
+            .ok_or_else(|| Error::IncompleteAnswer {
+                command: command(),
+                missing: vec!["UserspaceTimestampMonotonic".to_string()],
+            })
     }
 }
 
@@ -760,7 +774,7 @@ pub(super) enum StartOutcome {
     Started,
     /// systemd ended the start job `job` with the unit not started: `failed` is the [`Error::NotStarted`] of it.
     JobFailed {
-        job: u64,
+        job: Job,
         failed: Error,
     },
 }
@@ -785,17 +799,18 @@ impl Systemctl {
         held: &mut Held,
     ) -> Result<StartOutcome> {
         let unit = unit_name(id, UnitKind::Service);
+        let manager = self.require_supported(held)?;
         match self.run_verb("start", &unit, budget, deadline, held)? {
             Finished::Exited { status, capture } if status.success() => {
                 took("start", &unit, &capture).map(|()| StartOutcome::Started)
             }
             Finished::Exited { status, capture } => {
                 let failure = failed("start", &unit, status, &capture);
-                let Some(job) = job_failed(&capture.stderr, &unit) else {
+                let Some(number) = job_failed(&capture.stderr, &unit) else {
                     return Err(failure);
                 };
                 Ok(StartOutcome::JobFailed {
-                    job,
+                    job: Job::new(number, manager),
                     failed: Error::NotStarted {
                         id: id.to_string(),
                         keep_alive,
@@ -808,17 +823,19 @@ impl Systemctl {
     }
 
     /// A task's start: `systemctl start --no-block`, which returns once the manager has enqueued the
-    /// job, and the number of that job. It never waits for the run, under any budget: the run is over
-    /// when its program is, which is not when a start returns.
-    pub(super) fn start_job(&self, id: &str, held: &mut Held) -> Result<u64> {
+    /// job, and that job. It never waits for the run, under any budget: the run is over when its program
+    /// is, which is not when a start returns.
+    pub(super) fn start_job(&self, id: &str, held: &mut Held) -> Result<Job> {
         let unit = unit_name(id, UnitKind::Service);
+        let manager = self.require_supported(held)?;
         match self.run_verb("start", &unit, Budget::Immediate, Budget::Immediate.start(), held)? {
             Finished::Exited { status, capture } if status.success() => {
                 took("start", &unit, &capture)?;
-                job_number(&capture.stderr).ok_or_else(|| Error::NotEnqueued {
+                let number = job_number(&capture.stderr).ok_or_else(|| Error::NotEnqueued {
                     request: format!("systemctl start {unit}"),
                     diagnostic: Some("it announced a job with no number".to_string()),
-                })
+                })?;
+                Ok(Job::new(number, manager))
             }
             Finished::Exited { status, capture } => Err(failed("start", &unit, status, &capture)),
             Finished::Expired | Finished::Left(_) => {
@@ -1124,7 +1141,7 @@ impl Systemctl {
 
     /// Whether the manager still holds the job `job`, queued or running: `systemctl list-jobs` lists
     /// every one. A job that was canceled leaves no journal entry, so this is where its end shows.
-    pub(super) fn job_exists(&self, job: u64) -> Result<bool> {
+    pub(super) fn job_exists(&self, job: Job) -> Result<bool> {
         let (status, capture) = self.completed(Purpose::Read, &["list-jobs", "--no-legend"], &mut Held::default())?;
         if !status.success() {
             return Err(Error::command(
@@ -1135,7 +1152,7 @@ impl Systemctl {
         }
         Ok(String::from_utf8_lossy(&capture.stdout)
             .lines()
-            .any(|line| line.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) == Some(job)))
+            .any(|line| line.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) == Some(job.number())))
     }
 }
 

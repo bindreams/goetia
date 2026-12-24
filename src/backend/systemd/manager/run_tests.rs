@@ -30,6 +30,7 @@ fn starting(job: u32, invocation: &str, cursor: &str) -> Entry {
         ("JOB_ID", &job.to_string()),
         ("INVOCATION_ID", invocation),
         ("__CURSOR", cursor),
+        ("__MONOTONIC_TIMESTAMP", "2000"),
     ])
 }
 
@@ -42,6 +43,7 @@ fn job_ended(job: u32, invocation: &str, result: &str) -> Entry {
         ("JOB_RESULT", result),
         ("INVOCATION_ID", invocation),
         ("MESSAGE", "x.service: Failed to start."),
+        ("__MONOTONIC_TIMESTAMP", "2000"),
     ])
 }
 
@@ -186,10 +188,15 @@ fn a_start_that_joined_an_in_flight_job_follows_that_runs_invocation() {
         ("JOB_ID", "7"),
         ("INVOCATION_ID", "inv-in-flight"),
         ("__CURSOR", "c0"),
-        ("__REALTIME_TIMESTAMP", "1"),
+        // Just after the manager's start, which is before the request.
+        ("__MONOTONIC_TIMESTAMP", "1001"),
     ]);
     let journal = JournalFake::new(Vec::new()).follows(vec![
-        Entry::of(&[("JOB_ID", "7"), ("MESSAGE", "a line about the job that is neither")]),
+        Entry::of(&[
+            ("JOB_ID", "7"),
+            ("MESSAGE", "a line about the job that is neither"),
+            ("__MONOTONIC_TIMESTAMP", "1001"),
+        ]),
         old,
     ]);
 
@@ -246,6 +253,7 @@ fn a_journal_failure_after_the_request_is_in_doubt_and_reached() {
                 ("MESSAGE_ID", STARTING),
                 ("JOB_ID", "7"),
                 ("__CURSOR", "c1"),
+                ("__MONOTONIC_TIMESTAMP", "2000"),
             ])]),
         ),
     ] {

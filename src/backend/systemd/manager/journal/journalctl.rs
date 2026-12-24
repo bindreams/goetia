@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
-use super::{Cursor, Entries, Entry, Follower, Journal, Match, RotationCheck, Scope, Stop};
+use super::{Cursor, Entries, Entry, Follower, JOB_ID, Journal, Match, RotationCheck, Scope, Stop};
 use crate::backend::bounded::{self, Finished, Reservation};
 use crate::backend::client::{Client as _, ClientError, Real, Wait};
 use crate::backend::systemd::manager::systemctl::environment;
@@ -273,8 +273,8 @@ fn arguments(scope: Scope, options: &[&str], after: Option<&Cursor>, matches: &[
             .copied()
             .chain(manager.then_some("--system"))
             .chain(options.iter().copied())
-            // Job numbers restart with each boot.
-            .chain(matches.iter().any(|m| m.is("JOB_ID")).then_some("-b"))
+            // Every boot's manager has a job of that number. `Job` tells those of one boot apart.
+            .chain(matches.iter().any(|m| m.is(JOB_ID)).then_some("-b"))
             .map(str::to_string)
             .collect(),
         after: after.cloned(),

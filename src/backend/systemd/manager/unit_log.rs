@@ -1,10 +1,10 @@
-//! What the journal has of a start that failed, found by the number of the start's job: systemd puts it on the entry
+//! What the journal has of a start that failed, found by the start's job ([`Job`]): systemd puts its number on the entry
 //! that begins the run and on the one that ends the job.
 
 use std::collections::VecDeque;
 use std::io;
 
-use super::journal::{Entry, Follower, Journal, Match, RESTART_SCHEDULED, RotationCheck, STARTING, Scope, lacks};
+use super::journal::{Entry, Follower, Job, Journal, Match, RESTART_SCHEDULED, RotationCheck, STARTING, Scope, lacks};
 use super::{UnitKind, unit_name};
 use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
@@ -17,11 +17,11 @@ use crate::manager::{Budget, Excerpt, Line, LogPlace};
 /// journald stores an entry some time after it was sent, so the end of the job is waited for: to `deadline`, and for no
 /// longer than [`Budget::DEFAULT`], since the start is over and only its report is late. `journalctl --sync` is not
 /// asked: where units write without a pause it may not return.
-pub(super) fn failed_start(journal: &dyn Journal, id: &str, job: u64, deadline: Deadline) -> Excerpt {
+pub(super) fn failed_start(journal: &dyn Journal, id: &str, job: Job, deadline: Deadline) -> Excerpt {
     let unit = unit_name(id, UnitKind::Service);
     let latest = Budget::DEFAULT.start();
     let deadline = if deadline.ends_before(latest) { deadline } else { latest };
-    let lines = lines_of_job(journal, &unit, &job.to_string(), deadline);
+    let lines = lines_of_job(journal, &unit, job, deadline);
     let place = LogPlace::Journal { unit };
     match lines {
         Ok(lines) => Excerpt::Lines {
@@ -36,18 +36,10 @@ pub(super) fn failed_start(journal: &dyn Journal, id: &str, job: u64, deadline: 
     }
 }
 
-fn lines_of_job(journal: &dyn Journal, unit: &str, job: &str, deadline: Deadline) -> Result<Vec<Line>> {
+fn lines_of_job(journal: &dyn Journal, unit: &str, job: Job, deadline: Deadline) -> Result<Vec<Line>> {
     let mut draws = Reservation::make(0, 2).map_err(|e| Error::os("make a file for `journalctl`'s diagnostics", e))?;
-    let of_job = [Match::new("UNIT", unit), Match::new("JOB_ID", job)];
-    let ends = journal
-        .follow(
-            Scope::Manager,
-            &of_job,
-            None,
-            RotationCheck::Throughout,
-            deadline,
-            &mut draws,
-        )
+    let ends = job
+        .follow(journal, unit, RotationCheck::Throughout, deadline, &mut draws)
         .and_then(|mut follower| ends_of_job(follower.as_mut()))
         .map_err(before_the_end)?;
     let mut last = LastLines::default();
@@ -66,6 +58,7 @@ fn lines_of_job(journal: &dyn Journal, unit: &str, job: &str, deadline: Deadline
         &mut draws,
     )?;
     let run = starting.get("INVOCATION_ID");
+    let number = job.number().to_string();
     let mut ended = false;
     while let Some(entry) = entries.next()? {
         // A unit's process can write any field but one with a leading `_`.
@@ -74,7 +67,7 @@ fn lines_of_job(journal: &dyn Journal, unit: &str, job: &str, deadline: Deadline
             if ended && matches!(entry.get("MESSAGE_ID"), Some(RESTART_SCHEDULED | STARTING)) {
                 break;
             }
-            ended |= entry.get("JOB_ID") == Some(job) && ends_as_failed(&entry);
+            ended |= entry.get("JOB_ID") == Some(&number) && ends_as_failed(&entry);
         } else if entry.get("_SYSTEMD_UNIT") == Some(unit)
             && entry.get("_SYSTEMD_INVOCATION_ID").is_some_and(|of| Some(of) != run)
         {

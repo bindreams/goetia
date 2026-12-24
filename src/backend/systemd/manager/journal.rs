@@ -62,6 +62,7 @@ pub(super) struct Match {
 
 impl Match {
     pub(super) fn new(name: &'static str, value: impl Into<String>) -> Match {
+        debug_assert_ne!(name, JOB_ID, "a job's entries are read through `Job`");
         Match {
             name,
             value: value.into(),
@@ -74,6 +75,14 @@ impl Match {
         Match::new("--unit", unit)
     }
 
+    /// Every entry with the job number `number`, of an older manager's job too: only [`Job`] can tell them apart.
+    fn of_number(number: u64) -> Match {
+        Match {
+            name: JOB_ID,
+            value: number.to_string(),
+        }
+    }
+
     /// The argument `journalctl` takes it as.
     pub(super) fn argument(&self) -> String {
         format!("{}={}", self.name, self.value)
@@ -84,6 +93,9 @@ impl Match {
         self.name == field
     }
 }
+
+/// The field with the number of the job an entry is of.
+const JOB_ID: &str = "JOB_ID";
 
 /// Where in the journal an entry is: its `__CURSOR`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +194,68 @@ pub(super) fn lacks(what: &str) -> Error {
     }
 }
 
+// Job =================================================================================================================
+
+/// When the running manager started: its `UserspaceTimestampMonotonic`, in microseconds of the kernel's monotonic clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ManagerStart(u64);
+
+impl ManagerStart {
+    /// The property's value as `systemctl show` prints it. `None` for what is no time, and for `0`, which is how systemd
+    /// writes a time that was never set: it sets this one first thing, before it can be asked.
+    pub(super) fn parse(value: &str) -> Option<ManagerStart> {
+        value.parse().ok().filter(|micros| *micros != 0).map(ManagerStart)
+    }
+}
+
+/// A job of the running manager.
+///
+/// Its number alone does not name it. Numbers restart with the manager, and a container's manager can restart within
+/// one boot of the kernel, whose id the container has, so a journal that outlives the container has older jobs of the
+/// same number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Job {
+    number: u64,
+    manager: ManagerStart,
+}
+
+impl Job {
+    pub(super) fn new(number: u64, manager: ManagerStart) -> Job {
+        Job { number, manager }
+    }
+
+    pub(super) fn number(self) -> u64 {
+        self.number
+    }
+
+    fn query(self, unit: &str) -> [Match; 2] {
+        [Match::new("UNIT", unit), Match::of_number(self.number)]
+    }
+
+    /// The manager's entries of this job of `unit`, as [`Journal::follow`] gives them.
+    pub(super) fn follow(
+        self,
+        journal: &dyn Journal,
+        unit: &str,
+        check: RotationCheck,
+        deadline: Deadline,
+        draws: &mut Reservation,
+    ) -> Result<Box<dyn Follower>> {
+        journal.follow(Scope::Manager, &self.query(unit), None, check, deadline, draws)
+    }
+
+    /// The manager's entries of this job of `unit`, as [`Journal::read_after`] gives them.
+    pub(super) fn read(
+        self,
+        journal: &dyn Journal,
+        unit: &str,
+        deadline: Deadline,
+        draws: &mut Reservation,
+    ) -> Result<Box<dyn Entries>> {
+        journal.read_after(Scope::Manager, &self.query(unit), None, deadline, draws)
+    }
+}
+
 // Journal =============================================================================================================
 
 /// Which of the journal's files a query reads. The one place the choice is made is `Journalctl`'s
@@ -230,8 +304,8 @@ pub(super) trait Journal: Send + Sync {
     /// when journald has already deleted the last entry given.
     ///
     /// It ends only when stopped ([`Follower::stop`]) or dropped, and is an `Err` where `deadline` passes
-    /// first. A query on `JOB_ID` is bound to the current boot, since job numbers restart with it. The
-    /// `journalctl` writes its diagnostics to a temp file drawn from `draws`, which the caller made before it
+    /// first. A query on `JOB_ID` is bound to the current boot, which can still hold older jobs of the same
+    /// number: [`Job`] reads one job's entries. The `journalctl` writes its diagnostics to a temp file drawn from `draws`, which the caller made before it
     /// sent anything.
     fn follow(
         &self,

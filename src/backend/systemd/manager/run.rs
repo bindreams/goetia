@@ -3,7 +3,7 @@
 //!
 //! The facts it rests on were measured (see the knowledge base). In short:
 //!
-//! - The start request's job number finds the run: the "Starting" entry with that `JOB_ID` has its
+//! - The start request's job finds the run ([`Job`]): the job's "Starting" entry has the run's
 //!   `INVOCATION_ID`. A job that ends with a result and no Starting entry never began a run, and its
 //!   entries carry the *previous* run's invocation, which is never used ([`Error::RunNotStarted`]).
 //!   A job canceled before it ran writes no entry at all: its end is that the manager no longer holds
@@ -56,7 +56,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use super::journal::{
-    Cursor, Ending, Entry, Follower, Journal, Match, RotationCheck, STARTING, Scope, Stop, ending_of, lacks,
+    Cursor, Ending, Entry, Follower, Job, Journal, Match, RotationCheck, STARTING, Scope, Stop, ending_of, lacks,
     terminal_matches,
 };
 use super::systemctl::{Held, Systemctl};
@@ -186,7 +186,7 @@ const JOB_RECHECK: Duration = Duration::from_millis(100);
 
 /// What the thread that watches the start job is handed.
 struct JobWatch {
-    job: u64,
+    job: Job,
     systemctl: Arc<Systemctl>,
     /// Closed when the Starting entry or the end of the job has been found.
     found: Receiver<()>,
@@ -291,21 +291,13 @@ fn started_by(entry: &Entry, id: &Id) -> Result<Option<String>> {
 /// longer holds it. The watcher thread looks for that while the entries are followed, and ends the
 /// follower when it is gone; the journal is then synced and read once more, since entries written
 /// before the job ended may not be stored yet, and a job with none after that was canceled.
-fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobEnding<'_>) -> Result<String> {
+fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: Job, ending: JobEnding<'_>) -> Result<String> {
     let JobEnding {
         draws,
         watcher,
         systemctl,
     } = ending;
-    let query = [Match::new("UNIT", unit), Match::new("JOB_ID", job.to_string())];
-    let mut follower = journal.follow(
-        Scope::Manager,
-        &query,
-        None,
-        RotationCheck::AtStart,
-        Budget::Unbounded.start(),
-        draws,
-    )?;
+    let mut follower = job.follow(journal, unit, RotationCheck::AtStart, Budget::Unbounded.start(), draws)?;
     let (found, searching) = crossbeam_channel::bounded::<()>(0);
     let (ended, job_ended) = crossbeam_channel::bounded::<Result<()>>(1);
     let (done, watcher_done) = crossbeam_channel::bounded::<()>(0);
@@ -340,7 +332,7 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: u64, ending: JobE
     match job_ended.try_recv() {
         Ok(Ok(())) => {
             journal.sync()?;
-            let mut entries = journal.read_after(Scope::Manager, &query, None, Budget::Unbounded.start(), draws)?;
+            let mut entries = job.read(journal, unit, Budget::Unbounded.start(), draws)?;
             while let Some(entry) = entries.next()? {
                 if let Some(started) = started_by(&entry, id)? {
                     return Ok(started);

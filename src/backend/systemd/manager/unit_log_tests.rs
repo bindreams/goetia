@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::super::journal::fake::{Fake, Log};
 use super::super::journal::{Journalctl, RESTART_SCHEDULED, RotationCheck, STARTING};
-use super::super::systemctl::systemctl_tests::gate_then;
+use super::super::systemctl::systemctl_tests::{gate_then, job_of_the_gate};
 use super::super::task::task_tests::{fragment, manager, service_spec};
 use super::*;
 use crate::backend::Backend as _;
@@ -28,7 +28,7 @@ fn unbounded() -> Deadline {
 
 /// What `journal` has of the start.
 fn found(journal: &Fake) -> Excerpt {
-    failed_start(journal, "x", 7, unbounded())
+    failed_start(journal, "x", job_of_the_gate(7), unbounded())
 }
 
 /// An entry of systemd's own that says `message`, as the journal of 255 holds it.
@@ -51,13 +51,22 @@ fn starting(message: &str, job: &str, run: &str) -> Entry {
             ("JOB_ID", job),
             ("INVOCATION_ID", run),
             ("__CURSOR", message),
+            ("__MONOTONIC_TIMESTAMP", "2000"),
         ],
     )
 }
 
 /// systemd ends a part of the job `job` as `result`.
 fn ended(message: &str, id: &str, job: &str, result: &str) -> Entry {
-    of_the_manager(message, &[("MESSAGE_ID", id), ("JOB_ID", job), ("JOB_RESULT", result)])
+    of_the_manager(
+        message,
+        &[
+            ("MESSAGE_ID", id),
+            ("JOB_ID", job),
+            ("JOB_RESULT", result),
+            ("__MONOTONIC_TIMESTAMP", "2000"),
+        ],
+    )
 }
 
 fn failed(message: &str) -> Entry {
@@ -283,8 +292,8 @@ fn journalctl_is_asked_for_the_job_and_then_for_the_unit() {
     let script = format!(
         r#"case "$*" in
             *" -f "*)
-                printf '{{"_PID":"1","__CURSOR":"c","MESSAGE_ID":"{STARTING}","JOB_ID":"7","MESSAGE":"%s"}}\n' "$*"
-                printf '{{"_PID":"1","__CURSOR":"d","JOB_ID":"7","JOB_RESULT":"failed"}}\n'
+                printf '{{"_PID":"1","__CURSOR":"c","__MONOTONIC_TIMESTAMP":"2000","MESSAGE_ID":"{STARTING}","JOB_ID":"7","MESSAGE":"%s"}}\n' "$*"
+                printf '{{"_PID":"1","__CURSOR":"d","__MONOTONIC_TIMESTAMP":"2000","JOB_ID":"7","JOB_RESULT":"failed"}}\n'
                 exec sleep 20;;
             *) printf '{{"MESSAGE":"%s"}}\n' "$*";;
         esac"#
@@ -295,7 +304,7 @@ fn journalctl_is_asked_for_the_job_and_then_for_the_unit() {
     );
 
     assert_eq!(
-        text_of(failed_start(&journal, "x", 7, unbounded())),
+        text_of(failed_start(&journal, "x", job_of_the_gate(7), unbounded())),
         [
             "unknown[1]: -a -o json --no-pager --system -f -n all -b UNIT=x.service JOB_ID=7 _PID=1",
             "unknown: -a -o json --no-pager --after-cursor=c --unit=x.service",
@@ -399,11 +408,18 @@ fn a_journal_that_cannot_be_read_is_unread() {
 /// The end of the job may never come: the journal keeps nothing of systemd's, or is far behind.
 #[skuld::test]
 fn a_journal_that_does_not_show_the_end_in_time_is_unread() {
-    let starting = format!(r#"printf '{{"__CURSOR":"c","MESSAGE_ID":"{STARTING}","JOB_ID":"7"}}\n'; exec sleep 20"#);
+    let starting = format!(
+        r#"printf '{{"__CURSOR":"c","__MONOTONIC_TIMESTAMP":"2000","MESSAGE_ID":"{STARTING}","JOB_ID":"7"}}\n'; exec sleep 20"#
+    );
     for script in ["exec sleep 20", &starting] {
         let journal = Journalctl::of(["/bin/sh", "-c", script].map(str::to_string).to_vec(), Vec::new());
 
-        let excerpt = failed_start(&journal, "x", 7, Budget::Bounded(Duration::from_millis(50)).start());
+        let excerpt = failed_start(
+            &journal,
+            "x",
+            job_of_the_gate(7),
+            Budget::Bounded(Duration::from_millis(50)).start(),
+        );
 
         let Excerpt::Unread { error, .. } = excerpt else {
             panic!("{script}: {excerpt:?}");
@@ -423,7 +439,7 @@ fn the_wait_for_the_journal_ends_with_the_verbs_and_after_ten_seconds() {
         let journal = no_journal()
             .follows(vec![starting("starting", "7", "ours"), failed("failed")])
             .then_reads(vec![failed("failed")]);
-        lines_of(failed_start(&journal, "x", 7, deadline));
+        lines_of(failed_start(&journal, "x", job_of_the_gate(7), deadline));
         journal.deadlines()
     };
     let soon = Budget::Bounded(Duration::from_secs(5)).start();

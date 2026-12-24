@@ -1063,7 +1063,8 @@ fn goetia_on_systemd(manager: u32, client: u32, args: &[&str]) -> std::process::
     let fake = dir.path().join("systemctl");
     let script = format!(
         "#!/bin/sh\n\
-         [ \"$*\" = 'show --property=Version --value' ] && {{ echo {manager}; exit 0; }}\n\
+         [ \"$*\" = 'show --property=Version --property=UserspaceTimestampMonotonic' ] && \
+         {{ echo Version={manager}; echo UserspaceTimestampMonotonic=1; exit 0; }}\n\
          [ \"$*\" = --version ] && {{ echo 'systemd {client} ({client})'; exit 0; }}\n\
          echo \"stand-in: unexpected systemctl $*\" >&2; exit 99\n"
     );
