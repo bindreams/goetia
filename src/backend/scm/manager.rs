@@ -96,6 +96,7 @@
 
 pub(in crate::backend::scm) mod identity;
 pub(in crate::backend::scm) mod registry;
+mod service_log;
 pub(crate) mod task;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use identity::service_account_sid;
@@ -126,11 +127,12 @@ use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
 use self::identity::{Answer, DaemonAccount};
 use self::registry::RegistryReadOutcome;
+use self::service_log::LogMark;
 use self::task::{Com, Purpose, TaskApi, TaskRun, TaskSnapshot, combined, refuse_held_records_at, task_beside, which};
 use super::exit_status::ERROR_SERVICE_DOES_NOT_EXIST;
 use super::wait::{
-    EndProcessOutcome, IncompleteStop, ProcessWaitFailure, SettleError, StopAndAwaitExitOutcome, StopSent, Waited,
-    end_on_incomplete_stop, end_process,
+    EndProcessOutcome, FailedStart, IncompleteStop, ProcessWaitFailure, SettleError, ShimKind, StopAndAwaitExitOutcome,
+    StopSent, Waited, end_on_incomplete_stop, end_process,
 };
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::scm::default_log;
@@ -157,8 +159,9 @@ use crate::backend::{
 };
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{Error, PromptAbsence, Reason, Result, carried_composite, os_error_in, target_failed};
+use crate::error::{Error, PromptAbsence, Reason, Result, StartAccount, carried_composite, os_error_in, target_failed};
 use crate::manager::budget::{self, Deadline};
+use crate::manager::log_tail::with_log;
 use crate::manager::{Budget, DaemonStatus, Installed, RunInFlight, State, Status, Step};
 use crate::shim::HostCommand;
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, Protocol, User};
@@ -708,12 +711,20 @@ impl Scm {
         // First, so the wait is counted from the verb's entry. What it bounds is the wait:
         // `start_via_notify` issues the start whatever is left of it.
         let deadline = budget.start();
+        // A start that does not wait learns of no failure.
+        let mark = budget
+            .waits()
+            .then(|| LogMark::of_service(snapshot.id().as_str(), snapshot.blob().ok(), program_data(), deadline));
         let answer = runs_a_shim(&snapshot);
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
             .map_err(|e| Error::os(format!("open `{id}` to start it"), e))?;
         start_on(&mut actor, &id, budget, deadline, &answer, || {
             self.forget_refused(|| configured_account_sid(&id))
+        })
+        .map_err(|failed| match mark {
+            Some(mark) => with_log(failed, || mark.since(deadline)),
+            None => failed,
         })
     }
 
@@ -1144,7 +1155,8 @@ pub(crate) fn read_spec_blob(id: &str) -> Result<Option<Blob>> {
 /// The wait of `start` once SCM is open: a request alone without a budget to wait with, otherwise
 /// [`start_via_notify`](super::wait::start_via_notify) in the vocabulary `answer` ([`runs_a_shim`])
 /// gives it. A start SCM refuses because the account cannot log on is [`Error::ServiceLogonFailed`], after
-/// `refused`, which forgets the prompt's answer for the account ([`Scm::forget_refused`]).
+/// `refused`, which forgets the prompt's answer for the account ([`Scm::forget_refused`]). A service that stopped
+/// before it ran, or whose start SCM tried and failed, is [`Error::NotStarted`] over what SCM says ([`FailedStart`]).
 pub(super) fn start_on<A: super::wait::ScmActor>(
     actor: &mut A,
     id: &Id,
@@ -1159,15 +1171,23 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
         // more, per the trait doc comment.
         return super::wait::request_start(actor).map_err(|e| start_refused(id, e, refused));
     }
-    let (kind, unreadable) = start_kind(answer);
-    let waited = super::wait::start_via_notify(actor, deadline, kind)
-        .map_err(|e| failed_start(id, start_refused(id, e, refused), kind, unreadable.clone()))?;
+    let unreadable = answer.blob_error.clone();
+    let waited = super::wait::start_via_notify(actor, deadline, answer.kind).map_err(|e| {
+        let failed = match carried_composite::<FailedStart>(&e) {
+            Some(_) => Error::NotStarted {
+                id: id.to_string(),
+                account: StartAccount::Manager(Box::new(Error::RawOs { os: e })),
+            },
+            None => start_refused(id, e, refused),
+        };
+        failed_start(id, failed, answer.kind, unreadable.clone())
+    })?;
     match waited {
         Waited::Confirmed => Ok(()),
         Waited::Expired => Err(failed_start(
             id,
             budget::timed_out(id.as_str(), "running", budget),
-            kind,
+            answer.kind,
             unreadable,
         )),
     }
@@ -1243,27 +1263,18 @@ pub(super) fn stop_on<A: super::wait::ScmActor, P: HeldProcess>(
     })
 }
 
-/// The kind `start_via_notify` reads a `Stopped`-before-`Running` by, and why the blob could not say:
-/// the shim's vocabulary for a [`ShimKind::Shim`], and for anything else, a service not known to run
-/// a shim, as strict as `protocol: native`. A service whose blob would not decode says why when its start
-/// fails, whichever kind it was judged as.
-fn start_kind(answer: &ShimAnswer) -> (Protocol, Option<Arc<Error>>) {
-    let kind = match answer.kind {
-        ShimKind::Shim => Protocol::Plain,
-        ShimKind::NotShim | ShimKind::Unknown => Protocol::Native,
-    };
-    (kind, answer.blob_error.clone())
-}
-
 /// `failed`, a `start` that did not succeed (a failed wait or a timeout). When the blob was unreadable
 /// the start was judged without it, as `kind` says, and the error says why: neither is what a service
 /// whose blob reads would have been told.
-fn failed_start(id: &Id, failed: Error, kind: Protocol, unreadable: Option<Arc<Error>>) -> Error {
+fn failed_start(id: &Id, failed: Error, kind: ShimKind, unreadable: Option<Arc<Error>>) -> Error {
     match unreadable {
         None => failed,
         Some(blob) => Error::StartJudgedWithoutBlob {
             id: id.to_string(),
-            judged_as: kind,
+            judged_as: match kind {
+                ShimKind::Shim => Protocol::Plain,
+                ShimKind::NotShim | ShimKind::Unknown => Protocol::Native,
+            },
             blob,
             source: Box::new(failed),
         },
@@ -2071,16 +2082,6 @@ fn registered_shim(image: Result<String>) -> Result<Option<PathBuf>> {
     }
 }
 
-/// Whether a service's process is a goetia shim, from the service's own record and, when that cannot
-/// say, from the image it is registered with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ShimKind {
-    Shim,
-    NotShim,
-    /// Neither the blob nor the image could be read.
-    Unknown,
-}
-
 /// [`ShimKind`], with the error of the blob if it would not decode, so that no caller drops it.
 pub(super) struct ShimAnswer {
     kind: ShimKind,
@@ -2108,8 +2109,8 @@ fn runs_a_shim(snapshot: &ScmSnapshot) -> ShimAnswer {
 }
 
 /// The blob's `protocol: plain` when it decodes: a `StandaloneShim` host is a shim whatever its file is
-/// called. Otherwise the registered `image`'s file name: a shim host is one, an exe of the user's own is
-/// not, and an image that could not be read (`None`) leaves it [`Unknown`](ShimKind::Unknown).
+/// called. Otherwise the registered `image`'s file name: a shim host's name makes it a shim. Any other exe can be a `StandaloneShim`
+/// host, so it leaves the answer [`Unknown`](ShimKind::Unknown), as an image that could not be read (`None`) does.
 pub(super) fn shim_answer(
     blob: std::result::Result<&Blob, &Arc<Error>>,
     image: impl FnOnce() -> Option<String>,
@@ -2125,9 +2126,8 @@ pub(super) fn shim_answer(
         },
         Err(error) => ShimAnswer {
             kind: match image() {
-                None => ShimKind::Unknown,
                 Some(image) if shim_host(&image).is_some() => ShimKind::Shim,
-                Some(_) => ShimKind::NotShim,
+                Some(_) | None => ShimKind::Unknown,
             },
             blob_error: Some(Arc::clone(error)),
         },

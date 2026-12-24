@@ -4,15 +4,21 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _};
+use std::os::fd::AsFd as _;
 use std::os::unix::fs::DirEntryExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::{Cursor, Entries, Entry, Follower, Journal, Match, RotationCheck, Scope, Stop};
+use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+use super::{Cursor, Entries, Entry, Follower, JOB_ID, Journal, Match, RanOut, RotationCheck, Scope, Stop};
 use crate::backend::bounded::{self, Finished, Reservation};
 use crate::backend::client::{Client as _, ClientError, Real, Wait};
 use crate::backend::systemd::manager::systemctl::environment;
 use crate::error::{Error, Result};
+use crate::manager::Budget;
+use crate::manager::budget::Deadline;
 
 /// What every query passes: all of every field (`-a`), as JSON, with no pager.
 const COMMON: [&str; 4] = ["-a", "-o", "json", "--no-pager"];
@@ -49,12 +55,13 @@ impl Journalctl {
     }
 
     /// A `journalctl` with `arguments`, started, its output read by the caller and its diagnostics written to
-    /// `stderr`.
-    fn query(&self, arguments: Arguments, kind: QueryKind, stderr: File) -> Result<Lines> {
+    /// `stderr`. Nothing of it is waited for past `deadline`.
+    fn query(&self, arguments: Arguments, kind: QueryKind, deadline: Deadline, stderr: File) -> Result<Lines> {
         let query = Query {
             program: self.program.clone(),
             arguments,
             directories: self.directories.clone(),
+            deadline,
             stderr,
         };
         let Started { before, child, stdout } = query.start()?;
@@ -107,6 +114,8 @@ struct Query {
     arguments: Arguments,
     /// Where the journal's files are.
     directories: Vec<PathBuf>,
+    /// Bounds the whole query, restarts included: once passed, nothing is started or read.
+    deadline: Deadline,
     /// What the `journalctl` wrote on stderr, which is only read for the error of a failed exit.
     stderr: File,
 }
@@ -132,6 +141,9 @@ impl Query {
     }
 
     fn start(&self) -> Result<Started> {
+        if self.deadline.expired() {
+            return Err(ran_out());
+        }
         let spawn_failed = |e: cosca::error::Error| Error::spawn(self.command(), e);
         let before = journal_files(&self.directories)?;
         let argv = self.argv();
@@ -226,6 +238,10 @@ pub(super) fn unlisted_kind(error: io::Error) -> io::Result<io::ErrorKind> {
     }
 }
 
+fn ran_out() -> Error {
+    Error::os("read the journal", RanOut)
+}
+
 /// A temp file for a `journalctl`'s diagnostics, made by the caller.
 fn diagnostics() -> Result<File> {
     tempfile::tempfile().map_err(|e| Error::os("make a file for `journalctl`'s diagnostics", e))
@@ -252,8 +268,8 @@ fn arguments(scope: Scope, options: &[&str], after: Option<&Cursor>, matches: &[
             .copied()
             .chain(manager.then_some("--system"))
             .chain(options.iter().copied())
-            // Job numbers restart with each boot.
-            .chain(matches.iter().any(|m| m.is("JOB_ID")).then_some("-b"))
+            // Every boot's manager has a job of that number. `Job` tells those of one boot apart.
+            .chain(matches.iter().any(|m| m.is(JOB_ID)).then_some("-b"))
             .map(str::to_string)
             .collect(),
         after: after.cloned(),
@@ -271,6 +287,7 @@ impl Journal for Journalctl {
         Ok(Box::new(self.query(
             arguments(Scope::Manager, &["-r"], None, matches),
             QueryKind::Read,
+            Budget::Unbounded.start(),
             diagnostics()?,
         )?))
     }
@@ -281,11 +298,13 @@ impl Journal for Journalctl {
         matches: &[Match],
         after: Option<&Cursor>,
         check: RotationCheck,
+        deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
         Ok(Box::new(self.query(
             arguments(scope, &["-f", "-n", "all"], after, matches),
             QueryKind::Follow(check),
+            deadline,
             drawn(draws)?,
         )?))
     }
@@ -295,11 +314,13 @@ impl Journal for Journalctl {
         scope: Scope,
         matches: &[Match],
         cursor: Option<&Cursor>,
+        deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Entries>> {
         Ok(Box::new(self.query(
             arguments(scope, &[], cursor, matches),
             QueryKind::Read,
+            deadline,
             drawn(draws)?,
         )?))
     }
@@ -309,6 +330,7 @@ impl Journal for Journalctl {
         let mut lines = self.query(
             arguments(Scope::Output, &["-n", "1"], None, &[]),
             QueryKind::Read,
+            Budget::Unbounded.start(),
             diagnostics()?,
         )?;
         lines.next()?.map(|entry| entry.cursor()).transpose()
@@ -474,12 +496,41 @@ impl Lines {
 
     /// What was read and not yet taken, waiting for output where there is none; empty at its end.
     fn fill(&mut self) -> Result<&[u8]> {
+        if self.lines.buffer().is_empty() {
+            self.wait_for_output()?;
+        }
         while let Err(e) = self.lines.fill_buf() {
             if e.kind() != io::ErrorKind::Interrupted {
                 return Err(Error::os("read from `journalctl`", e));
             }
         }
         Ok(self.lines.buffer())
+    }
+
+    /// Waits until the `journalctl` has written something, or has closed its output. `Err` where the query's deadline
+    /// passes first, or has passed, whatever there is to read by then.
+    fn wait_for_output(&self) -> Result<()> {
+        let mut output = [PollFd::new(self.lines.get_ref().as_fd(), PollFlags::POLLIN)];
+        let mut failed = None;
+        let woken = self.query.deadline.sleep_until_woken(|millis| {
+            // One poll takes fewer milliseconds than a deadline can have left; the rest is slept in the next.
+            let timeout = millis.map_or(PollTimeout::NONE, |millis| {
+                PollTimeout::try_from(millis).unwrap_or(PollTimeout::MAX)
+            });
+            match poll(&mut output, timeout) {
+                Ok(ready) => ready > 0,
+                Err(Errno::EINTR) => false,
+                Err(e) => {
+                    failed = Some(e);
+                    true
+                }
+            }
+        });
+        match failed {
+            Some(e) => Err(Error::os("wait for `journalctl`'s output", io::Error::from(e))),
+            None if woken => Ok(()),
+            None => Err(ran_out()),
+        }
     }
 
     /// Ends the `journalctl` that runs and starts another in its place, unchecked, or `false` where a
@@ -517,7 +568,14 @@ impl Lines {
     /// said.
     fn finish(&mut self) -> Result<()> {
         let command = self.query.command();
-        let status = self.child().wait().map_err(|e| Error::spawn(command.clone(), e))?;
+        let child = self.child();
+        let ended = match self.query.deadline.at() {
+            None => child.wait().map(Some),
+            Some(at) => child.wait_deadline(at),
+        };
+        let Some(status) = ended.map_err(|e| Error::spawn(command.clone(), e))? else {
+            return Err(ran_out());
+        };
         if self.running.lock().unwrap().stopped {
             return Ok(());
         }

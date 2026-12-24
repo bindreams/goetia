@@ -8,10 +8,11 @@ use std::process::ExitStatus;
 use crate::backend::bounded::{Capture, Finished, Reservation, Role};
 use crate::backend::client::{Client, ClientError, Real, Wait};
 use crate::backend::systemd::SYSTEMD_FLOOR;
-use crate::error::{Error, Result, VersionReading};
+use crate::error::{Error, Result, StartAccount, VersionReading};
 use crate::manager::budget::{self, Deadline};
 use crate::manager::{Budget, DaemonStatus, State, Step};
 
+use super::journal::{Job, ManagerStart};
 use super::{UnitKind, unit_name};
 
 // Held ================================================================================================================
@@ -25,10 +26,10 @@ use super::{UnitKind, unit_name};
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     pub(super) draws: Reservation,
-    /// The gate passed on this reservation, so its remaining steps do not ask it again: `restart`'s
-    /// two legs, `uninstall`'s stop, `disable` and `daemon-reload`, and `install --start`'s install,
+    /// Set once the gate has passed on this reservation, to what it found, so its remaining steps do not ask it again:
+    /// `restart`'s two legs, `uninstall`'s stop, `disable` and `daemon-reload`, and `install --start`'s install,
     /// `--enable` and start share one pair of probes. A refusal is not kept, since it ends the verb.
-    gate_passed: bool,
+    passed: Option<ManagerStart>,
 }
 
 impl Held {
@@ -49,7 +50,7 @@ impl Held {
         let needed: usize = steps.iter().map(|step| listeners(*step, budget)).sum();
         Ok(Held {
             draws: Reservation::of_listeners(needed)?,
-            gate_passed: false,
+            passed: None,
         })
     }
 }
@@ -502,13 +503,13 @@ impl Systemctl {
 /// Refuse a systemd older than [`SYSTEMD_FLOOR`]. Asked before goetia writes a unit, and by
 /// [`Systemctl::door`] before every request.
 impl Systemctl {
-    pub(super) fn require_supported(&self, held: &mut Held) -> Result<()> {
-        if held.gate_passed {
-            return Ok(());
+    pub(super) fn require_supported(&self, held: &mut Held) -> Result<ManagerStart> {
+        if let Some(manager) = held.passed {
+            return Ok(manager);
         }
-        self.supported(held)?;
-        held.gate_passed = true;
-        Ok(())
+        let manager = self.supported(held)?;
+        held.passed = Some(manager);
+        Ok(manager)
     }
 }
 
@@ -527,7 +528,10 @@ impl Systemctl {
     /// [`answered`] refuse there — and any other failure to read the manager's version is a
     /// refusal too: a manager that is running and could not be asked is not one goetia can vouch
     /// for.
-    fn supported(&self, held: &mut Held) -> Result<()> {
+    ///
+    /// The answer is when the manager started, asked for with its version so that naming a request's job
+    /// ([`Job`]) costs no extra `systemctl` call.
+    fn supported(&self, held: &mut Held) -> Result<ManagerStart> {
         let (status, capture) = self.completed(Purpose::Probe, &["--version"], held)?;
         if !status.success() {
             return Err(Error::Step {
@@ -537,22 +541,32 @@ impl Systemctl {
         }
         let client = String::from_utf8_lossy(&capture.stdout);
         let client = client.lines().next().unwrap_or_default();
-        let (status, manager) = self.completed(Purpose::Probe, &["show", "--property=Version", "--value"], held)?;
+        const SHOW: [&str; 3] = ["show", "--property=Version", "--property=UserspaceTimestampMonotonic"];
+        let command = || format!("systemctl {}", SHOW.join(" "));
+        let (status, manager) = self.completed(Purpose::Probe, &SHOW, held)?;
         if !status.success() {
             return Err(Error::Step {
                 what: format!("goetia cannot tell whether the running systemd is {SYSTEMD_FLOOR}+"),
-                source: Box::new(Error::command(
-                    "systemctl show --property=Version --value",
-                    status,
-                    &manager.stderr,
-                )),
+                source: Box::new(Error::command(command(), status, &manager.stderr)),
             });
         }
-        let reported = String::from_utf8_lossy(&manager.stdout);
+        let shown = String::from_utf8_lossy(&manager.stdout);
+        let value = |property: &str| {
+            shown
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .find_map(|(name, value)| (name == property).then_some(value))
+        };
         refusal(
             reading(Source::Client, client),
-            reading(Source::Manager, reported.trim()),
-        )
+            reading(Source::Manager, value("Version").unwrap_or_default()),
+        )?;
+        value("UserspaceTimestampMonotonic")
+            .and_then(ManagerStart::parse)
+            .ok_or_else(|| Error::IncompleteAnswer {
+                command: command(),
+                missing: vec!["UserspaceTimestampMonotonic".to_string()],
+            })
     }
 }
 
@@ -630,6 +644,17 @@ fn job_number(stderr: &[u8]) -> Option<u64> {
     let at = stderr.windows(LINE.len()).position(|w| w == LINE)? + LINE.len();
     let digits: Vec<u8> = stderr[at..].iter().copied().take_while(u8::is_ascii_digit).collect();
     std::str::from_utf8(&digits).ok()?.parse().ok()
+}
+
+/// The start job of `unit` that `stderr`, of a `systemctl start` that failed, says systemd ended as failed. `systemctl`
+/// adds a reason ("because ...") where it knows one; it knows none for a reached `StartLimitBurst=`, nor where the unit
+/// is being tried again by the time it asks. `None` for any other end: a failed dependency or `Assert*=`, or a job that
+/// was cancelled, timed out in the queue or was collected.
+fn job_failed(stderr: &[u8], unit: &str) -> Option<u64> {
+    let job = job_number(stderr)?;
+    String::from_utf8_lossy(stderr)
+        .contains(&format!("Job for {unit} failed"))
+        .then_some(job)
 }
 
 /// Whether [`Systemctl::run_verb`] takes its bounded path under `budget` — the one whose `systemctl`
@@ -743,6 +768,17 @@ fn took(verb: &str, unit: &str, capture: &Capture) -> Result<()> {
     })
 }
 
+/// What [`Systemctl::start_impl`] was told of a start that systemd took.
+#[derive(Debug)]
+pub(super) enum StartOutcome {
+    Started,
+    /// systemd ended the start job `job` with the unit not started: `failed` is the [`Error::NotStarted`] of it.
+    JobFailed {
+        job: Job,
+        failed: Error,
+    },
+}
+
 impl Systemctl {
     /// `systemctl start` blocks until its job completes — the real synchronization primitive, no polling
     /// needed. Idempotent: starting an already-active unit is a no-op that still exits 0. An expiry
@@ -752,28 +788,52 @@ impl Systemctl {
     ///
     /// Every generated service carries `Type=exec` (see `generate::units`'s doc comment for why), so a
     /// bounded `systemctl start` confirms the `exec` itself succeeded — not merely that systemd forked
-    /// the process. A missing executable or missing user comes back as a failed start.
-    pub(super) fn start_impl(&self, id: &str, budget: Budget, deadline: Deadline, held: &mut Held) -> Result<()> {
+    /// the process. A missing executable or missing user comes back as a failed job, which is
+    /// [`Error::NotStarted`] ([`job_failed`]) over systemd's words.
+    pub(super) fn start_impl(
+        &self,
+        id: &str,
+        budget: Budget,
+        deadline: Deadline,
+        held: &mut Held,
+    ) -> Result<StartOutcome> {
         let unit = unit_name(id, UnitKind::Service);
+        let manager = self.require_supported(held)?;
         match self.run_verb("start", &unit, budget, deadline, held)? {
-            Finished::Exited { status, capture } if status.success() => took("start", &unit, &capture),
-            Finished::Exited { status, capture } => Err(failed("start", &unit, status, &capture)),
+            Finished::Exited { status, capture } if status.success() => {
+                took("start", &unit, &capture).map(|()| StartOutcome::Started)
+            }
+            Finished::Exited { status, capture } => {
+                let failure = failed("start", &unit, status, &capture);
+                let Some(number) = job_failed(&capture.stderr, &unit) else {
+                    return Err(failure);
+                };
+                Ok(StartOutcome::JobFailed {
+                    job: Job::new(number, manager),
+                    failed: Error::NotStarted {
+                        id: id.to_string(),
+                        account: StartAccount::Manager(Box::new(failure)),
+                    },
+                })
+            }
             Finished::Expired | Finished::Left(_) => Err(budget::timed_out(id, "running", budget)),
         }
     }
 
     /// A task's start: `systemctl start --no-block`, which returns once the manager has enqueued the
-    /// job, and the number of that job. It never waits for the run, under any budget: the run is over
-    /// when its program is, which is not when a start returns.
-    pub(super) fn start_job(&self, id: &str, held: &mut Held) -> Result<u64> {
+    /// job, and that job. It never waits for the run, under any budget: the run is over when its program
+    /// is, which is not when a start returns.
+    pub(super) fn start_job(&self, id: &str, held: &mut Held) -> Result<Job> {
         let unit = unit_name(id, UnitKind::Service);
+        let manager = self.require_supported(held)?;
         match self.run_verb("start", &unit, Budget::Immediate, Budget::Immediate.start(), held)? {
             Finished::Exited { status, capture } if status.success() => {
                 took("start", &unit, &capture)?;
-                job_number(&capture.stderr).ok_or_else(|| Error::NotEnqueued {
+                let number = job_number(&capture.stderr).ok_or_else(|| Error::NotEnqueued {
                     request: format!("systemctl start {unit}"),
                     diagnostic: Some("it announced a job with no number".to_string()),
-                })
+                })?;
+                Ok(Job::new(number, manager))
             }
             Finished::Exited { status, capture } => Err(failed("start", &unit, status, &capture)),
             Finished::Expired | Finished::Left(_) => {
@@ -1079,7 +1139,7 @@ impl Systemctl {
 
     /// Whether the manager still holds the job `job`, queued or running: `systemctl list-jobs` lists
     /// every one. A job that was canceled leaves no journal entry, so this is where its end shows.
-    pub(super) fn job_exists(&self, job: u64) -> Result<bool> {
+    pub(super) fn job_exists(&self, job: Job) -> Result<bool> {
         let (status, capture) = self.completed(Purpose::Read, &["list-jobs", "--no-legend"], &mut Held::default())?;
         if !status.success() {
             return Err(Error::command(
@@ -1090,7 +1150,7 @@ impl Systemctl {
         }
         Ok(String::from_utf8_lossy(&capture.stdout)
             .lines()
-            .any(|line| line.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) == Some(job)))
+            .any(|line| line.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) == Some(job.number())))
     }
 }
 

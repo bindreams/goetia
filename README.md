@@ -2171,6 +2171,69 @@ confirms differs:
 - **launchd** sits between the two: the pid `launchctl kickstart -p` reports
   is launchd's own fork, taken before the user process reaches its `exec`.
 
+### When a start fails
+
+A `start`, `restart` or `install --start` that waits, and whose service manager
+reports that the service did not start, exits `1`. On Linux and Windows the error
+is followed by the last lines the daemon's log gained during the start:
+
+```text
+error: sample: `sample` did not start: `systemctl start sample.service` failed (exit status: 1): Job for sample.service failed because the control process exited with error code.
+See "systemctl status sample.service" and "journalctl -xeu sample.service" for details.
+last lines of the journal for sample.service since the start:
+    systemd[1]: Starting sample.service - sample...
+    systemd[1]: sample.service: Main process exited, code=exited, status=203/EXEC
+    systemd[1]: sample.service: Failed with result 'exit-code'.
+    systemd[1]: Failed to start sample.service - sample.
+```
+
+| Service                                | Log shown                                                                                                                                       |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| systemd                                | The unit's entries in the system journal, systemd's own included. A `logs:` file is not read.                                                   |
+| Windows, `protocol: plain`             | The `logs:` file, where `goetia-shim` writes why it could not run the command, and `%ProgramData%\Goetia\logs\<id>.log` if it gained lines too. |
+| Windows, `protocol: plain`, no `logs:` | `%ProgramData%\Goetia\logs\<id>.log`.                                                                                                           |
+| Windows, `protocol: native`            | None: goetia keeps no log of the service, and says so.                                                                                          |
+| launchd                                | None.                                                                                                                                           |
+
+At most 10 lines of each log are shown, and at most 4096 bytes of each line. A
+log that gained nothing, that was emptied or replaced, or that goetia cannot
+read, is named with that fact, and the exit code stays `1`.
+
+goetia reads the logs within `--timeout`. Once a start has failed on systemd, it
+waits at most 10 seconds for the journal, also with `--no-timeout`. The journal
+normally has the entries within milliseconds. Where units print thousands of
+lines without a pause, it can be seconds behind, and the error of a failed start
+comes that much later. A log not read by then is reported as unread.
+
+On Windows a `logs:` file is also looked at before the start. If it is on a
+network share that does not answer, the start is sent only once `--timeout` has
+run out, so the command usually exits `4`, with no log. With `--no-timeout` it is
+sent once Windows gives up on the share. A disk of the machine itself that stops
+answering is not covered: goetia waits for it, whatever `--timeout` says.
+
+With `restart: on-failure` or `always`, systemd goes on trying after a failed
+start. The lines shown end where its next try begins.
+
+If the journal has no "Starting" entry for the start, only systemd's "Failed to
+start" line is shown. That is so when systemd refused to try, for example a
+`restart: never` service started more than five times in ten seconds, and when
+the journal does not keep systemd's `info` messages. `journalctl -u <id>` shows
+what else there is. A line that a drop-in's command, such as `ExecStartPre=`,
+wrote can reach the journal after goetia has read it, and is then missing.
+
+On Windows, a service whose metadata goetia cannot read is shown with its
+`%ProgramData%\Goetia\logs\<id>.log`: its `logs:` and `protocol` are not known.
+
+When a unit that a drop-in names in `Requires=` fails, systemd drops the start.
+The daemon may be running all the same, so the error is `systemctl`'s own
+message, with exit code `1` and no log.
+
+No log is shown with `--timeout 0`, which does not wait to see the start fail,
+or when [the wait runs out](#when-the-wait-runs-out). On Windows none is shown
+either when `goetia-shim` recorded that the command may still be running (`0`,
+`1003`), or when Windows refuses the start: the service is disabled, say, or its
+account cannot log on.
+
 ### When the wait runs out
 
 **Exit `4`, not `1`:** neither success nor failure was established. goetia

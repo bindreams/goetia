@@ -633,13 +633,13 @@ fn a_failed_start_names_the_blob_read_error_that_made_it_strict() {
         )
     };
 
-    let plain = failed_start(&id, e(), Protocol::Native, None).report().to_string();
+    let plain = failed_start(&id, e(), ShimKind::NotShim, None).report().to_string();
     assert!(!plain.contains("blob"), "{plain}");
 
     let strict = failed_start(
         &id,
         e(),
-        Protocol::Native,
+        ShimKind::NotShim,
         Some(Arc::new(Error::blob("invalid blob JSON: EOF"))),
     )
     .report()
@@ -664,20 +664,20 @@ fn a_failed_start_judged_without_its_blob_says_so_and_the_blob_is_searched() {
     };
     let tail = ": failed to start `frpc`: service stopped before reaching Running";
 
-    for (protocol, words) in [
+    for (kind, words) in [
         (
-            Protocol::Native,
+            ShimKind::NotShim,
             "its spec blob could not be read, so the start was judged as a `protocol: native` service's",
         ),
         (
-            Protocol::Plain,
+            ShimKind::Shim,
             "`frpc`'s spec blob could not be read, so the start was judged as a goetia shim's, by the registered image",
         ),
     ] {
         let said = failed_start(
             &id,
             start_failed(),
-            protocol,
+            kind,
             Some(Arc::new(Error::blob("invalid blob JSON: EOF"))),
         )
         .report()
@@ -685,21 +685,16 @@ fn a_failed_start_judged_without_its_blob_says_so_and_the_blob_is_searched() {
         assert_eq!(
             said,
             format!("{words} (blob: invalid blob JSON: EOF){tail}"),
-            "{protocol:?}"
+            "{kind:?}"
         );
 
-        let failed = failed_start(
-            &id,
-            start_failed(),
-            protocol,
-            Some(Arc::new(Error::blob("undecodable"))),
-        );
+        let failed = failed_start(&id, start_failed(), kind, Some(Arc::new(Error::blob("undecodable"))));
         assert!(
             finds_error(
                 &failed,
                 |e| matches!(e, Error::Blob { message, .. } if message == "undecodable")
             ),
-            "{protocol:?}: the blob's failure is found: {failed:?}"
+            "{kind:?}: the blob's failure is found: {failed:?}"
         );
     }
 }
@@ -1038,8 +1033,8 @@ fn a_decodable_blob_decides_whether_a_service_runs_a_shim() {
     }
 }
 
-/// A blob that will not decode leaves the image's file name to decide: a shim host is a shim, an exe of
-/// the user's own is not, and an image that could not be read is unknown. Each answer carries the
+/// A blob that will not decode leaves the image's file name to decide: a shim host's name makes it a shim. Any other exe
+/// is unknown, since a `StandaloneShim` host can have any name, and so is an image that could not be read. Each answer carries the
 /// decode error, so that no caller can drop it.
 #[skuld::test]
 fn an_undecodable_blob_leaves_the_registered_image_to_decide_and_travels_with_the_answer() {
@@ -1049,7 +1044,7 @@ fn an_undecodable_blob_leaves_the_registered_image_to_decide_and_travels_with_th
 
     for (registered, answer) in [
         (Some(shim.as_str()), ShimKind::Shim),
-        (Some(r"C:\bin\frpc.exe"), ShimKind::NotShim),
+        (Some(r"C:\bin\frpc.exe"), ShimKind::Unknown),
         (None, ShimKind::Unknown),
     ] {
         let said = shim_answer(Err(&corrupt), || image(registered));

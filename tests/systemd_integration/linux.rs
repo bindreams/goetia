@@ -596,7 +596,7 @@ fn a_start_of_a_unit_at_its_start_limit_fails_and_does_not_hang(#[fixture(system
         }
     };
 
-    assert!(matches!(&e, goetia::Error::Command { .. }), "{e:?}");
+    assert!(matches!(e.cause(), goetia::Error::NotStarted { .. }), "{e:?}");
     // The journal is written by another process: ask it to have everything, and read the whole unit's
     // log, where the line is one of a few and no later entry can push it out.
     cmd::run("journalctl", &["--sync"]).expect_ok();
@@ -1063,7 +1063,8 @@ fn goetia_on_systemd(manager: u32, client: u32, args: &[&str]) -> std::process::
     let fake = dir.path().join("systemctl");
     let script = format!(
         "#!/bin/sh\n\
-         [ \"$*\" = 'show --property=Version --value' ] && {{ echo {manager}; exit 0; }}\n\
+         [ \"$*\" = 'show --property=Version --property=UserspaceTimestampMonotonic' ] && \
+         {{ echo Version={manager}; echo UserspaceTimestampMonotonic=1; exit 0; }}\n\
          [ \"$*\" = --version ] && {{ echo 'systemd {client} ({client})'; exit 0; }}\n\
          echo \"stand-in: unexpected systemctl $*\" >&2; exit 99\n"
     );
@@ -1469,6 +1470,121 @@ fn a_unit_whose_executable_does_not_exist_fails_start(#[fixture(systemd_group)] 
     let result = mgr.start(&spec.common().id, Budget::DEFAULT);
 
     assert!(result.is_err(), "{result:?}");
+}
+
+/// A command with no execute bit never runs, so the reason is systemd's alone: it is shown under the error, and only
+/// what this start added. The same unit starts once the command can run.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o755))
+        .tempdir()
+        .expect("a directory for the command");
+    let command = dir.path().join("program");
+    fs::write(&command, "#!/bin/sh\nexec sleep infinity\n").expect("write the command");
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o644)).expect("take the execute bit away");
+    let manifest = dir.path().join("goetia.yaml");
+    fs::write(
+        &manifest,
+        format!("id: {}\ncommand: ['{}']\n", guard.id(), command.display()),
+    )
+    .expect("write the manifest");
+    let goetia = env!("CARGO_BIN_EXE_goetia");
+
+    let failed = [
+        cmd::run(
+            goetia,
+            &["daemon", "install", "--start", "--file", manifest.to_str().unwrap()],
+        ),
+        cmd::run(goetia, &["daemon", "restart", guard.id()]),
+    ];
+    for run in failed {
+        assert_eq!(run.code, Some(1), "{run}");
+        let header = format!("last lines of the journal for {id}.service since the start:\n");
+        let (error, block) = run.stderr.split_once(&header).unwrap_or_else(|| panic!("{run}"));
+        assert!(
+            error.contains(&format!("`{id}` did not start: "))
+                && error.contains(&format!("Job for {id}.service failed")),
+            "{run}"
+        );
+        assert!(block.contains("status=203/EXEC"), "{run}");
+        assert!(block.contains("Failed with result 'exit-code'"), "{run}");
+        assert_eq!(
+            block.matches("Failed with result").count(),
+            1,
+            "this start's alone: {run}"
+        );
+        assert!(block.lines().all(|line| line.starts_with("    ")), "{run}");
+    }
+
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).expect("make the command executable");
+    let started = cmd::run(goetia, &["daemon", "start", guard.id()]).expect_ok();
+    assert_eq!(started.stdout, format!("{id}: started\n"));
+    assert_eq!(started.stderr, "");
+}
+
+/// systemd tries a unit with `Restart=` again by itself, before a start that is asked for and after it. Only the lines
+/// of the try that was asked for are shown: for the first start, and for one of a unit that systemd is already trying.
+#[skuld::test]
+fn a_failed_start_shows_one_try_of_a_unit_systemd_goes_on_trying(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let spec = ServiceSpec::new(ServiceFields {
+        restart: Restart::OnFailure,
+        protocol: Protocol::Plain,
+        ..support::base_fields(&id, vec!["/etc/hostname".to_string()])
+    })
+    .map(DaemonSpec::from)
+    .unwrap();
+    let mgr = Systemd::new();
+    mgr.install(&spec, false).expect("install");
+
+    for already in ["not tried", "being tried"] {
+        let failed = mgr.start(&spec.common().id, Budget::DEFAULT).unwrap_err();
+
+        let log = failed.log_tail().unwrap_or_else(|| panic!("{already}: {failed:?}"));
+        let [goetia::manager::Excerpt::Journal { lines, .. }] = &log.0[..] else {
+            panic!("{already}: {log:?}");
+        };
+        let shown: Vec<_> = lines.iter().map(|line| String::from_utf8_lossy(&line.bytes)).collect();
+        let having = |text: &str| shown.iter().filter(|line| line.contains(text)).count();
+        assert_eq!(having("Starting "), 1, "{already}: {shown:?}");
+        assert_eq!(having("status=203/EXEC"), 1, "{already}: {shown:?}");
+        assert_eq!(having("Scheduled restart job"), 0, "{already}: {shown:?}");
+    }
+}
+
+/// A `Requires=` that fails drops the start job of a unit that is already running, and does not stop it: the start
+/// fails, and says nothing of the process.
+#[skuld::test]
+fn a_start_dropped_for_a_failed_dependency_does_not_say_the_daemon_is_down(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let needed = ServiceGuard::new(format!("{id}-needed"));
+    let mgr = Systemd::new();
+    let spec = mk(&id);
+    mgr.install(&spec, false).expect("install");
+    mgr.start(&spec.common().id, Budget::DEFAULT).expect("start");
+    let pid = main_pid(&id);
+    fs::write(
+        unit_path(needed.id()),
+        "[Service]\nType=oneshot\nExecStart=/bin/false\n",
+    )
+    .expect("write the unit");
+    write_dropin_text(
+        guard.id(),
+        &format!("[Unit]\nRequires={0}.service\nAfter={0}.service\n", needed.id()),
+    );
+
+    let failed = mgr.start(&spec.common().id, Budget::DEFAULT).unwrap_err();
+
+    assert_eq!(main_pid(&id), pid, "the daemon went on running");
+    let said = failed.report().to_string();
+    assert!(matches!(failed, goetia::Error::Command { .. }), "{failed:?}");
+    assert!(said.contains("A dependency job for"), "{said}");
 }
 
 #[skuld::test]
