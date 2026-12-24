@@ -127,7 +127,7 @@ pub fn turn_ansi_off(screen: &File) -> ScreenModeRestore<'_> {
     set_screen_mode(screen, screen_mode(screen) & !ENABLE_VIRTUAL_TERMINAL_PROCESSING)
 }
 
-/// The colours of the first cell of the console `screen`, as `FOREGROUND_RED` and its like.
+/// The attribute bits (`FOREGROUND_*`) of the console `screen`'s first cell.
 pub fn first_colour(screen: &File) -> u16 {
     let (mut attribute, mut read) = (0, 0);
     // SAFETY: `screen` is open; `attribute` has room for the one cell asked for; `read` is a valid out-pointer.

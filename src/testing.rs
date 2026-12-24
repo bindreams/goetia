@@ -37,7 +37,7 @@ pub use crate::backend::launchd::next::system_zone;
 pub fn run_all() -> ! {
     groups::validate_environment();
     for name in ["NO_COLOR", "FORCE_COLOR"] {
-        // SAFETY: the first thing `main` calls, before any other thread exists.
+        // SAFETY: every `main` calls this before it starts a thread.
         unsafe { std::env::remove_var(name) };
     }
     let mut runner = skuld::TestRunner::new();

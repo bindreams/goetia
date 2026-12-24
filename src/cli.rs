@@ -85,7 +85,7 @@ pub fn sibling_stock_shim() -> impl ShimProvider {
 // Cli =================================================================================================================
 
 /// Parses `args` as clap does, except that what clap would print goes through the escaping streams
-/// like all other output: a usage error quotes the argument as typed. It has clap's own styles on a
+/// like all other output: a usage error quotes the argument as typed. The text has clap's styles on a
 /// styled stream, unless an argument holds a character that is escaped. `Err` is the exit code, with
 /// the text already written, to `out` for help and version and to `err` otherwise, as clap does.
 pub fn parse<'a, I, T>(args: I, out: Stream<'a>, err: Stream<'a>) -> std::result::Result<Cli, i32>
@@ -140,8 +140,9 @@ pub struct Cli {
     /// read by `dispatch` yet. See `verbose`'s doc comment.
     #[arg(short = 'q', long = "quiet", global = true)]
     pub quiet: bool,
-    /// When to write in colour. With `auto`, a terminal gets colour; a non-empty `NO_COLOR` turns that off, and a
-    /// non-empty `FORCE_COLOR` gives colour to pipes and files too. `always` and `never` override both variables.
+    /// When to write in colour. With `auto`, a terminal gets colour unless its `TERM` is `dumb`; a non-empty `NO_COLOR`
+    /// turns that off, and a non-empty `FORCE_COLOR` gives colour to pipes and files too. `always` and `never` override
+    /// both variables.
     #[arg(long = color::COLOR_FLAG, global = true, value_enum, default_value_t, value_name = "WHEN")]
     pub color: ColorWhen,
     #[command(subcommand)]
@@ -242,9 +243,8 @@ pub enum DaemonCommand {
 /// - `2` usage: clap rejected the command line before `dispatch` ever ran,
 ///   or `dispatch` refused to run anything: `--json` on a subcommand that
 ///   does not implement it, or a wait flag on an `install` with no `--start`
-///   to bound. Anchored to clap's default for a rejected command line (also
-///   bash's and argparse's), so `main.rs` keeps calling `Cli::parse()`
-///   un-overridden and lets clap return `2` on its own.
+///   to bound. Anchored to clap's own code for a rejected command line (also
+///   bash's and argparse's), which [`parse`] returns and `main.rs` exits with.
 /// - `3` drift: a determinate "installed state differs from the manifest"
 ///   answer — `diff` returns it when the daemon would change
 ///   (`cli::diff::run`, the only place this code is returned).

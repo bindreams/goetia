@@ -117,7 +117,7 @@ fn a_stream_is_asked_once_at_its_first_text_in_colour() {
     }
 }
 
-/// What clap answers itself asks the stream it goes to, and only when it is written in colour.
+/// Help and usage errors ask only the stream they go to, and only if they have a colour to write.
 #[skuld::test]
 fn help_and_a_usage_error_ask_the_stream_they_are_written_to_in_colour() {
     for (line, asked_out, asked_err) in [
@@ -165,7 +165,7 @@ fn color_is_read_off_the_command_line_wherever_it_is_written() {
         (&["--color=bad"], Auto),
         (&["--color"], Auto),
         (&["--color", "--color=never"], Never),
-        // After `--` nothing is a flag.
+        // Neither what follows `--`, nor a flag's value, nor a near miss is read as the flag.
         (&["daemon", "stop", "--", "--color=never"], Auto),
         (&["daemon", "show", "-f=--color=never"], Auto),
         (&["daemon", "show", "--file=--color=never"], Auto),
@@ -206,7 +206,7 @@ fn the_scan_reads_what_clap_reads() {
     assert_eq!(color_when(&twice), ColorWhen::Never);
 }
 
-/// A value that is not UTF-8 is a value.
+/// A variable whose value is not UTF-8 counts as set.
 #[cfg(unix)]
 #[skuld::test]
 fn a_variable_that_is_not_utf_8_is_set() {

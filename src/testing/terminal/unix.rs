@@ -2,7 +2,8 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 
-/// Both ends of a new pseudo-terminal, neither inherited by a child that is not given it.
+/// Both ends of a new pseudo-terminal, close-on-exec on return. A child that another thread starts during the call may
+/// inherit them.
 pub(super) fn open() -> (File, File) {
     let (mut reader, mut program_end) = (-1, -1);
     // SAFETY: both out-pointers are valid; no name, settings or size is asked for.

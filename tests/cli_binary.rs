@@ -574,7 +574,6 @@ fn ctrl_c_at_the_password_prompt_stops_the_install(#[fixture(scm_group)] _group:
 
 // Colour ==============================================================================================================
 
-/// The escape byte every colour code starts with.
 const ESC: u8 = 0x1b;
 
 /// Whether stdout and stderr of `goetia <args>` hold colour codes, both being pipes.

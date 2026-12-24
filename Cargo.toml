@@ -77,7 +77,7 @@ goetia-shim = []
 testing = ["dep:skuld"]
 
 [dependencies]
-# The styles of the labels on stderr (`cli::support`): the crate clap's own styles are of.
+# Label styles on stderr (`cli::support`); clap's `Styles` is built from this crate's `Style`.
 anstyle = { version = "1.0.14", optional = true }
 base64 = "0.23"
 clap = { version = "4.6.6", features = ["derive"], optional = true }

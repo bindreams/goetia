@@ -58,7 +58,7 @@ impl Terminal {
             .unwrap_or_else(|e| panic!("spawn {command:?}: {e}"));
 
         std::thread::scope(|scope| {
-            // Read while the program runs, which a full terminal would block.
+            // Read while the program runs: a full terminal blocks it.
             let shown = scope.spawn(move || {
                 let mut shown = Vec::new();
                 let mut buffer = [0; 4096];

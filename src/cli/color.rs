@@ -1,5 +1,4 @@
-//! Whether goetia writes in colour, for stdout and stderr apart. What was asked for is settled before anything is
-//! written; the stream is asked whether it takes ANSI codes when there is something to write in colour.
+//! Whether goetia writes in colour, for stdout and stderr apart.
 
 use std::cell::LazyCell;
 use std::ffi::{OsStr, OsString};
@@ -15,7 +14,6 @@ mod windows;
 #[cfg(windows)]
 use self::windows as platform;
 
-/// The flag's name, `--color`.
 pub(crate) const COLOR_FLAG: &str = "color";
 
 /// What `--color` asks for.
