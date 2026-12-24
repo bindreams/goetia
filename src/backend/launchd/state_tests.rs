@@ -142,6 +142,35 @@ fn find_field_returns_none_for_a_missing_key() {
     assert_eq!(find_field(text, "pid"), None);
 }
 
+/// A job's command can hold any text, and a line of a `sh -c` script is printed with the tabs it has. Neither that nor
+/// a field of a block (`resource coalition` has a `state` of its own) is a field of the job.
+#[skuld::test]
+fn find_field_reads_only_the_jobs_own_lines() {
+    let body = "system/foo = {\n\
+                \targuments = {\n\
+                \t\t/bin/sh\n\
+                \t\t-c\n\
+                \t\techo begin\n\
+                \tpid = 5\n\
+                \tstate = running\n\
+                last exit code = 9\n\
+                \t}\n\
+                \n\
+                \tstate = not running\n\
+                \tlast exit code = 3\n\
+                \n\
+                \tresource coalition = {\n\
+                \t\tstate = active\n\
+                \t\tID = 7\n\
+                \t}\n\
+                }\n";
+    assert_eq!(find_field(body, "pid"), None);
+    assert_eq!(find_field(body, "state"), Some("not running"));
+    assert_eq!(find_field(body, "last exit code"), Some("3"));
+    assert_eq!(find_field(body, "ID"), None);
+    assert_eq!(classify(body), (State::Stopped, None));
+}
+
 // kickstart_pid =======================================================================================================
 
 /// The measured shape: `kickstart -p` writes the bare decimal pid and a

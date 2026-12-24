@@ -179,12 +179,32 @@ impl Evidence {
     }
 }
 
-/// Extracts the value on the first `key = value` line of a `launchctl print`-style body (one
-/// tab-indented field per line).
-pub(crate) fn find_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+/// The value on the job's own first `key = value` line of a `launchctl print` body, one that is in no block
+/// ([`lines_of`]).
+pub(crate) fn find_field<'a>(print_body: &'a str, key: &str) -> Option<&'a str> {
     let prefix = format!("{key} = ");
-    text.lines()
-        .find_map(|line| line.trim_start().strip_prefix(prefix.as_str()))
+    lines_of(print_body)
+        .filter(|(block, _)| block.is_none())
+        .find_map(|(_, line)| line.strip_prefix(prefix.as_str()))
+}
+
+/// The lines of a `launchctl print` body, each with the block it is in: a block runs from `\t<name> = {` to the next
+/// `\t}`, and a line in none is a field of the job, given without its tab. A block's lines are given as they are,
+/// at any indent: one of the command's arguments can hold line feeds, and what follows one is the command's text.
+fn lines_of(print_body: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
+    let mut block = None;
+    print_body.lines().filter_map(move |line| {
+        if block.is_some() {
+            if line == "\t}" {
+                block = None;
+                return None;
+            }
+            return Some((block, line));
+        }
+        let field = line.strip_prefix('\t')?;
+        block = field.strip_suffix(" = {");
+        block.is_none().then_some((None, field))
+    })
 }
 
 /// `kickstart -p`'s stdout: the bare decimal pid and a newline, nothing else. `None` unless the
