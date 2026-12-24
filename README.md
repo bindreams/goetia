@@ -1094,7 +1094,11 @@ with the request standing.
   detached from it) is sent nothing: the host records the stop and waits for
   the program's own exit, which is then the run's record, and a program still
   running when the second is over is ended with the host and its run is
-  recorded as stopped. A `Stopped` record means a stop was accepted and the host
+  recorded as stopped. The host writes these records inside the same second. If
+  too little of it is left, because the machine or its disk is stalled or because
+  the program exited at the very end of it, the record is not written. The run
+  then leaves none, and `run` says so (exit `4`), or it stays recorded as stopped
+  although the program exited by itself. A `Stopped` record means a stop was accepted and the host
   never saw the program exit, not that the program's tree has ended. A stop that
   arrives before the host has started the program starts nothing, and the run is
   still recorded as stopped. A stop that arrives in the moment between that

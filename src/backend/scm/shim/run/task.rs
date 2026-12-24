@@ -1,7 +1,7 @@
 //! Task mode: the shim as the action of a Task Scheduler task. It reads the task it was started
 //! for, applies the spec's `env` and `logs` to the program, runs the program through the same
 //! supervised pass a service uses ([`run_pass`]), and writes one record of how the run ended
-//! ([`Runs`]), which `goetia daemon run` and status read.
+//! ([`Runs`]), which `goetia daemon run` and `stop` read.
 //!
 //! The arguments say which mode the shim is in: a task's action ends in
 //! `--goetia-task`, the task's id and the registration's token ([`requested`]), and anything else
@@ -36,11 +36,11 @@
 //! - it tears down what the program left and ends: with the program's own exit when the shim saw it exit, with
 //!   [`STOPPED_EXIT`] when it did not, with the incomplete stop's code when the teardown fails.
 //!
-//! A shim that Windows ends first leaves the provisional file, which a reader takes as `Stopped`: a stop was
-//! accepted, not that the tree ended; the Job Object's `KILL_ON_JOB_CLOSE` ends the tree. A stop accepted before
-//! the spawn starts no program, which the close event would never reach: the bus is looked at right before the
-//! spawn, and the one stop that arrives between that look and the spawn starts the program, which runs until it
-//! exits or Windows ends the shim and the job closes over it.
+//! A shim that Windows ends first leaves the provisional file, if it had time to write it, which a reader takes as
+//! `Stopped`: a stop was accepted, not that the tree ended; the Job Object's `KILL_ON_JOB_CLOSE` ends the tree. A
+//! stop accepted before the spawn starts no program, which the close event would never reach: the bus is looked at
+//! right before the spawn, and the one stop that arrives between that look and the spawn starts the program, which
+//! runs until it exits or Windows ends the shim and the job closes over it.
 
 use std::ffi::OsString;
 use std::io::{self, Write as _};
