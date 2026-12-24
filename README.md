@@ -1291,7 +1291,7 @@ while an error still shows in colour. The first row that applies decides:
 | `--color=never`                                 | Off                                            |
 | [`FORCE_COLOR`](https://force-color.org) is set | On, for a pipe or a file too                   |
 | [`NO_COLOR`](https://no-color.org) is set       | Off                                            |
-| None of these, or `--color=auto` alone          | On for a terminal, unless its `TERM` is `dumb` |
+| None of these                                   | On for a terminal, unless its `TERM` is `dumb` |
 
 Any value sets a variable, `0` and `false` included, except an empty one, which counts as unset. `--color` works
 before or after the subcommand.
@@ -1302,8 +1302,8 @@ before or after the subcommand.
 sudo --preserve-env=NO_COLOR,FORCE_COLOR goetia daemon start frpc
 ```
 
-On Windows, goetia turns on the handling of colour codes (virtual terminal processing) for a console it writes to in
-colour, and leaves it on when it exits. A console with "Use legacy console" set cannot handle them: goetia writes plain
+On Windows, goetia turns on the handling of colour codes (virtual terminal processing, and the processed output it
+needs) for a console it writes to in colour, and leaves it on when it exits. A console with "Use legacy console" set cannot handle them: goetia writes plain
 text there, and with `--color=always` or `FORCE_COLOR` the codes show as text.
 
 ## Machine-readable output
