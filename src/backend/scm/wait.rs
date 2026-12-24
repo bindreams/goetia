@@ -757,8 +757,9 @@ pub fn wait_after_stop<A: ScmActor>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShimKind {
     Shim,
+    /// The metadata says `protocol: native`.
     NotShim,
-    /// Neither the blob nor the image could be read.
+    /// The metadata does not decode, and the image is not a shim file's name.
     Unknown,
 }
 

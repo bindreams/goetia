@@ -146,14 +146,12 @@ pub enum Error {
     )]
     AmbiguousInstall { id: String, paths: [PathBuf; 2] },
 
-    /// The manager accepted a start, and goetia established that no process runs, before the
-    /// deadline. Determinate, unlike [`WaitTimeout`](Error::WaitTimeout). `keep_alive` is whether
-    /// the daemon is `restart: always`, for which a missing process is abnormal. `source` is the manager's
-    /// account of the failure, where it gave one.
-    #[error(
-        "`{id}` did not start: the manager accepted the start, but no process is running{}",
-        keep_alive_note(*keep_alive)
-    )]
+    /// The manager accepted a start, and the service did not start, before the deadline. With `source`, that is
+    /// the manager's own account and goetia adds nothing to it: a process of a unit with `SendSIGKILL=no` can be
+    /// left, and a restart policy may start the service again. Without, goetia read that no process runs.
+    /// Determinate, unlike [`WaitTimeout`](Error::WaitTimeout). `keep_alive` is whether the daemon is
+    /// `restart: always`, for which a missing process is abnormal.
+    #[error("`{id}` did not start{}", no_process_note(source.is_some(), *keep_alive))]
     NotStarted {
         id: String,
         keep_alive: bool,
@@ -1680,12 +1678,14 @@ fn put_back_found(found: PutBackFound) -> &'static str {
     }
 }
 
-/// [`Error::NotStarted`]'s tail for a `restart: always` daemon, or nothing.
-fn keep_alive_note(keep_alive: bool) -> &'static str {
-    if keep_alive {
-        ", and `restart: always` means it should have one"
-    } else {
-        ""
+/// What [`Error::NotStarted`] says of the process: nothing where the manager gave its own account.
+fn no_process_note(accounted: bool, keep_alive: bool) -> &'static str {
+    match (accounted, keep_alive) {
+        (true, _) => "",
+        (false, false) => ": the manager accepted the start, but no process is running",
+        (false, true) => {
+            ": the manager accepted the start, but no process is running, and `restart: always` means it should have one"
+        }
     }
 }
 

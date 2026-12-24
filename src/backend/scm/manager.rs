@@ -2111,8 +2111,8 @@ fn runs_a_shim(snapshot: &ScmSnapshot) -> ShimAnswer {
 }
 
 /// The blob's `protocol: plain` when it decodes: a `StandaloneShim` host is a shim whatever its file is
-/// called. Otherwise the registered `image`'s file name: a shim host is one, an exe of the user's own is
-/// not, and an image that could not be read (`None`) leaves it [`Unknown`](ShimKind::Unknown).
+/// called. Otherwise the registered `image`'s file name: a shim host is one. Any other exe can be a `StandaloneShim`
+/// host, so it leaves the answer [`Unknown`](ShimKind::Unknown), as an image that could not be read (`None`) does.
 pub(super) fn shim_answer(
     blob: std::result::Result<&Blob, &Arc<Error>>,
     image: impl FnOnce() -> Option<String>,
@@ -2128,9 +2128,8 @@ pub(super) fn shim_answer(
         },
         Err(error) => ShimAnswer {
             kind: match image() {
-                None => ShimKind::Unknown,
                 Some(image) if shim_host(&image).is_some() => ShimKind::Shim,
-                Some(_) => ShimKind::NotShim,
+                Some(_) | None => ShimKind::Unknown,
             },
             blob_error: Some(Arc::clone(error)),
         },

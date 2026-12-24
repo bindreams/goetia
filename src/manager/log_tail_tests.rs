@@ -9,7 +9,6 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::backend::standby::test_hook;
-use crate::manager::Budget;
 
 /// The plain open; what the Windows backend's refuses is tested beside it.
 fn open(path: &Path) -> io::Result<Option<File>> {

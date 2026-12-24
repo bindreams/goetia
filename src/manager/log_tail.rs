@@ -4,9 +4,11 @@
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
 
+use crate::backend::standby::Standby;
 use crate::error::Error;
-use crate::manager::budget::Deadline;
+use crate::manager::budget::{Budget, Deadline};
 
 /// How many lines of each place are kept.
 pub(crate) const TAIL_LINES: usize = 10;
@@ -107,12 +109,36 @@ pub(crate) type OpenLog = fn(&Path) -> io::Result<Option<File>>;
 
 /// `read`'s answer, or `TimedOut` once `deadline` has passed. An open takes no time limit, so it runs on a thread, which
 /// is left to end by itself when Windows gives up.
-#[allow(dead_code)]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only the Windows backend reads a file after a failed start")
+)]
 fn within<T: Send + 'static>(
-    _deadline: Deadline,
-    _read: impl FnOnce() -> io::Result<T> + Send + 'static,
+    deadline: Deadline,
+    read: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    Err(io::Error::other("not built"))
+    let ran_out = || io::Error::new(io::ErrorKind::TimedOut, "the wait ran out before the file was read");
+    let Some(remaining) = deadline.remaining() else {
+        return read();
+    };
+    if remaining.is_zero() {
+        return Err(ran_out());
+    }
+    let (answer, answered) = mpsc::channel();
+    let reader = Standby::new("goetia log read", move |()| {
+        // Nobody listens once the deadline has passed.
+        _ = answer.send(read());
+    })?;
+    // A thread that is gone has dropped `answer`, which the wait sees.
+    _ = reader.hand(());
+    answered.recv_timeout(remaining).unwrap_or_else(|e| {
+        Err(match e {
+            RecvTimeoutError::Timeout => ran_out(),
+            RecvTimeoutError::Disconnected => {
+                io::Error::other("the thread that reads the file ended without an answer")
+            }
+        })
+    })
 }
 
 /// Where a log file ended before a start.
@@ -134,26 +160,31 @@ pub(crate) struct FileMark {
 impl FileMark {
     /// Reads where the file at `path` ends. A failure is kept for [`FileMark::since`].
     pub(crate) fn measure(path: PathBuf, open: OpenLog) -> FileMark {
-        let length = open(&path).and_then(|file| file.map_or(Ok(0), |file| Ok(file.metadata()?.len())));
-        FileMark { path, open, length }
+        FileMark::measure_within(Budget::Unbounded.start(), path, open)
     }
 
     /// [`FileMark::measure`], or a mark that says that `deadline` passed first.
-    pub(crate) fn measure_within(_deadline: Deadline, path: PathBuf, open: OpenLog) -> FileMark {
-        FileMark::measure(path, open)
-    }
-
-    /// [`FileMark::since`], unread where `deadline` passes first.
-    pub(crate) fn since_within(self, _deadline: Deadline) -> Excerpt {
-        self.since()
+    pub(crate) fn measure_within(deadline: Deadline, path: PathBuf, open: OpenLog) -> FileMark {
+        let measured = path.clone();
+        let length = within(deadline, move || {
+            open(&measured)?.map_or(Ok(0), |file| Ok(file.metadata()?.len()))
+        });
+        FileMark { path, open, length }
     }
 
     /// The last lines the file gained since the mark.
     pub(crate) fn since(self) -> Excerpt {
-        let gained = self
-            .length
-            .and_then(|marked| gained_since(marked, (self.open)(&self.path)?));
-        let place = LogPlace::File(self.path);
+        self.since_within(Budget::Unbounded.start())
+    }
+
+    /// [`FileMark::since`], unread where `deadline` passes first.
+    pub(crate) fn since_within(self, deadline: Deadline) -> Excerpt {
+        let FileMark { path, open, length } = self;
+        let gained = length.and_then(|marked| {
+            let path = path.clone();
+            within(deadline, move || gained_since(marked, open(&path)?))
+        });
+        let place = LogPlace::File(path);
         match gained {
             Ok((lines, emptied)) => Excerpt::Lines { place, lines, emptied },
             Err(e) => Excerpt::Unread {
