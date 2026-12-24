@@ -392,7 +392,20 @@ pub(crate) fn start<B: Backend>(
     budget: Budget,
     reservation: &mut B::Reservation,
 ) -> Result<()> {
-    b.start(snapshot, budget, reservation)
+    let mark = (budget.waits() && !matches!(kind_of(&snapshot), Ok(DaemonKind::Task))).then(|| b.mark_log(&snapshot));
+    b.start(snapshot, budget, reservation).map_err(|failed| {
+        let Some(mark) = mark.filter(|_| matches!(failed.cause(), Error::NotStarted { .. })) else {
+            return failed;
+        };
+        let log = b.log_since(mark, reservation);
+        if log.0.is_empty() {
+            return failed;
+        }
+        Error::WithLogTail {
+            log,
+            failed: Box::new(failed),
+        }
+    })
 }
 
 pub(crate) fn status<B: Backend>(b: &B, id: &Id) -> Result<Status> {

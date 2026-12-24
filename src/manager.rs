@@ -175,6 +175,11 @@ pub trait ServiceManager {
     /// id's request was issued and not waited out. A backend may wrap the timeout, and
     /// [`cause`](Error::cause) finds it: match the cause, not the error.
     ///
+    /// A waited start whose manager reports that the service did not start is [`Error::NotStarted`] by its
+    /// [`cause`](Error::cause), with what the service's logs gained during the start in
+    /// [`Error::log_tail`] where the backend reads them: systemd's journal for the unit, and on Windows the
+    /// log the service host writes.
+    ///
     /// Idempotent under every budget: starting an already-running service is
     /// `Ok(())`, not an error.
     ///
