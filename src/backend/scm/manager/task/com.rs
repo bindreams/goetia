@@ -240,11 +240,12 @@ fn instance_of(guid: &str, pid: u32) -> Result<Instance> {
     })
 }
 
-/// The `LastTaskResult` of a task whose state was `before` and `after` it was read. While a run is queued, and for a
-/// moment as one ends, Task Scheduler gives 0, which is no program's exit: a run in flight reads as one that is running.
+/// The `LastTaskResult` of a task whose state was `before` and `after` it was read. A 0 is a program's exit only when no
+/// run was in flight: Task Scheduler also gives it while a run is queued, and for a moment as one ends, whatever that
+/// run exits with. It then reads as a run that is running.
 fn result_between(before: TASK_STATE, result: i32, after: TASK_STATE) -> i32 {
     let in_flight = |state| matches!(state, TASK_STATE_QUEUED | TASK_STATE_RUNNING);
-    if in_flight(before) || in_flight(after) {
+    if result == 0 && (in_flight(before) || in_flight(after)) {
         RUNNING
     } else {
         result
@@ -514,14 +515,21 @@ impl TaskApi for Com {
             .with_task(path.as_str(), "read the runs of", |task| {
                 // SAFETY: calls on a live interface.
                 unsafe {
-                    let before = task.State()?;
-                    let result = task.LastTaskResult()?;
-                    let after = task.State()?;
-                    Ok(TaskInfo {
-                        last_run: ole_date(task.LastRunTime()?),
-                        last_result: result_between(before, result, after),
-                        next_run: ole_date(task.NextRunTime()?),
-                    })
+                    loop {
+                        let last_run = task.LastRunTime()?;
+                        let before = task.State()?;
+                        let result = task.LastTaskResult()?;
+                        let after = task.State()?;
+                        let next_run = task.NextRunTime()?;
+                        // A run that began meanwhile makes the result and the time those of two runs.
+                        if task.LastRunTime()? == last_run {
+                            return Ok(TaskInfo {
+                                last_run: ole_date(last_run),
+                                last_result: result_between(before, result, after),
+                                next_run: ole_date(next_run),
+                            });
+                        }
+                    }
                 }
             })?
             .ok_or_else(|| not_installed(path))

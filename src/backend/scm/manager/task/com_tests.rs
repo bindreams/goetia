@@ -395,32 +395,16 @@ fn a_listed_instance_with_no_guid_is_a_failed_read() {
     assert!(matches!(failed, Err(Error::Os { .. })), "{failed:?}");
 }
 
-/// Task Scheduler gives 0 while a run is queued and as one ends: only a task with no run in flight has a result.
+/// Task Scheduler gives 0 while a run is queued and as one ends, whatever it exits with.
 #[skuld::test]
-fn a_run_in_flight_has_no_result_whatever_task_scheduler_gives() {
-    let idle = [TASK_STATE_READY, TASK_STATE_DISABLED];
-    for given in [0, 31] {
+fn a_zero_is_a_result_only_when_no_run_is_in_flight() {
+    for idle in [TASK_STATE_READY, TASK_STATE_DISABLED] {
+        assert_eq!(result_between(idle, 0, idle), 0, "{idle:?}");
         for in_flight in [TASK_STATE_QUEUED, TASK_STATE_RUNNING] {
-            for idle in idle {
-                assert_eq!(
-                    result_between(in_flight, given, idle),
-                    RUNNING,
-                    "a run that ends: {in_flight:?} {given}"
-                );
-                assert_eq!(
-                    result_between(idle, given, in_flight),
-                    RUNNING,
-                    "a run that begins: {in_flight:?} {given}"
-                );
+            for (before, after) in [(in_flight, idle), (idle, in_flight), (in_flight, in_flight)] {
+                assert_eq!(result_between(before, 0, after), RUNNING, "{before:?} {after:?}");
+                assert_eq!(result_between(before, 31, after), 31, "{before:?} {after:?}");
             }
-            assert_eq!(
-                result_between(in_flight, given, in_flight),
-                RUNNING,
-                "{in_flight:?} {given}"
-            );
-        }
-        for idle in idle {
-            assert_eq!(result_between(idle, given, idle), given, "{idle:?}");
         }
     }
 }
