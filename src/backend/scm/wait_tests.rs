@@ -2066,10 +2066,10 @@ fn a_managed_service_that_stops_before_running_is_a_failed_start_whatever_it_rec
     }
 }
 
-/// A `STOPPED` before `RUNNING` is told apart from every failure that does not say the service did not start: a
-/// tree that may still run, a paused service, a refused start and a service that is gone.
+/// A `STOPPED` before `RUNNING` and a start SCM tried and failed are told apart from every failure that does not say the
+/// service did not start: a tree that may still run, a paused service, a refused start and a service that is gone.
 #[skuld::test]
-fn stopped_before_running_is_its_own_outcome() {
+fn a_failed_start_is_its_own_outcome() {
     use crate::error::carried_composite;
 
     let after = |observed| FakeScm::new([Some(observed)]);
@@ -2104,7 +2104,6 @@ fn stopped_before_running_is_its_own_outcome() {
         // `StartServiceW` tried the start: the image is missing or no program, or its process never reached SCM.
         (ShimKind::Shim, rejected(2), Some("(os error 2)")),
         (ShimKind::NotShim, rejected(3), Some("(os error 3)")),
-        (ShimKind::NotShim, rejected(193), Some("(os error 193)")),
         (ShimKind::NotShim, rejected(216), Some("(os error 216)")),
         (ShimKind::Shim, rejected(1053), Some("(os error 1053)")),
         (ShimKind::Unknown, rejected(1054), Some("(os error 1054)")),
@@ -2120,10 +2119,10 @@ fn stopped_before_running_is_its_own_outcome() {
     for (kind, mut fake, reason) in rows {
         let err = start_via_notify(&mut fake, unbounded(), kind).unwrap_err();
 
-        let stopped = carried_composite::<StoppedBeforeRunning>(&err).map(ToString::to_string);
-        assert_eq!(stopped.is_some(), reason.is_some(), "{kind:?}, {reason:?}: {err}");
-        if let (Some(stopped), Some(reason)) = (stopped, reason) {
-            assert!(stopped.contains(reason), "{kind:?}: {stopped}");
+        let failed = carried_composite::<FailedStart>(&err).map(ToString::to_string);
+        assert_eq!(failed.is_some(), reason.is_some(), "{kind:?}, {reason:?}: {err}");
+        if let (Some(failed), Some(reason)) = (failed, reason) {
+            assert!(failed.contains(reason), "{kind:?}: {failed}");
         }
     }
 }

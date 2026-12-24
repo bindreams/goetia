@@ -2191,20 +2191,20 @@ last lines of the journal for sample.service since the start:
 | launchd                                | None.                                                                                                                                           |
 
 At most 10 lines of each log are shown, and at most 4096 bytes of each line. A
-log that gained nothing, that was emptied, or that goetia cannot read, is named
-with that fact, and the exit code stays `1`.
+log that gained nothing, that was emptied or replaced, or that goetia cannot
+read, is named with that fact, and the exit code stays `1`.
 
 goetia reads the logs within `--timeout`. Once a start has failed on systemd, it
 waits at most 10 seconds for the journal, also with `--no-timeout`. The journal
 normally has the entries within milliseconds. Where units print thousands of
 lines without a pause, it can be seconds behind, and the error of a failed start
-comes that much later. A log it could not read by then is named as one that
-could not be read. On Windows a `logs:` file is also looked at before the start.
-If it is on a network share that does not answer, the start is sent only once
-`--timeout` has run out, so the command usually exits `4`, with no log. With
-`--no-timeout` it is sent once Windows gives up on the share. A disk of the
-machine itself that stops answering is not covered: goetia waits for it,
-whatever `--timeout` says.
+comes that much later. A log not read by then is reported as unread.
+
+On Windows a `logs:` file is also looked at before the start. If it is on a
+network share that does not answer, the start is sent only once `--timeout` has
+run out, so the command usually exits `4`, with no log. With `--no-timeout` it is
+sent once Windows gives up on the share. A disk of the machine itself that stops
+answering is not covered: goetia waits for it, whatever `--timeout` says.
 
 With `restart: on-failure` or `always`, systemd goes on trying after a failed
 start. The lines shown end where its next try begins.
@@ -2224,8 +2224,10 @@ The daemon may be running all the same, so the error is `systemctl`'s own
 message, with exit code `1` and no log.
 
 No log is shown with `--timeout 0`, which does not wait to see the start fail,
-when [the wait runs out](#when-the-wait-runs-out), or on Windows when
-`goetia-shim` recorded that the command may still be running (`0`, `1003`).
+or when [the wait runs out](#when-the-wait-runs-out). On Windows none is shown
+either when `goetia-shim` recorded that the command may still be running (`0`,
+`1003`), or when Windows refuses the start: the service is disabled, say, or its
+account cannot log on.
 
 ### When the wait runs out
 

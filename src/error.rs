@@ -146,7 +146,7 @@ pub enum Error {
     )]
     AmbiguousInstall { id: String, paths: [PathBuf; 2] },
 
-    /// The manager took a start, and the service did not start, before the deadline: `account` says how that is
+    /// The manager tried a start, and the service did not start, before the deadline: `account` says how that is
     /// known. Determinate, unlike [`WaitTimeout`](Error::WaitTimeout).
     #[error("{}", Written(self))]
     NotStarted { id: String, account: StartAccount },

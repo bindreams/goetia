@@ -1033,7 +1033,7 @@ fn a_decodable_blob_decides_whether_a_service_runs_a_shim() {
     }
 }
 
-/// A blob that will not decode leaves the image's file name to decide: a shim host is a shim. Any other exe
+/// A blob that will not decode leaves the image's file name to decide: a shim host's name makes it a shim. Any other exe
 /// is unknown, since a `StandaloneShim` host can have any name, and so is an image that could not be read. Each answer carries the
 /// decode error, so that no caller can drop it.
 #[skuld::test]

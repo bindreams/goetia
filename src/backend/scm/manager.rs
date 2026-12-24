@@ -131,8 +131,8 @@ use self::service_log::LogMark;
 use self::task::{Com, Purpose, TaskApi, TaskRun, TaskSnapshot, combined, refuse_held_records_at, task_beside, which};
 use super::exit_status::ERROR_SERVICE_DOES_NOT_EXIST;
 use super::wait::{
-    EndProcessOutcome, IncompleteStop, ProcessWaitFailure, SettleError, ShimKind, StopAndAwaitExitOutcome, StopSent,
-    StoppedBeforeRunning, Waited, end_on_incomplete_stop, end_process,
+    EndProcessOutcome, FailedStart, IncompleteStop, ProcessWaitFailure, SettleError, ShimKind, StopAndAwaitExitOutcome,
+    StopSent, Waited, end_on_incomplete_stop, end_process,
 };
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::scm::default_log;
@@ -1156,7 +1156,7 @@ pub(crate) fn read_spec_blob(id: &str) -> Result<Option<Blob>> {
 /// [`start_via_notify`](super::wait::start_via_notify) in the vocabulary `answer` ([`runs_a_shim`])
 /// gives it. A start SCM refuses because the account cannot log on is [`Error::ServiceLogonFailed`], after
 /// `refused`, which forgets the prompt's answer for the account ([`Scm::forget_refused`]). A service that stopped
-/// before it ran is [`Error::NotStarted`] over what SCM recorded.
+/// before it ran, or whose start SCM tried and failed, is [`Error::NotStarted`] over what SCM says ([`FailedStart`]).
 pub(super) fn start_on<A: super::wait::ScmActor>(
     actor: &mut A,
     id: &Id,
@@ -1173,7 +1173,7 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
     }
     let unreadable = answer.blob_error.clone();
     let waited = super::wait::start_via_notify(actor, deadline, answer.kind).map_err(|e| {
-        let failed = match carried_composite::<StoppedBeforeRunning>(&e) {
+        let failed = match carried_composite::<FailedStart>(&e) {
             Some(_) => Error::NotStarted {
                 id: id.to_string(),
                 account: StartAccount::Manager(Box::new(Error::RawOs { os: e })),
@@ -2109,7 +2109,7 @@ fn runs_a_shim(snapshot: &ScmSnapshot) -> ShimAnswer {
 }
 
 /// The blob's `protocol: plain` when it decodes: a `StandaloneShim` host is a shim whatever its file is
-/// called. Otherwise the registered `image`'s file name: a shim host is one. Any other exe can be a `StandaloneShim`
+/// called. Otherwise the registered `image`'s file name: a shim host's name makes it a shim. Any other exe can be a `StandaloneShim`
 /// host, so it leaves the answer [`Unknown`](ShimKind::Unknown), as an image that could not be read (`None`) does.
 pub(super) fn shim_answer(
     blob: std::result::Result<&Blob, &Arc<Error>>,

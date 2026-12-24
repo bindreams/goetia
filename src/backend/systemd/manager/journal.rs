@@ -138,7 +138,8 @@ impl Entry {
             .ok_or_else(|| lacks("a time"))
     }
 
-    /// When journald took the entry in: its `__MONOTONIC_TIMESTAMP`, in microseconds of the clock [`ManagerStart`] is on.
+    /// When journald took the entry in: its `__MONOTONIC_TIMESTAMP`, in microseconds of the clock [`ManagerStart`] is
+    /// on.
     fn monotonic(&self) -> Result<u64> {
         self.get("__MONOTONIC_TIMESTAMP")
             .and_then(|micros| micros.parse().ok())
@@ -217,13 +218,14 @@ pub(super) struct RanOut;
 
 // Job =================================================================================================================
 
-/// When the running manager started: its `UserspaceTimestampMonotonic`, in microseconds of the kernel's monotonic clock.
+/// When the running manager started: its `UserspaceTimestampMonotonic`, in microseconds of the kernel's monotonic
+/// clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ManagerStart(u64);
 
 impl ManagerStart {
-    /// The property's value as `systemctl show` prints it. `None` for what is no time, and for `0`, which is how systemd
-    /// writes a time that was never set: it sets this one first thing, before it can be asked.
+    /// The property's value as `systemctl show` prints it. `None` for what is no time, and for `0`, which is how
+    /// systemd writes a time that was never set: it sets this one first thing, before it can be asked.
     pub(super) fn parse(value: &str) -> Option<ManagerStart> {
         value.parse().ok().filter(|micros| *micros != 0).map(ManagerStart)
     }
@@ -234,11 +236,11 @@ impl ManagerStart {
 /// Its number alone does not name it. Numbers restart with the manager, and a container's manager can restart within
 /// one boot of the kernel, whose id the container has, so a journal that outlives the container has older jobs of the
 /// same number. An entry stored before the manager started is of one of those, and is passed over: every journald that
-/// stores this manager's entries was started by it. The bound is not the moment of the request, since a request can join
-/// a job that is already running.
+/// stores this manager's entries was started by it. The bound is not the moment of the request, since a request can
+/// join a job that is already running.
 ///
-/// The bound does not hold where the monotonic clock goes back between two managers: a container given a time namespace with
-/// another offset at each start.
+/// The bound does not hold where the monotonic clock goes back between two managers: a container given a time namespace
+/// with another offset at each start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Job {
     number: u64,
