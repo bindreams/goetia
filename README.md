@@ -1686,11 +1686,10 @@ refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gi
   - missing: Everyone allowed: read and execute (this folder and everything in it)
 ```
 
-Where another account may have something of its own in the folder, or have it open, the
-command moves the folder aside. Otherwise it gives the folder goetia's owner and
-permissions. A `Goetia` made by goetia 0.3 or older is moved aside, because its `logs` lets
-every user add files; one made by 0.4.0 is not, unless its permissions, or those of the `logs`
-or `runs` in it, were changed.
+The command gives the folder goetia's owner and permissions only where it is a `Goetia` as
+0.4.0 left it, with `logs` and `runs` as goetia makes them. Any other folder it moves aside. A
+`Goetia` made by goetia 0.3 or older is moved aside, because its `logs` lets every user add
+files.
 
 #### The command gives the folder goetia's owner and permissions
 
@@ -1703,6 +1702,9 @@ or `runs` in it, were changed.
    still have been able to change it.
 4. Run `install` again. It checks each folder in turn, so it may refuse the next one.
 
+goetia sees only the owner and permissions the folder has now. If another account made it and
+you have since changed its owner or permissions by hand, move it aside instead, as below.
+
 #### The command moves the folder aside
 
 Windows checks access when a program opens something, not later, and the owner of a file can
@@ -1712,13 +1714,16 @@ account already has there. `install` makes a new folder instead.
 1. Stop every daemon that goetia installed: Windows does not rename a folder while something
    in it is open.
 2. Run the command. It renames the folder to `Goetia.old-<date>-<time>` (`logs` and `runs` in
-   the same way), in the folder it was in. If the command says that access is denied or that
-   the folder is in use, a program still has something in it open. End it, or restart the
-   computer, stop the daemons again and run the command again.
+   the same way), in the folder it was in. Where Administrators have no rights on the folder,
+   the command first makes you its owner and gives Administrators full control. If the command
+   says that access is denied or that the folder is in use, a program still has something in it
+   open. End it, or restart the computer, stop the daemons again and run the command again.
 3. Run `goetia daemon install` for every daemon.
 
 The old logs and run records are in the renamed folder, which goetia never reads or deletes.
-Make sure they have not been tampered with before you rely on them.
+Other accounts may still be able to read or change them: 0.3's logs are readable by every user.
+Make sure they have not been tampered with before you rely on them, and delete the folder when
+you no longer need it.
 
 A link or a file in the place of one of these folders is refused without a command,
 whatever its owner and permissions: delete the link or file itself, not what a link leads
