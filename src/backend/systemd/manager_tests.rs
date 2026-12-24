@@ -447,7 +447,7 @@ fn a_reserved_sequence_needs_nothing_made_later() {
         .stop_impl("x", Budget::DEFAULT, Budget::DEFAULT.start(), &mut held)
         .expect("its threads were reserved");
     mgr.systemctl
-        .start_impl("x", Budget::DEFAULT, Budget::DEFAULT.start(), &mut held)
+        .start_impl("x", false, Budget::DEFAULT, Budget::DEFAULT.start(), &mut held)
         .expect("its threads were reserved");
 
     assert_eq!(

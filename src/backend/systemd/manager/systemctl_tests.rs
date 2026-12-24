@@ -408,6 +408,7 @@ fn each_budget_takes_its_path() {
         on_booted(fake.clone())
             .start_impl(
                 "x",
+                false,
                 budget,
                 budget.start(),
                 &mut Held::of(&[Step::Start], budget).unwrap(),
@@ -499,6 +500,7 @@ fn a_watched_request_that_may_have_run_is_in_doubt() {
     let start = |error: ClientError| {
         on_booted(gate_then([fail(&["start"], error)])).start_impl(
             "x",
+            false,
             Budget::Bounded(Duration::from_secs(10)),
             Budget::Unbounded.start(),
             &mut Held::of(&[Step::Start], Budget::DEFAULT).unwrap(),
@@ -536,6 +538,7 @@ fn a_watched_request_lost_after_its_announcement_reached_the_manager() {
     let e = on_booted(gate_then([fail(&["start"], lost(true))]))
         .start_impl(
             "x",
+            false,
             Budget::Bounded(Duration::from_secs(10)),
             Budget::Unbounded.start(),
             &mut Held::of(&[Step::Start], Budget::DEFAULT).unwrap(),
@@ -731,6 +734,53 @@ fn a_prefixed_transaction_is_still_protocol() {
     }
 }
 
+/// A job systemd took and then failed is a service that did not start, and systemd's words are the reason. The rows are
+/// what `systemctl` 255 wrote for a program that cannot run, a failed `Requires=`, a failed `AssertPathExists=`, a
+/// cancelled job, and a masked unit.
+#[skuld::test]
+fn a_start_whose_job_failed_did_not_start_and_any_other_failure_is_systemctls() {
+    let start = |keep_alive: bool, stderr: &str| {
+        on_booted(gate_then([reply(&["start"], exited(1, "", stderr))]))
+            .start_impl(
+                "x",
+                keep_alive,
+                Budget::Unbounded,
+                Budget::Unbounded.start(),
+                &mut Held::default(),
+            )
+            .unwrap_err()
+    };
+    let queued = "Enqueued anchor job 7 x.service/start.\n";
+    for said in [
+        "Job for x.service failed because the control process exited with error code.",
+        "A dependency job for x.service failed. See 'journalctl -xe' for details.",
+        "Assertion failed on job for x.service.",
+    ] {
+        for keep_alive in [false, true] {
+            let e = start(keep_alive, &format!("{queued}{said}\n"));
+            let Error::NotStarted {
+                id,
+                keep_alive: kept,
+                source: Some(source),
+            } = &e
+            else {
+                panic!("{said}: {e:?}");
+            };
+            assert_eq!((id.as_str(), *kept), ("x", keep_alive));
+            assert!(matches!(&**source, Error::Command { .. }), "{source:?}");
+            assert!(e.report().to_string().ends_with(said), "{}", e.report());
+        }
+    }
+    for stderr in [
+        format!("{queued}Job for x.service canceled.\n"),
+        format!("{queued}Job for y.service failed because a timeout was exceeded.\n"),
+        "Failed to start x.service: Unit x.service is masked.\n".to_string(),
+    ] {
+        let e = start(false, &stderr);
+        assert!(matches!(e, Error::Command { .. }), "{stderr}: {e:?}");
+    }
+}
+
 /// A diagnostic the deadline cut short after the announcement is no diagnostic at all, and says so
 /// rather than presenting the transaction as what went wrong.
 #[skuld::test]
@@ -837,6 +887,7 @@ fn every_path() -> Vec<Way> {
         paths.push(Way::request(format!("start {budget:?}"), move |s: &Systemctl| {
             s.start_impl(
                 "x",
+                false,
                 budget,
                 budget.start(),
                 &mut Held::of(&[Step::Start], budget).unwrap(),

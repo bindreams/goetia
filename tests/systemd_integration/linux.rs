@@ -596,7 +596,7 @@ fn a_start_of_a_unit_at_its_start_limit_fails_and_does_not_hang(#[fixture(system
         }
     };
 
-    assert!(matches!(&e, goetia::Error::Command { .. }), "{e:?}");
+    assert!(matches!(e.cause(), goetia::Error::NotStarted { .. }), "{e:?}");
     // The journal is written by another process: ask it to have everything, and read the whole unit's
     // log, where the line is one of a few and no later entry can push it out.
     cmd::run("journalctl", &["--sync"]).expect_ok();
@@ -1469,6 +1469,60 @@ fn a_unit_whose_executable_does_not_exist_fails_start(#[fixture(systemd_group)] 
     let result = mgr.start(&spec.common().id, Budget::DEFAULT);
 
     assert!(result.is_err(), "{result:?}");
+}
+
+/// A command with no execute bit never runs, so the reason is systemd's alone: it is shown under the error, and only
+/// what this start added. The same unit starts once the command can run.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o755))
+        .tempdir()
+        .expect("a directory for the command");
+    let command = dir.path().join("program");
+    fs::write(&command, "#!/bin/sh\nexec sleep infinity\n").expect("write the command");
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o644)).expect("take the execute bit away");
+    let manifest = dir.path().join("goetia.yaml");
+    fs::write(
+        &manifest,
+        format!("id: {}\ncommand: ['{}']\n", guard.id(), command.display()),
+    )
+    .expect("write the manifest");
+    let goetia = env!("CARGO_BIN_EXE_goetia");
+
+    let failed = [
+        cmd::run(
+            goetia,
+            &["daemon", "install", "--start", "--file", manifest.to_str().unwrap()],
+        ),
+        cmd::run(goetia, &["daemon", "restart", guard.id()]),
+    ];
+    for run in failed {
+        assert_eq!(run.code, Some(1), "{run}");
+        let header = format!("last lines of the journal for {id}.service since the start:\n");
+        let (error, block) = run.stderr.split_once(&header).unwrap_or_else(|| panic!("{run}"));
+        assert!(
+            error.contains(&format!("`{id}` did not start: "))
+                && error.contains(&format!("Job for {id}.service failed")),
+            "{run}"
+        );
+        assert!(block.contains("status=203/EXEC"), "{run}");
+        assert!(block.contains("Failed with result 'exit-code'"), "{run}");
+        assert_eq!(
+            block.matches("Failed with result").count(),
+            1,
+            "this start's alone: {run}"
+        );
+        assert!(block.lines().all(|line| line.starts_with("    ")), "{run}");
+    }
+
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).expect("make the command executable");
+    let started = cmd::run(goetia, &["daemon", "start", guard.id()]).expect_ok();
+    assert_eq!(started.stdout, format!("{id}: started\n"));
+    assert_eq!(started.stderr, "");
 }
 
 #[skuld::test]

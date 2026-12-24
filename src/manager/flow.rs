@@ -397,7 +397,7 @@ pub(crate) fn start<B: Backend>(
         let Some(mark) = mark.filter(|_| matches!(failed.cause(), Error::NotStarted { .. })) else {
             return failed;
         };
-        let log = b.log_since(mark, reservation);
+        let log = b.log_since(mark);
         if log.0.is_empty() {
             return failed;
         }

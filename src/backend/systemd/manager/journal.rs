@@ -47,7 +47,7 @@ pub(super) const DEACTIVATED: &str = "7ad2d189f7e94e70a38c781354912448";
 
 // Match / Entry =======================================================================================================
 
-/// What `journalctl` is asked to read: one `FIELD=value` match. An entry is read when it holds, for each
+/// What `journalctl` is asked to read: one `FIELD=value` match, or [`Match::of_unit`]. An entry is read when it holds, for each
 /// field a query matches on, one of the query's values: matches on one field are alternatives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Match {
@@ -61,6 +61,12 @@ impl Match {
             name,
             value: value.into(),
         }
+    }
+
+    /// Every entry by and about `unit`: what its processes wrote, and what the manager wrote of it. `journalctl`
+    /// makes the match itself, of fields that are alternatives across names, which one `FIELD=value` cannot say.
+    pub(super) fn of_unit(unit: &str) -> Match {
+        Match::new("--unit", unit)
     }
 
     /// The argument `journalctl` takes it as.

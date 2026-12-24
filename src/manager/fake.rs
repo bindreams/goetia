@@ -1320,7 +1320,7 @@ impl crate::backend::Backend for Fake {
         mark
     }
 
-    fn log_since(&self, (id, calls): (String, usize), _reservation: &mut ()) -> LogTail {
+    fn log_since(&self, (id, calls): (String, usize)) -> LogTail {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         let log = state.start_logs.remove(&id);
         state.log_reads.push(("since", id.clone(), calls));

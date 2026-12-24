@@ -236,7 +236,8 @@ pub(crate) trait Backend {
 
     /// What each place gained since `mark`, read once a start failed as [`Error::NotStarted`]: at most
     /// [`TAIL_LINES`](crate::manager::log_tail::TAIL_LINES) lines each. No place at all where this backend reads none.
-    fn log_since(&self, mark: Self::LogMark, reservation: &mut Self::Reservation) -> LogTail;
+    /// Nothing it needs is in the start's [`Self::Reservation`]: a host too short to read a log still starts services.
+    fn log_since(&self, mark: Self::LogMark) -> LogTail;
 
     /// See [`ServiceManager::request_start_after_stop`].
     fn request_start_after_stop(&self, snapshot: Self::Snapshot, reservation: &mut Self::Reservation) -> Result<()>;

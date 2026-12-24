@@ -753,7 +753,14 @@ impl Systemctl {
     /// Every generated service carries `Type=exec` (see `generate::units`'s doc comment for why), so a
     /// bounded `systemctl start` confirms the `exec` itself succeeded — not merely that systemd forked
     /// the process. A missing executable or missing user comes back as a failed start.
-    pub(super) fn start_impl(&self, id: &str, budget: Budget, deadline: Deadline, held: &mut Held) -> Result<()> {
+    pub(super) fn start_impl(
+        &self,
+        id: &str,
+        _keep_alive: bool,
+        budget: Budget,
+        deadline: Deadline,
+        held: &mut Held,
+    ) -> Result<()> {
         let unit = unit_name(id, UnitKind::Service);
         match self.run_verb("start", &unit, budget, deadline, held)? {
             Finished::Exited { status, capture } if status.success() => took("start", &unit, &capture),

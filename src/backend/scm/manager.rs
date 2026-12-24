@@ -990,7 +990,7 @@ impl Backend for Scm {
 
     fn mark_log(&self, _snapshot: &WindowsSnapshot) {}
 
-    fn log_since(&self, _mark: (), _reservation: &mut ()) -> LogTail {
+    fn log_since(&self, _mark: ()) -> LogTail {
         LogTail::default()
     }
 

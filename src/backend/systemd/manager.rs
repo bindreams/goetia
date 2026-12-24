@@ -79,6 +79,7 @@ mod run;
 mod standin;
 mod systemctl;
 mod task;
+mod unit_log;
 mod write;
 
 use std::collections::BTreeSet;
@@ -93,6 +94,7 @@ use journal::{Journal, Journalctl};
 pub(crate) use run::{JournalOutput, Run};
 use systemctl::{Held, Systemctl};
 pub(crate) use task::Fragment;
+pub(crate) use unit_log::UnitLogMark;
 
 use crate::backend::created_dirs::{self, CreatedDirs};
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
@@ -168,7 +170,7 @@ impl Backend for Systemd {
     type InstallScope = CreatedDirs;
     type Reservation = Held;
     type Run = Run;
-    type LogMark = ();
+    type LogMark = UnitLogMark;
 
     /// Before anything is read or written: the gate is where no manager to ask refuses too. Its
     /// answer holds for the `daemon-reload` after the write, which draws on the same reservation.
@@ -355,7 +357,8 @@ impl Backend for Systemd {
         // Derived at verb entry. It bounds only the wait for the job, never whether the job is
         // enqueued — see `run_verb`.
         let deadline = budget.start();
-        self.systemctl.start_impl(id, budget, deadline, reservation)
+        self.systemctl
+            .start_impl(id, snapshot.restart_always(), budget, deadline, reservation)
     }
 
     /// One `systemctl restart --no-block`: one job, so no start can overtake
@@ -369,10 +372,14 @@ impl Backend for Systemd {
         })
     }
 
-    fn mark_log(&self, _snapshot: &Fragment) {}
+    /// The unit's journal alone: a `logs` file holds only what the program writes, and a start fails on systemd before
+    /// the program runs.
+    fn mark_log(&self, snapshot: &Fragment) -> UnitLogMark {
+        UnitLogMark::read(self.journal.as_ref(), snapshot.id().as_str())
+    }
 
-    fn log_since(&self, _mark: (), _reservation: &mut Held) -> LogTail {
-        LogTail::default()
+    fn log_since(&self, mark: UnitLogMark) -> LogTail {
+        LogTail(vec![mark.since(self.journal.as_ref())])
     }
 
     /// The plain request-only start. `restart` never issues it here — see

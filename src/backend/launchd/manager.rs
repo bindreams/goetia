@@ -1825,7 +1825,7 @@ impl backend::Backend for Launchd {
     /// No log is read around a start here.
     fn mark_log(&self, _snapshot: &Plist) {}
 
-    fn log_since(&self, _mark: (), _reservation: &mut Reservation) -> LogTail {
+    fn log_since(&self, _mark: ()) -> LogTail {
         LogTail::default()
     }
 
