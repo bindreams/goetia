@@ -238,6 +238,22 @@ fn instance_of(guid: &str, pid: u32) -> Result<Instance> {
     })
 }
 
+/// What `read` gives of a task's runs, read again until two reads in a row have the same last run, state and result: a
+/// run that begins or ends during one read would leave its values of different runs. No cap: each further read needs one
+/// of the three to have changed. The next run is the last read's and is not compared: Task Scheduler draws that of a
+/// trigger with a random delay anew on every read.
+fn steady(mut read: impl FnMut() -> windows::core::Result<TaskInfo>) -> windows::core::Result<TaskInfo> {
+    let mut before = read()?;
+    loop {
+        let now = read()?;
+        let compared = |info: &TaskInfo| (info.last_run, info.state, info.last_result);
+        if compared(&now) == compared(&before) {
+            return Ok(now);
+        }
+        before = now;
+    }
+}
+
 /// The pace of [`started_pid`]'s re-reads of a queued instance. Each read decides; the pace only keeps the loop
 /// from spinning.
 const QUEUED_PACE: Duration = Duration::from_millis(10);
@@ -499,14 +515,17 @@ impl TaskApi for Com {
         let session = Session::open()?;
         session
             .with_task(path.as_str(), "read the runs of", |task| {
-                // SAFETY: calls on a live interface.
-                unsafe {
-                    Ok(TaskInfo {
-                        last_run: ole_date(task.LastRunTime()?),
-                        last_result: task.LastTaskResult()?,
-                        next_run: ole_date(task.NextRunTime()?),
-                    })
-                }
+                steady(|| {
+                    // SAFETY: calls on a live interface.
+                    unsafe {
+                        Ok(TaskInfo {
+                            last_run: ole_date(task.LastRunTime()?),
+                            state: task.State()?,
+                            last_result: task.LastTaskResult()?,
+                            next_run: ole_date(task.NextRunTime()?),
+                        })
+                    }
+                })
             })?
             .ok_or_else(|| not_installed(path))
     }
