@@ -292,6 +292,7 @@ fn last_result_reads_each_form_from_a_real_print() {
     let cases = [
         ("last exit code = 0", Some(Exit::Code(0))),
         ("last exit code = 3", Some(Exit::Code(3))),
+        ("last exit code = 78: EX_CONFIG", Some(Exit::Code(78))),
         ("last terminating signal = Terminated: 15", Some(Exit::Signal(15))),
         ("last terminating signal = Killed: 9", Some(Exit::Signal(9))),
         ("last exit code = (never exited)", None),

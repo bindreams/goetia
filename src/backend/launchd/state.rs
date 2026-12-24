@@ -68,13 +68,14 @@ pub(crate) fn has_process(print_body: &str) -> Option<u32> {
 }
 
 /// How the job's last run ended, from one `launchctl print` body: `last exit code = N` is
-/// [`Exit::Code`], and `last terminating signal = Terminated: 15` (the signal's name, a colon, its
-/// number) is [`Exit::Signal`]. `None` before the first exit (`last exit code = (never exited)`), and
+/// [`Exit::Code`], where a code with a name has it after a colon (`78: EX_CONFIG`), and
+/// `last terminating signal = Terminated: 15` (the signal's name, a colon, its number) is
+/// [`Exit::Signal`]. `None` before the first exit (`last exit code = (never exited)`), and
 /// for a body with neither line. `print` has one of the two lines at a time, and while a run is in
 /// flight (a `pid` line) it holds the run before's.
 pub(crate) fn last_result(print_body: &str) -> Option<Exit> {
     if let Some(code) = find_field(print_body, "last exit code") {
-        return code.trim().parse().ok().map(Exit::Code);
+        return code.split(':').next()?.trim().parse().ok().map(Exit::Code);
     }
     let signal = find_field(print_body, "last terminating signal")?;
     signal.rsplit(':').next()?.trim().parse().ok().map(Exit::Signal)
