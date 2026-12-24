@@ -1160,7 +1160,10 @@ impl Error {
     /// What the daemon's logs gained during the failed start this error tells of, where goetia read them: the
     /// [`WithLogTail`](Error::WithLogTail) that this error is, or carries as a cause.
     pub fn log_tail(&self) -> Option<&LogTail> {
-        None
+        find(self, &|e| match e.downcast_ref::<Error>() {
+            Some(Error::WithLogTail { log, .. }) => Some(log),
+            _ => None,
+        })
     }
 
     /// The first OS error code this error carries; the search order is `report::os_error_in`'s.
