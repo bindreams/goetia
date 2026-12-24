@@ -67,7 +67,12 @@ fn failed(message: &str) -> Entry {
 /// A line of a process of the unit's, with the run journald found it to be of, where it did.
 fn written(message: &str, run: Option<&str>) -> Entry {
     let run = run.map(|run| ("_SYSTEMD_INVOCATION_ID", run));
-    let own = [("SYSLOG_IDENTIFIER", "w"), ("_PID", "7"), ("MESSAGE", message)];
+    let own = [
+        ("SYSLOG_IDENTIFIER", "w"),
+        ("_PID", "7"),
+        ("_SYSTEMD_UNIT", "x.service"),
+        ("MESSAGE", message),
+    ];
     Entry::of(&own.into_iter().chain(run).collect::<Vec<_>>())
 }
 
@@ -116,6 +121,17 @@ fn shown(fields: &[(&str, &str)]) -> String {
 fn the_lines_are_those_of_the_start_alone() {
     let scheduled = || of_the_manager("scheduled", &[("MESSAGE_ID", RESTART_SCHEDULED)]);
     let stopped = || ended("stopped", STOPPED, "7", "done");
+    // `--unit=` also selects what another service wrote about the unit, which has the ids of that service.
+    let about = |message, field| {
+        Entry::of(&[
+            ("SYSLOG_IDENTIFIER", "other"),
+            ("_PID", "8"),
+            ("_SYSTEMD_UNIT", "other.service"),
+            ("_SYSTEMD_INVOCATION_ID", "of the other"),
+            (field, "x.service"),
+            ("MESSAGE", message),
+        ])
+    };
     // A process can write any field but those with a leading `_`.
     let forged = |message, id| {
         Entry::of(&[
@@ -182,6 +198,17 @@ fn the_lines_are_those_of_the_start_alone() {
                 scheduled(),
             ],
             vec!["starting", "of no known run", "of this", "failed"],
+        ),
+        (
+            "what other services wrote about the unit",
+            vec![starting("starting", "7", "ours"), failed("failed")],
+            vec![
+                about("dumped core", "COREDUMP_UNIT"),
+                about("suppressed", "OBJECT_SYSTEMD_UNIT"),
+                failed("failed"),
+                scheduled(),
+            ],
+            vec!["starting", "dumped core", "suppressed", "failed"],
         ),
         (
             "a program that writes systemd's ids",
