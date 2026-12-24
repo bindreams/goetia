@@ -161,6 +161,17 @@ fn the_lines_are_those_of_the_start_alone() {
             vec!["starting", "failed"],
         ),
         (
+            "the end of another job, which does not end this one's lines",
+            vec![starting("starting", "7", "ours"), failed("failed")],
+            vec![
+                ended("failed before", START_FAILED, "6", "failed"),
+                scheduled(),
+                failed("failed"),
+                scheduled(),
+            ],
+            vec!["starting", "failed before", "scheduled", "failed"],
+        ),
+        (
             "a line of another run, one of no known run, and one of this",
             vec![starting("starting", "7", "ours"), failed("failed")],
             vec![
