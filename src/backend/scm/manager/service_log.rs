@@ -4,12 +4,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::backend::scm::default_log::{self, LogKind};
+use crate::backend::scm::file_mark::FileMark;
 use crate::backend::scm::folder::logs_folder;
 use crate::backend::scm::generate;
 use crate::blob::Blob;
 use crate::error::{Error, Result};
 use crate::manager::budget::Deadline;
-use crate::manager::log_tail::FileMark;
 use crate::manager::{Excerpt, LogPlace, LogTail, NoLog};
 
 /// Where a service's logs ended before a start.

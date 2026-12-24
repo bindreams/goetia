@@ -5,6 +5,8 @@ pub(crate) mod default_log;
 #[cfg(windows)]
 pub(crate) mod dir;
 pub mod exit_status;
+#[cfg(any(windows, test))]
+pub(crate) mod file_mark;
 #[cfg(windows)]
 pub(crate) mod folder;
 pub mod generate;

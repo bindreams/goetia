@@ -14,6 +14,7 @@ pub mod budget;
 pub mod conformance;
 pub mod fake;
 pub(crate) mod flow;
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "launchd's start reads no log"))]
 pub(crate) mod log_tail;
 pub(crate) mod output;
 
