@@ -5,6 +5,8 @@ pub mod backend;
 pub mod blob;
 #[cfg(feature = "cli")]
 pub mod cli;
+#[cfg(all(windows, any(feature = "cli", feature = "testing", test)))]
+mod console_mode;
 pub mod decide;
 pub mod diff;
 #[cfg(windows)]

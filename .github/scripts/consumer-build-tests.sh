@@ -130,7 +130,6 @@ goetia-shim = []
 
 [dependencies]
 goetia = "=$version"
-clap = "4"
 $pinned_crate = "=$pinned_version"
 
 # The build dependency is what the README tells a program that ships a stock shim; the dev
@@ -169,9 +168,7 @@ EOF
     # goetia's `src/main.rs`, with the provider fixed to the embedded one: a consumer has no
     # sibling to fall back on.
     cat > "$dir/src/main.rs" <<'EOF'
-use std::io;
-
-use clap::Parser as _;
+use goetia::cli::{ColorEnv, StdStreams, color_when};
 use goetia::shim::{EmbeddedStockShim, ShimProvider as _};
 
 fn stock_shim() -> impl goetia::shim::ShimProvider {
@@ -179,16 +176,21 @@ fn stock_shim() -> impl goetia::shim::ShimProvider {
 }
 
 fn main() {
-    let cli = goetia::cli::Cli::parse();
+    let args: Vec<_> = std::env::args_os().collect();
+    let mut streams = StdStreams::open(color_when(&args), &ColorEnv::from_process());
+    let (out, err) = streams.split();
+    let cli = match goetia::cli::parse(args, out, err) {
+        Ok(cli) => cli,
+        Err(code) => std::process::exit(code),
+    };
 
     let interactive = cli.interactive();
     let get_manager = || goetia::cli::manager(stock_shim(), interactive);
     let is_elevated = goetia::cli::is_elevated;
     let host = || stock_shim().preview();
 
-    let mut stdout = io::stdout();
-    let mut stderr = io::stderr();
-    let code = goetia::cli::dispatch(&cli, &get_manager, &is_elevated, &host, &mut stdout, &mut stderr);
+    let (out, err) = streams.split();
+    let code = goetia::cli::dispatch(&cli, &get_manager, &is_elevated, &host, out, err);
     std::process::exit(code);
 }
 EOF

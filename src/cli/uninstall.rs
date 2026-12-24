@@ -6,7 +6,7 @@ use clap::Args as ClapArgs;
 
 use super::ExitCode;
 use super::support::{IdVerbCall, run_id_verb};
-use crate::error::Result;
+use crate::error::{EscapedStream, Result};
 use crate::manager::{RunInFlight, ServiceManager};
 
 #[derive(ClapArgs, Debug)]
@@ -22,12 +22,12 @@ pub struct Args {
     pub no_stop: bool,
 }
 
-pub fn run(
+pub(crate) fn run(
     args: &Args,
     get_manager: &dyn Fn() -> Result<Box<dyn ServiceManager>>,
     is_elevated: &dyn Fn() -> bool,
     out: &mut dyn Write,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     let in_flight = if args.no_stop {
         RunInFlight::Leave

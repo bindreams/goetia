@@ -14,6 +14,9 @@ pub mod cron_oracle;
 // Runs `CARGO_BIN_EXE_goetia`, which only a build with the `cli` feature has.
 #[cfg(feature = "cli")]
 pub mod demonstration;
+// `cli::dispatch`, which only a build with the `cli` feature has.
+#[cfg(feature = "cli")]
+pub mod dispatch;
 pub mod failed_install;
 #[cfg(windows)]
 pub mod install_lock;

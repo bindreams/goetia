@@ -16,6 +16,7 @@
 //! registered to run: it is called only by `install --dry-run` of such a daemon,
 //! which has no manager to ask. Linux and macOS never call it.
 
+mod color;
 pub mod diff;
 pub mod disable;
 pub mod enable;
@@ -41,16 +42,19 @@ mod support;
 pub mod uninstall;
 pub mod wait;
 
+use std::fmt::Write as _;
 use std::io::Write;
 
 use clap::{Parser, Subcommand};
 
+pub use color::{ColorEnv, ColorWhen, StdStreams, Stream, Styling, color_when};
 /// What `dispatch`'s `is_elevated` should be for a real run, so a crate embedding the CLI needs no
 /// dependency of its own to supply it.
 pub use cosca::elevation::is_elevated;
 pub use exit::ExitCode;
 
-use crate::error::{EscapedStream, Result};
+use self::support::{Label, print_labeled};
+use crate::error::{EscapedStream, Result, is_escaped};
 use crate::manager::ServiceManager;
 use crate::shim::HostCommand;
 #[cfg(windows)]
@@ -81,18 +85,30 @@ pub fn sibling_stock_shim() -> impl ShimProvider {
 // Cli =================================================================================================================
 
 /// Parses `args` as clap does, except that what clap would print goes through the escaping streams
-/// like all other output: a usage error quotes the argument as typed. `Err` is the exit code, with
+/// like all other output: a usage error quotes the argument as typed. The text has clap's styles on a
+/// styled stream, unless an argument holds a character that is escaped. `Err` is the exit code, with
 /// the text already written, to `out` for help and version and to `err` otherwise, as clap does.
-pub fn parse<I, T>(args: I, out: &mut dyn Write, err: &mut dyn Write) -> std::result::Result<Cli, i32>
+pub fn parse<'a, I, T>(args: I, out: Stream<'a>, err: Stream<'a>) -> std::result::Result<Cli, i32>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    Cli::try_parse_from(args).map_err(|e| {
-        // `StyledStr`'s `Display` drops clap's colour, whose ESC bytes the stream would escape.
-        let mut stream = EscapedStream::new(if e.use_stderr() { err } else { out });
-        let _ = write!(stream, "{}", e.render());
-        let _ = stream.flush();
+    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    Cli::try_parse_from(&args).map_err(|e| {
+        let stream = if e.use_stderr() { err } else { out };
+        let text = e.render();
+        let (plain, styled) = (text.to_string(), text.ansi().to_string());
+        // Among clap's styles, a code that was typed cannot be told from clap's own.
+        let typed_codes = || args.iter().any(|arg| arg.to_string_lossy().contains(is_escaped));
+        if styled != plain && !typed_codes() && stream.styling() == Styling::Styled {
+            let writer = stream.writer;
+            let _ = writer.write_all(styled.as_bytes());
+            let _ = writer.flush();
+        } else {
+            let mut stream = EscapedStream::new(stream.writer, Styling::Plain);
+            let _ = stream.write_all(plain.as_bytes());
+            let _ = stream.flush();
+        }
         e.exit_code()
     })
 }
@@ -124,6 +140,11 @@ pub struct Cli {
     /// read by `dispatch` yet. See `verbose`'s doc comment.
     #[arg(short = 'q', long = "quiet", global = true)]
     pub quiet: bool,
+    /// When to write in colour. With `auto`, a terminal gets colour unless its `TERM` is `dumb`; a non-empty `NO_COLOR`
+    /// turns that off, and a non-empty `FORCE_COLOR` gives colour to pipes and files too. `always` and `never` override
+    /// both variables.
+    #[arg(long = color::COLOR_FLAG, global = true, value_enum, default_value_t, value_name = "WHEN")]
+    pub color: ColorWhen,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -222,9 +243,8 @@ pub enum DaemonCommand {
 /// - `2` usage: clap rejected the command line before `dispatch` ever ran,
 ///   or `dispatch` refused to run anything: `--json` on a subcommand that
 ///   does not implement it, or a wait flag on an `install` with no `--start`
-///   to bound. Anchored to clap's default for a rejected command line (also
-///   bash's and argparse's), so `main.rs` keeps calling `Cli::parse()`
-///   un-overridden and lets clap return `2` on its own.
+///   to bound. Anchored to clap's own code for a rejected command line (also
+///   bash's and argparse's), which [`parse`] returns and `main.rs` exits with.
 /// - `3` drift: a determinate "installed state differs from the manifest"
 ///   answer — `diff` returns it when the daemon would change
 ///   (`cli::diff::run`, the only place this code is returned).
@@ -276,17 +296,17 @@ pub fn dispatch(
     get_manager: &dyn Fn() -> Result<Box<dyn ServiceManager>>,
     is_elevated: &dyn Fn() -> bool,
     host: &dyn Fn() -> Result<HostCommand>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    out: Stream<'_>,
+    err: Stream<'_>,
 ) -> i32 {
     // `out` is left alone under `--json`, which carries the exact text: U+2028 and the direction
     // controls are valid JSON as they are, where the wrapper's `\u{2028}` is not.
-    let mut err = EscapedStream::new(err);
+    let mut err = EscapedStream::from(err);
     let mut escaped_out;
     let out: &mut dyn Write = if cli.json {
-        out
+        out.writer
     } else {
-        escaped_out = EscapedStream::new(out);
+        escaped_out = EscapedStream::from(out);
         &mut escaped_out
     };
     run(cli, get_manager, is_elevated, host, out, &mut err).code()
@@ -298,7 +318,7 @@ fn run(
     is_elevated: &dyn Fn() -> bool,
     host: &dyn Fn() -> Result<HostCommand>,
     out: &mut dyn Write,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     let Command::Daemon(cmd) = &cli.command;
 
@@ -316,11 +336,12 @@ fn run(
     // the wait flags alike inert, and must keep accepting all three.
     // After the `--json` refusal, so that one wins when both apply.
     if matches!(cmd, DaemonCommand::Install(args) if args.wait.was_given() && !args.start && !args.dry_run) {
-        let _ = writeln!(
-            err,
-            "error: `--timeout`/`--no-timeout` need `--start`: `daemon install` on its own starts \
-             nothing, so there is nothing to wait for"
-        );
+        print_labeled(err, Label::Error, None, |sink| {
+            sink.write_str(
+                "`--timeout`/`--no-timeout` need `--start`: `daemon install` on its own starts nothing, so there is \
+                 nothing to wait for",
+            )
+        });
         return ExitCode::Usage;
     }
 

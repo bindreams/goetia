@@ -31,8 +31,15 @@ pub use crate::backend::launchd::next::system_zone;
 ///
 /// A test is named `module::fn` (a crate-root test keeps its bare name), so two modules may each hold
 /// a `fn x`; under skuld's default bare names the binary panics at startup on the second.
+///
+/// Takes `NO_COLOR` and `FORCE_COLOR` out of the environment, so that no test's `goetia` obeys the shell that the tests
+/// were started from.
 pub fn run_all() -> ! {
     groups::validate_environment();
+    for name in ["NO_COLOR", "FORCE_COLOR"] {
+        // SAFETY: every `main` calls this before it starts a thread.
+        unsafe { std::env::remove_var(name) };
+    }
     let mut runner = skuld::TestRunner::new();
     runner.libtest_names();
     runner.run()
@@ -246,7 +253,7 @@ fn open_policy(access: u32) -> isize {
 #[cfg(windows)]
 pub fn task_run_times(id: &Id, from: SystemTime, to: SystemTime) -> Result<Vec<SystemTime>> {
     use crate::backend::scm::instance::TaskPath;
-    use crate::backend::scm::manager::task::{Com, StoredAccount, TaskApi as _, registration_password, stored_account};
+    use crate::backend::scm::manager::task::{Com, TaskApi as _, registration_password, stored_account};
     use crate::backend::scm::task_xml::{TaskXml, extract_from_data, triggers_of};
     use crate::error::Error;
 
@@ -264,11 +271,11 @@ pub fn task_run_times(id: &Id, from: SystemTime, to: SystemTime) -> Result<Vec<S
     // Registered again as it stands, under whichever account the registration is for.
     let stored = stored_account(&registered)?;
     let password = registration_password(&stored)?;
-    let (StoredAccount::Blob(account) | StoredAccount::Principal(account)) = stored;
+    let principal = stored.principal(&registered)?;
     let held = TaskXml::with_own_flag(&TaskXml::with_triggers(&registered.xml, &blob.spec)?, false)?;
-    Com.register(&path, &held, &account, password.as_deref(), true)?;
+    Com.register(&path, &held, &principal, password.as_deref(), true)?;
     let times = Com.run_times(&path, from, to);
-    let back = Com.register(&path, &registered.xml, &account, password.as_deref(), true);
+    let back = Com.register(&path, &registered.xml, &principal, password.as_deref(), true);
     match (times, back) {
         (Ok(times), Ok(_)) => Ok(times),
         (Err(error), Ok(_)) | (Ok(_), Err(error)) => Err(error),
@@ -373,6 +380,7 @@ pub mod groups;
 pub mod raw_registry;
 #[cfg(windows)]
 pub mod scratch;
+pub mod terminal;
 
 /// A root, `restart: never` `Protocol::Native` (`protocol: native`) daemon named `id`. Panics on an
 /// invalid `Id`.

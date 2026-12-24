@@ -12,6 +12,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use goetia::testing::terminal::{On, Terminal};
+
 #[path = "support/mod.rs"]
 mod support;
 
@@ -45,6 +47,20 @@ fn run_cli(args: &[&str], cwd: &Path) -> (i32, String, String) {
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
+}
+
+/// The colour variables a run gets, by name: the ones a test does not give are unset.
+type ColorVars<'a> = &'a [(&'a str, &'a str)];
+
+/// `goetia <args>` with these colour variables and no others.
+fn with_color_vars(args: &[&str], vars: ColorVars) -> Command {
+    let mut command = Command::new(goetia_bin());
+    command.args(args);
+    for name in ["NO_COLOR", "FORCE_COLOR", "TERM"] {
+        command.env_remove(name);
+    }
+    command.envs(vars.iter().copied());
+    command
 }
 
 fn write_manifest(dir: &Path, yaml: &str) {
@@ -553,5 +569,226 @@ fn ctrl_c_at_the_password_prompt_stops_the_install(#[fixture(scm_group)] _group:
             assert_ne!(code, 0, "{flags:?}: nothing was installed: {text}");
             assert!(text.contains("not installed"), "{flags:?}: {text}");
         }
+    });
+}
+
+// Colour ==============================================================================================================
+
+const ESC: u8 = 0x1b;
+
+/// Whether stdout and stderr of `goetia <args>` hold colour codes, both being pipes.
+fn colored(args: &[&str], vars: ColorVars) -> (bool, bool) {
+    let output = with_color_vars(args, vars)
+        .output()
+        .unwrap_or_else(|e| panic!("spawn goetia {args:?}: {e}"));
+    (output.stdout.contains(&ESC), output.stderr.contains(&ESC))
+}
+
+/// A script that reads goetia's output gets text and nothing else, unless it asks.
+#[skuld::test]
+fn piped_output_is_plain_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("goetia.yaml");
+    for args in [
+        &["--help"][..],
+        &["daemon", "bogus"],
+        // goetia's own `error:`: there is no such file.
+        &["daemon", "show", "-f", manifest.to_str().unwrap()],
+    ] {
+        for vars in [&[][..], &[("TERM", "xterm-256color")]] {
+            assert_eq!(colored(args, vars), (false, false), "{args:?} {vars:?}");
+        }
+    }
+}
+
+/// `--color=always` gives colour to a pipe: help, a usage error, and the label of goetia's own error. A definition on
+/// stdout, which is for a program to read, has none.
+#[skuld::test]
+fn color_always_styles_a_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let file = dir.path().to_str().unwrap();
+    let missing = dir.path().join("missing.yaml");
+    for (args, streams) in [
+        (&["--color=always", "--help"][..], (true, false)),
+        (&["--color=always", "daemon", "bogus"], (false, true)),
+        (
+            &["--color=always", "daemon", "show", "-f", missing.to_str().unwrap()],
+            (false, true),
+        ),
+        (&["--color=always", "daemon", "show", "-f", file], (false, false)),
+    ] {
+        assert_eq!(colored(args, &[]), streams, "{args:?}");
+    }
+}
+
+/// The variables, by their specifications (no-color.org, force-color.org), and the flag, which beats both.
+#[skuld::test]
+fn the_variables_steer_a_pipe_and_the_flag_beats_them() {
+    for (flag, vars, styled) in [
+        (None, &[("FORCE_COLOR", "1")][..], true),
+        (None, &[("FORCE_COLOR", "0")], true),
+        (None, &[("FORCE_COLOR", "")], false),
+        (None, &[("FORCE_COLOR", "1"), ("NO_COLOR", "1")], true),
+        (Some("--color=always"), &[("NO_COLOR", "1")], true),
+        (Some("--color=never"), &[("FORCE_COLOR", "1")], false),
+        (Some("--color=auto"), &[("FORCE_COLOR", "1")], true),
+    ] {
+        let args: Vec<&str> = flag.into_iter().chain(["daemon", "bogus"]).collect();
+        assert_eq!(colored(&args, vars), (false, styled), "{args:?} {vars:?}");
+    }
+}
+
+/// clap answers `--help` and refuses an argument before it reads what comes after them.
+#[skuld::test]
+fn the_flag_applies_to_help_and_usage_errors_wherever_it_is_written() {
+    let force = &[("FORCE_COLOR", "1")][..];
+    for (args, vars, streams) in [
+        (&["--help", "--color=never"][..], force, (false, false)),
+        (&["-h", "--color=never"], force, (false, false)),
+        (
+            &["daemon", "bogus", "--nosuchflag", "--color=never"],
+            force,
+            (false, false),
+        ),
+        (&["--help", "--color=always"], &[], (true, false)),
+        (&["daemon", "bogus", "--color", "always"], &[], (false, true)),
+    ] {
+        assert_eq!(colored(args, vars), streams, "{args:?} {vars:?}");
+    }
+}
+
+/// What `goetia <args>` writes to stdout and stderr with the stream `on` on a terminal and the other a pipe.
+fn on_a_terminal(args: &[&str], vars: ColorVars, on: On) -> (String, String) {
+    let output = Terminal::open().output(&mut with_color_vars(args, vars), on);
+    (
+        String::from_utf8(output.stdout).expect("stdout is UTF-8"),
+        String::from_utf8(output.stderr).expect("stderr is UTF-8"),
+    )
+}
+
+#[skuld::test]
+fn a_terminal_is_styled_unless_no_color_or_a_dumb_term() {
+    for (args, vars, styled) in [
+        (&["daemon", "bogus"][..], &[][..], true),
+        (&["daemon", "bogus"], &[("TERM", "xterm-256color")], true),
+        (&["daemon", "bogus"], &[("NO_COLOR", "1")], false),
+        (&["daemon", "bogus"], &[("NO_COLOR", "")], true),
+        (&["daemon", "bogus"], &[("TERM", "dumb")], false),
+        (&["--color=never", "daemon", "bogus"], &[], false),
+    ] {
+        let (out, err) = on_a_terminal(args, vars, On::Stderr);
+        assert_eq!(out, "", "{args:?} {vars:?}");
+        assert!(err.contains("error:"), "{args:?} {vars:?}: {err:?}");
+        assert_eq!(err.contains('\x1b'), styled, "{args:?} {vars:?}: {err:?}");
+    }
+}
+
+/// One of the two streams on a terminal gives the other no colour: `goetia --help > help.txt` writes text, and so does
+/// `goetia ... 2> errors.txt`.
+#[skuld::test]
+fn each_stream_is_decided_alone() {
+    let (help, _) = on_a_terminal(&["--help"], &[], On::Stdout);
+    assert!(help.contains("\x1b[") && help.contains("Usage:"), "{help:?}");
+    let (help, _) = on_a_terminal(&["--help"], &[], On::Stderr);
+    assert!(!help.contains('\x1b') && help.contains("Usage:"), "{help:?}");
+
+    let (_, err) = on_a_terminal(&["daemon", "bogus"], &[], On::Stdout);
+    assert!(!err.contains('\x1b') && err.contains("error:"), "{err:?}");
+}
+
+/// A code typed in an argument reaches a terminal as text or not at all.
+#[skuld::test]
+fn a_control_character_in_a_usage_error_does_not_reach_a_terminal() {
+    let typed = "x\x1b[2J\u{202e}y";
+    for args in [&["daemon", typed][..], &["--color=always", "daemon", typed]] {
+        let (_, err) = on_a_terminal(args, &[], On::Stderr);
+        assert!(err.contains("error:"), "{err:?}");
+        assert!(!err.contains(['\x1b', '\u{202e}']), "{args:?}: {err:?}");
+    }
+}
+
+/// On a console window, which starts by showing ANSI codes as text, `error:` is in red and no code is seen.
+#[cfg(windows)]
+#[skuld::test]
+fn a_console_window_shows_the_colour_and_no_codes() {
+    use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+
+    a_console_shows_the_colour_and_no_codes(
+        "a_console_window_shows_the_colour_and_no_codes",
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+    );
+}
+
+/// The same on a console whose processed output an earlier program left off, without which ANSI codes show as text.
+#[cfg(windows)]
+#[skuld::test]
+fn a_console_left_without_processed_output_shows_the_colour_and_no_codes() {
+    use windows_sys::Win32::System::Console::ENABLE_PROCESSED_OUTPUT;
+
+    a_console_shows_the_colour_and_no_codes(
+        "a_console_left_without_processed_output_shows_the_colour_and_no_codes",
+        ENABLE_PROCESSED_OUTPUT,
+    );
+}
+
+/// The check of the calling `test`, on a console with the mode bits `off` turned off.
+#[cfg(windows)]
+fn a_console_shows_the_colour_and_no_codes(test: &str, off: u32) {
+    use goetia::testing::console::{first_colour, on_its_own_console, open, screen_mode, screen_text, set_screen_mode};
+    use windows_sys::Win32::System::Console::{FOREGROUND_BLUE, FOREGROUND_GREEN, FOREGROUND_RED};
+
+    on_its_own_console(test, || {
+        let screen = open("CONOUT$");
+        let _restored = set_screen_mode(&screen, screen_mode(&screen) & !off);
+
+        // stdout is a pipe, as in `goetia ... > file`, which must not keep stderr's console from being asked.
+        let output = with_color_vars(&["daemon", "bogus"], &[])
+            .stdout(std::process::Stdio::piped())
+            .stderr(screen.try_clone().expect("the console's screen"))
+            .output()
+            .expect("spawn goetia");
+
+        assert_eq!(output.status.code(), Some(2));
+        let text = screen_text(&screen);
+        assert!(text.starts_with("error: "), "{text}");
+        assert!(!text.contains(['\x1b', '\u{2190}']) && !text.contains("[0m"), "{text}");
+        let colour = first_colour(&screen) & (FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE);
+        assert_eq!(colour, FOREGROUND_RED);
+    });
+}
+
+/// The console's mode belongs to every program on it: a command that writes no colour leaves it as it was, and one that
+/// writes a label turns the handling of ANSI codes on and changes nothing else.
+#[cfg(windows)]
+#[skuld::test]
+fn only_a_command_that_writes_colour_changes_the_consoles_mode() {
+    use goetia::testing::console::{on_its_own_console, open, screen_mode, turn_ansi_off};
+    use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+
+    on_its_own_console("only_a_command_that_writes_colour_changes_the_consoles_mode", || {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+        let missing = dir.path().join("missing.yaml");
+        let screen = open("CONOUT$");
+        let _restored = turn_ansi_off(&screen);
+        let before = screen_mode(&screen);
+
+        let show = |file: &Path| {
+            with_color_vars(&["daemon", "show", "-f", file.to_str().unwrap()], &[])
+                .stdout(screen.try_clone().expect("the console's screen"))
+                .stderr(screen.try_clone().expect("the console's screen"))
+                .status()
+                .expect("spawn goetia")
+        };
+
+        assert!(show(dir.path()).success());
+        assert_eq!(screen_mode(&screen), before, "no colour was written");
+
+        assert!(
+            !show(&missing).success(),
+            "goetia's own `error:`: there is no such file"
+        );
+        assert_eq!(screen_mode(&screen), before | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
     });
 }

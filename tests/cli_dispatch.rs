@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use clap::Parser as _;
 use clap::error::ErrorKind;
-use goetia::cli::{self, Cli, Command, DaemonCommand};
+use goetia::cli::{self, Cli, Command, DaemonCommand, Stream, Styling};
 use goetia::manager::fake::Fake;
 use goetia::manager::{Budget, Exit, Installed, RunInFlight, Sequence, ServiceManager, State, Status, Step};
 use goetia::shim::HostCommand;
@@ -23,6 +23,8 @@ use goetia::testing::service_fields;
 
 #[path = "support/mod.rs"]
 mod support;
+
+use support::dispatch::{dispatch_get_manager, no_host};
 
 fn main() {
     goetia::testing::run_all();
@@ -110,30 +112,6 @@ fn up_to_date_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     (fake, manifest)
 }
 
-/// Parse `args` and dispatch against an arbitrary `get_manager` closure,
-/// capturing stdout/stderr as strings. The lowest of the three layers here,
-/// for the paths where obtaining a manager is itself what fails, and for
-/// proving a subcommand never asks for one. `is_elevated` is passed
-/// straight through, so a test can hand in a closure that panics if called
-/// — proof a read-only subcommand never checks elevation. `host` likewise: `no_host` for a
-/// subcommand that must never ask for the host command, `fixed_host` for a dry-run that may.
-fn dispatch_get_manager(
-    args: &[&str],
-    get_manager: &dyn Fn() -> goetia::Result<Box<dyn ServiceManager>>,
-    is_elevated: &dyn Fn() -> bool,
-    host: &dyn Fn() -> goetia::Result<HostCommand>,
-) -> (i32, String, String) {
-    let cli = Cli::try_parse_from(args).unwrap_or_else(|e| panic!("parse {args:?}: {e}"));
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let code = cli::dispatch(&cli, get_manager, is_elevated, host, &mut out, &mut err);
-    (
-        code,
-        String::from_utf8(out).expect("stdout is UTF-8"),
-        String::from_utf8(err).expect("stderr is UTF-8"),
-    )
-}
-
 /// [`dispatch_get_manager`] against any cloneable manager — [`FlakyManager`]
 /// as well as [`Fake`].
 fn dispatch_with<M: ServiceManager + Clone + 'static>(
@@ -144,11 +122,6 @@ fn dispatch_with<M: ServiceManager + Clone + 'static>(
     let mgr = mgr.clone();
     let get_manager = move || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(mgr.clone())) };
     dispatch_get_manager(args, &get_manager, is_elevated, &fixed_host)
-}
-
-/// The `host` a subcommand that installs through a manager, or needs no shim, must never call.
-fn no_host() -> goetia::Result<HostCommand> {
-    panic!("only a Windows `install --dry-run` of a `protocol: plain` daemon asks for the host command")
 }
 
 /// A host command for a dry-run that may ask for one (`dispatch_with` hands it in); on Linux and
@@ -746,7 +719,14 @@ fn install_dry_run_does_not_check_elevation_or_touch_the_manager() {
     let mut out = Vec::new();
     let mut err = Vec::new();
 
-    let code = cli::dispatch(&cli, &get_manager, &is_elevated, &fixed_host, &mut out, &mut err);
+    let code = cli::dispatch(
+        &cli,
+        &get_manager,
+        &is_elevated,
+        &fixed_host,
+        Stream::plain(&mut out),
+        Stream::plain(&mut err),
+    );
 
     assert_eq!(code, 0, "stderr:\n{}", String::from_utf8_lossy(&err));
     assert!(!out.is_empty(), "dry-run should print something");
@@ -1805,7 +1785,14 @@ fn install_dry_run_prints_generator_warnings() {
     let mut out = Vec::new();
     let mut err = Vec::new();
 
-    let code = cli::dispatch(&cli, &get_manager, &is_elevated, &no_host, &mut out, &mut err);
+    let code = cli::dispatch(
+        &cli,
+        &get_manager,
+        &is_elevated,
+        &no_host,
+        Stream::plain(&mut out),
+        Stream::plain(&mut err),
+    );
 
     assert_eq!(code, 0);
     let err = String::from_utf8_lossy(&err);
@@ -1832,7 +1819,14 @@ fn dry_run_reports_a_refused_daemon() {
     let mut out = Vec::new();
     let mut err = Vec::new();
 
-    let code = cli::dispatch(&cli, &get_manager, &is_elevated, &fixed_host, &mut out, &mut err);
+    let code = cli::dispatch(
+        &cli,
+        &get_manager,
+        &is_elevated,
+        &fixed_host,
+        Stream::plain(&mut out),
+        Stream::plain(&mut err),
+    );
 
     let out = String::from_utf8_lossy(&out);
     let err = String::from_utf8_lossy(&err);
@@ -4559,7 +4553,14 @@ fn dispatch_to(args: &[&str], mgr: &Fake, out: &mut dyn std::io::Write) -> (i32,
     let mgr = mgr.clone();
     let get_manager = move || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(mgr.clone())) };
     let mut err = Vec::new();
-    let code = cli::dispatch(&cli, &get_manager, &never_elevated, &no_host, out, &mut err);
+    let code = cli::dispatch(
+        &cli,
+        &get_manager,
+        &never_elevated,
+        &no_host,
+        Stream::plain(out),
+        Stream::plain(&mut err),
+    );
     (code, String::from_utf8(err).expect("stderr is UTF-8"))
 }
 
@@ -4889,7 +4890,7 @@ fn a_path_warning_is_escaped() {
 fn parse_args(args: &[&str]) -> (Result<Cli, i32>, String, String) {
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let parsed = cli::parse(args, &mut out, &mut err);
+    let parsed = cli::parse(args, Stream::plain(&mut out), Stream::plain(&mut err));
     (
         parsed,
         String::from_utf8(out).expect("stdout is UTF-8"),
@@ -4973,7 +4974,14 @@ fn a_failed_json_write_is_reported_as_one_escaped_line() {
     let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(Fake::new())) };
     let mut err = Vec::new();
 
-    let code = cli::dispatch(&cli, &get_manager, &never_elevated, &no_host, &mut Refusing, &mut err);
+    let code = cli::dispatch(
+        &cli,
+        &get_manager,
+        &never_elevated,
+        &no_host,
+        Stream::plain(&mut Refusing),
+        Stream::plain(&mut err),
+    );
 
     assert_eq!(code, 1);
     assert_eq!(
@@ -5012,7 +5020,14 @@ fn a_failed_json_write_prints_the_cause_of_the_error_escaped() {
     let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(Fake::new())) };
     let mut err = Vec::new();
 
-    let code = cli::dispatch(&cli, &get_manager, &never_elevated, &no_host, &mut Refusing, &mut err);
+    let code = cli::dispatch(
+        &cli,
+        &get_manager,
+        &never_elevated,
+        &no_host,
+        Stream::plain(&mut Refusing),
+        Stream::plain(&mut err),
+    );
 
     assert_eq!(code, 1);
     assert_eq!(
@@ -5556,4 +5571,97 @@ fn the_default_wait_reports_a_confirmed_stop() {
     let (code, out, _err) = dispatch_elevated(&["goetia", "daemon", "stop", "frpc"], &fake);
     assert_eq!(code, 0);
     assert_eq!(out, "frpc: stopped\n");
+}
+
+// Colour ==============================================================================================================
+
+/// clap's own styles for a header and for `error:`, and goetia's for `warning:`.
+const HEADER: &str = "\x1b[1m\x1b[4m";
+const ERROR: &str = "\x1b[1m\x1b[31merror:\x1b[0m ";
+const WARNING: &str = "\x1b[1m\x1b[33mwarning:\x1b[0m ";
+
+/// What `parse` writes to stdout and to stderr for `args`, each stream written as `styling` says.
+fn parse_styled(args: &[&str], [out_styling, err_styling]: [Styling; 2]) -> (String, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let streams = (Stream::new(&mut out, out_styling), Stream::new(&mut err, err_styling));
+    cli::parse(args, streams.0, streams.1).expect_err("clap answers this line itself");
+    (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+/// `text` without its colour codes.
+fn unstyled(text: &str) -> String {
+    let mut pieces = text.split("\x1b[");
+    let first = pieces.next().unwrap_or_default().to_owned();
+    pieces.fold(first, |text, piece| {
+        text + piece.split_once('m').expect("a colour code ends in `m`").1
+    })
+}
+
+/// Help and usage errors have clap's styles on the stream they go to, by that stream's own styling, and say the same
+/// with and without them.
+#[skuld::test]
+fn help_and_usage_errors_are_styled_as_their_own_stream_is() {
+    use Styling::{Plain, Styled};
+
+    let (help, _) = parse_styled(&["goetia", "--help"], [Styled, Plain]);
+    assert!(help.contains(&format!("{HEADER}Options:")), "{help:?}");
+    let (plain, _) = parse_styled(&["goetia", "--help"], [Plain, Styled]);
+    assert_eq!(unstyled(&help), plain);
+    assert!(!plain.contains('\x1b'), "{plain:?}");
+
+    let (_, usage) = parse_styled(&["goetia", "daemon", "bogus"], [Plain, Styled]);
+    assert!(usage.starts_with(ERROR), "{usage:?}");
+    let (_, plain) = parse_styled(&["goetia", "daemon", "bogus"], [Styled, Plain]);
+    assert_eq!(unstyled(&usage), plain);
+    assert!(!plain.contains('\x1b'), "{plain:?}");
+}
+
+/// A usage error quotes what was typed. A code in it, which on a terminal would clear the screen or recolour the rest,
+/// does not reach a stream that is written in colour either: neither one that clap's plain text shows escaped, nor one
+/// it drops.
+#[skuld::test]
+fn a_control_character_in_a_usage_error_reaches_no_stream_in_colour() {
+    for typed in ["x\x1b[2Jy", "x\x1b[31my", "x\x1b\u{202e}y", "x\u{9b}2Jy"] {
+        for line in [
+            &["goetia", "daemon", typed][..],
+            &["goetia", "--color", typed, "daemon", "list"],
+        ] {
+            let (out, err) = parse_styled(line, [Styling::Styled; 2]);
+            assert_eq!(out, "");
+            assert!(err.starts_with("error:"), "{err:?}");
+            assert!(!err.contains(['\x1b', '\u{202e}', '\u{9b}']), "{typed:?}: {err:?}");
+        }
+    }
+}
+
+/// goetia's labels are in colour on a styled stderr. What it writes to stdout never is.
+#[skuld::test]
+fn an_error_and_a_warning_are_coloured_on_a_styled_stderr() {
+    let fake = Fake::new();
+    fake.seed_unusable("broken");
+    let get_manager = || -> goetia::Result<Box<dyn ServiceManager>> { Ok(Box::new(fake.clone())) };
+    for (args, line) in [
+        (
+            &["goetia", "daemon", "list"][..],
+            format!("{WARNING}broken: installed but unusable: "),
+        ),
+        (&["goetia", "daemon", "stop", "absent"], format!("{ERROR}absent: ")),
+        (
+            &["goetia", "daemon", "install", "--timeout", "1s"],
+            format!("{ERROR}`--timeout`"),
+        ),
+    ] {
+        let cli = Cli::try_parse_from(args).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let streams = (
+            Stream::new(&mut out, Styling::Styled),
+            Stream::new(&mut err, Styling::Styled),
+        );
+        cli::dispatch(&cli, &get_manager, &|| true, &no_host, streams.0, streams.1);
+
+        let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+        assert!(err.starts_with(&line), "{args:?}: {err:?}");
+        assert_eq!(err.matches('\x1b').count(), 3, "only the label: {err:?}");
+        assert!(!out.contains('\x1b'), "{args:?}: {out:?}");
+    }
 }

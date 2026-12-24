@@ -44,14 +44,32 @@ impl PartialEq for TaskPath {
 
 impl Eq for TaskPath {}
 
-/// The account a task runs as: the XML's principal and the registration's logon type, kept in one
-/// value so they cannot disagree.
+/// The account a task's definition names. What is registered is a [`Principal`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TaskAccount {
     /// `SYSTEM`, `LocalService` or `NetworkService`, by well-known SID: no password.
     Service(String),
-    /// A user account, which logs on with its password.
+    /// A user account as the spec spells it, which logs on with its password.
     User(String),
+}
+
+/// The account a task's registration names, as Task Scheduler takes and stores it: the XML's principal and the
+/// registration's logon type, kept in one value so they cannot disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Principal {
+    /// Logs on without a password.
+    Service(String),
+    /// A user, who logs on with a password.
+    User(String),
+}
+
+impl Principal {
+    /// The text of the XML's `UserId`.
+    pub(crate) fn user_id(&self) -> &str {
+        match self {
+            Principal::Service(id) | Principal::User(id) => id,
+        }
+    }
 }
 
 /// The identity of one run of a task: the GUID Task Scheduler gives its instance, as its 16

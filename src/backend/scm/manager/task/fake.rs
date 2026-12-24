@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::api::{Instance, Registered, Registration, Started, TaskApi, TaskInfo};
-use crate::backend::scm::instance::{InstanceId, TaskAccount, TaskPath};
+use crate::backend::scm::instance::{InstanceId, Principal, TaskPath};
 use crate::error::Result;
 
 /// One call on the boundary, with the arguments it was made with.
@@ -21,7 +21,7 @@ pub(crate) enum Call {
     Register {
         path: String,
         xml: String,
-        who: TaskAccount,
+        who: Principal,
         password: Option<String>,
         update: bool,
     },
@@ -205,7 +205,7 @@ impl TaskApi for Fake {
         &self,
         path: &TaskPath,
         xml: &str,
-        who: &TaskAccount,
+        who: &Principal,
         password: Option<&str>,
         update: bool,
     ) -> Result<Registration> {

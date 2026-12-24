@@ -9,14 +9,14 @@ use super::report;
 use super::support::{
     InstalledIndex, partition_installed, print_undetermined_warnings, print_unusable_warnings, state_str,
 };
-use crate::error::Result;
+use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
 
-pub fn run(
+pub(crate) fn run(
     json: bool,
     get_manager: &dyn Fn() -> Result<Box<dyn ServiceManager>>,
     out: &mut dyn Write,
-    err: &mut dyn Write,
+    err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     // The `Report` is built in both modes, and both take their exit code
     // from it — see [`report`]'s module doc comment.
@@ -42,7 +42,7 @@ pub fn run(
 
 /// The human-readable rendering. Reads the [`InstalledIndex`] rather than the
 /// `Report` because the wire format omits `name`, which this table shows.
-fn print_text(index: &InstalledIndex, out: &mut dyn Write, err: &mut dyn Write) {
+fn print_text(index: &InstalledIndex, out: &mut dyn Write, err: &mut EscapedStream<'_>) {
     print_unusable_warnings(&index.unusable, err);
     print_undetermined_warnings(&index.undetermined, err);
     for (id, (spec, status)) in &index.ours {

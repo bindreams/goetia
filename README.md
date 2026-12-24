@@ -1276,6 +1276,36 @@ starts nothing and raises nothing.
   is affected, and whether a service's first start is ([#275](https://github.com/bindreams/goetia/issues/275))
   were not measured.
 
+## Colour
+
+goetia colours its help text, its usage errors, and the `error:` or `warning:` that starts a message. Everything else
+is plain text: a command's results on stdout, the password prompt, and the warnings and notes that some operations
+write while they run.
+
+stdout and stderr are decided apart, so `goetia --help > help.txt` in a terminal writes no colour codes to the file,
+while an error still shows in colour. The first row that applies decides:
+
+| Setting                                         | Colour                                         |
+| ----------------------------------------------- | ---------------------------------------------- |
+| `--color=always`                                | On, for a pipe or a file too                   |
+| `--color=never`                                 | Off                                            |
+| [`FORCE_COLOR`](https://force-color.org) is set | On, for a pipe or a file too                   |
+| [`NO_COLOR`](https://no-color.org) is set       | Off                                            |
+| None of these                                   | On for a terminal, unless its `TERM` is `dumb` |
+
+Any value sets a variable, `0` and `false` included, except an empty one, which counts as unset. `--color` works
+before or after the subcommand.
+
+`sudo` removes both variables by default. To keep them:
+
+```sh
+sudo --preserve-env=NO_COLOR,FORCE_COLOR goetia daemon start frpc
+```
+
+On Windows, goetia turns on the handling of colour codes (virtual terminal processing, and the processed output it
+needs) for a console it writes to in colour, and leaves it on when it exits. A console with "Use legacy console" set
+cannot handle them: goetia writes plain text there, and with `--color=always` or `FORCE_COLOR` the codes show as text.
+
 ## Machine-readable output
 
 `--json` is implemented by `goetia daemon list` and `goetia daemon status`.
@@ -1525,7 +1555,20 @@ one first (see [Tasks](#ids-are-one-namespace)).
 A daemon that runs as a real Windows user logs on with the user's password; one that runs as SYSTEM,
 LocalService, NetworkService or a virtual account (`NT SERVICE\...`) needs none and is never given one.
 goetia needs the password to install such a daemon, and to `enable` and `disable` such a task, which
-registers it again. It never reads a password from `goetia.yaml`. The password comes from the first of:
+registers it again.
+
+`user: alice`, `user: .\alice`, `user: HOST\alice` (`HOST` is the computer's name) and
+`user: {id: <alice's SID>}` name the same local account, for a service and for a task, and changing one for
+another is an update. While an account cannot be looked up (an unreachable domain), goetia cannot compare a
+service whose account Windows names differently from the `user:` it was installed with: `diff` says so and
+exits `4`, and `install` is refused, with `--force` too. With `user: {id: ...}` both fail with exit code
+`1`, because goetia needs the account's name first. Try again when the account can be looked up. To move the
+service to another account before that, `uninstall` it and install it again. If Windows answers instead that
+there is no such account, goetia takes its word: a service installed with a name shows as a conflict, and for
+one installed with `user: {id: ...}` `diff` and `install` fail. goetia has not been tested on a machine that is
+joined to a domain.
+
+goetia never reads a password from `goetia.yaml`. The password comes from the first of:
 
 1. `GOETIA_SERVICE_PASSWORD`, when it is set. An empty value is the empty password, and a value that is
    not valid Unicode fails the command.
