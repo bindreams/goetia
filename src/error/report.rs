@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::composite::{Carrier, Composite};
 use super::escape::{write_escaped, write_escaped_keeping_layout};
 use super::{Error, SharedError};
+use crate::message::INDENT;
 
 /// What [`Error::report`] and `Error::report_unescaped` return: the chain, formatted on `Display`.
 pub(super) struct Report<'a> {
@@ -31,12 +32,60 @@ pub(super) fn write_report(e: &Error, out: &mut Sink) -> fmt::Result {
 /// place it is escaped: `escaped` is whether this destination is one. The text goes through
 /// [`fmt::Write`]; a child's stderr is written with [`write_layout`](Sink::write_layout). A sink
 /// writes a child's stderr only if it was made to: [`Chain`] makes one that does not. It remembers
-/// the last character written, so that [`write_remedy`](Sink::write_remedy) can join a remedy to it.
+/// the last character written, so that [`write_remedy`](Sink::write_remedy) can join a remedy to it, and
+/// whose words began and ended the first line, which a [`Line`] is given.
 pub(crate) struct Sink<'a> {
     out: &'a mut dyn fmt::Write,
     escaped: bool,
     stderr: bool,
     last: Option<char>,
+    voice: Voice,
+    first_line: FirstLine,
+    /// What the lines after the first begin with.
+    indent: &'static str,
+}
+
+/// Whose words a text is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Voice {
+    Goetia,
+    /// A path, or what a program or a library said.
+    Quoted,
+}
+
+/// Whose words the first line of a text began and, so far, ended with.
+#[derive(Clone, Copy)]
+struct FirstLine {
+    first: Option<Voice>,
+    last: Voice,
+    ended: bool,
+}
+
+/// The text of a message for a person, which is escaped: a line feed in it is layout, and no line is indented.
+pub(crate) struct Line {
+    pub(crate) text: String,
+    /// Whose words the first line begins with.
+    pub(crate) first: Voice,
+    /// Whose words the first line ends with.
+    pub(crate) last: Voice,
+}
+
+impl Line {
+    /// What `body` writes.
+    pub(crate) fn of(body: impl FnOnce(&mut Sink) -> fmt::Result) -> Line {
+        let mut text = String::new();
+        let mut sink = Sink {
+            indent: "",
+            ..Sink::new(&mut text, true)
+        };
+        body(&mut sink).expect("writing to a String cannot fail");
+        let FirstLine { first, last, .. } = sink.first_line;
+        Line {
+            text,
+            first: first.unwrap_or(last),
+            last,
+        }
+    }
 }
 
 impl<'a> Sink<'a> {
@@ -46,27 +95,61 @@ impl<'a> Sink<'a> {
             escaped,
             stderr: true,
             last: None,
+            voice: Voice::Goetia,
+            first_line: FirstLine {
+                first: None,
+                last: Voice::Goetia,
+                ended: false,
+            },
+            indent: INDENT,
         }
     }
 
     /// A sink that writes text as it is and leaves out a child's stderr.
     fn without_stderr(out: &'a mut dyn fmt::Write) -> Self {
         Sink {
-            out,
-            escaped: false,
             stderr: false,
-            last: None,
+            ..Sink::new(out, false)
         }
     }
 
     /// Writes `text`, a child's diagnostic, as it is laid out: for a person its line feeds, tabs
     /// and CRLFs are kept and the rest of the escaped set is escaped.
     fn write_layout(&mut self, text: &str) -> fmt::Result {
-        self.last = text.chars().next_back().or(self.last);
-        if self.escaped {
-            write_escaped_keeping_layout(self.out, text)
-        } else {
-            self.out.write_str(text)
+        self.quote(|out| {
+            out.wrote(text);
+            out.first_line.ended |= text.contains('\n');
+            if out.escaped {
+                write_escaped_keeping_layout(out.out, text)
+            } else {
+                out.out.write_str(text)
+            }
+        })
+    }
+
+    /// Ends the line, where the message's own layout does.
+    fn write_line_break(&mut self) -> fmt::Result {
+        self.first_line.ended = true;
+        self.last = Some('\n');
+        self.out.write_str("\n")?;
+        self.out.write_str(self.indent)
+    }
+
+    /// Has `write` write what are not goetia's own words.
+    fn quote(&mut self, write: impl FnOnce(&mut Self) -> fmt::Result) -> fmt::Result {
+        let voice = std::mem::replace(&mut self.voice, Voice::Quoted);
+        let result = write(self);
+        self.voice = voice;
+        result
+    }
+
+    /// Keeps what is needed of `text`, which is being written.
+    fn wrote(&mut self, text: &str) {
+        let Some(last) = text.chars().next_back() else { return };
+        self.last = Some(last);
+        if !self.first_line.ended {
+            self.first_line.first.get_or_insert(self.voice);
+            self.first_line.last = self.voice;
         }
     }
 }
@@ -88,7 +171,7 @@ impl Sink<'_> {
 
 impl fmt::Write for Sink<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.last = text.chars().next_back().or(self.last);
+        self.wrote(text);
         if self.escaped {
             write_escaped(self.out, text)
         } else {
@@ -117,6 +200,8 @@ pub(super) type Dyn = dyn std::error::Error + 'static;
 /// One piece of a message that has errors set inside it.
 pub(crate) enum Piece<'a> {
     Text(Cow<'a, str>),
+    /// A text that is not goetia's own words: a path, or what a program or a library said.
+    Quoted(Cow<'a, str>),
     /// A line break of the message's own layout: written as it is for a person, where a line feed in a
     /// [`Text`](Piece::Text) is escaped.
     LineBreak,
@@ -141,6 +226,11 @@ impl<'a> Pieces<'a> {
 
     pub(crate) fn text(mut self, text: impl Into<Cow<'a, str>>) -> Self {
         self.0.push(Piece::Text(text.into()));
+        self
+    }
+
+    pub(crate) fn quoted(mut self, text: impl Into<Cow<'a, str>>) -> Self {
+        self.0.push(Piece::Quoted(text.into()));
         self
     }
 
@@ -172,7 +262,7 @@ impl<'a> Pieces<'a> {
     pub(crate) fn errors(&self) -> impl Iterator<Item = (&'a Dyn, bool)> + '_ {
         self.0.iter().filter_map(|piece| match piece {
             Piece::Error { error, cause } => Some((*error, *cause)),
-            Piece::Text(_) | Piece::LineBreak => None,
+            Piece::Text(_) | Piece::Quoted(_) | Piece::LineBreak => None,
         })
     }
 
@@ -181,11 +271,19 @@ impl<'a> Pieces<'a> {
         for piece in &self.0 {
             match piece {
                 Piece::Text(text) => out.write_str(text)?,
-                Piece::LineBreak => out.write_layout("\n")?,
+                Piece::Quoted(text) => out.quote(|out| out.write_str(text))?,
+                Piece::LineBreak => out.write_line_break()?,
                 Piece::Error { error, .. } => write_chain(*error, out, remedies)?,
             }
         }
         Ok(())
+    }
+
+    /// Writes the message into `out`, and then the remedies of the errors in it.
+    pub(crate) fn write_to(&self, out: &mut Sink) -> fmt::Result {
+        let mut remedies = Vec::new();
+        self.write(out, &mut remedies)?;
+        write_remedies(out, &remedies)
     }
 }
 
@@ -313,8 +411,9 @@ pub(super) fn write_chain<'a>(e: &'a Dyn, out: &mut Sink, remedies: &mut Vec<&'a
         remedies.push(remedy);
     }
     match &node.shape {
-        Shape::Cosca => return write!(out, "{}", cosca::error::Report::new(node.error)),
-        Shape::Own => write!(out, "{}", node.error)?,
+        Shape::Cosca => return out.quote(|out| write!(out, "{}", cosca::error::Report::new(node.error))),
+        Shape::Own if node.ours.is_some() => write!(out, "{}", node.error)?,
+        Shape::Own => out.quote(|out| write!(out, "{}", node.error))?,
         Shape::Pieces(pieces) => pieces.write(out, remedies)?,
     }
     if out.stderr

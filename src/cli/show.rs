@@ -44,11 +44,12 @@ use clap::Args as ClapArgs;
 
 use super::ExitCode;
 use super::support::{
-    Label, load_and_warn, partition_installed, print_error, print_labeled, print_undetermined_warnings,
+    load_and_warn, partition_installed, print_error, print_labeled, print_undetermined_warnings,
     print_unusable_warnings,
 };
 use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
+use crate::message::Label;
 use crate::spec::DaemonSpec;
 
 #[derive(ClapArgs, Debug)]

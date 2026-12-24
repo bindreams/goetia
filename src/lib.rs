@@ -13,6 +13,7 @@ pub mod diff;
 mod elevation;
 pub mod error;
 pub mod manager;
+mod message;
 pub mod shim;
 pub mod spec;
 #[cfg(any(test, feature = "testing"))]

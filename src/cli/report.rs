@@ -41,9 +41,10 @@ use jiff::tz::{OffsetRound, TimeZone};
 use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 
 use super::ExitCode;
-use super::support::{InstalledIndex, Label, print_labeled, state_str};
-use crate::error::{Chain, Error, EscapedStream, Reason, Sink};
+use super::support::{InstalledIndex, print_labeled, state_str};
+use crate::error::{Error, EscapedStream, Pieces, Reason, Sink};
 use crate::manager::{Exit, Status};
+use crate::message::Label;
 use crate::spec::DaemonKind;
 
 // Wire format =========================================================================================================
@@ -405,7 +406,7 @@ pub(crate) fn unsupported(subcommand: &str) -> Report {
 
 // Rendering ===========================================================================================================
 
-/// Writes the entries of `report.errors` as `error:` lines, each under its id when it has one.
+/// Writes each entry of `report.errors` as an `[ERROR]` message, led by its id when it has one.
 pub(crate) fn print_errors(report: &Report, err: &mut EscapedStream<'_>) {
     for error in &report.errors {
         print_labeled(err, Label::Error, error.id.as_deref(), |sink| error.write_shown(sink));
@@ -440,7 +441,10 @@ pub(crate) fn emit(report: &Report, out: &mut dyn Write, err: &mut EscapedStream
         Ok(()) => exit_code(report),
         Err(e) => {
             print_labeled(err, Label::Error, None, |sink| {
-                write!(sink, "failed to write the --json document to stdout: {}", Chain(&e))
+                Pieces::new()
+                    .text("failed to write the --json document to stdout: ")
+                    .cause(&e)
+                    .write_to(sink)
             });
             ExitCode::Error
         }

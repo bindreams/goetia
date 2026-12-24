@@ -5,6 +5,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal, Write};
 use std::ops::Deref;
 
+pub use crate::message::Styling;
+
 #[cfg(not(windows))]
 mod unix;
 #[cfg(not(windows))]
@@ -23,13 +25,6 @@ pub enum ColorWhen {
     Auto,
     Always,
     Never,
-}
-
-/// Whether a stream is written in colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Styling {
-    Plain,
-    Styled,
 }
 
 /// The environment variables that steer `--color=auto`. One that is set and empty counts as unset.

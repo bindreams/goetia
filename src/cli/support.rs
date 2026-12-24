@@ -5,13 +5,11 @@ use std::fmt::{self, Write as _};
 use std::io::Write;
 use std::path::Path;
 
-use anstyle::{AnsiColor, Style};
-use clap::builder::Styles;
-
 use super::ExitCode;
-use super::tail::print_log_tail;
+use super::tail::push_log_tail;
 use crate::error::{Error, EscapedStream, Reason, Result, Sink, escape};
 use crate::manager::{Installed, ServiceManager, State, Status};
+use crate::message::{Label, Message};
 use crate::spec::{DaemonSpec, Id, Warning};
 
 /// Load and resolve a manifest, printing every [`Warning`] it produced to
@@ -23,68 +21,48 @@ pub(crate) fn load_and_warn(file: &Path, err: &mut EscapedStream<'_>) -> Result<
     Ok(spec)
 }
 
-/// What a line on stderr is, said by the word it starts with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Label {
-    Error,
-    Warning,
-}
-
-impl Label {
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            Label::Error => "error",
-            Label::Warning => "warning",
-        }
-    }
-
-    pub(crate) fn style(self) -> Style {
-        match self {
-            // The one clap gives its own `error:`.
-            Label::Error => *Styles::styled().get_error(),
-            Label::Warning => AnsiColor::Yellow.on_default().bold(),
-        }
-    }
-}
-
 /// Writes one line to `to`: `scope: ` (when there is one), then `body`. The scope and what `body` writes
 /// through its [`Sink`] are escaped.
 pub(crate) fn print_line(to: &mut dyn Write, scope: Option<&str>, body: impl FnOnce(&mut Sink) -> fmt::Result) {
-    let _ = writeln!(to, "{}", render_line(scope, body));
+    let mut line = scope.map(|scope| format!("{}: ", escape(scope))).unwrap_or_default();
+    body(&mut Sink::new(&mut line, true)).expect("writing to a String cannot fail");
+    let _ = writeln!(to, "{line}");
 }
 
-/// [`print_line`] with `label: ` before it, in the label's style where `err` is styled.
+/// Writes a message to `err`: `label`, `` `id`: `` when it is about a daemon, and what `body` writes.
 pub(crate) fn print_labeled(
     err: &mut EscapedStream<'_>,
     label: Label,
-    scope: Option<&str>,
+    id: Option<&str>,
     body: impl FnOnce(&mut Sink) -> fmt::Result,
 ) {
-    let line = format!(" {}\n", render_line(scope, body));
-    let _ = err.write_led(label.style(), &format!("{}:", label.word()), &line);
+    let _ = err.write_message(&labeled(label, id, body));
 }
 
-/// `scope: `, when there is one, and then what `body` writes, both escaped.
-fn render_line(scope: Option<&str>, body: impl FnOnce(&mut Sink) -> fmt::Result) -> String {
-    let mut line = scope.map(|scope| format!("{}: ", escape(scope))).unwrap_or_default();
-    body(&mut Sink::new(&mut line, true)).expect("writing to a String cannot fail");
-    line
+fn labeled(label: Label, id: Option<&str>, body: impl FnOnce(&mut Sink) -> fmt::Result) -> Message {
+    Message::new(label, |sink| {
+        if let Some(id) = id {
+            write!(sink, "`{id}`: ")?;
+        }
+        body(sink)
+    })
 }
 
-/// Writes `error: [id: ]what` and the report of `e`, which says what failed; `what` is goetia's
-/// own words that lead it (`enable: `). A log tail `e` carries is printed under it.
+/// Writes `[ERROR] [`id`: ]what` and the report of `e`, which says what failed; `what` is goetia's
+/// own words that lead it (`enable: `). A log tail `e` carries is under it.
 pub(crate) fn print_error(err: &mut EscapedStream<'_>, id: Option<&str>, what: &str, e: &Error) {
-    print_labeled(err, Label::Error, id, |sink| {
+    let mut message = labeled(Label::Error, id, |sink| {
         sink.write_str(what)?;
         e.write_report(sink)
     });
     if let Some(log) = e.log_tail() {
-        print_log_tail(err, log);
+        push_log_tail(&mut message, log);
     }
+    let _ = err.write_message(&message);
 }
 
-/// Renders `warning: <id>: <message>` for a daemon's advisory and
-/// `warning: <message>` for a manifest-level one. Only the drive-relative
+/// Renders ``[WARNING] `<id>`: <message>`` for a daemon's advisory and
+/// `[WARNING] <message>` for a manifest-level one. Only the drive-relative
 /// `-f` advisory (`spec::resolve`'s `absolutize`) takes the second arm: it
 /// belongs to no daemon.
 pub(crate) fn print_warnings(warnings: &[Warning], err: &mut EscapedStream<'_>) {

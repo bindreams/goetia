@@ -615,13 +615,13 @@ fn an_unusable_refusal_without_a_recovery_ends_at_the_reason() {
     let (code, out, err) = dispatch_with(&args, &mgr, &|| true);
     assert_eq!(code, 1, "stdout:\n{out}");
     assert_eq!(out, "frpc: refused: a drop-in could not be read\n");
-    assert_eq!(err, "error: frpc: refused: a drop-in could not be read\n");
+    assert_eq!(err, "[ERROR] `frpc`: refused: a drop-in could not be read.\n");
 
     let args = ["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()];
     let (code, out, err) = dispatch_with(&args, &mgr, &never_elevated);
     assert_eq!(code, 4, "stdout:\n{out}");
     assert_eq!(out, "frpc: would be refused: a drop-in could not be read\n");
-    assert_eq!(err, "error: frpc: would be refused: a drop-in could not be read\n");
+    assert_eq!(err, "[ERROR] `frpc`: would be refused: a drop-in could not be read.\n");
 }
 
 /// `diff` renders the same two flavours in the subjunctive, and must not offer what `install` will
@@ -874,7 +874,7 @@ fn show_exits_four_for_an_installed_but_unusable_daemon() {
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(out, "", "nothing to render for an id with no decodable spec: {out}");
     assert!(
-        err.contains("error: daemon `corrupt` is installed but unusable"),
+        err.contains("[ERROR] Daemon `corrupt` is installed but unusable"),
         "{err}"
     );
 
@@ -1736,7 +1736,11 @@ fn install_exits_one_for_a_service_installed_under_another_id() {
         let line = format!("FRPC: refused: {OTHER_DAEMON_REFUSAL}");
         assert_eq!(code, 1, "force={force}: stdout:\n{out}\nstderr:\n{err}");
         assert_eq!(out, format!("{line}\n"), "force={force}");
-        assert_eq!(err, format!("error: {line}\n"), "force={force}");
+        assert_eq!(
+            err,
+            format!("[ERROR] {}\n", line.replacen("FRPC", "`FRPC`", 1)),
+            "force={force}"
+        );
     }
     assert_eq!(fake.writes(), 0);
 }
@@ -1751,7 +1755,7 @@ fn diff_exits_one_for_a_service_installed_under_another_id() {
     let line = format!("FRPC: would be refused: {OTHER_DAEMON_REFUSAL}");
     assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(out, format!("{line}\n"));
-    assert_eq!(err, format!("error: {line}\n"));
+    assert_eq!(err, format!("[ERROR] {}\n", line.replacen("FRPC", "`FRPC`", 1)));
 }
 
 /// Manifest fields that trip the native backend's advisory: launchd's ThrottleInterval rounding, or SCM's clamp of a
@@ -1798,7 +1802,7 @@ fn install_dry_run_prints_generator_warnings() {
 
     assert_eq!(code, 0);
     let err = String::from_utf8_lossy(&err);
-    assert!(err.contains("warning:"), "stderr:\n{err}");
+    assert!(err.contains("[WARNING] "), "stderr:\n{err}");
 }
 
 /// A daemon the generator refuses is reported on stderr. Only the SCM generator refuses today
@@ -1835,13 +1839,13 @@ fn dry_run_reports_a_refused_daemon() {
     if cfg!(windows) {
         assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
         assert!(
-            err.contains("error: daemon `frpc`: `restart: always` cannot be honoured by the scm backend"),
+            err.contains("[ERROR] Daemon `frpc`: `restart: always` cannot be honoured by the scm backend"),
             "stderr:\n{err}"
         );
     } else {
         assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
         assert!(out.contains("# frpc\n"), "stdout:\n{out}");
-        assert!(!err.contains("error:"), "stderr:\n{err}");
+        assert!(!err.contains("[ERROR]"), "stderr:\n{err}");
     }
 }
 
@@ -2873,7 +2877,7 @@ fn list_text_of_a_task_whose_status_is_unreadable_prints_the_warning_and_no_row(
 
     assert_eq!(code, 4, "{err}");
     assert_eq!(out, "");
-    assert!(err.starts_with("warning: nightly: "), "{err}");
+    assert!(err.starts_with("[WARNING] `nightly`: "), "{err}");
 }
 
 /// The two subcommands must describe one machine identically, or a consumer
@@ -2902,7 +2906,7 @@ fn status_json_with_no_ids_equals_list_json() {
 }
 
 /// Three states with opposite remedies, which text mode renders as one
-/// undifferentiated `error:` line each. The `unusable` here comes from a
+/// undifferentiated `[ERROR]` line each. The `unusable` here comes from a
 /// blob that fails to decode at all (`Error::Blob`); the
 /// `Error::Invalid`-producing case is
 /// `status_json_reports_invalid_blob_content_as_unusable_not_invalid_id`.
@@ -3108,7 +3112,7 @@ fn status_json_repeats_an_id_given_twice() {
 }
 
 /// The channel rule holds for `status` too, on a fixture whose text mode
-/// writes both a `warning:` (the unusable entry) and an `error:` line.
+/// writes both a `[WARNING]` (the unusable entry) and an `[ERROR]` line.
 #[skuld::test]
 fn status_json_is_the_only_thing_on_stdout_and_stderr_stays_empty() {
     let fake = Fake::new();
@@ -3371,7 +3375,7 @@ fn list_exit_code_is_the_same_with_and_without_json_for_an_undetermined_entry() 
 }
 
 /// The aggregate's *text* rendering. An entry with no name has no name to prefix it with, so its
-/// reason — a complete sentence, unlike a named entry's fragment — stands alone after `warning: `.
+/// reason — a complete sentence, unlike a named entry's fragment — stands alone after `[WARNING] `.
 /// The two existing aggregate tests read `--json` or discard stderr, which left this arm of
 /// `cli::support::print_undetermined_warnings` wired into `list` and never once rendered.
 #[skuld::test]
@@ -3384,8 +3388,8 @@ fn list_text_renders_an_aggregate_entry_with_no_name_to_prefix() {
 
     assert_eq!(code, 4, "{err}");
     assert!(
-        err.contains(&format!("warning: {reason}\n")),
-        "the reason stands alone, with nothing between it and `warning: `: {err}"
+        err.contains(&format!("[WARNING] {reason}.\n")),
+        "the reason stands alone, with nothing between it and the label: {err}"
     );
     assert!(
         !err.contains("installation state could not be determined"),
@@ -4028,7 +4032,7 @@ fn restart_with_no_budget_keeps_an_undetermined_start_undetermined() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("error: frpc: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] `frpc`: cannot determine whether daemon `frpc` is installed"),
         "the start leg's variant must survive the non-waiting path, not be nested inside another \
          error that denies the doubt: {err}"
     );
@@ -4060,7 +4064,7 @@ fn restart_with_no_budget_keeps_a_step_over_an_undetermined_start_undetermined()
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("error: frpc: start: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] `frpc`: start: cannot determine whether daemon `frpc` is installed"),
         "{err}"
     );
     assert!(
@@ -4090,7 +4094,7 @@ fn a_waited_restart_keeps_a_step_over_an_undetermined_start_undetermined() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("error: frpc: start: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] `frpc`: start: cannot determine whether daemon `frpc` is installed"),
         "{err}"
     );
     assert!(
@@ -4380,15 +4384,15 @@ fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
     for (args, lead) in [
         (
             &["goetia", "daemon", "start", "frpc"][..],
-            "error: frpc: `frpc` did not start: ",
+            "[ERROR] `frpc`: `frpc` did not start: ",
         ),
         (
             &["goetia", "daemon", "restart", "frpc"],
-            "error: frpc: stopped but failed to restart: `frpc` did not start: ",
+            "[ERROR] `frpc`: stopped but failed to restart: `frpc` did not start: ",
         ),
         (
             &["goetia", "daemon", "install", "--force", "--file", manifest, "--start"],
-            "error: frpc: start: `frpc` did not start: ",
+            "[ERROR] `frpc`: start: `frpc` did not start: ",
         ),
     ] {
         let fake = Fake::new();
@@ -4401,7 +4405,7 @@ fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
         let (error, block) = err.split_once('\n').expect("two lines or more");
         assert!(error.starts_with(lead), "{args:?}: {err}");
         assert_eq!(
-            block, "last lines of the journal for frpc.service since the start:\n    why\n",
+            block, "    last lines of the journal for frpc.service since the start:\n        why\n",
             "{args:?}"
         );
     }
@@ -4704,7 +4708,8 @@ fn where_no_manager_can_be_asked_every_verb_that_reaches_it_is_refused() {
     ] {
         let (code, out, err) = dispatch_elevated(args, &fake());
         assert_eq!(code, 1, "{args:?}\nstdout:\n{out}\nstderr:\n{err}");
-        assert!(err.contains(refusal), "{args:?}: {err}");
+        // The first letter of a message may be a capital.
+        assert!(err.contains(&refusal[1..]), "{args:?}: {err}");
     }
 
     for (args, id) in [
@@ -4783,9 +4788,9 @@ fn status_by_id_where_no_manager_can_be_asked_answers_every_other_id() {
 
     let (code, _, err) = dispatch_read_only(&["goetia", "daemon", "status", "opaque", "frpc"], &fake);
     assert_eq!(code, 1, "{err}");
-    assert!(err.contains("error: opaque: cannot determine"), "{err}");
+    assert!(err.contains("[ERROR] `opaque`: cannot determine"), "{err}");
     assert!(
-        err.contains("error: frpc: goetia does not manage systemd here (seeded)"),
+        err.contains("[ERROR] `frpc`: goetia does not manage systemd here (seeded)"),
         "{err}"
     );
 }
@@ -4838,8 +4843,8 @@ fn a_refusal_and_a_conflict_with_a_line_feed_in_what_they_quote_stay_one_line() 
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
     let manifest = manifest.to_str().unwrap();
-    let text = "move it\nerror: forged";
-    let escaped = r"move it\u{a}error: forged";
+    let text = "move it\n[ERROR] forged";
+    let escaped = r"move it\u{a}[ERROR] forged";
 
     let conflicted = FlakyManager {
         unclearable_conflict: Some(text.to_string()),
@@ -4868,25 +4873,25 @@ fn a_refusal_and_a_conflict_with_a_line_feed_in_what_they_quote_stay_one_line() 
 #[skuld::test]
 fn show_escapes_the_reason_and_the_id_it_quotes() {
     let fake = Fake::new();
-    fake.seed_aggregate_undetermined("scan stopped\nerror: forged");
+    fake.seed_aggregate_undetermined("scan stopped\n[ERROR] forged");
 
     let (code, _out, err) = dispatch_read_only(&["goetia", "daemon", "show", "a\nb"], &fake);
 
     assert_eq!(code, 4, "{err}");
     assert!(
         err.contains(
-            r"error: daemon `a\u{a}b`: installation state could not be determined: scan stopped\u{a}error: forged"
+            r"[ERROR] Daemon `a\u{a}b`: installation state could not be determined: scan stopped\u{a}[ERROR] forged"
         ),
         "{err}"
     );
-    assert!(!err.lines().any(|line| line.starts_with("error: forged")), "{err}");
+    assert!(!err.lines().any(|line| line.starts_with("[ERROR] forged")), "{err}");
 
     let (code, _out, err) = dispatch_read_only(&["goetia", "daemon", "show", "a\nb"], &Fake::new());
     assert_eq!(code, 1, "{err}");
-    assert_eq!(err, "error: daemon `a\\u{a}b` is not installed\n");
+    assert_eq!(err, "[ERROR] Daemon `a\\u{a}b` is not installed.\n");
 }
 
-/// A tool's stderr reaches the terminal escaped but laid out as the tool wrote it. Under `--json`
+/// A tool's stderr reaches the terminal escaped and in the lines the tool wrote, indented. Under `--json`
 /// it is the document's, exact, and nothing else is written to stderr.
 #[skuld::test]
 fn a_command_stderr_is_escaped_for_a_person_and_exact_in_the_document() {
@@ -4903,7 +4908,7 @@ fn a_command_stderr_is_escaped_for_a_person_and_exact_in_the_document() {
         "the command and its status: {err:?}"
     );
     assert!(
-        err.contains("first\n\tsecond\\u{1b}[31m\\u{202e}\\u{2028}end"),
+        err.contains("first\n    \tsecond\\u{1b}[31m\\u{202e}\\u{2028}end"),
         "layout kept, the rest escaped: {err:?}"
     );
     assert!(!err.contains(['\u{1b}', '\u{202e}', '\u{2028}']), "{err:?}");
@@ -5004,10 +5009,10 @@ fn a_command_line_that_parses_is_returned_and_writes_nothing() {
 fn a_stale_artifacts_version_is_escaped_in_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::new();
-    fake.seed_stale(&mk("frpc"), "1.0\nerror: forged\u{202e}");
+    fake.seed_stale(&mk("frpc"), "1.0\n[ERROR] forged\u{202e}");
     let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
     let manifest = manifest.to_str().unwrap();
-    let escaped = r"(built by goetia 1.0\u{a}error: forged\u{202e})";
+    let escaped = r"(built by goetia 1.0\u{a}[ERROR] forged\u{202e})";
 
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest], &fake);
     assert_eq!(code, 3, "{err}");
@@ -5017,7 +5022,7 @@ fn a_stale_artifacts_version_is_escaped_in_one_line() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "frpc: regenerated (was built by goetia 1.0\\u{a}error: forged\\u{202e})\n"
+        "frpc: regenerated (was built by goetia 1.0\\u{a}[ERROR] forged\\u{202e})\n"
     );
 }
 
@@ -5027,7 +5032,7 @@ fn a_failed_json_write_is_reported_as_one_escaped_line() {
     struct Refusing;
     impl std::io::Write for Refusing {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::other("disk\nerror: forged\u{202e}"))
+            Err(std::io::Error::other("disk\n[ERROR] forged\u{202e}"))
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
@@ -5049,7 +5054,7 @@ fn a_failed_json_write_is_reported_as_one_escaped_line() {
     assert_eq!(code, 1);
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "error: failed to write the --json document to stdout: disk\\u{a}error: forged\\u{202e}\n"
+        "[ERROR] Failed to write the --json document to stdout: disk\\u{a}[ERROR] forged\\u{202e}\n"
     );
 }
 
@@ -5072,7 +5077,7 @@ fn a_failed_json_write_prints_the_cause_of_the_error_escaped() {
     impl std::io::Write for Refusing {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
             Err(std::io::Error::other(Context(std::io::Error::other(
-                "cause\nerror: forged\u{202e}",
+                "cause\n[ERROR] forged\u{202e}",
             ))))
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -5095,7 +5100,7 @@ fn a_failed_json_write_prints_the_cause_of_the_error_escaped() {
     assert_eq!(code, 1);
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "error: failed to write the --json document to stdout: the pipe: cause\\u{a}error: forged\\u{202e}\n"
+        "[ERROR] Failed to write the --json document to stdout: the pipe: cause\\u{a}[ERROR] forged\\u{202e}\n"
     );
 }
 
@@ -5205,7 +5210,7 @@ fn run_of_a_service_says_not_a_task_exit_1() {
     assert_eq!(code, 1, "{out}{err}");
     assert_eq!(
         err,
-        "error: frpc: `frpc` is a service, not a task: `run` applies only to a task\n"
+        "[ERROR] `frpc`: `frpc` is a service, not a task: `run` applies only to a task.\n"
     );
     assert!(!began_a_run(&fake));
 }
@@ -5638,10 +5643,11 @@ fn the_default_wait_reports_a_confirmed_stop() {
 
 // Colour ==============================================================================================================
 
-/// clap's own styles for a header and for `error:`, and goetia's for `warning:`.
+/// clap's own style for a header, its `error:` in goetia's, and goetia's labels.
 const HEADER: &str = "\x1b[1m\x1b[4m";
-const ERROR: &str = "\x1b[1m\x1b[31merror:\x1b[0m ";
-const WARNING: &str = "\x1b[1m\x1b[33mwarning:\x1b[0m ";
+const USAGE_ERROR: &str = "\x1b[1m\x1b[31merror:\x1b[0m ";
+const ERROR: &str = "\x1b[1m\x1b[31m[ERROR]\x1b[0m ";
+const WARNING: &str = "\x1b[1m\x1b[33m[WARNING]\x1b[0m ";
 
 /// What `parse` writes to stdout and to stderr for `args`, each stream written as `styling` says.
 fn parse_styled(args: &[&str], [out_styling, err_styling]: [Styling; 2]) -> (String, String) {
@@ -5673,7 +5679,7 @@ fn help_and_usage_errors_are_styled_as_their_own_stream_is() {
     assert!(!plain.contains('\x1b'), "{plain:?}");
 
     let (_, usage) = parse_styled(&["goetia", "daemon", "bogus"], [Plain, Styled]);
-    assert!(usage.starts_with(ERROR), "{usage:?}");
+    assert!(usage.starts_with(USAGE_ERROR), "{usage:?}");
     let (_, plain) = parse_styled(&["goetia", "daemon", "bogus"], [Styled, Plain]);
     assert_eq!(unstyled(&usage), plain);
     assert!(!plain.contains('\x1b'), "{plain:?}");
@@ -5706,9 +5712,9 @@ fn an_error_and_a_warning_are_coloured_on_a_styled_stderr() {
     for (args, line) in [
         (
             &["goetia", "daemon", "list"][..],
-            format!("{WARNING}broken: installed but unusable: "),
+            format!("{WARNING}`broken`: installed but unusable: "),
         ),
-        (&["goetia", "daemon", "stop", "absent"], format!("{ERROR}absent: ")),
+        (&["goetia", "daemon", "stop", "absent"], format!("{ERROR}`absent`: ")),
         (
             &["goetia", "daemon", "install", "--timeout", "1s"],
             format!("{ERROR}`--timeout`"),

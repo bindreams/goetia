@@ -54,9 +54,10 @@ pub use color::{ColorEnv, ColorWhen, StdStreams, Stream, Styling, color_when};
 pub use cosca::elevation::is_elevated;
 pub use exit::ExitCode;
 
-use self::support::{Label, print_labeled};
+use self::support::print_labeled;
 use crate::error::{EscapedStream, Result, is_escaped};
 use crate::manager::ServiceManager;
+use crate::message::Label;
 use crate::shim::HostCommand;
 #[cfg(windows)]
 use crate::shim::{CheckPermissions, ShimProvider};
@@ -118,7 +119,8 @@ where
 #[command(
     name = "goetia",
     version,
-    about = "Install the services and scheduled tasks described in goetia.yaml as native daemons."
+    about = "Install the services and scheduled tasks described in goetia.yaml as native daemons.",
+    styles = clap::builder::Styles::styled().error(Label::Error.style())
 )]
 pub struct Cli {
     /// Emit one machine-readable JSON document on stdout instead of text

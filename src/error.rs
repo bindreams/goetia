@@ -18,18 +18,17 @@ pub(crate) use composite::{Composite, carried_composite, carry};
 pub(crate) use debug_privilege::debug_privilege_also_failed;
 #[cfg(feature = "cli")]
 pub(crate) use escape::EscapedStream;
-#[cfg(any(feature = "cli", unix))]
 pub(crate) use escape::escape;
+#[cfg(feature = "cli")]
+pub(crate) use escape::escape_keeping_layout;
 #[cfg(any(feature = "cli", windows))]
 pub(crate) use escape::is_escaped;
 pub use reason::Reason;
-#[cfg(feature = "cli")]
-pub(crate) use report::Sink;
 #[cfg(any(unix, windows))]
 pub(crate) use report::find;
 #[cfg(windows)]
 pub(crate) use report::os_error_in;
-pub(crate) use report::{Chain, Pieces};
+pub(crate) use report::{Chain, Line, Pieces, Sink, Voice};
 pub(crate) use within::{kill_unconfirmed, target_failed, unread_after_open_refused, within};
 
 use report::Report;
@@ -197,7 +196,7 @@ pub enum Error {
 
     /// `install`'s put-back of a plist found `found` at `path` instead of the plist `install` wrote,
     /// so it left the path alone. launchd only; it is the `restore_failed` of the in-doubt variants.
-    #[error("{} {}", path.display(), put_back_found(*found))]
+    #[error("{}", Written(self))]
     PutBackBlocked { path: PathBuf, found: PutBackFound },
 
     /// An environment variable holds a value goetia cannot read as text, and no OS call failed. The
@@ -250,10 +249,7 @@ pub enum Error {
     },
 
     /// The manager's client exited `0` but announced no job, so the manager did nothing.
-    #[error(
-        "`{request}` exited 0 without enqueuing a job, so the manager did not act on it{}",
-        why(diagnostic)
-    )]
+    #[error("{}", Written(self))]
     NotEnqueued {
         request: String,
         diagnostic: Option<String>,
@@ -282,10 +278,7 @@ pub enum Error {
     },
 
     /// A path goetia needs as a directory exists and is not one. No OS call failed.
-    #[error(
-        "{} already exists and is not a directory; goetia cannot use it as a daemon's cwd or as its log directory",
-        path.display()
-    )]
+    #[error("{}", Written(self))]
     NotADirectory { path: PathBuf },
 
     /// Task Scheduler refused to register `task` because the user name or password of its account is wrong
@@ -372,30 +365,19 @@ pub enum Error {
 
     /// A task's records directory is a link, which the task's account can make. Nothing was written where it leads.
     /// No OS call failed.
-    #[error(
-        "{} is a link, which goetia did not make; uninstalling the task removes it",
-        path.display()
-    )]
+    #[error("{}", Written(self))]
     RecordsDirLink { path: PathBuf },
 
     /// A file that is to be the shim host has no goetia version marker: it is not a service host
     /// built from this library. No OS call failed.
-    #[error(
-        "{} is not a goetia service host: it carries no version marker, so it was not built with \
-         `goetia::shim::main()`",
-        path.display()
-    )]
+    #[error("{}", Written(self))]
     ShimMarkerMissing { path: PathBuf },
 
     /// A file that is to be the shim host carries the marker of another goetia version. Hosts and
     /// the program that installs them are built from one checkout, so this is a stale file. `found`
     /// is the file's own bytes, exactly (the output sink escapes them), and at most `expected`'s
     /// length plus one. No OS call failed.
-    #[error(
-        "{} is a goetia service host of version {found}, and this goetia is version {expected}: rebuild the host \
-         with this version",
-        path.display()
-    )]
+    #[error("{}", Written(self))]
     ShimMarkerVersion {
         path: PathBuf,
         found: String,
@@ -510,7 +492,7 @@ pub enum Error {
 
     /// A `.env` file beside the manifest could not be parsed. Distinct from
     /// [`Os`](Error::Os), which means the file could not be read at all.
-    #[error("{path}:{line}: {message}", path = path.display())]
+    #[error("{}", Written(self))]
     EnvFile {
         path: PathBuf,
         line: usize,
@@ -519,7 +501,7 @@ pub enum Error {
 
     /// A `${VAR}` reference in the manifest could not be resolved, or a `$`
     /// appeared where the interpolation grammar forbids one.
-    #[error("{path}: {message}")]
+    #[error("{}", Written(self))]
     Interpolate { path: String, message: String },
 
     /// The document is not valid YAML, or fails a shape-level constraint
@@ -964,7 +946,7 @@ pub enum Error {
     /// A backend tried to create or move an artifact to `path`, but
     /// something already occupies it — a state none of that backend's own
     /// operations should produce.
-    #[error("{path} already exists (this should never happen)", path = path.display())]
+    #[error("{}", Written(self))]
     AlreadyExists { path: PathBuf },
 }
 
@@ -1223,8 +1205,8 @@ impl Error {
     }
 
     /// The message `Display` writes with errors set inside it, which `report` writes as it writes any
-    /// error, so as to collect their remedies; `None` for an error whose `Display` is its own text. Where
-    /// it is `Some`, none of the errors in it is the `source`. A [`Kept`](Error::Kept) error has none of
+    /// error, so as to collect their remedies, or with words that are not goetia's at its start or end;
+    /// `None` for an error whose `Display` is its own text. Where it is `Some`, none of the errors in it is the `source`. A [`Kept`](Error::Kept) error has none of
     /// its own: [`parts`](report::parts) reads the error it holds.
     ///
     /// The one place the shape of such a variant is stated: its `#[error]` is `"{}", Written(self)`, so
@@ -1255,6 +1237,33 @@ impl Error {
             Error::WithLogTail { failed, .. } => Some(Pieces::new().cause(&**failed)),
             Error::RawOs { os } => Some(raw_os_message(os)),
             Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
+            Error::NotEnqueued { request, diagnostic } => Some(not_enqueued_message(request, diagnostic.as_deref())),
+            Error::PutBackBlocked { path, found } => {
+                Some(path_message(path).text(format!(" {}", put_back_found(*found))))
+            }
+            Error::NotADirectory { path } => Some(path_message(path).text(
+                " already exists and is not a directory; goetia cannot use it as a daemon's cwd or as its log directory",
+            )),
+            Error::RecordsDirLink { path } => Some(
+                path_message(path).text(" is a link, which goetia did not make; uninstalling the task removes it"),
+            ),
+            Error::ShimMarkerMissing { path } => Some(path_message(path).text(
+                " is not a goetia service host: it carries no version marker, so it was not built with \
+                 `goetia::shim::main()`",
+            )),
+            Error::ShimMarkerVersion { path, found, expected } => Some(path_message(path).text(format!(
+                " is a goetia service host of version {found}, and this goetia is version {expected}: rebuild the \
+                 host with this version"
+            ))),
+            Error::AlreadyExists { path } => {
+                Some(path_message(path).text(" already exists (this should never happen)"))
+            }
+            Error::EnvFile { path, line, message } => Some(path_message(path).text(format!(":{line}: {message}"))),
+            Error::Interpolate { path, message } => {
+                Some(Pieces::new().quoted(path.as_str()).text(format!(": {message}")))
+            }
+            // The library's words. Its `Display` stays transparent, which gives it the library's `source()` too.
+            Error::Yaml(e) => Some(Pieces::new().quoted(e.to_string())),
             Error::ProcessWaitTimeout {
                 id,
                 pid,
@@ -1282,18 +1291,15 @@ impl Error {
             | Error::StopUnconfirmed { .. }
             | Error::KillUnconfirmed { .. }
             | Error::LoadedJob { .. }
-            | Error::PutBackBlocked { .. }
             | Error::InvalidPassword { .. }
             | Error::PasswordRequired { .. }
             | Error::PromptCancelled { .. }
             | Error::PromptInterrupted { .. }
             | Error::PromptFailed { .. }
             | Error::UnsupportedManager { .. }
-            | Error::NotEnqueued { .. }
             | Error::IncompleteAnswer { .. }
             | Error::UnitNotLoaded { .. }
             | Error::Reservation { .. }
-            | Error::NotADirectory { .. }
             | Error::DirectoryRefused { .. }
             | Error::TaskFolderKept { .. }
             | Error::TaskPasswordRejected { .. }
@@ -1303,9 +1309,6 @@ impl Error {
             | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
             | Error::OwnFolderLink { .. }
-            | Error::RecordsDirLink { .. }
-            | Error::ShimMarkerMissing { .. }
-            | Error::ShimMarkerVersion { .. }
             | Error::NoShimProvider
             | Error::ShimHostMismatch { .. }
             | Error::ShimPathRelative { .. }
@@ -1315,9 +1318,6 @@ impl Error {
             | Error::SiblingShimMissing { .. }
             | Error::ShimLockForeign { .. }
             | Error::ShimLockDenied { .. }
-            | Error::EnvFile { .. }
-            | Error::Interpolate { .. }
-            | Error::Yaml(_)
             | Error::Invalid { .. }
             | Error::Blob { .. }
             | Error::NotInstalled { .. }
@@ -1345,7 +1345,6 @@ impl Error {
             | Error::ElevationRequired { .. }
             | Error::UnsupportedPlatform { .. }
             | Error::AccountLookup { .. }
-            | Error::AlreadyExists { .. }
             | Error::Kept(_) => None,
         }
     }
@@ -1373,7 +1372,6 @@ impl Error {
     }
 
     /// Writes [`report`](Error::report) into `out`, which decides how it is escaped.
-    #[cfg(feature = "cli")]
     pub(crate) fn write_report(&self, out: &mut Sink) -> fmt::Result {
         report::write_report(self, out)
     }
@@ -1764,12 +1762,20 @@ fn read_at(path: &Option<PathBuf>) -> String {
         .unwrap_or_default()
 }
 
-/// The reason a request announced no job: the client's diagnostic, or that it gave none.
-fn why(diagnostic: &Option<String>) -> String {
+/// [`Error::NotEnqueued`]'s message, which ends with the client's diagnostic, or says that it gave none.
+fn not_enqueued_message<'a>(request: &str, diagnostic: Option<&'a str>) -> Pieces<'a> {
+    let message = Pieces::new().text(format!(
+        "`{request}` exited 0 without enqueuing a job, so the manager did not act on it"
+    ));
     match diagnostic {
-        Some(diagnostic) => format!(": {diagnostic}"),
-        None => " and said nothing about why".to_string(),
+        Some(diagnostic) => message.text(": ").quoted(diagnostic),
+        None => message.text(" and said nothing about why"),
     }
+}
+
+/// The start of a message that begins with `path`.
+fn path_message(path: &Path) -> Pieces<'_> {
+    Pieces::new().quoted(path.display().to_string())
 }
 
 /// [`Error::ShimLockDenied`]'s message.
@@ -1861,9 +1867,6 @@ fn both_message<'a>(first: &'a Error, then: &'a Error) -> Pieces<'a> {
     Pieces::new().cause(first).text("; then: ").cause(then)
 }
 
-/// How [`Error::LogFolderMissing`] indents each statement it prints, one to a line, after the rest of its message.
-pub(crate) const PRINTED_STATEMENT_INDENT: &str = "    ";
-
 /// [`Error::LogFolderMissing`]'s message: the refusal, then [`statement_lines`].
 fn log_folder_missing_message(
     MissingLogFolder {
@@ -1886,14 +1889,11 @@ fn log_folder_missing_message(
         .then(statement_lines(statements))
 }
 
-/// `statements`, each on a line of its own after what comes before, indented by [`PRINTED_STATEMENT_INDENT`]: only
-/// the line breaks are layout, so a statement is escaped as any text is.
+/// `statements`, each on a line of its own after what comes before: only the line breaks are layout, so a statement is
+/// escaped as any text is.
 pub(crate) fn statement_lines(statements: &[String]) -> Pieces<'_> {
     statements.iter().fold(Pieces::new(), |lines, statement| {
-        lines
-            .line_break()
-            .text(PRINTED_STATEMENT_INDENT)
-            .text(statement.as_str())
+        lines.line_break().quoted(statement.as_str())
     })
 }
 
