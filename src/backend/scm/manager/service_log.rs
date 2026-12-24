@@ -78,7 +78,8 @@ impl LogMark {
                 error: Box::new(error),
             },
         };
-        let unused = own.is_some() && matches!(&default, Excerpt::Lines { lines, .. } if lines.is_empty());
+        let unused =
+            own.is_some() && matches!(&default, Excerpt::Lines { lines, emptied: false, .. } if lines.is_empty());
         LogTail(
             own.map(FileMark::since)
                 .into_iter()
