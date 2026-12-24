@@ -41,7 +41,12 @@ pub(crate) struct Registered {
     pub enabled: Option<bool>,
 }
 
-/// Task Scheduler's own record of a task's runs.
+/// Task Scheduler's own record of a task's runs, as it gave it.
+///
+/// `last_run`, `state` and `last_result` were read twice in a row with the same answers, so they belong together unless
+/// one changed and changed back between its two reads. A 0 that is no exit can then still pass for one: two runs in a
+/// row, each beginning just after a read of the state, the first over by the next read of it. `last_run` shows the
+/// first only if the run before it began in another second: it has whole seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskInfo {
     /// `None` if the task never ran.

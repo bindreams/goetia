@@ -1053,8 +1053,8 @@ same.
   gone, another install registered it again, or a removal marker stands). A program that exits with the same
   number reads the same. After a stop it is `0xC000013A` whatever happened: it is Task Scheduler's, and
   `run` reports the run's own record (see [Stopping and killing a task](#stopping-and-killing-a-task)).
-  For a moment after a run that exited `0`, the task is `idle` and `last-result` still `null`, until Task
-  Scheduler has recorded the end.
+  The task can also be `idle` with a `null` `last-result` while Task Scheduler still has a run queued, for as
+  long as it is, and for a moment after any run ends, until its end is recorded.
   An unelevated `status` or `list` of a task that runs as another account (SYSTEM,
   LocalService, or an administrator's own elevated task) cannot open the run's
   process, so it cannot tell running from idle. It reports the id as `unusable`,

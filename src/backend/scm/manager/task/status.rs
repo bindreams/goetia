@@ -1,6 +1,6 @@
 //! A task's status from what Task Scheduler says of it and what is alive. Pure.
 
-use windows::Win32::System::TaskScheduler::TASK_STATE;
+use windows::Win32::System::TaskScheduler::{TASK_STATE, TASK_STATE_DISABLED, TASK_STATE_READY};
 
 use super::api::{Instance, TaskInfo};
 use crate::manager::{DaemonStatus, Exit, State, TaskStatus};
@@ -16,7 +16,7 @@ const TERMINATED: i32 = 0x0004_1306;
 /// stop ended.
 pub(super) const CLOSED: u32 = 0xC000_013A;
 
-/// How the last finished run ended, from Task Scheduler's `LastTaskResult`.
+/// How the last finished run ended, from Task Scheduler's `LastTaskResult` and the task's `state` with it.
 ///
 /// The result is the program's exit code verbatim, as the bit pattern of an `i32`, except for the
 /// statuses Task Scheduler writes in its place: a run that has not finished, or never started, has no
@@ -26,9 +26,15 @@ pub(super) const CLOSED: u32 = 0xC000_013A;
 /// them on its own. After a stop the result is `TERMINATED` whatever the shim ends with, so a stop
 /// that could not end everything (1003) shows as stopped here: the run's record, and the log, say
 /// more.
-pub(super) fn exit_of(last_result: i32, _state: TASK_STATE) -> Option<Exit> {
+///
+/// A 0 is an exit only in a `state` known to mean that no run is in flight: Task Scheduler also gives it while a run is
+/// queued, and for a moment as one ends, whatever that run exits with. In any other state, an unknown one too, there is
+/// no result yet.
+pub(super) fn exit_of(last_result: i32, state: TASK_STATE) -> Option<Exit> {
     match last_result {
         NOT_RUN | RUNNING => None,
+        // A task disabled during its run reads as running until the run is over.
+        0 if !matches!(state, TASK_STATE_READY | TASK_STATE_DISABLED) => None,
         TERMINATED => Some(Exit::Code(CLOSED as i32)),
         code => Some(Exit::Code(code)),
     }

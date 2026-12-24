@@ -243,7 +243,15 @@ fn instance_of(guid: &str, pid: u32) -> Result<Instance> {
 /// of the three to have changed. The next run is the last read's and is not compared: Task Scheduler draws that of a
 /// trigger with a random delay anew on every read.
 fn steady(mut read: impl FnMut() -> windows::core::Result<TaskInfo>) -> windows::core::Result<TaskInfo> {
-    read()
+    let mut before = read()?;
+    loop {
+        let now = read()?;
+        let compared = |info: &TaskInfo| (info.last_run, info.state, info.last_result);
+        if compared(&now) == compared(&before) {
+            return Ok(now);
+        }
+        before = now;
+    }
 }
 
 /// The pace of [`started_pid`]'s re-reads of a queued instance. Each read decides; the pace only keeps the loop
