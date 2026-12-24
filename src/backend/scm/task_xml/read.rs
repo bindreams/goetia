@@ -13,7 +13,7 @@ use super::{
     MONTHS, NEVER_AT, SETTINGS, START_DATE, Scope, Stored, TASK_MODE_ARG, TaskXml, Token, WEEKDAYS, account_of, ending,
     extract_from_data, triggers_of, triggers_xml,
 };
-use crate::backend::scm::instance::TaskAccount;
+use crate::backend::scm::instance::Principal;
 use crate::backend::scm::triggers::{Repeat, Trigger};
 use crate::error::Error;
 use crate::manager::flow::NOTHING_TO_ARM;
@@ -89,11 +89,10 @@ impl TaskXml {
         })
     }
 
-    /// The account `xml`'s principal names, for registering the task again when its blob cannot say
-    /// (see [`TaskXml::parse`], which reads it from the blob): a password logon is a user's, any other
-    /// a service account's. The name is as Task Scheduler stores it, usually a SID. `None` when the XML
+    /// The account `xml` is registered for, to register the task again as (the definition's, [`TaskXml::parse`] reads
+    /// from the blob): a password logon is a user's, any other a service account's. Usually a SID. `None` when the XML
     /// names no principal; an error only for XML that cannot be read.
-    pub(crate) fn principal(xml: &str) -> Result<Option<TaskAccount>, Error> {
+    pub(crate) fn principal(xml: &str) -> Result<Option<Principal>, Error> {
         Ok(principal_in(&document(xml)?))
     }
 
@@ -192,16 +191,16 @@ impl TaskXml {
     }
 }
 
-fn principal_in(document: &Document<'_>) -> Option<TaskAccount> {
+fn principal_in(document: &Document<'_>) -> Option<Principal> {
     let (principal, user) = child(document.root_element(), "Principals")
         .and_then(|principals| child(principals, "Principal"))
         .and_then(|principal| child(principal, "UserId").map(|user| (principal, text(user))))
         .filter(|(_, user)| !user.is_empty())?;
     let password = child(principal, "LogonType").is_some_and(|logon| text(logon).eq_ignore_ascii_case("Password"));
     Some(if password {
-        TaskAccount::User(user)
+        Principal::User(user)
     } else {
-        TaskAccount::Service(user)
+        Principal::Service(user)
     })
 }
 
