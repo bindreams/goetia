@@ -14,20 +14,45 @@ use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use windows_service::service::ServiceState;
-use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN;
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, STATUS_DELETE_PENDING};
-use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
+use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_OPEN};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, STATUS_DELETE_PENDING,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, SYNCHRONIZE,
+};
 
-use super::dir::{Dir, SHARE_ALL};
+use super::dir::{Dir, SHARE_ALL, SYNCHRONOUS_IO, io_error};
+use super::file_mark::LogFile;
 use super::folder::logs_folder;
 use super::link::{is_link, standard_info};
-use super::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, ObjectId, index_at};
+use super::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, ObjectId, index_at, object_id};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Result};
 use crate::spec::Id;
 
 pub(crate) fn path_in(logs: &Path, id: &str) -> PathBuf {
     logs.join(format!("{id}.log"))
+}
+
+/// Which log a file is, which decides how the shim opens it. The default log,
+/// `%ProgramData%\Goetia\logs\<id>.log`, is an elevated install's: it made the folder and the file, and
+/// judged them, so the shim makes nothing there and opens the file for appending alone
+/// ([`LogKind::Default`]). A `logs:` path of the daemon's own is the user's to name: `install` judged its folders,
+/// which must be there, and the shim makes the file ([`LogKind::Own`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogKind {
+    Own,
+    Default,
+}
+
+/// The daemon's log and its kind: `logs` from its spec, which is the user's own, unless it is `default`, its default
+/// log's path, as written; and, when unset, the default log. `None` where that is the log and is not known.
+pub(crate) fn daemon_log(default: Option<PathBuf>, logs: Option<&Path>) -> Option<(PathBuf, LogKind)> {
+    match logs {
+        Some(path) if default.as_deref() != Some(path) => Some((path.to_path_buf(), LogKind::Own)),
+        _ => default.map(|path| (path, LogKind::Default)),
+    }
 }
 
 /// What an install does with a log that is already there.
@@ -368,6 +393,49 @@ pub(crate) fn open_appending(path: &Path, make: bool) -> io::Result<AppendOutcom
         return Ok(AppendOutcome::Link);
     }
     Ok(AppendOutcome::Opened(file))
+}
+
+/// Opens the log at `path` to read it; `None` where there is no file. The folder is opened as a directory, links to
+/// it and on the way followed, and must be a file system's; the file is opened by its name in that folder. So a path
+/// that names a pipe or another device opens neither, and a link at the name is refused, as the shim refuses it. The
+/// name is the one Windows makes of `path`, as it does when the shim opens it: a dot at its end is dropped, say.
+pub(crate) fn open_for_reading(path: &Path) -> io::Result<Option<LogFile<ObjectId>>> {
+    let absolute = std::path::absolute(path)?;
+    let (Some(folder), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(io::Error::other(format!("{} does not name a file", path.display())));
+    };
+    let opened = Dir::open_followed(folder).and_then(|folder| {
+        folder
+            .open_in(
+                name,
+                FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                SHARE_ALL,
+                FILE_OPEN,
+                SYNCHRONOUS_IO | FILE_NON_DIRECTORY_FILE,
+                None,
+            )
+            .map_err(io_error)
+    });
+    match opened {
+        Ok(file) if is_link(&file)? => Err(io::Error::other(format!(
+            "{} is a link, which goetia does not follow for the daemon's log",
+            path.display()
+        ))),
+        Ok(file) => {
+            let id = object_id(&file)?;
+            Ok(Some(LogFile { file, id }))
+        }
+        // Not `ErrorKind::NotFound`, which is also a share or a drive that cannot be reached.
+        Err(e)
+            if matches!(
+                e.raw_os_error().map(|code| code as u32),
+                Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The refusal of a default log that is a link, which goetia did not make: the install's and the shim's.

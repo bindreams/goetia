@@ -15,6 +15,7 @@ use cosca::Containment;
 use cosca::containment::TreeDrain;
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
+pub(crate) use crate::backend::scm::default_log::LogKind;
 use crate::backend::scm::default_log::{self, AppendOutcome};
 use crate::backend::unreaped::release_unreaped;
 use crate::error::os_error_in;
@@ -34,17 +35,6 @@ pub(crate) trait Os: Send + Sync {
     /// redirected into it. The default log is the handle the shim holds on it, so the daemon's output
     /// and the shim's own lines share one file until that file is deleted.
     fn open_log(&self, path: &Path, kind: LogKind) -> io::Result<File>;
-}
-
-/// Which log a file is, which decides how the shim opens it. The default log,
-/// `%ProgramData%\Goetia\logs\<id>.log`, is an elevated install's: it made the folder and the file, and
-/// judged them, so the shim makes nothing there and opens the file for appending alone
-/// ([`LogKind::Default`]). A `logs:` path of the daemon's own is the user's to name: `install` judged its folders,
-/// which must be there, and the shim makes the file ([`LogKind::Own`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LogKind {
-    Own,
-    Default,
 }
 
 /// A spawned daemon. Dropping it kills its tree, as `cosca::Child` does; a kill the OS refuses is

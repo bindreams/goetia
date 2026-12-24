@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
 use crate::manager::Exit;
+use crate::manager::budget::Deadline;
 
 pub(super) use journalctl::Journalctl;
 
@@ -45,10 +46,14 @@ pub(super) const FAILED_WITH_RESULT: &str = "d9b373ed55a64feb8242e02dbe79a49c";
 /// entry of its own.
 pub(super) const DEACTIVATED: &str = "7ad2d189f7e94e70a38c781354912448";
 
+/// "Scheduled restart job": the manager is about to start a unit again under `Restart=`. Carries the `INVOCATION_ID`
+/// of the run that ended.
+pub(super) const RESTART_SCHEDULED: &str = "5eb03494b6584870a536b337290809b3";
+
 // Match / Entry =======================================================================================================
 
-/// What `journalctl` is asked to read: one `FIELD=value` match. An entry is read when it holds, for each
-/// field a query matches on, one of the query's values: matches on one field are alternatives.
+/// What `journalctl` is asked to read: one `FIELD=value` match, or [`Match::of_unit`]. An entry is read when it
+/// holds, for each field a query matches on, one of the query's values: matches on one field are alternatives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Match {
     name: &'static str,
@@ -57,9 +62,24 @@ pub(super) struct Match {
 
 impl Match {
     pub(super) fn new(name: &'static str, value: impl Into<String>) -> Match {
+        debug_assert_ne!(name, JOB_ID, "a job's entries are read through `Job`");
         Match {
             name,
             value: value.into(),
+        }
+    }
+
+    /// Every entry by and about `unit`: what its processes wrote, and what the manager wrote of it. `journalctl`
+    /// makes the match itself, of fields that are alternatives across names, which one `FIELD=value` cannot say.
+    pub(super) fn of_unit(unit: &str) -> Match {
+        Match::new("--unit", unit)
+    }
+
+    /// Every entry with the job number `number`, of an older manager's job too: only [`Job`] can tell them apart.
+    fn of_number(number: u64) -> Match {
+        Match {
+            name: JOB_ID,
+            value: number.to_string(),
         }
     }
 
@@ -73,6 +93,9 @@ impl Match {
         self.name == field
     }
 }
+
+/// The field with the number of the job an entry is of.
+const JOB_ID: &str = "JOB_ID";
 
 /// Where in the journal an entry is: its `__CURSOR`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +138,14 @@ impl Entry {
             .ok_or_else(|| lacks("a time"))
     }
 
+    /// When journald took the entry in: its `__MONOTONIC_TIMESTAMP`, in microseconds of the clock [`ManagerStart`] is
+    /// on.
+    fn monotonic(&self) -> Result<u64> {
+        self.get("__MONOTONIC_TIMESTAMP")
+            .and_then(|micros| micros.parse().ok())
+            .ok_or_else(|| lacks("a monotonic time"))
+    }
+
     /// Where the entry is in the journal.
     pub(super) fn cursor(&self) -> Result<Cursor> {
         self.get("__CURSOR")
@@ -134,6 +165,14 @@ impl Entry {
             .filter_map(|(name, value)| field_bytes(&value).map(|bytes| (name, bytes)))
             .collect();
         Ok(Entry { fields })
+    }
+
+    /// This entry, stored `micros` after the kernel's boot.
+    #[cfg(test)]
+    pub(super) fn stored_at(mut self, micros: u64) -> Entry {
+        self.fields
+            .insert("__MONOTONIC_TIMESTAMP".to_string(), micros.to_string().into_bytes());
+        self
     }
 
     #[cfg(test)]
@@ -168,6 +207,118 @@ pub(super) fn lacks(what: &str) -> Error {
     Error::IncompleteAnswer {
         command: "journalctl".to_string(),
         missing: vec![what.to_string()],
+    }
+}
+
+/// The source of the [`Error::Os`] of a query whose deadline passed before `journalctl` was done, or before it was
+/// asked.
+#[derive(Debug, thiserror::Error)]
+#[error("`journalctl` did not finish in time")]
+pub(super) struct RanOut;
+
+// Job =================================================================================================================
+
+/// When the running manager started: its `UserspaceTimestampMonotonic`, in microseconds of the kernel's monotonic
+/// clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ManagerStart(u64);
+
+impl ManagerStart {
+    /// The property's value as `systemctl show` prints it. `None` for what is no time, and for `0`, which is how
+    /// systemd writes a time that was never set: it sets this one first thing, before it can be asked.
+    pub(super) fn parse(value: &str) -> Option<ManagerStart> {
+        value.parse().ok().filter(|micros| *micros != 0).map(ManagerStart)
+    }
+}
+
+/// A job of the running manager.
+///
+/// Its number alone does not name it. Numbers restart with the manager, and a container's manager can restart within
+/// one boot of the kernel, whose id the container has, so a journal that outlives the container has older jobs of the
+/// same number. An entry stored before the manager started is of one of those, and is passed over: every journald that
+/// stores this manager's entries was started by it. The bound is not the moment of the request, since a request can
+/// join a job that is already running.
+///
+/// The bound does not hold where the monotonic clock goes back between two managers: a container given a time namespace
+/// with another offset at each start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Job {
+    number: u64,
+    manager: ManagerStart,
+}
+
+impl Job {
+    pub(super) fn new(number: u64, manager: ManagerStart) -> Job {
+        Job { number, manager }
+    }
+
+    pub(super) fn number(self) -> u64 {
+        self.number
+    }
+
+    fn query(self, unit: &str) -> [Match; 2] {
+        [Match::new("UNIT", unit), Match::of_number(self.number)]
+    }
+
+    /// The manager's entries of this job of `unit`, as [`Journal::follow`] gives them. Those of an older manager come
+    /// first and are not given, so every entry is checked for a rotation: the first one given can be a later one.
+    pub(super) fn follow(
+        self,
+        journal: &dyn Journal,
+        unit: &str,
+        deadline: Deadline,
+        draws: &mut Reservation,
+    ) -> Result<Box<dyn Follower>> {
+        let entries = journal.follow(
+            Scope::Manager,
+            &self.query(unit),
+            None,
+            RotationCheck::Throughout,
+            deadline,
+            draws,
+        )?;
+        Ok(Box::new(OfThisManager {
+            entries,
+            manager: self.manager,
+        }))
+    }
+
+    /// The manager's entries of this job of `unit`, as [`Journal::read_after`] gives them.
+    pub(super) fn read(
+        self,
+        journal: &dyn Journal,
+        unit: &str,
+        deadline: Deadline,
+        draws: &mut Reservation,
+    ) -> Result<Box<dyn Entries>> {
+        let entries = journal.read_after(Scope::Manager, &self.query(unit), None, deadline, draws)?;
+        Ok(Box::new(OfThisManager {
+            entries,
+            manager: self.manager,
+        }))
+    }
+}
+
+/// The entries of a query that were stored since `manager` started.
+struct OfThisManager<T: ?Sized> {
+    entries: Box<T>,
+    manager: ManagerStart,
+}
+
+impl<T: Entries + ?Sized> Entries for OfThisManager<T> {
+    fn next(&mut self) -> Result<Option<Entry>> {
+        while let Some(entry) = self.entries.next()? {
+            if entry.monotonic()? >= self.manager.0 {
+                return Ok(Some(entry));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<T: Follower + ?Sized> Follower for OfThisManager<T> {
+    fn stop(&self) -> Stop {
+        self.entries.stop()
     }
 }
 
@@ -218,22 +369,25 @@ pub(super) trait Journal: Send + Sync {
     /// select the entry `after` names. So is one after a rotation under [`RotationCheck::Throughout`],
     /// when journald has already deleted the last entry given.
     ///
-    /// It ends only when stopped ([`Follower::stop`]) or dropped; a query on `JOB_ID` is bound to the
-    /// current boot, since job numbers restart with it. The `journalctl` writes its diagnostics to a temp
-    /// file drawn from `draws`, which the caller made before it sent anything.
+    /// It ends only when stopped ([`Follower::stop`]) or dropped, and is an `Err` where `deadline` passes
+    /// first. A query on `JOB_ID` is bound to the current boot, which can still hold older jobs of the same
+    /// number: [`Job`] reads one job's entries. The `journalctl` writes its diagnostics to a temp file drawn from
+    /// `draws`, which the caller made before it sent anything.
     fn follow(
         &self,
         scope: Scope,
         matches: &[Match],
         after: Option<&Cursor>,
         check: RotationCheck,
+        deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>>;
 
     /// Every entry `matches` select after `cursor` (from the start of the boot for a query on
-    /// `JOB_ID`, and of the journal otherwise, with none), once the journal holds everything written
-    /// before the call ([`Journal::sync`] is the caller's to have made). They are given as they are read,
-    /// so an `Err` can come after some of them. Draws a temp file as [`Journal::follow`] does.
+    /// `JOB_ID`, and of the journal otherwise, with none) that the journal holds at the call: one written
+    /// earlier but not yet stored is missing ([`Journal::sync`]). They are given as they are read, so an `Err` can
+    /// come after some of them. It is one where `deadline` passes before the last. Draws a temp file as
+    /// [`Journal::follow`] does.
     ///
     /// "Every" holds across a journal rotation. With a `cursor`, systemd 255.0 can skip the first, as
     /// [`Journal::follow`] says.
@@ -242,6 +396,7 @@ pub(super) trait Journal: Send + Sync {
         scope: Scope,
         matches: &[Match],
         cursor: Option<&Cursor>,
+        deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Entries>>;
 

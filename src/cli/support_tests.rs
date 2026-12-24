@@ -1,10 +1,10 @@
 use super::{
-    Label, UndeterminedEntry, print_labeled, print_undetermined_warnings, print_unusable_warnings, print_warnings,
-    require_elevation, state_str,
+    Label, UndeterminedEntry, print_error, print_labeled, print_undetermined_warnings, print_unusable_warnings,
+    print_warnings, require_elevation, state_str,
 };
 use crate::cli::Styling;
-use crate::error::{EscapedStream, Reason};
-use crate::manager::State;
+use crate::error::{Error, EscapedStream, Reason};
+use crate::manager::{Excerpt, LogTail, NoLog, State};
 use crate::spec::{Id, Warning};
 
 fn rendered(id: Option<Id>) -> String {
@@ -191,4 +191,28 @@ fn a_label_is_styled_only_on_a_styled_stream() {
         );
         assert_eq!(String::from_utf8(err).unwrap(), line, "{styling:?}");
     }
+}
+
+/// `restart` adds words to the start's error; the log stays under the line, once, and outside the label's style.
+#[skuld::test]
+fn an_errors_log_is_printed_under_its_line() {
+    let failed = Error::Step {
+        what: "stopped but failed to restart".to_string(),
+        source: Box::new(Error::WithLogTail {
+            log: LogTail(vec![Excerpt::NoLog(NoLog::NativeService { id: "x".to_string() })]),
+            failed: Box::new(Error::NotRunning { id: "x".to_string() }),
+        }),
+    };
+    let without_log = failed.report().to_string();
+    let mut out: Vec<u8> = Vec::new();
+    print_error(
+        &mut EscapedStream::new(&mut out, Styling::Plain),
+        Some("x"),
+        "",
+        &failed,
+    );
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("error: x: {without_log}\ngoetia keeps no log of `x`\n")
+    );
 }

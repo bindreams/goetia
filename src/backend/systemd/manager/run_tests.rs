@@ -30,6 +30,7 @@ fn starting(job: u32, invocation: &str, cursor: &str) -> Entry {
         ("JOB_ID", &job.to_string()),
         ("INVOCATION_ID", invocation),
         ("__CURSOR", cursor),
+        ("__MONOTONIC_TIMESTAMP", "2000"),
     ])
 }
 
@@ -42,6 +43,7 @@ fn job_ended(job: u32, invocation: &str, result: &str) -> Entry {
         ("JOB_RESULT", result),
         ("INVOCATION_ID", invocation),
         ("MESSAGE", "x.service: Failed to start."),
+        ("__MONOTONIC_TIMESTAMP", "2000"),
     ])
 }
 
@@ -186,16 +188,57 @@ fn a_start_that_joined_an_in_flight_job_follows_that_runs_invocation() {
         ("JOB_ID", "7"),
         ("INVOCATION_ID", "inv-in-flight"),
         ("__CURSOR", "c0"),
-        ("__REALTIME_TIMESTAMP", "1"),
+        // Just after the manager's start, which is before the request.
+        ("__MONOTONIC_TIMESTAMP", "1001"),
     ]);
     let journal = JournalFake::new(Vec::new()).follows(vec![
-        Entry::of(&[("JOB_ID", "7"), ("MESSAGE", "a line about the job that is neither")]),
+        Entry::of(&[
+            ("JOB_ID", "7"),
+            ("MESSAGE", "a line about the job that is neither"),
+            ("__MONOTONIC_TIMESTAMP", "1001"),
+        ]),
         old,
     ]);
 
     let run = begin(&journal, &gate_then([start()])).expect("begin_run");
 
     assert_eq!(run.invocation, "inv-in-flight");
+}
+
+/// A container's manager starts again within one boot, and counts its jobs from the start again, so a journal that
+/// outlives the container can have an older run under the number of this one: one that ended, or one that never did,
+/// where the container was killed.
+#[skuld::test]
+fn a_run_of_an_older_manager_under_the_same_job_number_is_not_the_run() {
+    let older = || starting(7, "older", "c0").stored_at(999);
+    let ended = || job_ended(7, "older", "failed").stored_at(999);
+    let ours = || starting(7, "inv", "c1");
+    for (what, older) in [
+        ("one that ended", vec![older(), ended()]),
+        ("one that never ended", vec![older()]),
+        ("the end alone", vec![ended()]),
+    ] {
+        let followed = JournalFake::new(Vec::new()).follows(older.iter().cloned().chain([ours()]).collect());
+        let run = begin(&followed, &gate_then([start()])).expect("begin_run");
+        assert_eq!(run.invocation, "inv", "{what}, followed");
+
+        let read = JournalFake::new(Vec::new())
+            .follows(older.clone())
+            .then_reads(older.iter().cloned().chain([ours()]).collect());
+        let run = begin(&read, &gate_then([start(), no_jobs()])).expect("begin_run");
+        assert_eq!(run.invocation, "inv", "{what}, read after the job ended");
+
+        let canceled = JournalFake::new(Vec::new())
+            .follows(older.clone())
+            .then_reads(older.clone());
+        let e = begin(&canceled, &gate_then([start(), no_jobs()]))
+            .err()
+            .expect("no run began");
+        assert!(
+            matches!(e, Error::RequestInDoubt { reached: true, .. }),
+            "{what}: {e:?}"
+        );
+    }
 }
 
 #[skuld::test]
@@ -246,6 +289,15 @@ fn a_journal_failure_after_the_request_is_in_doubt_and_reached() {
                 ("MESSAGE_ID", STARTING),
                 ("JOB_ID", "7"),
                 ("__CURSOR", "c1"),
+                ("__MONOTONIC_TIMESTAMP", "2000"),
+            ])]),
+        ),
+        (
+            "the start does not say when it was stored",
+            JournalFake::new(Vec::new()).follows(vec![Entry::of(&[
+                ("MESSAGE_ID", STARTING),
+                ("JOB_ID", "7"),
+                ("INVOCATION_ID", "inv"),
             ])]),
         ),
     ] {
@@ -963,10 +1015,10 @@ fn the_output_is_read_in_the_output_scope() {
     );
 }
 
-/// Every line of the output is shown, so each is checked for a rotation before it. The two others end at
-/// an entry that no later one can hide.
+/// Every line of the output is shown, and the Starting entry can come after those of an older job with its number, so
+/// each entry of the two is checked for a rotation before it. The exit is the first entry that no later one can hide.
 #[skuld::test]
-fn only_the_output_is_checked_for_rotations_throughout() {
+fn only_the_exit_is_checked_for_a_rotation_at_its_start_alone() {
     let journal = running(vec![deactivated("inv")]).follows(vec![marker("c2", "s1", "inv")]);
 
     begun(&journal).wait().expect("the exit");
@@ -976,7 +1028,7 @@ fn only_the_output_is_checked_for_rotations_throughout() {
     assert_eq!(
         journal.checks(),
         [
-            RotationCheck::AtStart,
+            RotationCheck::Throughout,
             RotationCheck::AtStart,
             RotationCheck::Throughout
         ],

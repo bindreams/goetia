@@ -20,7 +20,6 @@ use crate::backend::scm::exit_status::{ERROR_SERVICE_DOES_NOT_EXIST, RecordedExi
 use crate::backend::scm::kill::HoldOutcome;
 use crate::error::{Composite, Pieces, carried_composite, carry, terminating_failed};
 use crate::manager::budget::Deadline;
-use crate::spec::Protocol;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WantState {
@@ -753,6 +752,17 @@ pub fn wait_after_stop<A: ScmActor>(
     judged(end, shim)
 }
 
+/// Whether a service's process is a goetia shim, from the service's own record and, when that cannot
+/// say, from the image it is registered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShimKind {
+    Shim,
+    /// The metadata says `protocol: native`.
+    NotShim,
+    /// The metadata does not decode, and the image is not a shim file's name or cannot be read.
+    Unknown,
+}
+
 /// The shim's report that it could not show the daemon's process tree gone, which SCM recorded as
 /// [`Reported::IncompleteStop`](crate::backend::scm::exit_status::Reported::IncompleteStop): the service
 /// stopped and the daemon may not have. The one text of it, for a failed start and a failed stop.
@@ -807,6 +817,58 @@ impl std::fmt::Display for IncompleteStop {
 }
 
 impl std::error::Error for IncompleteStop {}
+
+/// A start that did not start the service, as SCM tells it. The record of [`IncompleteStop`] is not one, since its
+/// daemon may still be running.
+#[derive(Debug)]
+pub(crate) enum FailedStart {
+    /// The service was left `STOPPED` before it reached `RUNNING`: what SCM recorded.
+    Stopped(String),
+    /// SCM tried the start: what `StartServiceW` failed with ([`START_FAILURES`]).
+    Attempt(io::Error),
+}
+
+/// What `StartServiceW` fails with once SCM has tried to start the service. Any other code keeps its own error: most
+/// say that the request was refused.
+/// Microsoft documents three for the call: `ERROR_PATH_NOT_FOUND` (3), the image could not be found;
+/// `ERROR_SERVICE_REQUEST_TIMEOUT` (1053), its process did not connect to SCM; `ERROR_SERVICE_NO_THREAD` (1054), no
+/// thread could be made for it. Two were measured: `ERROR_FILE_NOT_FOUND` (2), the image is missing, and
+/// `ERROR_EXE_MACHINE_TYPE_MISMATCH` (216), it is not a program.
+///
+/// `ERROR_SERVICE_LOGON_FAILED` (1069) is left out: it has an error of its own.
+const START_FAILURES: [i32; 5] = [2, 3, 216, 1053, 1054];
+
+impl FailedStart {
+    fn stopped(reason: String) -> io::Error {
+        carry(io::ErrorKind::Other, FailedStart::Stopped(reason))
+    }
+
+    /// `e`, which `StartServiceW` failed with, as an `Attempt` where it is one.
+    fn attempt(e: io::Error) -> io::Error {
+        if e.raw_os_error().is_some_and(|code| START_FAILURES.contains(&code)) {
+            carry(e.kind(), FailedStart::Attempt(e))
+        } else {
+            e
+        }
+    }
+}
+
+impl Composite for FailedStart {
+    fn pieces(&self) -> Pieces<'_> {
+        match self {
+            FailedStart::Stopped(reason) => Pieces::new().text(reason.as_str()),
+            FailedStart::Attempt(e) => Pieces::new().cause(e),
+        }
+    }
+}
+
+impl std::fmt::Display for FailedStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.pieces(), f)
+    }
+}
+
+impl std::error::Error for FailedStart {}
 
 /// What a wait for `STOPPED` came to, judged: a confirmed `STOPPED` whose record is the shim's
 /// incomplete-stop one is the failure [`IncompleteStop`] when `shim` says the record is to be judged, and
@@ -1008,13 +1070,15 @@ const STOPPING: &str = "the service is stopping (STOP_PENDING), so it cannot be 
 /// alone, as the first arm may queue a delivery of the state at registration, which the service can have
 /// left; the status read decides, and a state that is pending keeps the wait going.
 ///
-/// A terminal `Stopped` before `Running` is read by `kind`. For `protocol: plain` it is a start when
+/// A terminal `Stopped` before `Running` is read by `kind`. For a [`ShimKind::Shim`] it is a start when
 /// the shim launched the daemon and the daemon then ended (the recorded exit is the shim's own
 /// vocabulary, see [`RecordedExit::daemon_ran`]), except the incomplete-stop record: the daemon may
 /// still be running, so that is a failed start; a shim failure or refusal is a failed start returning
 /// `Err`. A `protocol: native` service speaks SCM itself, and stopping with a service-specific code
-/// before `Running` is how it reports a failed start, so for it any `Stopped` before `Running` is a
-/// failed start. Neither blocks forever.
+/// before `Running` is how it reports a failed start, so for it, and for a service not known to run a
+/// shim, any `Stopped` before `Running` is a failed start; of the latter ([`ShimKind::Unknown`]) the
+/// incomplete-stop record is still read as the shim's. Neither blocks forever. A failed start is
+/// [`FailedStart`] in the error, except the incomplete stop, which is [`IncompleteStop`].
 ///
 /// Critical ordering: arm the settled mask ([`WantState::RunningPausedOrStopped`]) strictly AFTER
 /// issuing `start`, and decide on the status the arm returns and the notifications after it. A
@@ -1028,10 +1092,10 @@ const STOPPING: &str = "the service is stopping (STOP_PENDING), so it cannot be 
 /// `Running` is the SCM's own answer that the goal is reached, so it is the
 /// confirmation, whatever is left of the deadline — as launchd's `print` of a
 /// running job is. Nothing is armed for it.
-pub(crate) fn start_via_notify<A: ScmActor>(a: &mut A, deadline: Deadline, kind: Protocol) -> io::Result<Waited> {
+pub(crate) fn start_via_notify<A: ScmActor>(a: &mut A, deadline: Deadline, kind: ShimKind) -> io::Result<Waited> {
     // Issued whatever is left of the budget: only the *waiting* is bounded, and a service left
     // unstarted because goetia ran out of budget would be the worst of both answers.
-    let reply = a.start()?;
+    let reply = a.start().map_err(FailedStart::attempt)?;
     if reply == StartReply::AlreadyRunning(QueriedState::Running) {
         return Ok(Waited::Confirmed);
     }
@@ -1059,45 +1123,46 @@ pub(crate) fn start_via_notify<A: ScmActor>(a: &mut A, deadline: Deadline, kind:
 /// those of the notification, or of the status read after a re-arm. See [`start_via_notify`] for
 /// the reading of each record.
 ///
-/// A terminal `Stopped` is not an expiry. For `protocol: plain` it is a start when the shim launched the
+/// A terminal `Stopped` is not an expiry. For a [`ShimKind::Shim`] it is a start when the shim launched the
 /// daemon and the daemon then ended before the wait saw Running, as `systemctl start` confirms the
 /// exec. That holds for the daemon's own exit. A shim failure after the launch (a failed wait, an
 /// unreadable exit status) is recorded as a shim failure, so the answer still depends on which the
 /// wait sees first: a failed start for Stopped, a start for Running.
 fn stopped_before_running(
-    kind: Protocol,
+    kind: ShimKind,
     joined_a_start: bool,
     exit: RecordedExit,
     wait_hint: u32,
 ) -> io::Result<Waited> {
+    // The shim's `(0, 1003)` says it could not show the daemon's tree gone: not a launch to confirm. The notification
+    // may follow a `RUNNING` the wait never saw. An unknown service's record counts as the shim's, so a daemon that may
+    // still run is reported.
+    if kind != ShimKind::NotShim && exit.is_incomplete_stop() {
+        return Err(carry(
+            io::ErrorKind::Other,
+            IncompleteStop {
+                failed_start: true,
+                process: None,
+            },
+        ));
+    }
     match kind {
-        Protocol::Plain => {
+        ShimKind::Shim => {
             // An `AlreadyRunning` over `START_PENDING` joined a start that was not ours: SCM's own
             // recovery start. When that fails SCM records `STOPPED (0, 0)` with a wait hint (P10); the
             // shim never reports STOPPED with a hint, so `(0, 0)` with one, after a joined start, means
             // no shim connected to SCM. Must precede `daemon_ran`, which `(0, 0)` would satisfy.
             let failed_scm_start = joined_a_start && (exit.win32, exit.specific) == (0, 0) && wait_hint != 0;
             if failed_scm_start {
-                return Err(io::Error::other(
-                    "service stopped before reaching Running (failed start): the shim never connected to SCM, so no daemon ran",
+                return Err(FailedStart::stopped(
+                    "service stopped before reaching Running (failed start): the shim never connected to SCM, so no daemon ran".to_string(),
                 ));
             }
             // The shim's `(0, SHIM_REFUSED)` says it started no daemon, though its Win32 code is 0.
             if exit.is_refusal() {
-                return Err(io::Error::other(format!(
+                return Err(FailedStart::stopped(format!(
                     "service stopped with goetia-shim's refusal record (Win32 0, service-specific {SHIM_REFUSED}; failed start): the shim refused to start the daemon, so no daemon ran; see the shim's log"
                 )));
-            }
-            // The shim's `(0, 1003)` says it could not show the daemon's tree gone: not a launch
-            // to confirm. The notification may follow a `RUNNING` the wait never saw.
-            if exit.is_incomplete_stop() {
-                return Err(carry(
-                    io::ErrorKind::Other,
-                    IncompleteStop {
-                        failed_start: true,
-                        process: None,
-                    },
-                ));
             }
             // `daemon_ran` is safe here: a host that exits before it connects also records `(0, 0)`
             // with a wait hint (P25 c/d); that is either our own start failing with `StartServiceW`
@@ -1109,9 +1174,9 @@ fn stopped_before_running(
         }
         // A managed service is its own process and may set a wait hint itself, so `(0, 0)` after a hint
         // means it ran: only the shim's records identify a failed start.
-        Protocol::Native => {}
+        ShimKind::NotShim | ShimKind::Unknown => {}
     }
-    Err(io::Error::other(format!(
+    Err(FailedStart::stopped(format!(
         "service stopped before reaching Running (failed start): it recorded {exit}"
     )))
 }
