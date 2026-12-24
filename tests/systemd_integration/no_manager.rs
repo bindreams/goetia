@@ -383,7 +383,10 @@ fn a_live_state_read_where_no_manager_can_be_asked_is_refused(#[fixture(systemd_
             "{way:?}: {stderr}"
         );
         assert!(
-            stderr.contains(&format!("[ERROR] Failed to read the status of `{}`: {REFUSAL}", guard.id())),
+            stderr.contains(&format!(
+                "[ERROR] Failed to read the status of `{}`: {REFUSAL}",
+                guard.id()
+            )),
             "{way:?}: {stderr}"
         );
     }

@@ -95,7 +95,7 @@ pub(crate) use run::{JournalOutput, Run};
 use systemctl::{Held, StartOutcome, Systemctl};
 pub(crate) use task::Fragment;
 
-use crate::backend::created_dirs::{self, CreatedDirs};
+use crate::backend::created_dirs::CreatedDirs;
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{

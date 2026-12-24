@@ -374,7 +374,7 @@ fn is_hex(digit: &u8) -> bool {
 
 // Writing =============================================================================================================
 
-/// Says `text` on `err`. [`show`] has flushed what came before it. A failed write is ignored, as [`message::notice`]
+/// Says `text` on `err`. [`show`] has flushed what came before it. A failed write is ignored, as [`notice`](crate::message::notice)
 /// does: the run does not depend on it.
 fn note(err: &mut dyn Write, text: String) {
     let _ = write_notice(err, notice_styling(), &Message::said(Label::Info, text));

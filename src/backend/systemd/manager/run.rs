@@ -618,17 +618,13 @@ impl JournalOutput {
         }
         // Closed, never sent on. Already closed where the live read ended with the run.
         while ended.recv().is_ok() {}
-        rest(
-            journal.as_ref(),
-            &query,
-            cursor.as_ref(),
-            selection,
-            &mut draws,
-            out,
-            err,
-            // Stored before `ended` is closed.
-            exit_recorded.load(Ordering::SeqCst),
-        )
+        let marker_met = rest(journal.as_ref(), &query, cursor.as_ref(), selection, &mut draws, out)?;
+        // A wait that found no exit is reported as its own error, not with a note beside it. Whether it did is stored
+        // before `ended` is closed.
+        if !marker_met && exit_recorded.load(Ordering::SeqCst) {
+            note(err, &no_marker_notice());
+        }
+        Ok(())
     }
 }
 
@@ -753,7 +749,7 @@ fn note(err: &mut dyn Write, message: &Message) {
 
 /// Writes what the run wrote that the follower had not delivered, after the journal is synced: `query`'s
 /// lines after the stream's last line shown or, when the follower never met the marker, after `from`,
-/// searched for the marker once more. Where neither read met the marker, the note ([`no_marker_notice`]).
+/// searched for the marker once more. The answer is whether either read met the marker.
 fn rest(
     journal: &dyn Journal,
     query: &[Match],
@@ -761,20 +757,14 @@ fn rest(
     mut selection: Selection,
     draws: &mut Reservation,
     out: &mut dyn Write,
-    err: &mut dyn Write,
-    exit_recorded: bool,
-) -> Result<()> {
+) -> Result<bool> {
     journal.sync()?;
     let after = selection.found.as_ref().map_or(from, |(_, last)| Some(last));
     let mut entries = journal.read_after(Scope::Output, query, after, Budget::Unbounded.start(), draws)?;
     while let Some(entry) = entries.next()? {
         selection.show(&entry, out)?;
     }
-    // A wait that found no exit is reported as its own error, not with a note beside it.
-    if selection.found.is_none() && exit_recorded {
-        note(err, &no_marker_notice());
-    }
-    Ok(())
+    Ok(selection.found.is_some())
 }
 
 /// `entry`'s line, as the bytes the journal holds, if it has one, ended as the program ended it: an
