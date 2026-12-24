@@ -422,9 +422,10 @@ fn write_kept(folder: &Path) {
     fs::write(folder.join(KEPT), "a line").unwrap();
 }
 
-/// The permissions `%ProgramData%` has on a stock Windows, which goetia 0.4.0's `Goetia` inherits.
+/// The permissions `%ProgramData%` has on a stock Windows, which goetia 0.4.0's `Goetia` inherits. `AI` with `AR` marks
+/// them as ones that pass on inheritance, as the real ones are: without it Windows can report the folder as protected.
 const STOCK_PROGRAM_DATA: &str =
-    "D:P(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;CI;DCLCRPCR;;;BU)";
+    "D:PARAI(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;CI;DCLCRPCR;;;BU)";
 
 /// Makes `folder` with Administrators as its owner and what its parent passes on, as goetia 0.4.0 made `Goetia`.
 fn make_inheriting(folder: &Path) {
