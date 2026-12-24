@@ -94,7 +94,7 @@ use journal::{Journal, Journalctl};
 pub(crate) use run::{JournalOutput, Run};
 use systemctl::{Held, Systemctl};
 pub(crate) use task::Fragment;
-pub(crate) use unit_log::UnitLogMark;
+use unit_log::UnitLogMark;
 
 use crate::backend::created_dirs::{self, CreatedDirs};
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
@@ -105,7 +105,7 @@ use crate::backend::{
 };
 use crate::decide::Outcome;
 use crate::error::{Error, Reason, Result};
-use crate::manager::budget::Deadline;
+use crate::manager::log_tail::with_log;
 use crate::manager::{Budget, Installed, LogTail, RunInFlight, State, Status, Step, flow};
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, User};
 
@@ -171,7 +171,6 @@ impl Backend for Systemd {
     type InstallScope = CreatedDirs;
     type Reservation = Held;
     type Run = Run;
-    type LogMark = UnitLogMark;
 
     /// Before anything is read or written: the gate is where no manager to ask refuses too. Its
     /// answer holds for the `daemon-reload` after the write, which draws on the same reservation.
@@ -349,15 +348,26 @@ impl Backend for Systemd {
         self.disable_units(&snapshot).map(|()| EnableOutcome::Done)
     }
 
-    fn start(&self, snapshot: Fragment, budget: Budget, deadline: Deadline, reservation: &mut Held) -> Result<()> {
+    /// Under a failed start is the unit's journal alone: a `logs` file holds only what the program writes, and a start
+    /// fails on systemd before the program runs.
+    fn start(&self, snapshot: Fragment, budget: Budget, reservation: &mut Held) -> Result<()> {
         let id = snapshot.id().as_str();
         // A task's start requests a run and returns: the run's end is not what a start waits for.
         if snapshot.kind() == Some(DaemonKind::Task) {
             return self.systemctl.start_job(id, reservation).map(drop);
         }
-        // The deadline bounds only the wait for the job, never whether the job is enqueued — see `run_verb`.
+        // Derived at verb entry. It bounds only the wait for the job, never whether the job is
+        // enqueued — see `run_verb`.
+        let deadline = budget.start();
+        let mark = budget
+            .waits()
+            .then(|| UnitLogMark::read(self.journal.as_ref(), id, deadline));
         self.systemctl
             .start_impl(id, snapshot.restart_always(), budget, deadline, reservation)
+            .map_err(|failed| match mark {
+                Some(mark) => with_log(failed, || LogTail(vec![mark.since(self.journal.as_ref(), deadline)])),
+                None => failed,
+            })
     }
 
     /// One `systemctl restart --no-block`: one job, so no start can overtake
@@ -371,32 +381,16 @@ impl Backend for Systemd {
         })
     }
 
-    /// The unit's journal alone: a `logs` file holds only what the program writes, and a start fails on systemd before
-    /// the program runs.
-    fn mark_log(&self, snapshot: &Fragment, deadline: Deadline) -> UnitLogMark {
-        UnitLogMark::read(self.journal.as_ref(), snapshot.id().as_str(), deadline)
-    }
-
-    fn log_since(&self, mark: UnitLogMark, deadline: Deadline) -> LogTail {
-        LogTail(vec![mark.since(self.journal.as_ref(), deadline)])
-    }
-
     /// The plain request-only start. `restart` never issues it here — see
     /// [`Self::request_restart`] — since after a stop nobody waited for, it
     /// replaces a stop job systemd has not yet run.
     fn request_start_after_stop(&self, snapshot: Fragment, reservation: &mut Held) -> Result<()> {
-        Backend::start(
-            self,
-            snapshot,
-            Budget::Immediate,
-            Budget::Immediate.start(),
-            reservation,
-        )
+        Backend::start(self, snapshot, Budget::Immediate, reservation)
     }
 
     /// A task's job is its service unit, so its stop and kill are a service's.
     fn stop(&self, snapshot: Fragment, budget: Budget, reservation: &mut Held) -> Result<()> {
-        // Derived at verb entry.
+        // Derived at verb entry, as for `start`.
         let deadline = budget.start();
         self.systemctl
             .stop_impl(snapshot.id().as_str(), budget, deadline, reservation)

@@ -161,7 +161,8 @@ use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
 use crate::error::{Error, PromptAbsence, Reason, Result, carried_composite, os_error_in, target_failed};
 use crate::manager::budget::{self, Deadline};
-use crate::manager::{Budget, DaemonStatus, Installed, LogTail, RunInFlight, State, Status, Step};
+use crate::manager::log_tail::with_log;
+use crate::manager::{Budget, DaemonStatus, Installed, RunInFlight, State, Status, Step};
 use crate::shim::HostCommand;
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, Protocol, User};
 
@@ -706,14 +707,24 @@ impl Scm {
         set_start_type(&service, ServiceStartType::OnDemand).map_err(|e| Error::os(format!("disable `{id}`"), e))
     }
 
-    fn service_start(&self, snapshot: ScmSnapshot, budget: Budget, deadline: Deadline) -> Result<()> {
-        // What the deadline bounds is the wait: `start_via_notify` issues the start whatever is left of it.
+    fn service_start(&self, snapshot: ScmSnapshot, budget: Budget) -> Result<()> {
+        // First, so the wait is counted from the verb's entry. What it bounds is the wait:
+        // `start_via_notify` issues the start whatever is left of it.
+        let deadline = budget.start();
+        // A start that does not wait learns of no failure.
+        let mark = budget
+            .waits()
+            .then(|| LogMark::of_service(snapshot.id().as_str(), snapshot.blob().ok(), program_data()));
         let answer = runs_a_shim(&snapshot);
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
             .map_err(|e| Error::os(format!("open `{id}` to start it"), e))?;
         start_on(&mut actor, &id, budget, deadline, &answer, || {
             self.forget_refused(|| configured_account_sid(&id))
+        })
+        .map_err(|failed| match mark {
+            Some(mark) => with_log(failed, || mark.since()),
+            None => failed,
         })
     }
 
@@ -794,7 +805,6 @@ impl Backend for Scm {
     type InstallScope = Option<InstallLock>;
     type Reservation = ();
     type Run = TaskRun;
-    type LogMark = LogMark;
 
     fn begin_install(
         &self,
@@ -991,30 +1001,11 @@ impl Backend for Scm {
         }
     }
 
-    fn start(
-        &self,
-        snapshot: WindowsSnapshot,
-        budget: Budget,
-        deadline: Deadline,
-        _reservation: &mut (),
-    ) -> Result<()> {
+    fn start(&self, snapshot: WindowsSnapshot, budget: Budget, _reservation: &mut ()) -> Result<()> {
         match snapshot {
-            WindowsSnapshot::Service(snapshot) => self.service_start(snapshot, budget, deadline),
+            WindowsSnapshot::Service(snapshot) => self.service_start(snapshot, budget),
             WindowsSnapshot::Task(snapshot) => self.task_start(snapshot.id()),
         }
-    }
-
-    fn mark_log(&self, snapshot: &WindowsSnapshot, _deadline: Deadline) -> LogMark {
-        match snapshot {
-            WindowsSnapshot::Service(snapshot) => {
-                LogMark::of_service(snapshot.id().as_str(), snapshot.blob().ok(), program_data())
-            }
-            WindowsSnapshot::Task(_) => LogMark::Task,
-        }
-    }
-
-    fn log_since(&self, mark: LogMark, _deadline: Deadline) -> LogTail {
-        mark.since()
     }
 
     /// A task's start does not depend on what its stop left listed: an ended run that is still listed

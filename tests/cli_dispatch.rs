@@ -4394,8 +4394,7 @@ fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
     ] {
         let fake = Fake::new();
         fake.install(&mk("frpc"), false).unwrap();
-        fake.seed_start_not_started("frpc", false);
-        fake.seed_start_log("frpc", a_line_in_the_log());
+        fake.seed_start_not_started("frpc", a_line_in_the_log());
 
         let (code, out, err) = dispatch_elevated(args, &fake);
 
@@ -4428,8 +4427,7 @@ fn only_the_id_that_did_not_start_has_its_log_printed() {
     for id in ["frpc", "frps"] {
         fake.install(&mk(id), false).unwrap();
     }
-    fake.seed_start_not_started("frpc", false);
-    fake.seed_start_log("frpc", a_line_in_the_log());
+    fake.seed_start_not_started("frpc", a_line_in_the_log());
 
     let (code, out, err) = dispatch_elevated(&["goetia", "daemon", "start", "frpc", "frps"], &fake);
 

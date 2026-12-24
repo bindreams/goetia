@@ -578,7 +578,7 @@ fn start_of_a_task_never_waits_under_any_budget() {
         let mgr = over(&fake);
         let mut held = Backend::reserve(&mgr, &[Step::Start], budget).expect("reserve");
 
-        Backend::start(&mgr, fragment(&spec), budget, budget.start(), &mut held).expect("start");
+        Backend::start(&mgr, fragment(&spec), budget, &mut held).expect("start");
 
         assert_eq!(
             without_gate(&fake),
@@ -598,14 +598,7 @@ fn start_of_a_service_still_waits_as_its_budget_says() {
     let mgr = over(&fake);
     let mut held = Backend::reserve(&mgr, &[Step::Start], Budget::Unbounded).expect("reserve");
 
-    Backend::start(
-        &mgr,
-        fragment(&service_spec("x")),
-        Budget::Unbounded,
-        Budget::Unbounded.start(),
-        &mut held,
-    )
-    .expect("start");
+    Backend::start(&mgr, fragment(&service_spec("x")), Budget::Unbounded, &mut held).expect("start");
 
     assert_eq!(
         without_gate(&fake),

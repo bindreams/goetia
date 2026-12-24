@@ -254,7 +254,8 @@ fn a_start_whose_time_ran_out_is_still_sent_and_its_log_is_unread() {
 
         let mark = UnitLogMark::read(&journal, "x", if in_the_mark { spent } else { unbounded() });
         let failed = mgr
-            .start(fragment(&service_spec("x")), Budget::DEFAULT, spent, &mut held)
+            .systemctl
+            .start_impl("x", false, Budget::DEFAULT, spent, &mut held)
             .unwrap_err();
         let excerpt = mark.since(&journal, if in_the_mark { unbounded() } else { spent });
 
@@ -304,8 +305,9 @@ fn a_start_whose_job_failed_carries_the_units_journal() {
     let mgr = manager(&client, Client::new([]), journal);
     let mut held = mgr.reserve(&[Step::Start], Budget::DEFAULT).unwrap();
 
-    let failed =
-        crate::manager::flow::start(&mgr, fragment(&service_spec("x")), Budget::DEFAULT, &mut held).unwrap_err();
+    let failed = mgr
+        .start(fragment(&service_spec("x")), Budget::DEFAULT, &mut held)
+        .unwrap_err();
 
     assert!(matches!(failed.cause(), Error::NotStarted { .. }), "{failed:?}");
     let log = failed.log_tail().expect("the start's log");

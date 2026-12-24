@@ -91,7 +91,7 @@ use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
 use crate::error::{Error, Occupant, PutBackFound, Reason, Result, target_failed};
 use crate::manager::budget::{self, Deadline};
-use crate::manager::{Budget, DaemonStatus, Installed, LogTail, RunInFlight, State, Status, Step, flow};
+use crate::manager::{Budget, DaemonStatus, Installed, RunInFlight, State, Status, Step, flow};
 use crate::spec::{DaemonKind, DaemonSpec, Id, Restart};
 
 pub use super::{ENABLED_DIR, STAGING_DIR};
@@ -728,14 +728,15 @@ fn command_failed(args: &[&str], status: std::process::ExitStatus, stderr: &[u8]
     Error::command(format!("launchctl {}", args.join(" ")), status, stderr)
 }
 
-/// The [`Deadline`] a budgeted verb runs under: `deadline`, which is `budget`'s, started when the verb began.
+/// The one [`Deadline`] a budgeted verb derives, first thing at entry.
 ///
-/// A budget that does not wait gets an unbounded one: a non-waiting `stop` still waits until launchd no
-/// longer has the job (see [`Launchctl::bootout`]). What a non-waiting budget declines to wait for is the
-/// pid, and the plain `kickstart` is what declines it.
-fn verb_deadline(budget: Budget, deadline: Deadline) -> Deadline {
+/// A budget that does not wait gets an unbounded deadline, not `budget.start()`: a non-waiting
+/// `stop` still waits until launchd no longer has the job (see [`Launchctl::bootout`]). What a
+/// non-waiting budget declines to wait for is the pid, and the plain `kickstart` is what declines
+/// it.
+fn verb_deadline(budget: Budget) -> Deadline {
     if budget.waits() {
-        deadline
+        budget.start()
     } else {
         Budget::Unbounded.start()
     }
@@ -1431,7 +1432,6 @@ impl backend::Backend for Launchd {
     type InstallScope = CreatedDirs;
     type Reservation = Reservation;
     type Run = run::Run;
-    type LogMark = ();
 
     fn begin_install(
         &self,
@@ -1714,12 +1714,13 @@ impl backend::Backend for Launchd {
         move_no_clobber(&location.path, &dest).map(|()| EnableOutcome::Done)
     }
 
-    fn start(&self, snapshot: Plist, budget: Budget, deadline: Deadline, reservation: &mut Reservation) -> Result<()> {
+    fn start(&self, snapshot: Plist, budget: Budget, reservation: &mut Reservation) -> Result<()> {
         // A task's start requests a run and returns: no budget, and no wait for the pid.
         if snapshot.kind() == DaemonKind::Task {
             return self.start_task(snapshot, reservation);
         }
-        let deadline = verb_deadline(budget, deadline);
+        // First, so the wait is counted from the verb's entry (see `verb_deadline`).
+        let deadline = verb_deadline(budget);
         let path = snapshot.job()?.location.path.clone();
         let Plist { id, blob, .. } = snapshot;
         let id = &id;
@@ -1820,13 +1821,6 @@ impl backend::Backend for Launchd {
         Ok(())
     }
 
-    /// No log is read around a start here.
-    fn mark_log(&self, _snapshot: &Plist, _deadline: Deadline) {}
-
-    fn log_since(&self, _mark: (), _deadline: Deadline) -> LogTail {
-        LogTail::default()
-    }
-
     /// The plain request-only start.
     ///
     /// A service's stop before it waited until launchd no longer had the job (see
@@ -1857,13 +1851,7 @@ impl backend::Backend for Launchd {
             }
             verbs::quiet(snapshot.id(), &print)?;
         }
-        backend::Backend::start(
-            self,
-            snapshot,
-            Budget::Immediate,
-            Budget::Immediate.start(),
-            reservation,
-        )
+        backend::Backend::start(self, snapshot, Budget::Immediate, reservation)
     }
 
     /// A task is never booted out: its `stop` sends SIGTERM to the run in flight and waits for it (see
@@ -1875,7 +1863,7 @@ impl backend::Backend for Launchd {
         // First, so the wait is counted from the verb's entry. A budget that does not wait gets an
         // unbounded deadline (see `verb_deadline`); under a bounded one an expiry leaves the
         // `bootout` running, so the request still goes out.
-        let deadline = verb_deadline(budget, budget.start());
+        let deadline = verb_deadline(budget);
         let id = snapshot.id();
         self.launchctl
             .bootout(id.as_str(), deadline, reservation)?

@@ -13,8 +13,7 @@ pub(crate) const TAIL_LINES: usize = 10;
 /// How many bytes of a line are kept.
 pub(crate) const LINE_BYTES: usize = 4096;
 
-/// What each place that keeps a daemon's log gained during a start, in the order to show them. Empty where the
-/// backend reads none.
+/// What each place that keeps a daemon's log gained during a start, in the order to show them.
 #[derive(Debug, Default)]
 pub struct LogTail(pub Vec<Excerpt>);
 
@@ -87,6 +86,19 @@ fn whole_characters(bytes: &[u8]) -> usize {
             std::str::from_utf8(&bytes[*start..]).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
         })
         .unwrap_or(end)
+}
+
+/// `failed` with the log `read` gives, if it is a start that did not start; any other failure as it is, with nothing
+/// read.
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "launchd's start reads no log"))]
+pub(crate) fn with_log(failed: Error, read: impl FnOnce() -> LogTail) -> Error {
+    if !matches!(failed.cause(), Error::NotStarted { .. }) {
+        return failed;
+    }
+    Error::WithLogTail {
+        log: read(),
+        failed: Box::new(failed),
+    }
 }
 
 /// Opens the log at a path to read it; `None` where there is no file.

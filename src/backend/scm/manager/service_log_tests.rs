@@ -6,14 +6,11 @@ use std::io::Write as _;
 use tempfile::TempDir;
 
 use super::*;
-use crate::backend::Backend as _;
 use crate::backend::scm::default_log::path_in;
 use crate::backend::scm::folder::logs_folder;
-use crate::backend::scm::manager::manager_tests::snapshot_of;
-use crate::backend::scm::manager::{Scm, WindowsSnapshot};
 use crate::backend::scm::test_support::blob_of;
 use crate::error::Error;
-use crate::manager::{Budget, Excerpt, LogPlace, NoLog};
+use crate::manager::{Excerpt, LogPlace, NoLog};
 use crate::spec::{DaemonFields, DaemonSpec, Protocol, ServiceFields, ServiceSpec};
 use crate::testing::service_fields;
 
@@ -182,11 +179,10 @@ fn a_default_log_that_cannot_be_located_is_unread() {
 /// `protocol: native`: goetia is not between the service and SCM.
 #[skuld::test]
 fn a_native_service_has_no_log() {
-    let manager = Scm::new();
-    let snapshot = WindowsSnapshot::Service(snapshot_of(Ok(blob_of(Protocol::Native))));
-
-    let unbounded = Budget::Unbounded.start();
-    let shown = manager.log_since(manager.mark_log(&snapshot, unbounded), unbounded).0;
+    let program_data = Err(Error::blob("not asked for"));
+    let shown = LogMark::of_service("frpc", Some(&blob_of(Protocol::Native)), program_data)
+        .since()
+        .0;
 
     assert!(
         matches!(shown.as_slice(), [Excerpt::NoLog(NoLog::NativeService { id })] if id == "frpc"),

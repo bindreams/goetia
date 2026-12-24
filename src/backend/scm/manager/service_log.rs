@@ -12,9 +12,7 @@ use crate::manager::log_tail::FileMark;
 use crate::manager::{Excerpt, LogPlace, LogTail, NoLog};
 
 /// Where a service's logs ended before a start.
-pub(crate) enum LogMark {
-    /// Of a task, whose start waits for nothing.
-    Task,
+pub(super) enum LogMark {
     /// Of a `protocol: native` service.
     Native { id: String },
     /// Of any other service, one whose metadata does not decode included.
@@ -26,7 +24,7 @@ pub(crate) enum LogMark {
 }
 
 /// The default log, before a start.
-pub(crate) enum DefaultLog {
+pub(super) enum DefaultLog {
     Marked(FileMark),
     /// The machine's `%ProgramData%` could not be located.
     Unlocated {
@@ -67,7 +65,6 @@ impl LogMark {
     /// What each gained since: the daemon's log, and the default log beside its own where the shim fell back on it.
     pub(super) fn since(self) -> LogTail {
         let (own, default) = match self {
-            LogMark::Task => return LogTail::default(),
             LogMark::Native { id } => return LogTail(vec![Excerpt::NoLog(NoLog::NativeService { id })]),
             LogMark::Shim { own, default } => (own, default),
         };
