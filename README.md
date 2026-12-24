@@ -743,7 +743,7 @@ rejects the Windows-only mistake:
 
 ```console
 $ goetia daemon show -f goetia.yaml
-error: daemon `frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account
+[ERROR] Daemon `frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account.
 ```
 
 **`restart: always` is valid in the base spec, and refused when installing on
@@ -755,7 +755,7 @@ in `install` and `install --dry-run`:
 
 ```console
 $ goetia daemon install --dry-run -f goetia.yaml
-error: daemon `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit. To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`
+[ERROR] Daemon `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit. To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`.
 ```
 
 Override `restart: always` for Windows:
@@ -910,8 +910,9 @@ elevation, and `--json` is refused.
   follow the other's run, and goetia does not guard it.
 - The output is the program's stdout and stderr merged, in the order it wrote
   them. It comes from the task's `logs` file or, on systemd with no `logs`, the
-  journal. With neither, `run` prints one note that there is no output to show,
-  and waits.
+  journal. With neither, `run` says that there is no output to show, and waits.
+  stdout holds the output and nothing else: what goetia says of the run goes to
+  stderr.
 - The exit status is the program's own: its exit code, or `128` plus the signal
   that ended it (see [Exit codes](#exit-codes)). When goetia could not run the
   task it exits `1`, and when a run began, or may have, and goetia could not
@@ -967,11 +968,11 @@ Where a task's output goes:
   exactly as the program wrote it. journald also drops lines beyond its
   per-unit rate limit, `RateLimitBurst` (scaled by free disk space) per
   `RateLimitIntervalSec` (30 s by default): a task that writes more loses lines,
-  and a run started shortly after such a run may show none (`run` prints a
-  note and the exact exit). Lifting the limit is host-wide: `RateLimitBurst=0`
+  and a run started shortly after such a run may show none (`run` says so on
+  stderr and still exits with the run's result). Lifting the limit is host-wide: `RateLimitBurst=0`
   under `[Journal]` in a `journald.conf.d` drop-in, and a restart of journald.
-  If `run` cannot go on reading the journal while the task runs, it prints a note
-  with the reason and, when the run ends, shows what the journal still holds of
+  If `run` cannot go on reading the journal while the task runs, it gives the reason
+  on stderr and, when the run ends, shows what the journal still holds of
   the rest. While you pause its output (`| less`), `run` stops reading too, and
   misses what journald deletes in the meantime.
 - **launchd and Windows without `logs`**: nowhere goetia reads, and a Windows
@@ -1204,7 +1205,7 @@ group is one trigger per hour it names (a repetition inside the hour, or a lone
 trigger for one minute). A schedule that compiles to more than 48 is refused:
 
 ```console
-error: daemon `backup`: schedule `0-10,30 * * * *` compiles to 72 Task Scheduler triggers, and a task holds at most 48
+[ERROR] Daemon `backup`: schedule `0-10,30 * * * *` compiles to 72 Task Scheduler triggers, and a task holds at most 48.
 ```
 
 `*/15 * * * *` and `* * * * *` are 48 each. The grouping is greedy and does not
@@ -1295,9 +1296,9 @@ starts nothing and raises nothing.
 
 ## Colour
 
-goetia colours its help text, its usage errors, and the `error:` or `warning:` that starts a message. Everything else
-is plain text: a command's results on stdout, the password prompt, and the warnings and notes that some operations
-write while they run.
+goetia colours its help text, its usage errors, and in its messages on stderr the label (`[ERROR]`, `[WARNING]` or
+`[INFO]`) and the word `Hint:`, which starts a line that says what to do. Everything else is plain text, such as a
+command's results on stdout and the password prompt.
 
 stdout and stderr are decided apart, so `goetia --help > help.txt` in a terminal writes no colour codes to the file,
 while an error still shows in colour. The first row that applies decides:
@@ -1336,7 +1337,7 @@ that clap accepted, stdout is exactly one JSON document, and nothing else.
 Warnings and human-readable errors go to stderr.
 So do notices from a command that goes on to succeed: on Windows, a command
 that has to wait for the machine-wide install lock writes
-``waiting for the install lock `Global\goetia-shim` to be released`` each time
+``[INFO] Waiting for the install lock `Global\goetia-shim` to be released.`` each time
 it waits, and then waits for as long as the holder keeps it.
 
 The carve-out is what clap short-circuits before goetia's dispatcher runs:
@@ -2199,13 +2200,13 @@ reports that the service did not start, exits `1`. On Linux and Windows the erro
 is followed by the last lines the daemon's log gained during the start:
 
 ```text
-error: sample: `sample` did not start: `systemctl start sample.service` failed (exit status: 1): Job for sample.service failed because the control process exited with error code.
-See "systemctl status sample.service" and "journalctl -xeu sample.service" for details.
-last lines of the journal for sample.service since the start:
-    systemd[1]: Starting sample.service - sample...
-    systemd[1]: sample.service: Main process exited, code=exited, status=203/EXEC
-    systemd[1]: sample.service: Failed with result 'exit-code'.
-    systemd[1]: Failed to start sample.service - sample.
+[ERROR] `sample` did not start: `systemctl start sample.service` failed (exit status: 1): Job for sample.service failed because the control process exited with error code.
+    See "systemctl status sample.service" and "journalctl -xeu sample.service" for details.
+    last lines of the journal for sample.service since the start:
+        systemd[1]: Starting sample.service - sample...
+        systemd[1]: sample.service: Main process exited, code=exited, status=203/EXEC
+        systemd[1]: sample.service: Failed with result 'exit-code'.
+        systemd[1]: Failed to start sample.service - sample.
 ```
 
 | Service                                | Log shown                                                                                                                                       |
@@ -2349,7 +2350,7 @@ to bound. A process the kernel cannot end, one in uninterruptible sleep on a hun
 mount or in a stuck driver, keeps it waiting, as it keeps `stop` waiting; Ctrl-C
 ends the wait and the signal stands. On every platform, when the process has still
 not exited a second after it was signalled, goetia prints
-`<id>: waiting for process <pid> to exit` to stderr.
+``[INFO] Waiting for process <pid> of `<id>` to exit.`` to stderr.
 
 A wait that fails once the kill's outcome is open exits `4`, and the error says how far the kill had got: the process
 was signalled and its exit is not established; it was signalled and has exited, and the manager's record of the exit is
