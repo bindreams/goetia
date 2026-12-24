@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use super::journal::{Cursor, Entry, Journal, Match, Scope};
+use super::journal::{Cursor, Entry, Journal, Match, RESTART_SCHEDULED, START_FAILED, STARTING, Scope};
 use super::{UnitKind, unit_name};
 use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
@@ -48,15 +48,24 @@ impl UnitLogMark {
     }
 }
 
-/// The last lines of the entries of `unit` after `end`. Every one is read and the last few held: `journalctl -n` with a
-/// cursor gives the first ones after it.
+/// The last lines of the entries of `unit` after `end`, up to where systemd begins to try again after the first start
+/// job that failed: with `Restart=` it goes on trying, and its later tries would push the reason out. Every entry is
+/// read and the last few lines held: `journalctl -n` with a cursor gives the first ones after it.
 fn last_lines(journal: &dyn Journal, unit: &str, end: Option<&Cursor>, deadline: Deadline) -> Result<Vec<Line>> {
     journal.sync(deadline)?;
     let mut draws = Reservation::make(0, 1).map_err(|e| Error::os("make a file for `journalctl`'s diagnostics", e))?;
     // A unit that runs as an account writes to that account's journal.
     let mut entries = journal.read_after(Scope::Output, &[Match::of_unit(unit)], end, deadline, &mut draws)?;
     let mut lines = VecDeque::new();
+    let mut failed = false;
     while let Some(entry) = entries.next()? {
+        // Only systemd's own: a unit's process can write any `MESSAGE_ID`, and not another `_PID`.
+        let id = entry.get("MESSAGE_ID").filter(|_| entry.get("_PID") == Some("1"));
+        match id {
+            Some(START_FAILED) => failed = true,
+            Some(RESTART_SCHEDULED | STARTING) if failed => break,
+            _ => {}
+        }
         for line in lines_of(&entry) {
             if lines.len() == TAIL_LINES {
                 lines.pop_front();

@@ -46,6 +46,13 @@ pub(super) const FAILED_WITH_RESULT: &str = "d9b373ed55a64feb8242e02dbe79a49c";
 /// entry of its own.
 pub(super) const DEACTIVATED: &str = "7ad2d189f7e94e70a38c781354912448";
 
+/// "Failed to start `<unit>`": the unit's start job failed.
+pub(super) const START_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
+
+/// "Scheduled restart job": the manager is about to start a unit again under `Restart=`. Carries the `INVOCATION_ID`
+/// of the run that ended.
+pub(super) const RESTART_SCHEDULED: &str = "5eb03494b6584870a536b337290809b3";
+
 // Match / Entry =======================================================================================================
 
 /// What `journalctl` is asked to read: one `FIELD=value` match, or [`Match::of_unit`]. An entry is read when it holds, for each
