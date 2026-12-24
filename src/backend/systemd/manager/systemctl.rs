@@ -632,6 +632,21 @@ fn job_number(stderr: &[u8]) -> Option<u64> {
     std::str::from_utf8(&digits).ok()?.parse().ok()
 }
 
+/// Whether `stderr`, of a `systemctl start` that failed, says that systemd ran `unit`'s start job and the unit did not
+/// start: its own failure, a dependency's, or an `Assert*=` that did not hold. The other ends of a job (cancelled,
+/// timed out in the queue, collected) do not say that nothing runs.
+fn job_failed(stderr: &[u8], unit: &str) -> bool {
+    let said = String::from_utf8_lossy(stderr);
+    enqueued(stderr)
+        && [
+            format!("Job for {unit} failed"),
+            format!("A dependency job for {unit} failed"),
+            format!("Assertion failed on job for {unit}."),
+        ]
+        .iter()
+        .any(|end| said.contains(end))
+}
+
 /// Whether [`Systemctl::run_verb`] takes its bounded path under `budget` — the one whose `systemctl`
 /// goetia watches, and which draws two listener threads from its [`Held`], one per stream
 /// ([`Role::AnnouncedRequest`]).
@@ -752,11 +767,12 @@ impl Systemctl {
     ///
     /// Every generated service carries `Type=exec` (see `generate::units`'s doc comment for why), so a
     /// bounded `systemctl start` confirms the `exec` itself succeeded — not merely that systemd forked
-    /// the process. A missing executable or missing user comes back as a failed start.
+    /// the process. A missing executable or missing user comes back as a failed job, which is
+    /// [`Error::NotStarted`] ([`job_failed`]) over systemd's words; `keep_alive` is that error's.
     pub(super) fn start_impl(
         &self,
         id: &str,
-        _keep_alive: bool,
+        keep_alive: bool,
         budget: Budget,
         deadline: Deadline,
         held: &mut Held,
@@ -764,7 +780,18 @@ impl Systemctl {
         let unit = unit_name(id, UnitKind::Service);
         match self.run_verb("start", &unit, budget, deadline, held)? {
             Finished::Exited { status, capture } if status.success() => took("start", &unit, &capture),
-            Finished::Exited { status, capture } => Err(failed("start", &unit, status, &capture)),
+            Finished::Exited { status, capture } => {
+                let failure = failed("start", &unit, status, &capture);
+                Err(if job_failed(&capture.stderr, &unit) {
+                    Error::NotStarted {
+                        id: id.to_string(),
+                        keep_alive,
+                        source: Some(Box::new(failure)),
+                    }
+                } else {
+                    failure
+                })
+            }
             Finished::Expired | Finished::Left(_) => Err(budget::timed_out(id, "running", budget)),
         }
     }
