@@ -253,7 +253,7 @@ fn open_policy(access: u32) -> isize {
 #[cfg(windows)]
 pub fn task_run_times(id: &Id, from: SystemTime, to: SystemTime) -> Result<Vec<SystemTime>> {
     use crate::backend::scm::instance::TaskPath;
-    use crate::backend::scm::manager::task::{Com, StoredAccount, TaskApi as _, registration_password, stored_account};
+    use crate::backend::scm::manager::task::{Com, TaskApi as _, registration_password, stored_account};
     use crate::backend::scm::task_xml::{TaskXml, extract_from_data, triggers_of};
     use crate::error::Error;
 
@@ -271,11 +271,11 @@ pub fn task_run_times(id: &Id, from: SystemTime, to: SystemTime) -> Result<Vec<S
     // Registered again as it stands, under whichever account the registration is for.
     let stored = stored_account(&registered)?;
     let password = registration_password(&stored)?;
-    let (StoredAccount::Blob(account) | StoredAccount::Principal(account)) = stored;
+    let principal = stored.principal(&registered)?;
     let held = TaskXml::with_own_flag(&TaskXml::with_triggers(&registered.xml, &blob.spec)?, false)?;
-    Com.register(&path, &held, &account, password.as_deref(), true)?;
+    Com.register(&path, &held, &principal, password.as_deref(), true)?;
     let times = Com.run_times(&path, from, to);
-    let back = Com.register(&path, &registered.xml, &account, password.as_deref(), true);
+    let back = Com.register(&path, &registered.xml, &principal, password.as_deref(), true);
     match (times, back) {
         (Ok(times), Ok(_)) => Ok(times),
         (Err(error), Ok(_)) | (Ok(_), Err(error)) => Err(error),
