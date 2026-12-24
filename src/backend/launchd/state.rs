@@ -81,16 +81,28 @@ pub(crate) fn last_result(print_body: &str) -> Option<Exit> {
     signal.rsplit(':').next()?.trim().parse().ok().map(Exit::Signal)
 }
 
-/// What the reads of the process `kickstart -p` named showed once its start time was read: that it is
-/// not the job's launch, that it is gone, or how it stands after its exec.
+/// What a launch was last seen to be, before it was gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastSeen {
+    /// Not at all: it was gone before a read showed it to be the job's launch.
+    Never,
+    /// `xpcproxy`, which exited without an exec, with its `wait(2)` status where the watch kept one: the
+    /// job's program did not run.
+    BeforeExec { status: Option<i32> },
+    /// Past its exec: the job's program ran.
+    AfterExec,
+}
+
+/// What the reads of a pid launchd gave for a job showed: that it is not the job's launch, that it is gone, or
+/// how it stands after its exec.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Then {
     /// `launchctl procinfo` did not name the pid as the job's launch: it is another process's. Nothing
     /// else was read of it.
     Stranger,
-    /// No process at a later read, or one the watch showed had exited after it, or one that exited before
+    /// No process at a read, or one the watch showed had exited after it, or one that exited before
     /// its first exec: with its `wait(2)` status where the watch kept one.
-    Gone(Option<i32>),
+    Gone { status: Option<i32>, last_seen: LastSeen },
     /// Alive after its exec, `stopped` or not.
     Process { stopped: bool },
 }
@@ -141,8 +153,8 @@ pub(crate) fn launch_of(started: u64, then: Then, ta: u64, id: &Id, pid: u32) ->
         (Then::Process { stopped: true }, false) => Ok(Launch::TookHold),
         (Then::Process { stopped: false }, false) => Ok(Launch::InFlight),
         (Then::Process { stopped: false }, true) => Err(run_unfollowed(id, pid)),
-        (Then::Gone(_), false) => Ok(Launch::Ended),
-        (Then::Gone(status), true) => Err(run_ended_unfollowed(id, status)),
+        (Then::Gone { .. }, false) => Ok(Launch::Ended),
+        (Then::Gone { status, .. }, true) => Err(run_ended_unfollowed(id, status)),
     }
 }
 

@@ -395,6 +395,13 @@ fn launch(then: Then, started: u64) -> std::result::Result<Launch, Error> {
     launch_of(started, then, TA, &id(), PID)
 }
 
+/// A launch gone with `status`, however it was last seen, which is nothing to `launch_of`.
+fn gone(status: Option<i32>) -> Vec<Then> {
+    [LastSeen::Never, LastSeen::BeforeExec { status }, LastSeen::AfterExec]
+        .map(|last_seen| Then::Gone { status, last_seen })
+        .into()
+}
+
 /// The error a launch that ends the run carries.
 fn ends(launch: std::result::Result<Launch, Error>) -> Error {
     match launch {
@@ -445,10 +452,10 @@ fn our_launch_that_is_running_is_unfollowed_and_strands_nothing() {
 fn an_older_launch_that_is_gone_starts_another_pass() {
     for started in [1, TA - 1, TA] {
         for status in [None, Some(3 << 8)] {
-            assert!(
-                matches!(launch(Then::Gone(status), started), Ok(Launch::Ended)),
-                "gone with {status:?}, started at {started}"
-            );
+            for gone in gone(status) {
+                let what = format!("{gone:?}, started at {started}");
+                assert!(matches!(launch(gone, started), Ok(Launch::Ended)), "{what}");
+            }
         }
     }
 }
@@ -465,15 +472,17 @@ fn our_launch_that_is_gone_ended_before_goetia_could_follow_it() {
         (Some(3 << 8), " (the process's status: exit code 3)"),
         (Some(9), " (the process's status: signal 9)"),
     ] {
-        let e = ends(launch(Then::Gone(status), TA + 1));
+        for gone in gone(status) {
+            let e = ends(launch(gone, TA + 1));
 
-        assert!(!is_stranded(&e), "{e:?}");
-        let expected = format!("its launch ended before goetia could follow it{said}: ");
-        assert!(
-            matches!(&e, Error::RunUnrecorded { id, reason, .. } if id == "frpc" && reason.starts_with(&expected)),
-            "{e:?}"
-        );
-        assert!(e.is_indeterminate(), "exit 4: {e:?}");
+            assert!(!is_stranded(&e), "{e:?}");
+            let expected = format!("its launch ended before goetia could follow it{said}: ");
+            assert!(
+                matches!(&e, Error::RunUnrecorded { id, reason, .. } if id == "frpc" && reason.starts_with(&expected)),
+                "{e:?}"
+            );
+            assert!(e.is_indeterminate(), "exit 4: {e:?}");
+        }
     }
 }
 

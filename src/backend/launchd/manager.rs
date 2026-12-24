@@ -99,6 +99,7 @@ use task::{Artifact, Assembled, Body};
 
 mod interrupts;
 mod kill;
+mod launch;
 mod proc;
 mod run;
 mod stop;
@@ -848,11 +849,16 @@ fn reread(id: &str, kept: &Kept) -> Result<Reservation> {
 /// `launchctl`, reached through a [`Client`]. Every call the verbs make goes through [`Launchctl::run`].
 struct Launchctl {
     client: Box<dyn Client>,
+    /// The program a launch runs until it execs into the job's: [`proc::XPCPROXY`].
+    xpcproxy: PathBuf,
 }
 
 impl Launchctl {
     fn new(client: Box<dyn Client>) -> Launchctl {
-        Launchctl { client }
+        Launchctl {
+            client,
+            xpcproxy: PathBuf::from(proc::XPCPROXY),
+        }
     }
 
     /// `launchctl` with `args`, spawned and waited under `deadline` in `role`.

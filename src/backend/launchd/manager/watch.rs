@@ -36,7 +36,7 @@ use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 
 use super::interrupts::{Deferred, Interrupts};
 use crate::error::{Error, Result};
-use crate::manager::budget::Deadline;
+use crate::manager::budget::{Budget, Deadline};
 
 /// One kqueue fd.
 pub(crate) struct Watch {
@@ -242,9 +242,8 @@ impl Watch {
 
 impl Registered {
     /// Blocks until the pid has exited, and answers the exit, with or without its status. `None` iff
-    /// `deadline` expired first, and none expires without one. An exit that happened before the wait began
-    /// is reported at once.
-    pub(crate) fn wait(self, deadline: Option<Deadline>) -> Result<Option<Exited>> {
+    /// `deadline` expired first. An exit that happened before the wait began is reported at once.
+    pub(crate) fn wait(self, deadline: Deadline) -> Result<Option<Exited>> {
         let pid = self.pid;
         match self.next(false, None, deadline)? {
             Some(Woke::Exited(status)) => Ok(Some(Exited { pid, status })),
@@ -292,13 +291,11 @@ impl Registered {
 
     /// Blocks until the launch's pid has exec'd for the first time, exited, or its window has recorded an
     /// interrupt: [`Woke::Exec`] (also where its exit came with it, which a [`Self::exit`] then reports),
-    /// [`Woke::Exited`] or [`Woke::Interrupted`]. Under no bound. A registration that has no window
+    /// [`Woke::Exited`] or [`Woke::Interrupted`]. `None` iff `deadline` expired first. A registration that has no window
     /// (anything but [`Watch::add_launch`] on an [interruptible](Watch::new_interruptible) watch, or one
     /// that has [left](Self::leave_window) it) is never interrupted.
-    pub(crate) fn first_exec(&self) -> Result<Woke> {
-        Ok(self
-            .next(true, self.window.as_ref(), None)?
-            .expect("a wait under no deadline never expires"))
+    pub(crate) fn first_exec(&self, deadline: Deadline) -> Result<Option<Woke>> {
+        self.next(true, self.window.as_ref(), deadline)
     }
 
     /// Blocks until the pid has exited ([`Woke::Exited`], whose status is of no concern to a caller that
@@ -306,7 +303,7 @@ impl Registered {
     /// [`Self::first_exec`], a registration with no window is never interrupted.
     pub(crate) fn exit(self) -> Result<Woke> {
         Ok(self
-            .next(false, self.window.as_ref(), None)?
+            .next(false, self.window.as_ref(), Budget::Unbounded.start())?
             .expect("a wait under no deadline never expires"))
     }
 
@@ -318,7 +315,7 @@ impl Registered {
     /// taken, then the queue is waited on: an interrupt before this point is in the record, and one after it
     /// writes the pipe, which the queue has registered already. Any wake, and an `EINTR`, only sends the wait
     /// back to the record, which the handler sets before it writes.
-    fn next(&self, exec: bool, window: Option<&Deferred>, deadline: Option<Deadline>) -> Result<Option<Woke>> {
+    fn next(&self, exec: bool, window: Option<&Deferred>, deadline: Deadline) -> Result<Option<Woke>> {
         let pid = self.pid;
         let waited_for = if exec { "exec" } else { "exit" };
         let waiting = |errno: Errno| {
@@ -340,11 +337,10 @@ impl Registered {
             }
             // Asked again with what is left each time: the kernel's clock is not the deadline's, and
             // a call that returns early finds the deadline not yet spent.
-            let remaining = deadline.and_then(|deadline| deadline.remaining());
-            let timeout = remaining.map(timespec);
+            let timeout = deadline.remaining().map(timespec);
             match self.shared.queue.kevent(&[], &mut events, timeout) {
                 Ok(0) => {
-                    if deadline.is_some_and(|deadline| deadline.expired()) {
+                    if deadline.expired() {
                         return Ok(None);
                     }
                 }

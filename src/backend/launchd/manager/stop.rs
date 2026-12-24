@@ -455,7 +455,7 @@ impl Launchd {
         if course.counted == Budget::Immediate {
             return Ok(Pass::Done);
         }
-        if registered.wait(Some(course.wait_until(run)))?.is_some() {
+        if registered.wait(course.wait_until(run))?.is_some() {
             return Ok(Pass::Again);
         }
         // The wait ran out. At the deadline, the next pass decides. At the end of the grace, the run is still

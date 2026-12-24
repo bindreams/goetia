@@ -1,7 +1,7 @@
 //! What the kernel says of real child processes: nothing here needs root, launchd or a file outside the
 //! process's own temporary directory.
 
-use super::super::watch::watch_tests::Held;
+use super::super::watch::watch_tests::{Held, xpcproxy_in};
 use super::*;
 
 /// A live child started at a `mach_absolute_time` between the reads either side of its spawn.
@@ -55,13 +55,52 @@ fn a_reaped_pid_reads_as_none() {
 #[skuld::test]
 fn the_path_is_the_programs() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let named = Held::at_xpcproxy(dir.path(), "read _");
+    let named = Held::at_xpcproxy(dir.path(), "a.label", "read _");
     let plain = Held::new(0);
 
     let named = path_of(named.pid()).expect("path").expect("a live process");
     let plain = path_of(plain.pid()).expect("path").expect("a live process");
 
-    assert_eq!(named.file_name().and_then(|name| name.to_str()), Some("xpcproxy"));
+    assert_eq!(named, xpcproxy_in(dir.path()));
     // `/bin/sh` is a stub that execs the selected shell: what the process is now is that shell's.
     assert_ne!(plain.file_name().and_then(|name| name.to_str()), Some("xpcproxy"));
+}
+
+#[skuld::test]
+fn the_arguments_are_the_programs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = Held::at_xpcproxy(dir.path(), "a.label", "read _");
+
+    assert_eq!(
+        arguments_of(child.pid()),
+        Some(vec!["xpcproxy".into(), "a.label".into()])
+    );
+
+    child.finish();
+    assert_eq!(arguments_of(child.pid()), None, "a pid that was reaped");
+}
+
+#[skuld::test]
+fn arguments_are_read_from_what_the_kernel_writes() {
+    let written = |count: i32, rest: &[u8]| [&count.to_ne_bytes(), rest].concat();
+    type Case = (&'static str, Vec<u8>, Option<Vec<OsString>>);
+    let cases: [Case; 6] = [
+        (
+            "a launch before its exec",
+            written(2, b"/usr/libexec/xpcproxy\0\0\0xpcproxy\0a.label\0PATH=/bin\0"),
+            Some(vec!["xpcproxy".into(), "a.label".into()]),
+        ),
+        (
+            "an empty argument",
+            written(3, b"/bin/x\0\0x\0\0last\0A=b\0"),
+            Some(vec!["x".into(), "".into(), "last".into()]),
+        ),
+        ("no argument", written(0, b"/bin/x\0\0A=b\0"), Some(vec![])),
+        ("bytes that end in an argument", written(2, b"/bin/x\0x\0las"), None),
+        ("bytes that end in the count", vec![2, 0], None),
+        ("a count below zero", written(-1, b"/bin/x\0x\0"), None),
+    ];
+    for (what, written, expected) in cases {
+        assert_eq!(arguments_in(&written), expected, "{what}");
+    }
 }

@@ -2354,7 +2354,7 @@ fn printed_running(pid: u32) -> Entry {
 }
 
 /// `procinfo` naming `pid` as a launch of the never-installed job.
-fn procinfo_naming(pid: u32) -> Entry {
+pub(super) fn procinfo_naming(pid: u32) -> Entry {
     reply(
         &["procinfo", &pid.to_string()],
         exited(0, &procinfo_of_a_launch(&never_installed(), pid), ""),
