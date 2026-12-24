@@ -321,11 +321,13 @@ fn a_service_create_fails_when_goetias_own_chain_fails_to_be_judged(#[fixture(sc
     drop(pin);
 }
 
-/// Goetia's own chain judged unsafe (an administrator granted Users Modify on `Goetia`) or not as made holds no records
-/// goetia can trust, and a native service uses none of these folders: its install goes on, and nothing under the
+/// Goetia's own chain judged unsafe (an administrator granted Users Modify on `Goetia`), not as made, or with a `Goetia`
+/// that became a link since its owner was read holds no records goetia can trust, and a native service uses none of these folders: its install goes on, and nothing under the
 /// chain is read or deleted. Making the folders as an install does needs an elevated token.
 #[skuld::test]
-fn a_service_create_goes_on_when_goetias_own_chain_is_unsafe_or_not_as_made(#[fixture(scm_group)] _group: &Group) {
+fn a_service_create_goes_on_when_goetias_own_chain_is_unsafe_not_as_made_or_a_link(
+    #[fixture(scm_group)] _group: &Group,
+) {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     runs.ensure_roots(&FolderCheck::new(CheckPermissions::Disable)).unwrap();
@@ -348,6 +350,13 @@ fn a_service_create_goes_on_when_goetias_own_chain_is_unsafe_or_not_as_made(#[fi
         })
     };
     refuse_held_records_in(dir.path(), &id(), not_as_made).expect("a chain not as made holds no records of goetia's");
+    let became_a_link = |path: &Path| {
+        Err(Error::OwnFolderLink {
+            path: path.to_path_buf(),
+            kind: crate::error::OwnFolderKind::Goetia,
+        })
+    };
+    refuse_held_records_in(dir.path(), &id(), became_a_link).expect("a link holds no records of goetia's");
 
     assert_eq!(
         std::fs::read_dir(records_dir(&dir)).unwrap().count(),
