@@ -75,8 +75,10 @@ fn lines_of_job(journal: &dyn Journal, unit: &str, job: &str, deadline: Deadline
                 break;
             }
             ended |= entry.get("JOB_ID") == Some(job) && ends_as_failed(&entry);
-        } else if entry.get("_SYSTEMD_INVOCATION_ID").is_some_and(|of| Some(of) != run) {
-            // Stored late, of a run before this one.
+        } else if entry.get("_SYSTEMD_UNIT") == Some(unit)
+            && entry.get("_SYSTEMD_INVOCATION_ID").is_some_and(|of| Some(of) != run)
+        {
+            // Stored late, of a run before this one. Another service's entry about the unit has that service's id.
             continue;
         }
         last.push(&entry);
