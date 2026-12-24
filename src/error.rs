@@ -34,6 +34,8 @@ pub(crate) use within::{kill_unconfirmed, target_failed, unread_after_open_refus
 
 use report::Report;
 
+use crate::manager::LogTail;
+
 /// What a variant's `#[source]` holds when the cause is another library's error.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -146,12 +148,23 @@ pub enum Error {
 
     /// The manager accepted a start, and goetia established that no process runs, before the
     /// deadline. Determinate, unlike [`WaitTimeout`](Error::WaitTimeout). `keep_alive` is whether
-    /// the daemon is `restart: always`, for which a missing process is abnormal.
+    /// the daemon is `restart: always`, for which a missing process is abnormal. `source` is the manager's
+    /// account of the failure, where it gave one.
     #[error(
         "`{id}` did not start: the manager accepted the start, but no process is running{}",
         keep_alive_note(*keep_alive)
     )]
-    NotStarted { id: String, keep_alive: bool },
+    NotStarted {
+        id: String,
+        keep_alive: bool,
+        #[source]
+        source: Option<Box<Error>>,
+    },
+
+    /// `failed`, a start that did not start, with `log`: what the daemon's logs gained during it. The message
+    /// and the class are those of `failed`; the CLI prints `log` under it ([`log_tail`](Error::log_tail)).
+    #[error("{}", Written(self))]
+    WithLogTail { log: LogTail, failed: Box<Error> },
 
     /// The manager accepted a start, but what it reported afterwards, before the deadline,
     /// establishes neither that a process runs nor that none does (launchd's `spawn scheduled`, or
@@ -978,6 +991,7 @@ macro_rules! wrapper {
             | Error::ManagerUnreadAfterOpenRefused { source: $source, .. }
             | Error::OutputAlsoFailed { source: $source, .. }
             | Error::InstalledUnreadable { source: $source, .. }
+            | Error::WithLogTail { failed: $source, .. }
     };
 }
 
@@ -1143,6 +1157,12 @@ impl Error {
         }
     }
 
+    /// What the daemon's logs gained during the failed start this error tells of, where goetia read them: the
+    /// [`WithLogTail`](Error::WithLogTail) that this error is, or carries as a cause.
+    pub fn log_tail(&self) -> Option<&LogTail> {
+        None
+    }
+
     /// The first OS error code this error carries; the search order is `report::os_error_in`'s.
     pub fn raw_os_error(&self) -> Option<i32> {
         report::os_error_in(self)
@@ -1238,6 +1258,7 @@ impl Error {
                 Some(manager_unread_after_open_refused_message(*pid, open_refused))
             }
             Error::OutputAlsoFailed { id, shown, .. } => Some(output_also_failed_message(id, shown)),
+            Error::WithLogTail { failed, .. } => Some(Pieces::new().cause(&**failed)),
             Error::RawOs { os } => Some(raw_os_message(os)),
             Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
             Error::ProcessWaitTimeout {

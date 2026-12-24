@@ -1,0 +1,110 @@
+use std::path::PathBuf;
+
+use super::*;
+use crate::cli::Styling;
+use crate::error::Error;
+
+fn printed(styling: Styling, excerpts: Vec<Excerpt>) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    print_log_tail(&mut EscapedStream::new(&mut out, styling), &LogTail(excerpts));
+    String::from_utf8(out).unwrap()
+}
+
+fn file() -> LogPlace {
+    LogPlace::File(PathBuf::from("/var/log/x.log"))
+}
+
+fn journal() -> LogPlace {
+    LogPlace::Journal {
+        unit: "x.service".to_string(),
+    }
+}
+
+fn lines(place: LogPlace, lines: &[&[u8]]) -> Excerpt {
+    Excerpt::Lines {
+        place,
+        lines: lines
+            .iter()
+            .map(|line| Line::new(line.to_vec(), line.len() as u64))
+            .collect(),
+        emptied: false,
+    }
+}
+
+#[skuld::test]
+fn each_place_has_a_header_and_its_lines_indented() {
+    assert_eq!(
+        printed(
+            Styling::Plain,
+            vec![lines(journal(), &[b"one", b"", b"two"]), lines(file(), &[b"three"])]
+        ),
+        "last lines of the journal for x.service since the start:\n    one\n    \n    two\n\
+         last lines of /var/log/x.log since the start:\n    three\n"
+    );
+}
+
+#[skuld::test]
+fn a_place_that_gained_nothing_is_one_line() {
+    assert_eq!(
+        printed(Styling::Plain, vec![lines(file(), &[]), lines(journal(), &[])]),
+        "/var/log/x.log gained no lines during the start\n\
+         the journal for x.service gained no lines during the start\n"
+    );
+}
+
+#[skuld::test]
+fn a_log_emptied_during_the_start_is_said_to_be() {
+    let emptied = Excerpt::Lines {
+        place: file(),
+        lines: vec![Line::new(b"one".to_vec(), 3)],
+        emptied: true,
+    };
+    assert_eq!(
+        printed(Styling::Plain, vec![emptied]),
+        "last lines of /var/log/x.log, which was emptied or replaced during the start:\n    one\n"
+    );
+}
+
+#[skuld::test]
+fn a_place_with_no_log_and_one_that_cannot_be_read_are_one_line_each() {
+    let no_log = Excerpt::NoLog(NoLog::NativeService { id: "x".to_string() });
+    let unread = Excerpt::Unread {
+        place: file(),
+        error: Box::new(Error::RawOs {
+            os: std::io::Error::other("denied"),
+        }),
+    };
+    assert_eq!(
+        printed(Styling::Plain, vec![no_log, unread]),
+        "goetia keeps no log of `x`\n/var/log/x.log could not be read: denied\n"
+    );
+}
+
+/// The lines are a program's text, and the place is a manifest's: neither reaches the terminal as a control.
+#[skuld::test]
+fn the_block_is_escaped_and_never_styled() {
+    for styling in [Styling::Plain, Styling::Styled] {
+        let place = LogPlace::File(PathBuf::from("/a\nb.log"));
+        assert_eq!(
+            printed(styling, vec![lines(place, &[b"\x1b[31mred\ta\rb \xff"])]),
+            "last lines of /a\\u{a}b.log since the start:\n    \\u{1b}[31mred\ta\\u{d}b \u{fffd}\n",
+            "{styling:?}"
+        );
+    }
+}
+
+#[skuld::test]
+fn a_cut_line_says_how_much_was_left_out() {
+    let cut = Excerpt::Lines {
+        place: file(),
+        lines: vec![Line {
+            bytes: b"xxx".to_vec(),
+            cut: Some(5904),
+        }],
+        emptied: false,
+    };
+    assert_eq!(
+        printed(Styling::Plain, vec![cut]),
+        "last lines of /var/log/x.log since the start:\n    xxx... (5904 more bytes)\n"
+    );
+}

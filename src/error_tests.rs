@@ -9,6 +9,7 @@ use super::{
     RunReading, SharedError, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
+use crate::manager::LogTail;
 use crate::spec::DaemonKind;
 
 #[skuld::test]
@@ -175,6 +176,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::NotStarted {
             id: id(),
             keep_alive: false,
+            source: None,
         },
         Error::LoadedJob {
             id: id(),
@@ -283,7 +285,7 @@ fn a_start_judged_without_its_blob_is_indeterminate_when_the_failed_start_is() {
 #[skuld::test]
 fn the_wrappers_that_say_an_error_in_their_words_are_read_through_as_a_step_is() {
     type Wrap = fn(Error) -> Error;
-    let wrappers: [(&str, Wrap); 5] = [
+    let wrappers: [(&str, Wrap); 6] = [
         ("StartJudgedWithoutBlob", |source| Error::StartJudgedWithoutBlob {
             id: "x".to_string(),
             judged_as: crate::spec::Protocol::Plain,
@@ -312,6 +314,10 @@ fn the_wrappers_that_say_an_error_in_their_words_are_read_through_as_a_step_is()
             shown: Box::new(Error::blob("s")),
             source: Box::new(source),
         }),
+        ("WithLogTail", |source| Error::WithLogTail {
+            log: LogTail::default(),
+            failed: Box::new(source),
+        }),
     ];
     for (name, over) in wrappers {
         assert!(over(in_doubt()).is_indeterminate(), "{name}");
@@ -325,7 +331,7 @@ fn the_wrappers_that_say_an_error_in_their_words_are_read_through_as_a_step_is()
             mapped.is_indeterminate(),
             "{name}: the wrapper stays around the mapped cause"
         );
-        assert!(mapped.source().is_some(), "{name}");
+        assert!(!std::ptr::eq(mapped.cause(), &raw const mapped), "{name}");
     }
 }
 
@@ -821,6 +827,10 @@ fn every_variant_written_from_its_pieces_is_classified_and_renders_as_them() {
             shown: boxed(not_installed()),
             source: boxed(not_installed()),
         },
+        Error::WithLogTail {
+            log: LogTail::default(),
+            failed: boxed(not_installed()),
+        },
     ];
     for e in &written {
         let pieces = e.pieces().unwrap_or_else(|| panic!("{e:?} is written from its pieces"));
@@ -967,7 +977,8 @@ fn report_of_a_start_that_left_no_process() {
     assert_eq!(
         Error::NotStarted {
             id: id(),
-            keep_alive: false
+            keep_alive: false,
+            source: None,
         }
         .report()
         .to_string(),
@@ -976,13 +987,62 @@ fn report_of_a_start_that_left_no_process() {
     assert_eq!(
         Error::NotStarted {
             id: id(),
-            keep_alive: true
+            keep_alive: true,
+            source: None,
         }
         .report()
         .to_string(),
         "`x` did not start: the manager accepted the start, but no process is running, and `restart: always` means \
          it should have one"
     );
+}
+
+#[skuld::test]
+fn report_of_a_start_that_left_no_process_ends_in_the_managers_account() {
+    let failed = Error::NotStarted {
+        id: id(),
+        keep_alive: false,
+        source: Some(Box::new(Error::Command {
+            command: "systemctl start x".to_string(),
+            status: exit_status(1),
+            stderr: "Job for x.service failed.\n".to_string(),
+        })),
+    };
+    let report = failed.report().to_string();
+    assert!(
+        report.starts_with("`x` did not start: the manager accepted the start, but no process is running: "),
+        "{report}"
+    );
+    assert!(report.ends_with(": Job for x.service failed.\n"), "{report}");
+}
+
+/// The log is what the CLI prints under the error, and never part of its text; it is found under the words a verb
+/// adds.
+#[skuld::test]
+fn a_log_tail_changes_nothing_of_the_failure_it_is_added_to() {
+    let failed = || Error::NotStarted {
+        id: id(),
+        keep_alive: true,
+        source: Some(Box::new(Error::RawOs {
+            os: std::io::Error::from_raw_os_error(2),
+        })),
+    };
+    let with_log = Error::WithLogTail {
+        log: LogTail(vec![crate::manager::Excerpt::NoLog(
+            crate::manager::NoLog::NativeService { id: id() },
+        )]),
+        failed: Box::new(failed()),
+    };
+    assert_eq!(with_log.report().to_string(), failed().report().to_string());
+    assert_eq!(with_log.raw_os_error(), Some(2));
+    assert!(failed().log_tail().is_none());
+    assert_eq!(with_log.log_tail().map(|log| log.0.len()), Some(1));
+
+    let restarted = Error::Step {
+        what: "stopped but failed to restart".to_string(),
+        source: Box::new(with_log),
+    };
+    assert_eq!(restarted.log_tail().map(|log| log.0.len()), Some(1));
 }
 
 #[skuld::test]

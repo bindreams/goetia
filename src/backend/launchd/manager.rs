@@ -602,6 +602,7 @@ fn not_started(id: &Id, state: State, keep_alive: bool) -> Error {
         State::Stopped | State::Failed | State::Running | State::Idle => Error::NotStarted {
             id: id.to_string(),
             keep_alive,
+            source: None,
         },
     }
 }
