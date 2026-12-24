@@ -2,9 +2,8 @@
 //! that begins the run and on the one that ends the job.
 
 use std::collections::VecDeque;
-use std::io;
 
-use super::journal::{Entry, Follower, Job, Journal, Match, RESTART_SCHEDULED, RotationCheck, STARTING, Scope, lacks};
+use super::journal::{Entry, Follower, Job, Journal, Match, RESTART_SCHEDULED, RanOut, STARTING, Scope, lacks};
 use super::{UnitKind, unit_name};
 use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
@@ -34,7 +33,7 @@ pub(super) fn failed_start(journal: &dyn Journal, id: &str, job: Job, deadline: 
 fn lines_of_job(journal: &dyn Journal, unit: &str, job: Job, deadline: Deadline) -> Result<Vec<Line>> {
     let mut draws = Reservation::make(0, 2).map_err(|e| Error::os("make a file for `journalctl`'s diagnostics", e))?;
     let ends = job
-        .follow(journal, unit, RotationCheck::Throughout, deadline, &mut draws)
+        .follow(journal, unit, deadline, &mut draws)
         .and_then(|mut follower| ends_of_job(follower.as_mut()))
         .map_err(before_the_end)?;
     let mut last = LastLines::default();
@@ -106,20 +105,17 @@ fn ends_as_failed(entry: &Entry) -> bool {
     entry.get("JOB_RESULT").is_some_and(|result| result != "done")
 }
 
+/// The wait for the end of the job ran out.
+#[derive(Debug, thiserror::Error)]
+#[error("the wait ran out before the journal showed the end of the start")]
+struct EndNotShown(#[source] RanOut);
+
 /// `error`, of the wait for the end of the job, saying what was waited for if the time ran out.
 fn before_the_end(error: Error) -> Error {
-    let ran_out = matches!(&error, Error::Os { path: None, source, .. }
-        if source.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::TimedOut));
-    if !ran_out {
-        return error;
+    match error {
+        Error::Os { source, .. } if source.is::<RanOut>() => Error::os("read the journal", EndNotShown(RanOut)),
+        _ => error,
     }
-    Error::os(
-        "read the journal",
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the wait ran out before the journal showed the end of the start",
-        ),
-    )
 }
 
 /// The last [`TAIL_LINES`] lines of the entries pushed.

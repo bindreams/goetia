@@ -297,7 +297,7 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: Job, ending: JobE
         watcher,
         systemctl,
     } = ending;
-    let mut follower = job.follow(journal, unit, RotationCheck::AtStart, Budget::Unbounded.start(), draws)?;
+    let mut follower = job.follow(journal, unit, Budget::Unbounded.start(), draws)?;
     let (found, searching) = crossbeam_channel::bounded::<()>(0);
     let (ended, job_ended) = crossbeam_channel::bounded::<Result<()>>(1);
     let (done, watcher_done) = crossbeam_channel::bounded::<()>(0);

@@ -209,6 +209,12 @@ pub(super) fn lacks(what: &str) -> Error {
     }
 }
 
+/// The source of the [`Error::Os`] of a query whose deadline passed before `journalctl` was done, or before it was
+/// asked.
+#[derive(Debug, thiserror::Error)]
+#[error("`journalctl` did not finish in time")]
+pub(super) struct RanOut;
+
 // Job =================================================================================================================
 
 /// When the running manager started: its `UserspaceTimestampMonotonic`, in microseconds of the kernel's monotonic clock.
@@ -231,7 +237,7 @@ impl ManagerStart {
 /// stores this manager's entries was started by it. The bound is not the moment of the request, since a request can join
 /// a job that is already running.
 ///
-/// It does not hold where the monotonic clock goes back between two managers: a container given a time namespace with
+/// The bound does not hold where the monotonic clock goes back between two managers: a container given a time namespace with
 /// another offset at each start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Job {
@@ -252,16 +258,23 @@ impl Job {
         [Match::new("UNIT", unit), Match::of_number(self.number)]
     }
 
-    /// The manager's entries of this job of `unit`, as [`Journal::follow`] gives them.
+    /// The manager's entries of this job of `unit`, as [`Journal::follow`] gives them. Those of an older manager come
+    /// first and are not given, so every entry is checked for a rotation: the first one given can be a later one.
     pub(super) fn follow(
         self,
         journal: &dyn Journal,
         unit: &str,
-        check: RotationCheck,
         deadline: Deadline,
         draws: &mut Reservation,
     ) -> Result<Box<dyn Follower>> {
-        let entries = journal.follow(Scope::Manager, &self.query(unit), None, check, deadline, draws)?;
+        let entries = journal.follow(
+            Scope::Manager,
+            &self.query(unit),
+            None,
+            RotationCheck::Throughout,
+            deadline,
+            draws,
+        )?;
         Ok(Box::new(OfThisManager {
             entries,
             manager: self.manager,
@@ -356,8 +369,8 @@ pub(super) trait Journal: Send + Sync {
     ///
     /// It ends only when stopped ([`Follower::stop`]) or dropped, and is an `Err` where `deadline` passes
     /// first. A query on `JOB_ID` is bound to the current boot, which can still hold older jobs of the same
-    /// number: [`Job`] reads one job's entries. The `journalctl` writes its diagnostics to a temp file drawn from `draws`, which the caller made before it
-    /// sent anything.
+    /// number: [`Job`] reads one job's entries. The `journalctl` writes its diagnostics to a temp file drawn from
+    /// `draws`, which the caller made before it sent anything.
     fn follow(
         &self,
         scope: Scope,
@@ -369,10 +382,10 @@ pub(super) trait Journal: Send + Sync {
     ) -> Result<Box<dyn Follower>>;
 
     /// Every entry `matches` select after `cursor` (from the start of the boot for a query on
-    /// `JOB_ID`, and of the journal otherwise, with none), once the journal holds everything written
-    /// before the call: what the journal lacks of it ([`Journal::sync`]) is missing. They are given as they are read,
-    /// so an `Err` can come after some of them. It is one where `deadline` passes before the last. Draws a temp file
-    /// as [`Journal::follow`] does.
+    /// `JOB_ID`, and of the journal otherwise, with none) that the journal holds at the call: one written
+    /// earlier but not yet stored is missing ([`Journal::sync`]). They are given as they are read, so an `Err` can
+    /// come after some of them. It is one where `deadline` passes before the last. Draws a temp file as
+    /// [`Journal::follow`] does.
     ///
     /// "Every" holds across a journal rotation. With a `cursor`, systemd 255.0 can skip the first, as
     /// [`Journal::follow`] says.

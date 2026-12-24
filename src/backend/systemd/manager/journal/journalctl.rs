@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
-use super::{Cursor, Entries, Entry, Follower, JOB_ID, Journal, Match, RotationCheck, Scope, Stop};
+use super::{Cursor, Entries, Entry, Follower, JOB_ID, Journal, Match, RanOut, RotationCheck, Scope, Stop};
 use crate::backend::bounded::{self, Finished, Reservation};
 use crate::backend::client::{Client as _, ClientError, Real, Wait};
 use crate::backend::systemd::manager::systemctl::environment;
@@ -114,8 +114,7 @@ struct Query {
     arguments: Arguments,
     /// Where the journal's files are.
     directories: Vec<PathBuf>,
-    /// How long the query is waited for, however often it is asked. Once it has passed, the query is not asked and its
-    /// output is not read.
+    /// Bounds the whole query, restarts included: once passed, nothing is started or read.
     deadline: Deadline,
     /// What the `journalctl` wrote on stderr, which is only read for the error of a failed exit.
     stderr: File,
@@ -239,12 +238,8 @@ pub(super) fn unlisted_kind(error: io::Error) -> io::Result<io::ErrorKind> {
     }
 }
 
-/// The deadline passed before `journalctl` was done, or before it was asked.
 fn ran_out() -> Error {
-    Error::os(
-        "read the journal",
-        io::Error::new(io::ErrorKind::TimedOut, "the wait ran out before `journalctl` was done"),
-    )
+    Error::os("read the journal", RanOut)
 }
 
 /// A temp file for a `journalctl`'s diagnostics, made by the caller.

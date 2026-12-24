@@ -497,7 +497,12 @@ fn a_journal_that_does_not_show_the_end_in_time_is_unread() {
 /// Only the deadline is told as the wait that ran out. Another failure is told as it is, one of the same kind too.
 #[skuld::test]
 fn a_timeout_that_is_not_the_deadlines_keeps_its_words() {
-    let other = || Error::os("read from `journalctl`", io::Error::from(io::ErrorKind::TimedOut));
+    let other = || {
+        Error::os(
+            "read from `journalctl`",
+            std::io::Error::from(std::io::ErrorKind::TimedOut),
+        )
+    };
 
     assert_eq!(
         before_the_end(other()).report().to_string(),

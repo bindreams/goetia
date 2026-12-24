@@ -529,8 +529,8 @@ impl Systemctl {
     /// refusal too: a manager that is running and could not be asked is not one goetia can vouch
     /// for.
     ///
-    /// The answer is when the manager started, asked for with its version so that a request needs no `systemctl` more
-    /// to name its job ([`Job`]).
+    /// The answer is when the manager started, asked for with its version so that naming a request's job
+    /// ([`Job`]) costs no extra `systemctl` call.
     fn supported(&self, held: &mut Held) -> Result<ManagerStart> {
         let (status, capture) = self.completed(Purpose::Probe, &["--version"], held)?;
         if !status.success() {
