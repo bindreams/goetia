@@ -15,23 +15,46 @@
 /// the folder's new ones, a hard link's target too; an ordinary user can only link a file they may already modify.
 pub(crate) fn restoring_command(path: &[u16], dacl: &str) -> String {
     let path = shell_quoted(path);
-    format!(
-        "powershell -NoProfile -Command \"takeown /F {path} /A; \
-         [AppDomain]::CurrentDomain.SetData('acl', [System.Security.AccessControl.DirectorySecurity]::new()); \
-         [AppDomain]::CurrentDomain.GetData('acl').SetSecurityDescriptorSddlForm('{dacl}', 'Access'); \
-         [System.IO.Directory]::SetAccessControl({path}, [AppDomain]::CurrentDomain.GetData('acl'))\""
-    )
+    command(&taking_statements(&path, " /A", dacl))
 }
 
 /// The command that renames the folder `path` (UTF-16) to its name, `.old-` and the time, in the folder it is in. It is
 /// one line that means the same typed at a cmd prompt and at a PowerShell one, uses no cmdlet for the reason
 /// [`restoring_command`] gives, and needs an elevated token. Where the new name is taken, it fails and changes nothing.
 pub(crate) fn moving_aside_command(path: &[u16]) -> String {
+    command(&moving_statement(&shell_quoted(path)))
+}
+
+/// [`moving_aside_command`] for a folder that Administrators may not rename as it is: the command first makes the person
+/// who runs it the owner and gives SYSTEM and Administrators full control and nobody else any right.
+///
+/// The owner is what tells the folder from one goetia made if the move then fails: it is not Administrators, and an
+/// account that kept a handle to the folder can change its entries through it, but cannot make Administrators the owner.
+pub(crate) fn taking_and_moving_aside_command(path: &[u16]) -> String {
     let path = shell_quoted(path);
+    let take = taking_statements(&path, "", "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+    command(&format!("{take}; {}", moving_statement(&path)))
+}
+
+/// `statements` as a command line that runs them in Windows PowerShell.
+fn command(statements: &str) -> String {
+    format!("powershell -NoProfile -Command \"{statements}\"")
+}
+
+/// The statements that make an account the owner of the folder `path`, a PowerShell expression, and `dacl` (SDDL) all its
+/// permissions. `to` is `takeown`'s option for the account: ` /A` is Administrators, and none the person who runs it.
+fn taking_statements(path: &str, to: &str, dacl: &str) -> String {
     format!(
-        "powershell -NoProfile -Command \"[System.IO.Directory]::Move({path}, {path} + '.old-' + \
-         [DateTime]::Now.ToString('yyyyMMdd-HHmmss'))\""
+        "takeown /F {path}{to}; \
+         [AppDomain]::CurrentDomain.SetData('acl', [System.Security.AccessControl.DirectorySecurity]::new()); \
+         [AppDomain]::CurrentDomain.GetData('acl').SetSecurityDescriptorSddlForm('{dacl}', 'Access'); \
+         [System.IO.Directory]::SetAccessControl({path}, [AppDomain]::CurrentDomain.GetData('acl'))"
     )
+}
+
+/// The statement of [`moving_aside_command`] for `path`, a PowerShell expression.
+fn moving_statement(path: &str) -> String {
+    format!("[System.IO.Directory]::Move({path}, {path} + '.old-' + [DateTime]::Now.ToString('yyyyMMdd-HHmmss'))")
 }
 
 /// `path` (UTF-16, which need not be valid) as a PowerShell expression that survives the double quotes of a command

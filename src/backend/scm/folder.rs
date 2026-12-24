@@ -11,12 +11,12 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
-use super::dir::{ParentDir, open_to_read_permissions};
+use super::dir::{ParentDir, open_to_read_permissions, open_to_synchronize};
 use super::link::reparse_tag;
 use super::shim::acl::{
-    Descriptor, Judged, ObjectKind, ObjectSecurity, Unsafe, account_name, appeared, differences, display_path,
-    file_owner, is_as_wanted, is_trusted, is_unreadable, missing_components, moving_aside_command, open_unfollowed,
-    read_permissions, require_acls_under, restoring_command, verdict,
+    Descriptor, Judged, ObjectSecurity, account_name, appeared, differences, display_path, file_owner, is_as_wanted,
+    is_trusted, is_unreadable, missing_components, moving_aside_command, open_unfollowed, read_permissions,
+    require_acls_under, restoring_command, taking_and_moving_aside_command, verdict,
 };
 use super::sid::administrators;
 use super::wide::units_until_nul;
@@ -293,21 +293,26 @@ fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
                 .as_os_str()
                 .encode_wide()
                 .collect();
+        let moving_aside = || match open_to_synchronize(&folder) {
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => taking_and_moving_aside_command(&path),
+            // Where this fails, it changes nothing.
+            _ => moving_aside_command(&path),
+        };
         match read {
-            Some((actual, unknown)) => OwnFolderFound::Folder {
-                differences: differences(&actual, &unknown, &expected, account_name),
-                remedy: match hold(program_data, own, (actual, unknown)) {
-                    None => OwnFolderRemedy::TakeOver {
+            Some(read) => OwnFolderFound::Folder {
+                differences: differences(&read.0, &read.1, &expected, account_name),
+                remedy: if may_be_taken_over(program_data, own, &read) {
+                    OwnFolderRemedy::TakeOver {
                         command: restoring_command(&path, &wanted.dacl_sddl()?),
-                    },
-                    Some(hold) => OwnFolderRemedy::MoveAside {
-                        hold,
-                        command: moving_aside_command(&path),
-                    },
+                    }
+                } else {
+                    OwnFolderRemedy::MoveAside {
+                        command: moving_aside(),
+                    }
                 },
             },
             None => OwnFolderFound::Unreadable {
-                command: moving_aside_command(&path),
+                command: moving_aside(),
             },
         }
     };
@@ -317,50 +322,21 @@ fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
     })
 }
 
-/// Why another account may have a hold on `own`, which is there and was read as `read`: something of its own in it, or it
-/// open. The first reason found, or `None`. For `Goetia` that is also asked of the `logs` and `runs` in it: their own
-/// refusals come after `Goetia`'s command, which changes what they inherit.
-fn hold(program_data: &Path, own: OwnFolder, read: (ObjectSecurity, Vec<u8>)) -> Option<String> {
-    match own {
-        OwnFolder::Goetia => hold_on(read, ObjectKind::Folder).or_else(|| {
-            [OwnFolder::Logs, OwnFolder::Runs]
-                .into_iter()
-                .find_map(|inside| hold_in_goetia(&inside.path(program_data)))
-        }),
-        OwnFolder::Logs | OwnFolder::Runs => hold_on(read, ObjectKind::TargetFolder),
-    }
-}
-
-/// [`hold`] for `folder`, the `logs` or `runs` of a refused `Goetia`. One that is not there gives no reason, and one that
-/// may not be read is a reason: an administrator can read those goetia made.
-fn hold_in_goetia(folder: &Path) -> Option<String> {
-    let error = match open_to_read_permissions(folder) {
-        Ok(file) => match read_permissions(&file, folder) {
-            Ok(read) => return hold_on(read, ObjectKind::TargetFolder),
-            Err(e) => e.report().to_string(),
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-        Err(e) => e.to_string(),
-    };
-    Some(format!(
-        "goetia could not read who can change {}: {error}",
-        folder.display()
-    ))
-}
-
-/// The first reason in a folder's own owner and permissions, judged as a `kind` ([`verdict`]).
-fn hold_on((actual, unknown): (ObjectSecurity, Vec<u8>), kind: ObjectKind) -> Option<String> {
-    let folder = ObjectSecurity { kind, ..actual };
-    match verdict(std::slice::from_ref(&folder), None) {
-        Err(Unsafe { path, account, right }) => {
-            Some(format!("{} can {right} {}", account_name(&account), path.display()))
-        }
-        Ok(()) if !unknown.is_empty() => Some(format!(
-            "{} has an entry of a kind goetia does not know",
-            folder.path.display()
-        )),
-        Ok(()) => None,
-    }
+/// Whether nobody but SYSTEM, Administrators and TrustedInstaller can have a hold on the refused `own`, which was read as
+/// `actual` with entries of the `unknown` types: something of their own in it, or it open. Only a `Goetia` like the one
+/// goetia 0.4.0 made, with `logs` and `runs` each missing or as goetia makes them, is taken to be so.
+///
+/// The owner must be Administrators and not another trusted account: no other account can make them the owner, so the
+/// owner alone tells a folder that somebody took over ([`taking_and_moving_aside_command`]), whatever its entries are.
+fn may_be_taken_over(program_data: &Path, own: OwnFolder, (actual, unknown): &(ObjectSecurity, Vec<u8>)) -> bool {
+    own == OwnFolder::Goetia
+        && unknown.is_empty()
+        && actual.owner == administrators()
+        && verdict(std::slice::from_ref(actual), None).is_ok()
+        && [OwnFolder::Logs, OwnFolder::Runs].into_iter().all(|inside| {
+            missing_components(&inside.path(program_data)).is_ok_and(|missing| !missing.is_empty())
+                || held_as_made(program_data, inside).is_ok()
+        })
 }
 
 /// The folder `id` names, for the machine. `name` stands for it in an error.

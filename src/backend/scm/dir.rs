@@ -449,6 +449,13 @@ pub(in crate::backend::scm) fn open_to_read_permissions(path: &Path) -> io::Resu
     open_for_alone(&verbatim(path)?, access, options)
 }
 
+/// Opens the folder `path` for `SYNCHRONIZE` alone, shared for everything, not following a link: denied where this
+/// account may not rename the folder although it may delete it from the folder it is in, which gives a rename every other
+/// right it asks for. Backup intent is not asked for, as the rename goes by the permissions.
+pub(in crate::backend::scm) fn open_to_synchronize(path: &Path) -> io::Result<File> {
+    open_for_alone(&verbatim(path)?, SYNCHRONIZE, FILE_OPEN_REPARSE_POINT)
+}
+
 /// `path` as a verbatim one (`\\?\C:\..`), which is not held to `MAX_PATH`. A device's path (`\\.\..`) is kept.
 fn verbatim(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;

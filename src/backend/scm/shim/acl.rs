@@ -52,7 +52,7 @@ pub(crate) use log::check_log;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub(crate) use log::missing_folder_statements;
 #[cfg(windows)]
-pub(crate) use powershell::{moving_aside_command, restoring_command};
+pub(crate) use powershell::{moving_aside_command, restoring_command, taking_and_moving_aside_command};
 
 use std::path::PathBuf;
 

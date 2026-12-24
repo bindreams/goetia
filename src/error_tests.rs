@@ -1380,21 +1380,21 @@ fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_c
 }
 
 #[skuld::test]
-fn report_of_a_folder_another_account_may_have_a_hold_on_says_why_it_is_moved_and_ends_with_the_command() {
+fn report_of_a_folder_to_be_moved_aside_says_why_and_ends_with_the_command() {
     let e = folder_not_as_made(OwnFolderRemedy::MoveAside {
-        hold: "d can own /p".to_string(),
         command: "move /p".to_string(),
     });
     assert_eq!(
         e.report().to_string(),
         "refusing /p: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. \
          What differs:\n  - owner: a; goetia sets b\n  - missing: c\nAn older goetia may have made the folder this \
-         way, or somebody changed it. New permissions are not enough here, because d can own /p: what another account \
-         put in the folder, or has open, stays in its hands. So move the folder aside, and goetia makes a new one. \
-         First stop every daemon that goetia installed, as Windows does not rename a folder while something in it is \
+         way, or somebody changed it. Another account may have put something in the folder, or in the `logs` or `runs` in \
+         it, or have it open, and new permissions would not take that back. So move the folder aside, and goetia makes \
+         a new one. First stop every daemon that goetia installed, as Windows does not rename a folder while something in it is \
          open. Then run the command below in an elevated Command Prompt or PowerShell, and then `goetia daemon \
-         install` for every daemon. The logs and run records are kept in the moved folder; make sure they have not \
-         been tampered with before you rely on them:\n    move /p"
+         install` for every daemon. The logs and run records are kept in the moved folder. Other accounts may \
+         still be able to read or change them, so make sure they have not been tampered with before you rely on them, \
+         and delete the folder when you no longer need it:\n    move /p"
     );
 }
 
@@ -1415,8 +1415,9 @@ fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_th
          that first.\nOtherwise, move the folder aside, and goetia makes a new one. First stop every daemon that \
          goetia installed, as Windows does not rename a folder while something in it is open. Then run the command \
          below in an elevated Command Prompt or PowerShell, and then `goetia daemon install` for every daemon. The \
-         logs and run records are kept in the moved folder; make sure they have not been tampered with before you \
-         rely on them:\n    move /p"
+         logs and run records are kept in the moved folder. Other accounts may still be able to read or change them, so \
+         make sure they have not been tampered with before you rely on them, and delete the folder when you no longer \
+         need it:\n    move /p"
     );
 }
 

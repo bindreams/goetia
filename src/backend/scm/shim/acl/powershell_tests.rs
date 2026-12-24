@@ -60,3 +60,26 @@ fn the_command_that_moves_a_folder_aside_names_it_by_the_time() {
         );
     }
 }
+
+/// Without `/A`, `takeown` makes the person who runs the command the owner, never Administrators.
+#[skuld::test]
+fn the_command_that_takes_a_folder_and_moves_it_aside_does_so_in_that_order() {
+    for (path, written) in [
+        (r"C:\ProgramData\Goetia", r"'C:\ProgramData\Goetia'"),
+        (r"C:\$x\Goetia", r"('C:\' + [char]0x0024 + 'x\Goetia')"),
+    ] {
+        let path: Vec<u16> = path.encode_utf16().collect();
+        assert_eq!(
+            taking_and_moving_aside_command(&path),
+            format!(
+                "powershell -NoProfile -Command \"takeown /F {written}; \
+                 [AppDomain]::CurrentDomain.SetData('acl', [System.Security.AccessControl.DirectorySecurity]::new()); \
+                 [AppDomain]::CurrentDomain.GetData('acl').SetSecurityDescriptorSddlForm(\
+                 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', 'Access'); \
+                 [System.IO.Directory]::SetAccessControl({written}, [AppDomain]::CurrentDomain.GetData('acl')); \
+                 [System.IO.Directory]::Move({written}, {written} + '.old-' + \
+                 [DateTime]::Now.ToString('yyyyMMdd-HHmmss'))\""
+            )
+        );
+    }
+}

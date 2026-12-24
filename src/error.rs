@@ -1502,10 +1502,11 @@ pub enum OwnFolderFound {
 /// it, or it open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnFolderRemedy {
-    /// None can: the command gives the folder goetia's owner and permissions.
+    /// None can: the folder is a `Goetia` as goetia 0.4.0 left it, and the command gives it goetia's owner and
+    /// permissions.
     TakeOver { command: String },
-    /// One may, as `hold` says: the command renames the folder, and goetia makes a new one.
-    MoveAside { hold: String, command: String },
+    /// One may, as in any other folder: the command renames the folder, and goetia makes a new one.
+    MoveAside { command: String },
 }
 
 /// What an object that [`Error::FolderUnsafe`] refuses is for, which decides what the refusal says follows from
@@ -1897,7 +1898,8 @@ const TAKE_OVER: &str = "First make sure the folder has not been tampered with: 
 const AFTER_MOVE_ASIDE: &str = ", and goetia makes a new one. First stop every daemon that goetia installed, as \
     Windows does not rename a folder while something in it is open. Then run the command below in an elevated Command \
     Prompt or PowerShell, and then `goetia daemon install` for every daemon. The logs and run records are kept in the \
-    moved folder; make sure they have not been tampered with before you rely on them:";
+    moved folder. Other accounts may still be able to read or change them, so make sure they have not been tampered \
+    with before you rely on them, and delete the folder when you no longer need it:";
 
 /// [`Error::FolderNotAsMade`]'s message.
 fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pieces<'a> {
@@ -1925,13 +1927,11 @@ fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pie
                 .text("An older goetia may have made the folder this way, or somebody changed it. ");
             match remedy {
                 OwnFolderRemedy::TakeOver { command } => (listed.text(TAKE_OVER), command),
-                OwnFolderRemedy::MoveAside { hold, command } => (
+                OwnFolderRemedy::MoveAside { command } => (
                     listed
-                        .text("New permissions are not enough here, because ")
-                        .text(hold.as_str())
                         .text(
-                            ": what another account put in the folder, or has open, stays in its hands. So move the \
-                             folder aside",
+                            "Another account may have put something in the folder, or in the `logs` or `runs` in it, or \
+                             have it open, and new permissions would not take that back. So move the folder aside",
                         )
                         .text(AFTER_MOVE_ASIDE),
                     command,
