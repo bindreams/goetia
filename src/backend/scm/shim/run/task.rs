@@ -21,10 +21,11 @@
 //! the shim's handler, and Windows ends the shim at the end of the second, its job closes and the program
 //! dies with it: nothing is recorded.
 //!
-//! **The record is the program's exit whenever the shim had its exit status, whichever thread came first.**
-//! [`RunOutcome::Stopped`] is only for a stop whose program the shim never saw exit: no spawn, a failed wait, a
-//! program its own teardown ended, or Windows ending the shim, or the final write failing, after the provisional
-//! file was written. What the run thread does with an accepted stop, in this order:
+//! **The record is the program's exit whenever the shim had its exit status and time to write it, whichever thread
+//! came first.** [`RunOutcome::Stopped`] is for a stop whose program the shim never saw exit (no spawn, a failed
+//! wait, a program its own teardown ended), and for one whose shim Windows ended, or whose final write failed, after
+//! the provisional file was written: there the shim may have seen the exit. With neither file the run has no record.
+//! What the run thread does with an accepted stop, in this order:
 //!
 //! - it reads the program once ([`Supervisor::wait_for_child_or_stop`]); one that is gone is its own exit, and
 //!   no provisional file is written first;
@@ -36,7 +37,7 @@
 //! - it tears down what the program left and ends: with the program's own exit when the shim saw it exit, with
 //!   [`STOPPED_EXIT`] when it did not, with the incomplete stop's code when the teardown fails.
 //!
-//! A shim that Windows ends first leaves the provisional file, if it had time to write it, which a reader takes as
+//! A shim that Windows ends first leaves the provisional file if it had written one. A reader takes that file as
 //! `Stopped`: a stop was accepted, not that the tree ended; the Job Object's `KILL_ON_JOB_CLOSE` ends the tree. A
 //! stop accepted before the spawn starts no program, which the close event would never reach: the bus is looked at
 //! right before the spawn, and the one stop that arrives between that look and the spawn starts the program, which
