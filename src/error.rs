@@ -1675,9 +1675,6 @@ fn put_back_found(found: PutBackFound) -> &'static str {
 pub enum StartAccount {
     /// The manager's own account. goetia adds no claim that no process runs.
     Manager(Box<Error>),
-    /// goetia read that no process runs. `keep_alive` is whether the daemon is `restart: always`, for which a missing
-    /// process is abnormal.
-    NoProcess { keep_alive: bool },
     /// How launchd's launch of the service ended, or why there is none. The service's program did not run.
     Launch(LaunchEnd),
 }
@@ -1714,14 +1711,6 @@ fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
     let message = Pieces::new().text(format!("`{id}` did not start: "));
     match account {
         StartAccount::Manager(said) => message.cause(&**said),
-        StartAccount::NoProcess { keep_alive } => {
-            let message = message.text("the manager accepted the start, but no process is running");
-            if *keep_alive {
-                message.text(", and `restart: always` means it should have one")
-            } else {
-                message
-            }
-        }
         StartAccount::Launch(end) => message.text(end.to_string()),
     }
 }

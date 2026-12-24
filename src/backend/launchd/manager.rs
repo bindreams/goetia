@@ -7,26 +7,20 @@
 //!   and nothing runs. A plist that would change what a loaded job reads is refused and nothing is
 //!   written (see `refuse`). A `Create` over a loaded job of the same label boots that job out
 //!   first.
-//! - `start` `launchctl bootstrap`s the plist from wherever it is (if not already loaded), then
-//!   `launchctl kickstart`s it, which is what launches a job with no `KeepAlive`/`RunAtLoad` (a
-//!   `restart: never` daemon). Under a budget that waits, the kickstart asks for the pid (`-p`)
-//!   and so blocks on launchd's respawn throttle whenever the job has respawn history, as a
-//!   crash-looping `restart: always` job has once launchd has run it. The throttle is launchd's
-//!   `ThrottleInterval`: goetia writes it from `spec.restart_delay` when `restart` is not `never`,
-//!   and launchd's default is about 10s. The throttle runs from the
-//!   job's last fork, not from the kick, and the budget from the verb's entry. `WaitTimeout` occurs
-//!   when the throttle left at the kick outlasts the budget left then: under the default throttle
-//!   and [`Budget::DEFAULT`] (10s), only for a verb entered within about 20ms of the last fork.
-//!   Otherwise the verify and corrective path can give `Ok`,
-//!   `WaitTimeout`, `StartUnconfirmed` or `NotStarted`. `bootstrap` returns at load, before the
-//!   `RunAtLoad` run is forked, so a `start` straight after it may meet no throttle and give any of
-//!   those four. On `WaitTimeout` the request stands. Its `launchctl` is ended only once one
-//!   `launchctl print` shows launchd holding the start (`Evidence`): ended before launchd has the
-//!   request, the start is lost. On any doubt, including a `print` that fails, is cut or outlasts
-//!   `HELD_READ_BOUND`, it is left running until the throttle ends: up to `restart_delay`. The budget
-//!   bounds the wait for the pid and nothing else: every `launchctl` call that issues the request
-//!   runs to completion. The throttle is keyed to the job, so `bootout` plus `bootstrap` does not
-//!   clear it and there is no remedy to apply.
+//! - `start` `launchctl bootstrap`s the plist from wherever it is (if not already loaded), and
+//!   `launchctl kickstart`s it if it has no process, which is what launches a job with no
+//!   `KeepAlive`/`RunAtLoad` (a `restart: never` daemon). Under a budget that waits, the launch is followed
+//!   to the program's exec, which is what confirms the start; a job that launchd holds back, or that is going
+//!   away, is booted out and loaded again first (see `start`).
+//!   The kickstart then asks for the pid (`-p`), and so blocks on launchd's respawn throttle
+//!   whenever the job has respawn history, as a crash-looping job has once launchd has run it. The
+//!   throttle is launchd's `ThrottleInterval`: goetia writes it from `spec.restart_delay` when `restart` is
+//!   not `never`, and launchd's default is about 10s. It runs from the job's last fork, not from the kick,
+//!   and the budget from the verb's entry, so a throttle that outlasts what is left of the budget is a
+//!   `WaitTimeout`. The request then stands. Its `launchctl` is ended only once a `launchctl print` shows
+//!   launchd holding the start (`Evidence`), and is otherwise left running until the throttle ends: up to
+//!   `restart_delay`. The budget bounds the waits for a launch and nothing else: every `launchctl` call that
+//!   issues the request runs to completion.
 //! - `stop` `launchctl bootout`s the job, from whichever directory it was loaded, and waits for it to
 //!   be removed (see "Waits for a job's removal").
 //! - `enable` moves the plist from [`STAGING_DIR`] into [`ENABLED_DIR`] (`/Library/LaunchDaemons`).
@@ -102,6 +96,7 @@ mod kill;
 mod launch;
 mod proc;
 mod run;
+mod start;
 mod stop;
 mod task;
 mod verbs;
@@ -594,19 +589,6 @@ fn still_present(target: &Path) -> Result<bool> {
     }
 }
 
-/// A waited start that launchd accepted, read back as `state` (not `Running`) before the deadline:
-/// a stopped or failed job did not start, and `Unknown` (`spawn scheduled`, or a read that failed)
-/// establishes nothing either way.
-fn not_started(id: &Id, state: State, keep_alive: bool) -> Error {
-    match state {
-        State::Unknown => Error::StartUnconfirmed { id: id.to_string() },
-        State::Stopped | State::Failed | State::Running | State::Idle => Error::NotStarted {
-            id: id.to_string(),
-            account: StartAccount::NoProcess { keep_alive },
-        },
-    }
-}
-
 /// Undo `install`'s write to `target`: put `previous` back, or remove the plist if there was none.
 /// Only over the plist `install` wrote (`wrote`). The path can have changed since: a concurrent
 /// `enable` or `uninstall` moved or removed it, or a concurrent install wrote after ours, and a write
@@ -786,6 +768,27 @@ enum Printed {
     /// Not found: launchd has no job under it.
     Absent,
     Present(bounded::Capture),
+}
+
+impl Printed {
+    /// What it shows of the job. For a read that ran to its end, whose capture is whole.
+    fn job(&self) -> PrintedJob {
+        match self {
+            Printed::Absent => state::printed_job(None),
+            Printed::Present(capture) => {
+                debug_assert!(capture.complete, "a `print` that has exited is whole");
+                state::printed_job(Some(&String::from_utf8_lossy(&capture.stdout)))
+            }
+        }
+    }
+}
+
+/// How [`Launchctl::load_job`] left the job loaded.
+#[derive(Debug, PartialEq, Eq)]
+enum LoadOutcome {
+    /// By a `bootstrap` it sent, or by another program's that came first and made launchd refuse it.
+    Loaded,
+    AlreadyLoaded,
 }
 
 /// What [`Launchctl::wait_print`] waits for.
@@ -1071,10 +1074,11 @@ impl Launchctl {
         if !(status.success() || is_not_found(status.code())) {
             return Err(command_failed(&args, status, &capture.stderr));
         }
-        self.wait_print(id, deadline, &kept, Until::Unloaded)
+        Ok(self.wait_print(id, deadline, &kept, Until::Unloaded)?.map(|_| ()))
     }
 
-    /// Reads `print` of `id` until it shows `until`. `Ok(None)` iff `deadline` expired first.
+    /// Reads `print` of `id` until it shows `until`, and answers that read. `Ok(None)` iff `deadline` expired
+    /// first.
     ///
     /// Every read re-checks the real condition; [`UNLOAD_POLL`] only paces them. How many reads the
     /// wait takes is not known when the verb reserves (a job's exit, a start launchd has accepted), so
@@ -1084,7 +1088,7 @@ impl Launchctl {
     /// A deadline already spent still gets one last read, under [`HELD_READ_BOUND`] (`print` answers
     /// in milliseconds), so a condition reached in the last interval is reported; no read is made
     /// under a spent deadline, which would be killed at once.
-    fn wait_print(&self, id: &str, deadline: Deadline, kept: &Kept, until: Until<'_>) -> Result<Option<()>> {
+    fn wait_print(&self, id: &str, deadline: Deadline, kept: &Kept, until: Until<'_>) -> Result<Option<Printed>> {
         loop {
             let spent = deadline.expired();
             let read_deadline = if spent {
@@ -1094,7 +1098,7 @@ impl Launchctl {
             };
             match self.print(id, read_deadline, Role::Query, &mut reread(id, kept)?)? {
                 Some(printed) if until.reached(&printed, |pid| self.names_launch_again(id, pid, kept))? => {
-                    return Ok(Some(()));
+                    return Ok(Some(printed));
                 }
                 Some(_) if !spent => {}
                 Some(_) | None => return Ok(None),
@@ -1211,7 +1215,7 @@ impl Launchctl {
     ///
     /// Draws a kept call's files (the read and the wait share them), the `bootstrap`, and, where that is
     /// refused, one more read.
-    fn load_job(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<()> {
+    fn load_job(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<LoadOutcome> {
         // Under a deadline that never expires, so the capture is whole.
         let issuing = Budget::Unbounded.start();
         // Taken before anything is sent, so a `Reservation` error means nothing was.
@@ -1233,36 +1237,39 @@ impl Launchctl {
                 }
             }
         };
-        if !loaded && let Err(e) = self.bootstrap(path, issuing, reservation).map(never_expires) {
+        if loaded {
+            return Ok(LoadOutcome::AlreadyLoaded);
+        }
+        if let Err(e) = self.bootstrap(path, issuing, reservation).map(never_expires) {
             // A concurrent `start` may have loaded it since the check; propagate the error only
             // if the job is not loaded now either.
             if !never_expires(self.is_loaded(id, issuing, reservation)?) {
                 return Err(e);
             }
         }
+        Ok(LoadOutcome::Loaded)
+    }
+
+    /// Boots the job `id` out, waits until it is gone, so that the `bootstrap` does not meet it, and loads it from
+    /// `path`. A job already going away is waited out in the same way. Under no deadline: cut short, it could end
+    /// with the old job still loaded, the `bootstrap` unsent and the daemon left unloaded.
+    fn reload(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<()> {
+        let issuing = Budget::Unbounded.start();
+        never_expires(self.bootout(id, issuing, reservation)?);
+        never_expires(self.bootstrap(path, issuing, reservation)?);
         Ok(())
     }
 
     /// Live state, read from `launchctl print`'s body (see the module doc). An unrecognized shape
-    /// degrades to `(State::Unknown, None)`. `Err` iff `launchctl` could not be run at all, which
-    /// `start` must not mistake for a job that is not running.
-    fn live_state(&self, id: &str, deadline: Deadline, reservation: &mut Reservation) -> Result<(State, Option<u32>)> {
-        self.read_live_state(id, deadline, Role::Query, reservation)
-    }
-
-    /// [`Self::live_state`], read as `role`.
-    fn read_live_state(
-        &self,
-        id: &str,
-        deadline: Deadline,
-        role: Role,
-        reservation: &mut Reservation,
-    ) -> Result<(State, Option<u32>)> {
-        // An expiry degrades to `Unknown`, as a capture that is not whole does. The budgeted verbs
-        // check the deadline wherever an `Unknown` would otherwise become a wrong error.
-        let Some((status, capture)) = self.read_print(id, deadline, role, reservation)? else {
-            return Ok((State::Unknown, None));
-        };
+    /// degrades to `(State::Unknown, None)`. `Err` iff `launchctl` could not be run at all, which is not a job
+    /// that is not running.
+    ///
+    /// For `status` and `list`, which have no budget and count no call: under no deadline, and drawing on no
+    /// reservation.
+    fn live_state(&self, id: &str) -> Result<(State, Option<u32>)> {
+        let unbounded = Budget::Unbounded.start();
+        let read = self.read_print(id, unbounded, Role::UncountedQuery, &mut Reservation::default())?;
+        let (status, capture) = never_expires(read);
         Ok(classified(status, &capture, DaemonKind::Service))
     }
 
@@ -1301,8 +1308,8 @@ const SERVICE_INSTALL_REQUESTS: usize = 1;
 /// one timer label, so it adds nothing.
 const TASK_INSTALL_REQUESTS: usize = 4;
 const INSTALL_REQUESTS: usize = max(SERVICE_INSTALL_REQUESTS, TASK_INSTALL_REQUESTS);
-/// A service's `start`: bootstrap+kickstart, then the corrective cycle's bootout+bootstrap+kickstart.
-const SERVICE_START_REQUESTS: usize = 5;
+/// A service's longest `start`, of a job found loaded: the reload's `bootout` and `bootstrap`, and a `kickstart`.
+const SERVICE_START_REQUESTS: usize = 3;
 /// The first pass of a task's `run`: the load's `bootstrap`, the `debug`, the `kickstart -p`, and one `SIGCONT`
 /// (the resume, or the release of an older launch that took a hold). Each pass after it makes its own
 /// reservation, of a start's, before its `debug`.
@@ -1334,9 +1341,10 @@ const SERVICE_INSTALL_CALLS: usize = SERVICE_INSTALL_REQUESTS + 2 + 1;
 /// `bootstrap`s. A `Create` is shorter: the same two reads, and the two `bootout`s with their waits.
 const TASK_INSTALL_CALLS: usize = 2 + (1 + 1) + 1 + (1 + 1) + 2;
 const INSTALL_CALLS: usize = max(SERVICE_INSTALL_CALLS, TASK_INSTALL_CALLS);
-/// A service's `start`: one `is_loaded` and five `live_state`s, the reads of its two `kickstart`s, and the two
-/// waits, of which the first shares its files with the first read of the label.
-const SERVICE_START_CALLS: usize = SERVICE_START_REQUESTS + 6 + 2 + 2;
+/// The same `start`: the load's read, a read, the launch it shows followed (a `procinfo`) and its end waited for;
+/// the reload (the `bootout` and its wait, the `bootstrap`); a read, and the launch it shows, followed and waited
+/// for; the `kickstart` and its reads, and its launch, followed and waited for.
+const SERVICE_START_CALLS: usize = 1 + 1 + (1 + 1) + 3 + 1 + (1 + 1) + 2 + (1 + 1);
 /// The first pass of a task's `run`: the load (a kept read and wait, the `bootstrap`, one more read), the
 /// `debug`, the `kickstart -p` and its reads, the `procinfo`, and the `SIGCONT`.
 const RUN_FIRST_PASS_CALLS: usize = 3 + 1 + 2 + 1 + 1;
@@ -1663,15 +1671,7 @@ impl backend::Backend for Launchd {
         if snapshot.is_task() {
             return self.task_status(snapshot);
         }
-        // `status` and `list` have no budget of their own: unbounded.
-        // Read as `UncountedQuery`: neither verb counted this read, so it draws on no reservation
-        // and is handed an empty one.
-        let (state, pid) = self.launchctl.read_live_state(
-            snapshot.id.as_str(),
-            Budget::Unbounded.start(),
-            Role::UncountedQuery,
-            &mut Reservation::default(),
-        )?;
+        let (state, pid) = self.launchctl.live_state(snapshot.id.as_str())?;
         Ok(Status::Service(DaemonStatus {
             state,
             pid,
@@ -1762,110 +1762,7 @@ impl backend::Backend for Launchd {
         if snapshot.kind() == DaemonKind::Task {
             return self.start_task(snapshot, reservation);
         }
-        // First, so the wait is counted from the verb's entry (see `verb_deadline`).
-        let deadline = verb_deadline(budget);
-        let path = snapshot.job()?.location.path.clone();
-        let Plist { id, blob, .. } = snapshot;
-        let id = &id;
-        let blob = blob.map_err(Error::Kept)?;
-        let DaemonSpec::Service(service) = &blob.spec else {
-            unreachable!("a daemon whose metadata decodes as a task is started by `start_task`");
-        };
-        let timed_out = || budget::timed_out(id.as_str(), "running", budget);
-        // Issuing the request is unbounded: the budget bounds waiting for launchd's answer, never
-        // whether the request is sent, so a spent budget still reaches launchd.
-        let issuing = Budget::Unbounded.start();
-
-        // Waiting out a job being torn down is part of sending the request, like the corrective
-        // cycle's: under no budget, so none leaves the old job loaded with `bootstrap` unsent.
-        self.launchctl.load_job(id.as_str(), &path, reservation)?;
-        // `kickstart` launches a job with no `KeepAlive`/`RunAtLoad` (`restart: never`); `bootstrap`
-        // alone only loads it. Other policies are already started by `RunAtLoad`. `start` on a
-        // running service must be `Ok` without restarting it, and launchd does not document that a
-        // plain `kickstart` leaves a running instance alone, so check first.
-        let before = self.launchctl.live_state(id.as_str(), issuing, reservation)?.0;
-        if before != State::Running {
-            // A later `running` ends the `kickstart` only after a clean `Stopped` read: see `Evidence`.
-            let evidence = if before == State::Stopped {
-                Evidence::QueuedOrRunning
-            } else {
-                Evidence::Queued
-            };
-            // Bounded by `deadline`: `-p` is the wait for the pid. An expiry leaves the `launchctl`
-            // running unless launchd is shown to hold the start, so the request still goes out.
-            match self
-                .launchctl
-                .kickstart(id.as_str(), budget, deadline, evidence, reservation)?
-                .ok_or_else(timed_out)?
-            {
-                // launchd forked the job and named the pid: the confirmation.
-                KickstartOutcome::Confirmed(_) => {}
-                // `-p` returned no pid this code trusts. Not expected from launchd, and not
-                // guessed at: one bounded read decides it.
-                KickstartOutcome::NoPid if budget.waits() => {
-                    let state = self.launchctl.live_state(id.as_str(), deadline, reservation)?.0;
-                    if state != State::Running {
-                        // A read the deadline cut short is `Unknown`: an expiry, not a job that
-                        // failed to start.
-                        return Err(if deadline.expired() {
-                            timed_out()
-                        } else {
-                            not_started(id, state, service.restart == Restart::Always)
-                        });
-                    }
-                }
-                KickstartOutcome::Stalled(_) if budget.waits() => {
-                    return Err(Error::StartUnconfirmed { id: id.to_string() });
-                }
-                KickstartOutcome::Stalled(_) => {}
-                // The plain form prints no pid; the request was issued and nothing more is asked.
-                KickstartOutcome::NoPid => {}
-            }
-        }
-
-        // Verify the outcome, do not assume it. `is_loaded` and `live_state` key on the label and
-        // cannot tell whose job answers to it: a job from a plist we just replaced, or one that was
-        // booted out and is still tearing down, satisfies both, so each check above can be skipped
-        // on the strength of a job about to cease to exist. That left a daemon stopped after
-        // `install --start` returned `Ok`. A job tearing down here is another program's or the
-        // operator's `launchctl bootout`.
-        //
-        // Only `KeepAlive: true` (`restart: always`) licenses this check: launchd keeps such a job
-        // running whenever it is loaded. Under `on-failure` or `never` a job may have run and
-        // exited, and demanding `Running` would fail a correct start.
-        //
-        // Skipped when the budget does not wait: the block asserts state, and a budget that waits
-        // for none (`--timeout 0`, whose `Ok(())` means only that the request was accepted) sees
-        // `spawn scheduled`, which `state::classify` folds into `Unknown`.
-        if budget.waits()
-            && service.restart == Restart::Always
-            && self.launchctl.live_state(id.as_str(), issuing, reservation)?.0 != State::Running
-        {
-            // One corrective cycle, not a retry loop: tear the stale job down by label, wait until
-            // it is gone so that the `bootstrap` does not meet it, and load ours.
-            // Issued whatever is left of the budget, like the request above: when a stale job
-            // answered to the label, this cycle is the request, and skipping it would report a start
-            // never sent as one that may still arrive. The `bootout`'s wait for the old process is
-            // part of sending it, so it runs under `issuing` on purpose and can outlast the budget,
-            // for as long as launchd takes to remove the job: bounded by `deadline`, it could end
-            // with the old job still loaded, `bootstrap` unsent and the daemon left unloaded.
-            never_expires(self.launchctl.bootout(id.as_str(), issuing, reservation)?);
-            never_expires(self.launchctl.bootstrap(&path, issuing, reservation)?);
-            if self.launchctl.live_state(id.as_str(), issuing, reservation)?.0 != State::Running {
-                // Queued only: see `Evidence`.
-                self.launchctl
-                    .kickstart(id.as_str(), budget, deadline, Evidence::Queued, reservation)?
-                    .ok_or_else(timed_out)?;
-            }
-            let state = self.launchctl.live_state(id.as_str(), deadline, reservation)?.0;
-            if state != State::Running {
-                if deadline.expired() {
-                    return Err(timed_out());
-                }
-                return Err(not_started(id, state, true));
-            }
-        }
-        Ok(())
+        self.start_service(snapshot, budget, reservation)
     }
 
     /// The plain request-only start.

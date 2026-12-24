@@ -64,7 +64,7 @@ impl Reports for JobKill<'_> {
             .wait_print(self.id, deadline, &self.kept, Until::Recorded { pid, held })
             .map_err(io::Error::other)?
         {
-            Some(()) => Ok(Waited::Confirmed),
+            Some(_) => Ok(Waited::Confirmed),
             None => Ok(Waited::Expired),
         }
     }

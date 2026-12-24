@@ -498,7 +498,7 @@ impl LeftRequest for LeftChild {
 /// process, not a wait for it to do anything. See [`settle_kill`].
 ///
 /// What runs a bounded call ([`wait_bounded`], [`Left::kill`]) past its deadline:
-/// - each kill refused with `EPERM` (macOS), by up to this plus one re-read. launchd's `end_if_held`
+/// - each kill refused with `EPERM` (macOS), by up to this plus one re-read. launchd's `kickstart`
 ///   can meet two, a `print` query's and its [`Left::kill`];
 /// - the wait for the root after a kill, sent or refused, and the drop that reaps it: unbounded. They
 ///   wait for the root to die once signalled (a root in uninterruptible sleep) or to be released (a

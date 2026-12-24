@@ -175,7 +175,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         },
         Error::NotStarted {
             id: id(),
-            account: StartAccount::NoProcess { keep_alive: false },
+            account: StartAccount::Launch(LaunchEnd::BeforeExec { status: None }),
         },
         Error::LoadedJob {
             id: id(),
@@ -972,29 +972,6 @@ fn report_of_an_ambiguous_install() {
     assert_eq!(
         e.report().to_string(),
         "daemon `x` has a plist in both /a and /b; remove one by hand (they should never both exist) before retrying"
-    );
-}
-
-#[skuld::test]
-fn report_of_a_start_that_left_no_process() {
-    assert_eq!(
-        Error::NotStarted {
-            id: id(),
-            account: StartAccount::NoProcess { keep_alive: false },
-        }
-        .report()
-        .to_string(),
-        "`x` did not start: the manager accepted the start, but no process is running"
-    );
-    assert_eq!(
-        Error::NotStarted {
-            id: id(),
-            account: StartAccount::NoProcess { keep_alive: true },
-        }
-        .report()
-        .to_string(),
-        "`x` did not start: the manager accepted the start, but no process is running, and `restart: always` means \
-         it should have one"
     );
 }
 

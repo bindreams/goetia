@@ -1286,7 +1286,9 @@ impl crate::backend::Backend for Fake {
                 log,
                 failed: Box::new(Error::NotStarted {
                     id: id.to_string(),
-                    account: StartAccount::NoProcess { keep_alive: false },
+                    account: StartAccount::Manager(Box::new(Error::RawOs {
+                        os: std::io::Error::other("it exited at once"),
+                    })),
                 }),
             });
         }

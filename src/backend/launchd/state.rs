@@ -251,12 +251,10 @@ pub(crate) fn tearing_down(print_body: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Evidence {
     /// `spawn scheduled`: a start queued. Where a `running` could be an older instance, which would
-    /// not hold this request: after a read that was not a clean `Stopped`, and, conservatively,
-    /// after the corrective cycle's `bootout`, where a wrong kill costs the start and leaving it
-    /// costs a `launchctl` running for up to `restart_delay`.
+    /// not hold this request: after a read that did not say outright that the job has no process.
     Queued,
-    /// A start queued, or the job running (`pid` attached from `xpcproxy` on): after a clean
-    /// `Stopped` read, where a `running` is a fork after it.
+    /// A start queued, or the job running (`pid` attached from `xpcproxy` on): after a read that said the job is
+    /// stopped or not loaded, where a `running` is a fork after it.
     QueuedOrRunning,
 }
 
@@ -300,8 +298,11 @@ pub(crate) enum StartStep {
     Kick(Evidence),
     /// Follows this launch to its program's exec, and goes on as [`followed`] says.
     Follow(u32),
-    /// Reads the job once `print` has the end of the launch, as [`PrintRead::After`].
-    Record(LastSeen),
+    /// Reads the job once `print` has the end of the launch `pid`, as [`PrintRead::After`].
+    Record {
+        pid: u32,
+        last_seen: LastSeen,
+    },
     Done(StartVerdict),
 }
 
@@ -317,12 +318,15 @@ pub(crate) enum StartVerdict {
     Unconfirmed,
 }
 
-/// What a start does after it followed a launch.
-pub(crate) fn followed(then: Then) -> StartStep {
+/// What a start does after it followed the launch `pid`.
+pub(crate) fn followed(pid: u32, then: Then) -> StartStep {
     match then {
         Then::Process { .. } => StartStep::Done(StartVerdict::Started),
-        Then::Gone { last_seen, .. } => StartStep::Record(last_seen),
-        Then::Stranger => StartStep::Record(LastSeen::Never),
+        Then::Gone { last_seen, .. } => StartStep::Record { pid, last_seen },
+        Then::Stranger => {
+            let last_seen = LastSeen::Never;
+            StartStep::Record { pid, last_seen }
+        }
     }
 }
 

@@ -896,7 +896,7 @@ fn a_start_reloads_and_kicks_at_most_once() {
                             StartStep::Reload => assert_eq!(asked, LastRequest::Nothing, "{what}"),
                             StartStep::Kick(_) => assert_ne!(asked, LastRequest::Kickstart, "{what}"),
                             StartStep::Follow(_) => assert_eq!(read, PrintRead::First, "{what}"),
-                            StartStep::Record(_) => panic!("only a launch that was followed is recorded: {what}"),
+                            StartStep::Record { .. } => panic!("only a launch that was followed is recorded: {what}"),
                             StartStep::Done(_) => {}
                         }
                     }
@@ -913,11 +913,12 @@ fn a_followed_launch_is_started_or_read_once_more() {
         last_seen,
     };
     for stopped in [true, false] {
-        let step = followed(Then::Process { stopped });
+        let step = followed(7, Then::Process { stopped });
         assert_eq!(step, StartStep::Done(StartVerdict::Started));
     }
-    assert_eq!(followed(Then::Stranger), StartStep::Record(LastSeen::Never));
+    let record = |last_seen| StartStep::Record { pid: 7, last_seen };
+    assert_eq!(followed(7, Then::Stranger), record(LastSeen::Never));
     for last_seen in [LastSeen::Never, NOT_RUN, LastSeen::AfterExec] {
-        assert_eq!(followed(gone(last_seen)), StartStep::Record(last_seen));
+        assert_eq!(followed(7, gone(last_seen)), record(last_seen));
     }
 }
