@@ -1414,11 +1414,9 @@ fn a_second_stop_over_a_job_already_going_away_succeeds_once_it_is_gone(#[fixtur
 /// 1. The throttle is ~10.02s by default and is keyed to the **job**, not to the loaded instance:
 ///    `bootout` + `bootstrap` does not clear it. Measured on macos-latest with a
 ///    `KeepAlive` job running `/usr/bin/true`: `kickstart -p` took 10.01s and 10.02s before a
-///    bootout/bootstrap cycle, and 10.03s / 10.02s / 10.02s across three cycles after one. So no
-///    prologue remedy is possible, and `start` no longer attempts one.
-/// 2. `kickstart -p` is kept regardless. It is the only confirmation launchd offers — there is no
-///    notification mechanism, and re-reading state on a timer is polling, which this project
-///    forbids — and skipping it would fail a healthy job launchd is merely about to start.
+///    bootout/bootstrap cycle, and 10.03s / 10.02s / 10.02s across three cycles after one.
+/// 2. `on-failure` is throttled as `always` is, and `start` does not load it again first, as it does an `always`
+///    job with no process.
 /// 3. `kickstart -p` honours the plist's `ThrottleInterval`: with 3600 this test reported
 ///    `WaitTimeout` after the full 10s budget on macos-latest (goetia CI run 42176044016).
 ///
@@ -1430,8 +1428,8 @@ fn a_second_stop_over_a_job_already_going_away_succeeds_once_it_is_gone(#[fixtur
 fn a_bounded_start_of_a_crash_looping_job_reports_a_wait_timeout(#[fixture(launchd_group)] _group: &Group) {
     let mgr = Launchd::new();
     let id = support::random_test_id();
-    // Reports each run and exits at once, so `restart: always` puts launchd into the respawn loop it
-    // throttles.
+    // Reports each run and exits at once, so the job has the respawn history that launchd throttles
+    // the next launch by.
     let listener = ConnectBack::listen();
     let mut spec = service_fields(base_spec(
         &id,
@@ -1441,7 +1439,7 @@ fn a_bounded_start_of_a_crash_looping_job_reports_a_wait_timeout(#[fixture(launc
             listener.port().to_string(),
         ],
     ));
-    spec.restart = Restart::Always;
+    spec.restart = Restart::OnFailure;
     spec.restart_delay = Some(Duration::from_secs(3600));
     let spec = ServiceSpec::new(spec).map(DaemonSpec::from).unwrap();
     // Registered before the job is loaded: its `uninstall` boots the job out.
@@ -1485,6 +1483,198 @@ fn a_bounded_start_of_a_crash_looping_job_reports_a_wait_timeout(#[fixture(launc
             "start ended its kickstart but the job holds no start (state {:?}):
 {printed}",
             print_field(&printed, "state = "),
+        );
+    }
+}
+
+/// A program of a test's own, in a directory removed with it. The path has no symlinks, as launchd shows it.
+#[cfg(feature = "cli")]
+struct Program {
+    path: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+#[cfg(feature = "cli")]
+impl Program {
+    /// None is there yet: see [`put`](Self::put).
+    fn missing() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().canonicalize().expect("canonicalize").join("program");
+        Self { path, _dir: dir }
+    }
+
+    /// Puts a script there whole, with its `mode`: launchd, which tries a missing program once it exists, never
+    /// meets half of one.
+    fn put(&self, interpreter: &str, mode: u32) {
+        let script = self.path.with_extension("new");
+        std::fs::write(&script, format!("#!{interpreter}\nexec /bin/sleep 300\n")).expect("write the program");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(mode)).expect("chmod the program");
+        std::fs::rename(&script, &self.path).expect("move the program into place");
+    }
+}
+
+/// `goetia daemon <args>`, as the root this suite runs as.
+#[cfg(feature = "cli")]
+fn goetia(args: &[&str]) -> cmd::Run {
+    let mut full = vec!["daemon"];
+    full.extend_from_slice(args);
+    cmd::run(env!("CARGO_BIN_EXE_goetia"), &full)
+}
+
+/// `goetia daemon install --start <wait>` of a service `id` that runs `program` under `restart`.
+#[cfg(feature = "cli")]
+fn install_and_start(id: &str, program: &Program, restart: &str, wait: &[&str]) -> cmd::Run {
+    let manifest = program.path.with_file_name("goetia.yaml");
+    std::fs::write(
+        &manifest,
+        format!("id: {id}\ncommand: [{}]\nrestart: {restart}\n", program.path.display()),
+    )
+    .expect("write the manifest");
+    let mut args = vec!["install", "--start", "--file", manifest.to_str().unwrap()];
+    args.extend_from_slice(wait);
+    goetia(&args)
+}
+
+/// Exit `1`, with `account` as launchd's and the note that there is no log.
+#[cfg(feature = "cli")]
+#[track_caller]
+fn assert_did_not_start(run: &cmd::Run, id: &str, account: &str) {
+    assert_eq!(run.code, Some(1), "{run}");
+    assert!(
+        run.stderr.contains(&format!("`{id}` did not start: {account}")),
+        "{run}"
+    );
+    assert!(
+        run.stderr
+            .contains("launchd keeps no output of a launch whose program did not run"),
+        "{run}"
+    );
+    assert!(!run.stderr.contains("last lines of"), "{run}");
+}
+
+#[cfg(feature = "cli")]
+#[track_caller]
+fn assert_starts(id: &str) {
+    let started = goetia(&["start", id, "--no-timeout"]).expect_ok();
+    assert_eq!(started.stdout, format!("{id}: started\n"));
+    let state = Launchd::new().status(&Id::try_from(id).unwrap()).expect("status");
+    assert_eq!(state.common().state, State::Running);
+}
+
+/// The second `start` finds the job loaded and held back, and launchd does not try it again by itself once it is
+/// made executable. A regression that waits on such a job for ever hangs this test.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_command_that_cannot_run_shows_why(#[fixture(launchd_group)] _group: &Group) {
+    for restart in ["never", "on-failure", "always"] {
+        let program = Program::missing();
+        program.put("/bin/sh", 0o644);
+        let id = support::random_test_id();
+        let _guard = Guard(Id::try_from(id.clone()).unwrap());
+        let account = format!("launchd waits for {} to be an executable file", program.path.display());
+
+        assert_did_not_start(
+            &install_and_start(&id, &program, restart, &["--no-timeout"]),
+            &id,
+            &account,
+        );
+        assert_did_not_start(&goetia(&["start", &id, "--no-timeout"]), &id, &account);
+
+        std::fs::set_permissions(&program.path, std::fs::Permissions::from_mode(0o755)).expect("chmod +x");
+        assert_starts(&id);
+        goetia(&["restart", &id, "--timeout", "0"]).expect_ok();
+    }
+}
+
+/// launchd starts the job by itself once the program exists, before or after the second `start` looks.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_command_that_is_missing_shows_why(#[fixture(launchd_group)] _group: &Group) {
+    for restart in ["never", "on-failure", "always"] {
+        let program = Program::missing();
+        let id = support::random_test_id();
+        let _guard = Guard(Id::try_from(id.clone()).unwrap());
+
+        assert_did_not_start(
+            &install_and_start(&id, &program, restart, &["--no-timeout"]),
+            &id,
+            &format!("launchd waits for {} to be an executable file", program.path.display()),
+        );
+
+        program.put("/bin/sh", 0o755);
+        assert_starts(&id);
+    }
+}
+
+/// launchd holds nothing back here: the launch itself fails. Under a policy that restarts, launchd's first launch
+/// and the one goetia asks for can both be over before goetia sees them, and exit `4` is then a true answer. Neither
+/// a success nor a wait that runs out ever is.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_command_whose_interpreter_is_missing_shows_why(#[fixture(launchd_group)] _group: &Group) {
+    const ACCOUNT: &str = "the launch ended with exit code 78 before it ran the program";
+    for restart in ["never", "on-failure", "always"] {
+        let program = Program::missing();
+        program.put("/nonexistent/sh", 0o755);
+        let id = support::random_test_id();
+        let service = Id::try_from(id.clone()).unwrap();
+        let _guard = Guard(service.clone());
+        let _kickstart = KickstartGuard(service);
+
+        let run = install_and_start(&id, &program, restart, &["--timeout", "30s"]);
+        if restart != "never" && run.code == Some(4) {
+            assert!(run.stderr.contains(&format!("`{id}` may not have started")), "{run}");
+        } else {
+            assert_did_not_start(&run, &id, ACCOUNT);
+        }
+    }
+}
+
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_start_whose_cwd_is_gone_shows_why(#[fixture(launchd_group)] _group: &Group) {
+    let cwd = tempfile::tempdir().expect("tempdir");
+    let id = support::random_test_id();
+    let mut fields = service_fields(sleepy(&id));
+    fields.common.cwd = Some(cwd.path().to_path_buf());
+    let spec = ServiceSpec::new(fields).map(DaemonSpec::from).unwrap();
+    let _guard = Guard::install(&Launchd::new(), &spec);
+    cwd.close().expect("remove the cwd");
+
+    assert_did_not_start(
+        &goetia(&["start", &id, "--no-timeout"]),
+        &id,
+        "the launch ended with exit code 78 before it ran the program",
+    );
+}
+
+/// The plist of a user who has been deleted since `install`, as `list_reports_a_deleted_user_as_ours_unusable`
+/// makes one.
+#[cfg(feature = "cli")]
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_start_whose_account_is_gone_names_it(#[fixture(launchd_group)] _group: &Group) {
+    let user = "goetia-no-such-user-xyz";
+    for restart in [Restart::Never, Restart::OnFailure] {
+        let id = support::random_test_id();
+        let mut spec = service_fields(sleepy(&id));
+        spec.common.user = User::Name(user.to_string());
+        spec.restart = restart;
+        let spec = ServiceSpec::new(spec).map(DaemonSpec::from).unwrap();
+        let path = staging_path(&id);
+        let _cleanup = FileGuard::new(path.clone());
+        let _job = support::ServiceGuard::new(&id);
+        ensure_staging_dir();
+        write_plist(
+            &path,
+            &generate::plists(&spec, &Identity { user: user.to_string() })
+                .unwrap()
+                .job,
+        );
+
+        assert_did_not_start(
+            &goetia(&["start", &id, "--no-timeout"]),
+            &id,
+            &format!("launchd waits for the account `{user}` to exist"),
         );
     }
 }
