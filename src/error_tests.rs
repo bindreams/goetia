@@ -5,8 +5,8 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderFound, OwnFolderKind, PromptAbsence,
-    PutBackFound, RunReading, SharedError, VersionReading,
+    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderFound, OwnFolderKind, OwnFolderRemedy,
+    PromptAbsence, PutBackFound, RunReading, SharedError, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::spec::DaemonKind;
@@ -1351,16 +1351,21 @@ fn report_of_an_unsafe_daemon_log_gives_the_route_to_a_path_that_passes() {
     );
 }
 
-#[skuld::test]
-fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_command() {
-    let e = Error::FolderNotAsMade {
+fn folder_not_as_made(remedy: OwnFolderRemedy) -> Error {
+    Error::FolderNotAsMade {
         path: PathBuf::from("/p"),
         found: Box::new(OwnFolderFound::Folder {
             differences: vec!["owner: a; goetia sets b".to_string(), "missing: c".to_string()],
-            command: "mend /p".to_string(),
-            takes_log_access: false,
+            remedy,
         }),
-    };
+    }
+}
+
+#[skuld::test]
+fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_command() {
+    let e = folder_not_as_made(OwnFolderRemedy::TakeOver {
+        command: "mend /p".to_string(),
+    });
     assert_eq!(
         e.report().to_string(),
         "refusing /p: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. \
@@ -1374,6 +1379,25 @@ fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_c
     assert!(std::error::Error::source(&e).is_none());
 }
 
+#[skuld::test]
+fn report_of_a_folder_another_account_may_have_a_hold_on_says_why_it_is_moved_and_ends_with_the_command() {
+    let e = folder_not_as_made(OwnFolderRemedy::MoveAside {
+        hold: "d can own /p".to_string(),
+        command: "move /p".to_string(),
+    });
+    assert_eq!(
+        e.report().to_string(),
+        "refusing /p: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. \
+         What differs:\n  - owner: a; goetia sets b\n  - missing: c\nAn older goetia may have made the folder this \
+         way, or somebody changed it. New permissions are not enough here, because d can own /p: what another account \
+         put in the folder, or has open, stays in its hands. So move the folder aside, and goetia makes a new one. \
+         First stop every daemon that goetia installed, as Windows does not rename a folder while something in it is \
+         open. Then run the command below in an elevated Command Prompt or PowerShell, and then `goetia daemon \
+         install` for every daemon. The logs and run records are kept in the moved folder; make sure they have not \
+         been tampered with before you rely on them:\n    move /p"
+    );
+}
+
 /// It does not say that the permissions are wrong: an account that is no administrator may not read those of a folder
 /// that is as goetia makes it. Nor that an older goetia may have left it so: none did.
 #[skuld::test]
@@ -1381,55 +1405,19 @@ fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_th
     let e = Error::FolderNotAsMade {
         path: PathBuf::from("/p"),
         found: Box::new(OwnFolderFound::Unreadable {
-            command: "mend /p".to_string(),
-            takes_log_access: false,
+            command: "move /p".to_string(),
         }),
     };
     assert_eq!(
         e.report().to_string(),
         "refusing /p: goetia may not read its owner and permissions (access denied), so goetia cannot vouch for it. \
          A folder goetia made lets every administrator read them: if you did not run goetia as an administrator, do \
-         that first.\nOtherwise, make sure the folder has not been tampered with: that it is still a folder and not a \
-         link, and that nothing is in it that you do not expect. Then run this command in an elevated Command Prompt \
-         or PowerShell. Until it is done, other accounts may still be able to change the folder, so look again after \
-         it, and only then run the goetia command again. The command gives the folder goetia's owner and permissions, \
-         and keeps the logs and records in it:\n    mend /p"
+         that first.\nOtherwise, move the folder aside, and goetia makes a new one. First stop every daemon that \
+         goetia installed, as Windows does not rename a folder while something in it is open. Then run the command \
+         below in an elevated Command Prompt or PowerShell, and then `goetia daemon install` for every daemon. The \
+         logs and run records are kept in the moved folder; make sure they have not been tampered with before you \
+         rely on them:\n    move /p"
     );
-}
-
-/// The sentence comes before the command, which ends the message, and only where the command has that effect.
-#[skuld::test]
-fn report_of_a_folder_whose_command_takes_access_to_a_log_says_to_install_the_daemon_again() {
-    let command = || "mend /p".to_string();
-    let found = |takes_log_access| {
-        [
-            OwnFolderFound::Folder {
-                differences: vec!["missing: c".to_string()],
-                command: command(),
-                takes_log_access,
-            },
-            OwnFolderFound::Unreadable {
-                command: command(),
-                takes_log_access,
-            },
-        ]
-    };
-    let report = |found| {
-        let path = PathBuf::from("/p");
-        let found = Box::new(found);
-        Error::FolderNotAsMade { path, found }.report().to_string()
-    };
-    for (takes, keeps) in found(true).into_iter().zip(found(false)) {
-        let sentence = "A daemon that goetia 0.3 or older installed, and that runs as an account other than SYSTEM or \
-                        an administrator, cannot open its log in Goetia\\logs after the command until you run \
-                        `goetia daemon install` for it again. ";
-        let says = report(takes);
-        assert!(
-            says.contains(&format!("{sentence}The command gives the folder")),
-            "{says}"
-        );
-        assert_eq!(says.replace(sentence, ""), report(keeps));
-    }
 }
 
 /// The command's own install makes what goetia keeps for that daemon alone.

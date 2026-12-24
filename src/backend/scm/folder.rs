@@ -14,13 +14,13 @@ use windows_sys::core::GUID;
 use super::dir::{ParentDir, open_to_read_permissions};
 use super::link::reparse_tag;
 use super::shim::acl::{
-    Descriptor, Judged, account_name, appeared, differences, display_path, file_owner, files_inherit_otherwise,
-    is_as_wanted, is_trusted, is_unreadable, missing_components, open_unfollowed, read_permissions, require_acls_under,
-    restoring_command,
+    Descriptor, Judged, ObjectKind, ObjectSecurity, Unsafe, account_name, appeared, differences, display_path,
+    file_owner, is_as_wanted, is_trusted, is_unreadable, missing_components, moving_aside_command, open_unfollowed,
+    read_permissions, require_acls_under, restoring_command, verdict,
 };
 use super::sid::administrators;
 use super::wide::units_until_nul;
-use crate::error::{Error, OwnFolderFound, OwnFolderKind, Result};
+use crate::error::{Error, OwnFolderFound, OwnFolderKind, OwnFolderRemedy, Result};
 
 /// The machine's `%ProgramData%`: where goetia keeps what its services and tasks write (the shim's
 /// log, the run records). The one answer to the question; nothing else reads the environment for it.
@@ -249,13 +249,21 @@ fn is_denied(error: &Error) -> bool {
 /// `Present` when `own`, which is there, is a folder as goetia makes it (owner, protection and entries), and
 /// [`Error::FolderNotAsMade`] when it is not, or when its owner and permissions may not be read (access denied). A link
 /// or a file is refused whatever its owner and permissions: the command a refusal prints gives goetia's to a link that
-/// took the folder's place. Reads only.
+/// took the folder's place. `logs` and `runs` are opened in `Goetia` itself, where a link is [`Error::OwnFolderLink`]: one
+/// it became, while it was empty, may lead to a folder that holds them as goetia makes them. Reads only.
 fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
     let folder = own.path(program_data);
     let type_unread = |e| Error::os_at("read the type of", &folder, e);
     let wanted = own.descriptor()?;
     let expected = wanted.wanted()?;
-    let (read, metadata) = match open_to_read_permissions(&folder) {
+    let opened = match own {
+        OwnFolder::Goetia => open_to_read_permissions(&folder),
+        OwnFolder::Logs | OwnFolder::Runs => {
+            let name = folder.file_name().expect("`logs` and `runs` are names in `Goetia`");
+            ParentDir::open_own(&goetia_folder(program_data), OwnFolderKind::Goetia)?.open_to_read_permissions(name)
+        }
+    };
+    let (read, metadata) = match opened {
         Ok(file) => {
             let read = read_permissions(&file, &folder)?;
             // The type last: once the permissions are goetia's, no other account can open the folder to make it a link.
@@ -284,24 +292,21 @@ fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
                 .as_os_str()
                 .encode_wide()
                 .collect();
-        let command = restoring_command(&path, &wanted.dacl_sddl()?);
-        let takes_log_access = match own {
-            OwnFolder::Goetia => logs_inherit(program_data),
-            // What the logs inherit cannot be told where it may not be read, so it may be an older goetia's.
-            OwnFolder::Logs => read
-                .as_ref()
-                .is_none_or(|(actual, unknown)| files_inherit_otherwise(actual, unknown, &expected)),
-            OwnFolder::Runs => false,
-        };
         match read {
             Some((actual, unknown)) => OwnFolderFound::Folder {
                 differences: differences(&actual, &unknown, &expected, account_name),
-                command,
-                takes_log_access,
+                remedy: match hold(program_data, own, (actual, unknown)) {
+                    None => OwnFolderRemedy::TakeOver {
+                        command: restoring_command(&path, &wanted.dacl_sddl()?),
+                    },
+                    Some(hold) => OwnFolderRemedy::MoveAside {
+                        hold,
+                        command: moving_aside_command(&path),
+                    },
+                },
             },
             None => OwnFolderFound::Unreadable {
-                command,
-                takes_log_access,
+                command: moving_aside_command(&path),
             },
         }
     };
@@ -311,18 +316,50 @@ fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
     })
 }
 
-/// Whether `logs` under `program_data` is a folder that takes permissions from `Goetia`, or that cannot be told.
-fn logs_inherit(program_data: &Path) -> bool {
-    let logs = logs_folder(program_data);
-    let file = match open_to_read_permissions(&logs) {
-        Ok(file) => file,
-        Err(e) => return e.kind() != io::ErrorKind::NotFound,
-    };
-    // Nothing `Goetia` passes on reaches what a link leads to.
-    if file.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
-        return false;
+/// Why another account may have a hold on `own`, which is there and was read as `read`: something of its own in it, or it
+/// open. The first reason found, or `None`. For `Goetia` that is also asked of the `logs` and `runs` in it: their own
+/// refusals come after `Goetia`'s command, which changes what they inherit.
+fn hold(program_data: &Path, own: OwnFolder, read: (ObjectSecurity, Vec<u8>)) -> Option<String> {
+    match own {
+        OwnFolder::Goetia => hold_on(read, ObjectKind::Folder).or_else(|| {
+            [OwnFolder::Logs, OwnFolder::Runs]
+                .into_iter()
+                .find_map(|inside| hold_in_goetia(&inside.path(program_data)))
+        }),
+        OwnFolder::Logs | OwnFolder::Runs => hold_on(read, ObjectKind::TargetFolder),
     }
-    !read_permissions(&file, &logs).is_ok_and(|(actual, _)| actual.protected)
+}
+
+/// [`hold`] for `folder`, the `logs` or `runs` of a refused `Goetia`. One that is not there gives no reason, and one that
+/// may not be read is a reason: an administrator can read those goetia made.
+fn hold_in_goetia(folder: &Path) -> Option<String> {
+    let error = match open_to_read_permissions(folder) {
+        Ok(file) => match read_permissions(&file, folder) {
+            Ok(read) => return hold_on(read, ObjectKind::TargetFolder),
+            Err(e) => e.report().to_string(),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => e.to_string(),
+    };
+    Some(format!(
+        "goetia could not read who can change {}: {error}",
+        folder.display()
+    ))
+}
+
+/// The first reason in a folder's own owner and permissions, judged as a `kind` ([`verdict`]).
+fn hold_on((actual, unknown): (ObjectSecurity, Vec<u8>), kind: ObjectKind) -> Option<String> {
+    let folder = ObjectSecurity { kind, ..actual };
+    match verdict(std::slice::from_ref(&folder), None) {
+        Err(Unsafe { path, account, right }) => {
+            Some(format!("{} can {right} {}", account_name(&account), path.display()))
+        }
+        Ok(()) if !unknown.is_empty() => Some(format!(
+            "{} has an entry of a kind goetia does not know",
+            folder.path.display()
+        )),
+        Ok(()) => None,
+    }
 }
 
 /// The folder `id` names, for the machine. `name` stands for it in an error.

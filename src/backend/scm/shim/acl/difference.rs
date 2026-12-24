@@ -1,11 +1,9 @@
 //! What differs between the owner and permissions a folder has and those goetia gives it, in words, for the
 //! refusal of one of goetia's own folders.
 
-use std::collections::BTreeSet;
-
 use super::{
     Ace, CONTAINER_INHERIT_ACE, FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, INHERIT_ONLY_ACE,
-    INHERITED_ACE, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, ObjectSecurity, Sid, inherited_by_files, map_generic,
+    INHERITED_ACE, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, ObjectSecurity, Sid, map_generic,
 };
 
 /// The sets of rights Windows' own permission dialog names, the widest first.
@@ -89,21 +87,6 @@ pub(crate) fn differences(
     );
     lines.extend(missing.into_iter().map(|ace| format!("missing: {}", entry(ace, &name))));
     lines
-}
-
-/// Whether a file that inherits its permissions from the folder has others from `actual` than it would from `wanted`.
-/// With no DACL in `actual`, or with entries it leaves out (`unknown`, as for [`differences`]), what the files have is
-/// not known from it, and the answer is that they do.
-pub(crate) fn files_inherit_otherwise(actual: &ObjectSecurity, unknown: &[u8], wanted: &ObjectSecurity) -> bool {
-    let for_files = |folder: &ObjectSecurity| {
-        inherited_by_files(folder)
-            .map(|ace| Ace {
-                mask: map_generic(ace.mask),
-                ..ace
-            })
-            .collect::<BTreeSet<_>>()
-    };
-    actual.dacl.is_none() || !unknown.is_empty() || for_files(actual) != for_files(wanted)
 }
 
 fn entry(ace: &Ace, name: impl Fn(&Sid) -> String) -> String {

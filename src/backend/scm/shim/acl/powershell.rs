@@ -23,6 +23,17 @@ pub(crate) fn restoring_command(path: &[u16], dacl: &str) -> String {
     )
 }
 
+/// The command that renames the folder `path` (UTF-16) to its name, `.old-` and the time, in the folder it is in. It is
+/// one line that means the same typed at a cmd prompt and at a PowerShell one, uses no cmdlet for the reason
+/// [`restoring_command`] gives, and needs an elevated token. Where the new name is taken, it fails and changes nothing.
+pub(crate) fn moving_aside_command(path: &[u16]) -> String {
+    let path = shell_quoted(path);
+    format!(
+        "powershell -NoProfile -Command \"[System.IO.Directory]::Move({path}, {path} + '.old-' + \
+         [DateTime]::Now.ToString('yyyyMMdd-HHmmss'))\""
+    )
+}
+
 /// `path` (UTF-16, which need not be valid) as a PowerShell expression that survives the double quotes of a command
 /// line in cmd and in PowerShell: [`powershell_quoted`], with each character either would expand or end the quotes at,
 /// and each that is not printable ASCII, given by its number. `path` is absolute, so its first character is neither.

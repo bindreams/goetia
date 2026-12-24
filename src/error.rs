@@ -1487,18 +1487,24 @@ pub enum OwnFolderFound {
     Folder {
         /// What differs, a line each.
         differences: Vec<String>,
-        /// The command that gives the folder goetia's owner and permissions.
-        command: String,
-        /// Whether that command may take from a daemon of an older goetia the access to its default log.
-        takes_log_access: bool,
+        remedy: OwnFolderRemedy,
     },
-    /// A folder whose owner and permissions goetia may not read (access denied).
+    /// A folder whose owner and permissions goetia may not read (access denied). It is always moved aside: goetia
+    /// cannot tell who has a hold on it.
     Unreadable {
-        /// The command that gives the folder goetia's owner and permissions.
+        /// The command that renames the folder.
         command: String,
-        /// As for [`OwnFolderFound::Folder`].
-        takes_log_access: bool,
     },
+}
+
+/// What a refused folder of goetia's own takes, by whether another account may have a hold on it: something of its own in
+/// it, or it open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnFolderRemedy {
+    /// None can: the command gives the folder goetia's owner and permissions.
+    TakeOver { command: String },
+    /// One may, as `hold` says: the command renames the folder, and goetia makes a new one.
+    MoveAside { hold: String, command: String },
 }
 
 /// What an object that [`Error::FolderUnsafe`] refuses is for, which decides what the refusal says follows from
@@ -1879,6 +1885,19 @@ pub(crate) fn statement_lines(statements: &[String]) -> Pieces<'_> {
 /// ([`PRINTED_STATEMENT_INDENT`]).
 const LISTED_ITEM: &str = "  - ";
 
+/// What [`Error::FolderNotAsMade`] says before a command that gives the folder goetia's owner and permissions.
+const TAKE_OVER: &str = "First make sure the folder has not been tampered with: that it is still a folder and not a \
+    link, and that nothing is in it that you do not expect. Then run this command in an elevated Command Prompt or \
+    PowerShell. Until it is done, other accounts may still be able to change the folder, so look again after it, and \
+    only then run the goetia command again. The command gives the folder goetia's owner and permissions, and keeps the \
+    logs and records in it:";
+
+/// What [`Error::FolderNotAsMade`] says between "move the folder aside" and the command that does it.
+const AFTER_MOVE_ASIDE: &str = ", and goetia makes a new one. First stop every daemon that goetia installed, as \
+    Windows does not rename a folder while something in it is open. Then run the command below in an elevated Command \
+    Prompt or PowerShell, and then `goetia daemon install` for every daemon. The logs and run records are kept in the \
+    moved folder; make sure they have not been tampered with before you rely on them:";
+
 /// [`Error::FolderNotAsMade`]'s message.
 fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pieces<'a> {
     let refusal = |why: &str| {
@@ -1887,61 +1906,50 @@ fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pie
             path.display()
         ))
     };
-    let (refused, command, takes_log_access) = match found {
+    let (says, command) = match found {
         OwnFolderFound::NotAFolder => {
             return refusal("it is a link or not a folder").text(
                 "; delete the link or file itself, not what a link leads to, and run the command again: goetia makes \
                  the folder. Then reinstall every daemon: only its own install makes what goetia keeps for it there",
             );
         }
-        OwnFolderFound::Folder {
-            differences,
-            command,
-            takes_log_access,
-        } => (
-            differences
+        OwnFolderFound::Folder { differences, remedy } => {
+            let listed = differences
                 .iter()
                 .fold(
                     refusal("its owner or permissions are not those goetia gives the folder").text(". What differs:"),
                     |lines, difference| lines.line_break().text(LISTED_ITEM).text(difference.as_str()),
                 )
                 .line_break()
-                .text("An older goetia may have made the folder this way, or somebody changed it. First make sure"),
-            command,
-            *takes_log_access,
-        ),
-        OwnFolderFound::Unreadable {
-            command,
-            takes_log_access,
-        } => (
+                .text("An older goetia may have made the folder this way, or somebody changed it. ");
+            match remedy {
+                OwnFolderRemedy::TakeOver { command } => (listed.text(TAKE_OVER), command),
+                OwnFolderRemedy::MoveAside { hold, command } => (
+                    listed
+                        .text("New permissions are not enough here, because ")
+                        .text(hold.as_str())
+                        .text(
+                            ": what another account put in the folder, or has open, stays in its hands. So move the \
+                             folder aside",
+                        )
+                        .text(AFTER_MOVE_ASIDE),
+                    command,
+                ),
+            }
+        }
+        OwnFolderFound::Unreadable { command } => (
             refusal("goetia may not read its owner and permissions (access denied)")
                 .text(
                     ". A folder goetia made lets every administrator read them: if you did not run goetia as an \
                      administrator, do that first.",
                 )
                 .line_break()
-                .text("Otherwise, make sure"),
+                .text("Otherwise, move the folder aside")
+                .text(AFTER_MOVE_ASIDE),
             command,
-            *takes_log_access,
         ),
     };
-    let install_again = if takes_log_access {
-        "A daemon that goetia 0.3 or older installed, and that runs as an account other than SYSTEM or an \
-         administrator, cannot open its log in Goetia\\logs after the command until you run `goetia daemon install` for \
-         it again. "
-    } else {
-        ""
-    };
-    refused
-        .text(
-            " the folder has not been tampered with: that it is still a folder and not a link, and that nothing is in \
-             it that you do not expect. Then run this command in an elevated Command Prompt or PowerShell. Until it is \
-             done, other accounts may still be able to change the folder, so look again after it, and only then run \
-             the goetia command again. ",
-        )
-        .text(install_again)
-        .text("The command gives the folder goetia's owner and permissions, and keeps the logs and records in it:")
-        .then(statement_lines(std::slice::from_ref(command)))
+    says.then(statement_lines(std::slice::from_ref(command)))
 }
 
 /// [`Error::StaleJobBootedOut`]'s message.

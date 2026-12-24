@@ -46,13 +46,13 @@ mod powershell;
 mod protected;
 
 #[cfg(windows)]
-pub(crate) use difference::{differences, files_inherit_otherwise};
+pub(crate) use difference::differences;
 #[cfg(windows)]
 pub(crate) use log::check_log;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub(crate) use log::missing_folder_statements;
 #[cfg(windows)]
-pub(crate) use powershell::restoring_command;
+pub(crate) use powershell::{moving_aside_command, restoring_command};
 
 use std::path::PathBuf;
 

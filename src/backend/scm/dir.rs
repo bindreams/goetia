@@ -374,6 +374,15 @@ impl ParentDir {
         })
     }
 
+    /// Opens the file or folder `name` in this directory, relative to its handle, as [`open_to_read_permissions`] opens a
+    /// path. The error is Windows', also where this directory became a link while held.
+    pub(in crate::backend::scm) fn open_to_read_permissions(&self, name: &OsStr) -> io::Result<File> {
+        let (access, options) = TO_READ_PERMISSIONS;
+        self.dir
+            .open_in(name, access, SHARE_ALL, FILE_OPEN, options, None)
+            .map_err(io_error)
+    }
+
     /// Creates the folder `name` in this directory, relative to its handle, with `descriptor`'s owner and permissions
     /// from the start. Its errors are [`ParentDir::create_error`]'s.
     pub(in crate::backend::scm) fn create(&self, name: &OsStr, descriptor: &Descriptor) -> crate::error::Result<()> {
@@ -423,18 +432,21 @@ fn open_to_make(path: &Path) -> io::Result<File> {
     open_for_alone(path, MAKE_IN, FILE_DIRECTORY_FILE)
 }
 
-/// Opens the file or folder `path` to read its owner, its permissions and its type and nothing else of it, shared for
-/// everything. A link is opened as itself, not followed.
+/// The access and the `NtCreateFile` options of an open that reads an object's owner, permissions and type.
 ///
 /// The right to read the type (`FILE_READ_ATTRIBUTES`) refuses nothing that could be told without it: Windows grants it
-/// to whoever may list the folder `path` is in, which reading the type by name takes too.
+/// to whoever may list the folder the object is in, which reading the type by name takes too. With backup intent, a
+/// caller that has the backup privilege enabled reads them whatever they are.
+const TO_READ_PERMISSIONS: (u32, u32) = (
+    READ_CONTROL | FILE_READ_ATTRIBUTES,
+    FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
+);
+
+/// Opens the file or folder `path` to read its owner, its permissions and its type and nothing else of it, shared for
+/// everything ([`TO_READ_PERMISSIONS`]). A link is opened as itself, not followed.
 pub(in crate::backend::scm) fn open_to_read_permissions(path: &Path) -> io::Result<File> {
-    // With backup intent, a caller that has the backup privilege enabled reads them whatever they are.
-    open_for_alone(
-        &verbatim(path)?,
-        READ_CONTROL | FILE_READ_ATTRIBUTES,
-        FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
-    )
+    let (access, options) = TO_READ_PERMISSIONS;
+    open_for_alone(&verbatim(path)?, access, options)
 }
 
 /// `path` as a verbatim one (`\\?\C:\..`), which is not held to `MAX_PATH`. A device's path (`\\.\..`) is kept.

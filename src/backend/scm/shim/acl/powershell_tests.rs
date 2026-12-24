@@ -42,3 +42,21 @@ fn a_path_that_is_not_unicode_is_named_as_it_is() {
 
     assert!(restoring_command(&path, "D:P").contains(r"takeown /F ('C:\' + [char]0xD800) /A;"));
 }
+
+/// The time in the new name keeps it apart from a folder moved aside before.
+#[skuld::test]
+fn the_command_that_moves_a_folder_aside_names_it_by_the_time() {
+    for (path, written) in [
+        (r"C:\ProgramData\Goetia", r"'C:\ProgramData\Goetia'"),
+        (r"C:\$x\Goetia", r"('C:\' + [char]0x0024 + 'x\Goetia')"),
+    ] {
+        let path: Vec<u16> = path.encode_utf16().collect();
+        assert_eq!(
+            moving_aside_command(&path),
+            format!(
+                "powershell -NoProfile -Command \"[System.IO.Directory]::Move({written}, {written} + '.old-' + \
+                 [DateTime]::Now.ToString('yyyyMMdd-HHmmss'))\""
+            )
+        );
+    }
+}
