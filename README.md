@@ -1675,7 +1675,7 @@ is (it may already have made a missing `Goetia\logs`). A
 `Goetia` made by goetia 0.4.0 or earlier is refused this way, because it inherits the
 permissions of `%ProgramData%`, which let every user add to it. The error names the
 folder, lists what differs (or says that goetia may not read the permissions), and ends
-with a command that gives the folder goetia's owner and permissions:
+with a command to paste into an elevated Command Prompt or PowerShell:
 
 ```
 refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. What differs:
@@ -1686,20 +1686,39 @@ refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gi
   - missing: Everyone allowed: read and execute (this folder and everything in it)
 ```
 
+Where another account may have something of its own in the folder, or have it open, the
+command moves the folder aside. Otherwise it gives the folder goetia's owner and
+permissions. A `Goetia` made by goetia 0.3 or older is moved aside, because its `logs` lets
+every user add files; one made by 0.4.0 is not, unless its permissions, or those of the `logs`
+or `runs` in it, were changed.
+
+#### The command gives the folder goetia's owner and permissions
+
 1. Make sure the folder has not been tampered with: it is a folder and not a link, and
    it holds nothing you do not expect. An account that could change the folder may have
-   put something in it, and a program that already has the folder open keeps its access
-   after the permissions change.
-2. Paste the command into an elevated Command Prompt or PowerShell. It makes
-   Administrators the owner and replaces all of the folder's permissions. The logs and
-   run records in the folder stay.
+   put something in it.
+2. Run the command. It makes Administrators the owner and replaces all of the folder's
+   permissions. The logs and run records in the folder stay.
 3. Look at the folder again, as in step 1: until the command was done, other accounts may
    still have been able to change it.
 4. Run `install` again. It checks each folder in turn, so it may refuse the next one.
-   Run `install` for every daemon that goetia 0.3 or older installed and that runs as an account
-   other than SYSTEM or an administrator: the log of such a daemon in `Goetia\logs` inherited
-   its account's access, which the command for `Goetia` or `logs` removes, and the daemon
-   cannot open the log until `install` grants the access again.
+
+#### The command moves the folder aside
+
+Windows checks access when a program opens something, not later, and the owner of a file can
+always change its permissions, so new permissions on the folder do not take back what another
+account already has there. `install` makes a new folder instead.
+
+1. Stop every daemon that goetia installed: Windows does not rename a folder while something
+   in it is open.
+2. Run the command. It renames the folder to `Goetia.old-<date>-<time>` (`logs` and `runs` in
+   the same way), in the folder it was in. If the command says that access is denied or that
+   the folder is in use, a program still has something in it open. End it, or restart the
+   computer, stop the daemons again and run the command again.
+3. Run `goetia daemon install` for every daemon.
+
+The old logs and run records are in the renamed folder, which goetia never reads or deletes.
+Make sure they have not been tampered with before you rely on them.
 
 A link or a file in the place of one of these folders is refused without a command,
 whatever its owner and permissions: delete the link or file itself, not what a link leads
