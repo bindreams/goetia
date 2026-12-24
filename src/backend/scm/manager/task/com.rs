@@ -1,6 +1,8 @@
 //! [`TaskApi`] over the real Task Scheduler (`ITaskService` and its folders and tasks).
 
 use std::marker::PhantomData;
+use std::thread;
+use std::time::Duration;
 #[cfg(any(test, feature = "testing"))]
 use std::time::SystemTime;
 
@@ -17,7 +19,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::TaskScheduler::{
     IRegisteredTask, IRunningTask, ITaskFolder, ITaskService, TASK_CREATE, TASK_ENUM_HIDDEN, TASK_LOGON_NONE,
-    TASK_LOGON_PASSWORD, TASK_LOGON_SERVICE_ACCOUNT, TASK_UPDATE, TaskScheduler,
+    TASK_LOGON_PASSWORD, TASK_LOGON_SERVICE_ACCOUNT, TASK_STATE, TASK_STATE_QUEUED, TASK_UPDATE, TaskScheduler,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, HRESULT, IUnknown};
@@ -177,7 +179,7 @@ fn unless_gone<T>(read: windows::core::Result<T>) -> windows::core::Result<Optio
     }
 }
 
-/// `read` of an instance's `EnginePID`, as `None` if the instance has ended: the entry stays in the
+/// `read` of an instance (its `EnginePID`, its `State`, a `Refresh`), as `None` if the instance has ended: the entry stays in the
 /// listing a moment after the run, and no longer offers its pid. Any other failure is the read's.
 ///
 /// Measured (KB note "A listed instance's pid was always the action's own process, and the entry
@@ -239,10 +241,34 @@ fn instance_of(guid: &str, pid: u32) -> Result<Instance> {
     })
 }
 
-/// The process a `Run` started: `None` for a `Run` that started nothing (an action that cannot start
-/// returns a GUID and no process, M7), read as a pid of 0 or as the instance not running.
-fn started_pid(read: windows::core::Result<u32>) -> windows::core::Result<Option<u32>> {
-    Ok(unless_ended(read)?.filter(|&pid| pid != 0))
+/// The pace of [`started_pid`]'s re-reads of a queued instance. Each read decides; the pace only keeps the loop
+/// from spinning.
+const QUEUED_PACE: Duration = Duration::from_millis(10);
+
+/// The process a `Run` started, from the instance it returned: `state` and `pid` read it, and `refresh` brings it up
+/// to date. `None` for a `Run` that started nothing (an action that cannot start returns a GUID and no process, M7)
+/// and for a run that has already ended.
+///
+/// `Run` can return while the instance is still queued. It then has a pid of 0 and is not listed, exactly as if
+/// nothing had started, so a queued instance is refreshed until it is not queued, with no cap: it runs, or Task
+/// Scheduler answers that it is not running.
+fn started_pid(
+    mut state: impl FnMut() -> windows::core::Result<TASK_STATE>,
+    mut refresh: impl FnMut() -> windows::core::Result<()>,
+    pid: impl FnOnce() -> windows::core::Result<u32>,
+) -> windows::core::Result<Option<u32>> {
+    loop {
+        match unless_ended(state())? {
+            None => return Ok(None),
+            Some(TASK_STATE_QUEUED) => {}
+            Some(_) => return Ok(unless_ended(pid())?.filter(|&pid| pid != 0)),
+        }
+        thread::sleep(QUEUED_PACE);
+        // An instance whose refresh failed reads as state 0 and pid 0, not as an error: the refresh is the answer.
+        if unless_ended(refresh())?.is_none() {
+            return Ok(None);
+        }
+    }
 }
 
 // The trait -----------------------------------------------------------------------------------------------------------
@@ -469,7 +495,8 @@ impl TaskApi for Com {
                 // SAFETY: calls on live interfaces; no parameters for the action.
                 unsafe {
                     let instance = task.Run(&VARIANT::default())?;
-                    Ok((instance.InstanceGuid()?.to_string(), started_pid(instance.EnginePID())?))
+                    let pid = started_pid(|| instance.State(), || instance.Refresh(), || instance.EnginePID())?;
+                    Ok((instance.InstanceGuid()?.to_string(), pid))
                 }
             })
             .map_err(|e| disabled_run(e, path.name()))?

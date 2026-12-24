@@ -1,9 +1,10 @@
 //! The real Task Scheduler behind [`Com`]. Every test that registers real tasks is in the `scm` group
 //! and runs on CI; they hold the machine-wide install lock, as every verb that registers or removes a
 //! task does: the tests of one binary run as separate processes, and the folder `\Goetia` is created
-//! and removed with its tasks. The tests that take no group (`unless_gone`, `unless_ended`) touch nothing.
+//! and removed with its tasks. The tests that take no group (`unless_gone`, `unless_ended`, `started_pid`) touch nothing.
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, SCHED_E_TASK_NOT_RUNNING, WIN32_ERROR};
+use windows::Win32::System::TaskScheduler::TASK_STATE_RUNNING;
 
 use super::*;
 use crate::backend::scm::manager::task::cleanup::remove_task;
@@ -309,17 +310,71 @@ fn a_listed_instance_with_no_guid_is_a_failed_read() {
     assert!(matches!(failed, Err(Error::Os { .. })), "{failed:?}");
 }
 
+fn not_running() -> windows::core::Error {
+    windows::core::Error::from(SCHED_E_TASK_NOT_RUNNING)
+}
+
+/// What [`started_pid`] makes of an instance that gives these `states`, one for each read of it, whose refreshes
+/// answer `refreshes`, and whose pid reads as `pid` once it is read. A read with no stated answer fails the test, and
+/// so does a stated state or refresh that was not read.
+fn started_from(
+    states: Vec<windows::core::Result<TASK_STATE>>,
+    refreshes: Vec<windows::core::Result<()>>,
+    pid: Option<windows::core::Result<u32>>,
+) -> windows::core::Result<Option<u32>> {
+    let (mut states, mut refreshes) = (states.into_iter(), refreshes.into_iter());
+    let started = started_pid(
+        || states.next().expect("a stated state"),
+        || refreshes.next().expect("a stated refresh"),
+        || pid.expect("a stated pid"),
+    );
+    assert_eq!(
+        (states.count(), refreshes.count()),
+        (0, 0),
+        "answers that were not read"
+    );
+    started
+}
+
 // M7: a `Run` that started nothing (an action that cannot start) returns a GUID and no process: a pid of
-// 0, or a read of it that says the instance is not running.
+// 0, or a read that says the instance is not running.
 #[skuld::test]
 fn a_run_that_started_nothing_has_no_pid() {
-    assert_eq!(started_pid(Ok(0)).unwrap(), None);
-    assert_eq!(
-        started_pid(Err(windows::core::Error::from(SCHED_E_TASK_NOT_RUNNING))).unwrap(),
-        None
-    );
-    assert_eq!(started_pid(Ok(4242)).unwrap(), Some(4242));
-    assert!(started_pid(Err(error_of(ERROR_ACCESS_DENIED))).is_err());
+    let running = || vec![Ok(TASK_STATE_RUNNING)];
+
+    assert_eq!(started_from(running(), vec![], Some(Ok(0))).unwrap(), None);
+    assert_eq!(started_from(running(), vec![], Some(Err(not_running()))).unwrap(), None);
+    assert_eq!(started_from(vec![Err(not_running())], vec![], None).unwrap(), None);
+    assert_eq!(started_from(running(), vec![], Some(Ok(4242))).unwrap(), Some(4242));
+}
+
+#[skuld::test]
+fn a_run_that_was_queued_when_run_returned_has_the_pid_it_began_with() {
+    let states = vec![Ok(TASK_STATE_QUEUED), Ok(TASK_STATE_QUEUED), Ok(TASK_STATE_RUNNING)];
+
+    let started = started_from(states, vec![Ok(()), Ok(())], Some(Ok(4242)));
+
+    assert_eq!(started.unwrap(), Some(4242));
+}
+
+#[skuld::test]
+fn a_queued_run_that_never_began_or_has_ended_has_no_pid() {
+    let started = started_from(vec![Ok(TASK_STATE_QUEUED)], vec![Err(not_running())], None);
+
+    assert_eq!(started.unwrap(), None);
+}
+
+#[skuld::test]
+fn a_read_of_the_started_instance_that_fails_for_another_reason_fails() {
+    let denied = || error_of(ERROR_ACCESS_DENIED);
+
+    for failed in [
+        started_from(vec![Err(denied())], vec![], None),
+        started_from(vec![Ok(TASK_STATE_QUEUED)], vec![Err(denied())], None),
+        started_from(vec![Ok(TASK_STATE_RUNNING)], vec![], Some(Err(denied()))),
+    ] {
+        assert_eq!(failed.unwrap_err().code(), denied().code());
+    }
 }
 
 #[skuld::test]

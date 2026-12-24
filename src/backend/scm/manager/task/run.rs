@@ -247,8 +247,9 @@ impl Scm {
     ///    Scheduler stops listing an instance a second before its shim ends. The same read ends every run that is
     ///    followed as ended, one whose process was gone at the open included.
     ///
-    /// There is no wait for a pid or for the listing to drop: every listed run has a pid (L1), and
-    /// starts are accepted while an ended run is listed (L2).
+    /// There is no wait here for a pid or for the listing to drop: [`TaskApi::run`](super::api::TaskApi::run) returns
+    /// once the run has begun, every listed run has a pid (L1), and starts are accepted while an ended run is
+    /// listed (L2).
     pub(super) fn task_begin_run_with<P: Processes>(
         &self,
         snapshot: TaskSnapshot,

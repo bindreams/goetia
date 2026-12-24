@@ -55,7 +55,8 @@ pub(crate) struct TaskInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Started {
     pub id: InstanceId,
-    /// `None` for a `Run` that started nothing: an action that cannot start still returns a GUID.
+    /// `None` for a `Run` that started nothing (an action that cannot start still returns a GUID), and for a run
+    /// that ended before it was asked.
     pub pid: Option<u32>,
 }
 
@@ -105,7 +106,8 @@ pub(crate) trait TaskApi: Send + Sync {
 
     fn info(&self, path: &TaskPath) -> Result<TaskInfo>;
 
-    /// Starts the task now (`Run`) and returns the run it names. Never `RunEx` with
+    /// Starts the task now (`Run`) and returns the run it names, once that run is no longer queued: a run that has
+    /// begun is then listed until it ends. Never `RunEx` with
     /// `TASK_RUN_IGNORE_CONSTRAINTS`: it bypasses `IgnoreNew`, so it would start a second instance
     /// beside a run that is alive.
     fn run(&self, path: &TaskPath) -> Result<Started>;
