@@ -1050,7 +1050,8 @@ const STOPPING: &str = "the service is stopping (STOP_PENDING), so it cannot be 
 /// still be running, so that is a failed start; a shim failure or refusal is a failed start returning
 /// `Err`. A `protocol: native` service speaks SCM itself, and stopping with a service-specific code
 /// before `Running` is how it reports a failed start, so for it, and for a service not known to run a
-/// shim, any `Stopped` before `Running` is a failed start. Neither blocks forever. A failed start is
+/// shim, any `Stopped` before `Running` is a failed start; of the latter ([`ShimKind::Unknown`]) the
+/// incomplete-stop record is still read as the shim's. Neither blocks forever. A failed start is
 /// [`StoppedBeforeRunning`] in the error, except the incomplete stop, which is [`IncompleteStop`].
 ///
 /// Critical ordering: arm the settled mask ([`WantState::RunningPausedOrStopped`]) strictly AFTER
@@ -1107,6 +1108,18 @@ fn stopped_before_running(
     exit: RecordedExit,
     wait_hint: u32,
 ) -> io::Result<Waited> {
+    // The shim's `(0, 1003)` says it could not show the daemon's tree gone: not a launch to confirm. The notification
+    // may follow a `RUNNING` the wait never saw. What may be the shim's counts as it: that a daemon may still run is
+    // not left unsaid.
+    if kind != ShimKind::NotShim && exit.is_incomplete_stop() {
+        return Err(carry(
+            io::ErrorKind::Other,
+            IncompleteStop {
+                failed_start: true,
+                process: None,
+            },
+        ));
+    }
     match kind {
         ShimKind::Shim => {
             // An `AlreadyRunning` over `START_PENDING` joined a start that was not ours: SCM's own
@@ -1124,17 +1137,6 @@ fn stopped_before_running(
                 return Err(StoppedBeforeRunning::error(format!(
                     "service stopped with goetia-shim's refusal record (Win32 0, service-specific {SHIM_REFUSED}; failed start): the shim refused to start the daemon, so no daemon ran; see the shim's log"
                 )));
-            }
-            // The shim's `(0, 1003)` says it could not show the daemon's tree gone: not a launch
-            // to confirm. The notification may follow a `RUNNING` the wait never saw.
-            if exit.is_incomplete_stop() {
-                return Err(carry(
-                    io::ErrorKind::Other,
-                    IncompleteStop {
-                        failed_start: true,
-                        process: None,
-                    },
-                ));
             }
             // `daemon_ran` is safe here: a host that exits before it connects also records `(0, 0)`
             // with a wait hint (P25 c/d); that is either our own start failing with `StartServiceW`
