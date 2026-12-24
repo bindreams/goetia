@@ -290,8 +290,13 @@ fn locate_error_names_the_folder() {
 const USERS: &str = "S-1-5-32-545";
 const SYSTEM: &str = "S-1-5-18";
 
-/// The parts of a refusal of goetia's own folder that are there whatever differs.
+/// What a refusal says to do before a command that gives the folder goetia's owner and permissions.
 const TAMPERED: &str = "make sure the folder has not been tampered with";
+
+/// What a refusal says to do before a command that moves the folder aside.
+const STOP_DAEMONS: &str = "First stop every daemon that goetia installed";
+
+/// What a refusal says of a folder goetia can read, whatever differs.
 const OLDER: &str = "An older goetia may have made the folder this way, or somebody changed it.";
 
 /// What a refusal says of a folder whose permissions the test's account may not read.
@@ -363,9 +368,24 @@ const SHELLS: [Shell; 2] = [
     ("PowerShell", run_printed_commands),
 ];
 
+/// The one folder a printed command moved `folder` to.
+fn moved_aside(folder: &Path) -> PathBuf {
+    let prefix = format!("{}.old-", folder.file_name().unwrap().to_str().unwrap());
+    let moved: Vec<PathBuf> = fs::read_dir(folder.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(&prefix))
+        .collect();
+    let [moved] = &moved[..] else {
+        panic!("one folder {prefix}* beside {}: {moved:?}", folder.display());
+    };
+    moved.clone()
+}
+
 /// Runs the command `folder`'s refusal prints in `shell`, and asserts that it names `folder`, that the next install
-/// then passes, and that the file [`write_kept`] put in the folder is as it was.
-fn assert_the_printed_command_mends(program_data: &Path, folder: &Path, (shell, run): Shell, start: &str) {
+/// then passes, and that the file [`write_kept`] put in the folder is as it was: in the folder, or, where the command
+/// `moves` it aside, in the folder it moved it to.
+fn assert_the_printed_command_mends(program_data: &Path, folder: &Path, moves: bool, (shell, run): Shell, start: &str) {
     let case = format!("{start}, in {shell}");
     let said = refusal(program_data);
     assert!(
@@ -378,8 +398,13 @@ fn assert_the_printed_command_mends(program_data: &Path, folder: &Path, (shell, 
     runs_under(program_data)
         .ensure_roots(&FolderCheck::new(CheckPermissions::Disable))
         .unwrap_or_else(|e| panic!("{case}: {}\nafter: {said}", e.report()));
+    let kept_in = if moves {
+        moved_aside(folder)
+    } else {
+        folder.to_path_buf()
+    };
     assert_eq!(
-        fs::read_to_string(folder.join(KEPT)).unwrap_or_else(|e| panic!("{case}: {e}")),
+        fs::read_to_string(kept_in.join(KEPT)).unwrap_or_else(|e| panic!("{case}: {e}")),
         "a line",
         "{case}"
     );
@@ -421,6 +446,17 @@ struct Start {
     change: fn(&Path) -> Option<NarrowedDacl>,
     /// What the refusal says of it, a line each; `None` where goetia may not read the permissions.
     said: Option<Vec<String>>,
+    remedy: Remedy,
+}
+
+/// What the command a refusal prints does.
+enum Remedy {
+    /// It gives the folder goetia's owner and permissions.
+    TakeOver,
+    /// It moves the folder aside, for the reason the refusal gives for the `Goetia` at this path.
+    MoveAside(fn(&Path) -> String),
+    /// It moves the folder aside, as goetia may not read who has a hold on it.
+    MoveUnread,
 }
 
 impl Start {
@@ -438,13 +474,25 @@ impl Start {
     }
 }
 
+fn owned_by_users(folder: &Path) -> String {
+    format!("{} can own {}", users(), folder.display())
+}
+
+fn modified_by_users(folder: &Path) -> String {
+    format!("{} can delete or rename {}", users(), folder.display())
+}
+
+fn added_to_by_users(folder: &Path) -> String {
+    format!("{} can add entries to {}", users(), folder.display())
+}
+
 fn starts() -> Vec<Start> {
     let (users, administrators, everyone) = (users(), name(5, &[32, 544]), name(1, &[0]));
     let creator_owner = name(3, &[0]);
     let all = "(this folder and everything in it)";
     let inherits =
         "  - inheritance is on: the folder takes permissions from the folder it is in; goetia turns that off";
-    let owned_by_users = format!("  - owner: {users}; goetia sets {administrators}");
+    let owner_is_users = format!("  - owner: {users}; goetia sets {administrators}");
     let only_reads =
         |name: &str| format!("  - should not be there: {name} allowed: read permissions (this folder only)");
     let (administrators_only_read, owner_only_reads) = (only_reads(&administrators), only_reads(&name(3, &[4])));
@@ -468,6 +516,7 @@ fn starts() -> Vec<Start> {
                 ),
                 no_everyone.clone(),
             ]),
+            remedy: Remedy::TakeOver,
         },
         Start {
             name: "made by another account",
@@ -476,7 +525,8 @@ fn starts() -> Vec<Start> {
                 set_owner(goetia, USERS);
                 None
             },
-            said: Some(vec![owned_by_users.clone(), inherits.to_string()]),
+            said: Some(vec![owner_is_users.clone(), inherits.to_string()]),
+            remedy: Remedy::MoveAside(owned_by_users),
         },
         Start {
             name: "another owner alone",
@@ -485,7 +535,8 @@ fn starts() -> Vec<Start> {
                 set_owner(goetia, USERS);
                 None
             },
-            said: Some(vec![owned_by_users.clone()]),
+            said: Some(vec![owner_is_users.clone()]),
+            remedy: Remedy::MoveAside(owned_by_users),
         },
         Start {
             name: "an entry too many",
@@ -495,6 +546,7 @@ fn starts() -> Vec<Start> {
                 None
             },
             said: Some(vec![users_modify.clone()]),
+            remedy: Remedy::MoveAside(modified_by_users),
         },
         Start {
             name: "inherited entries and one of its own",
@@ -504,12 +556,14 @@ fn starts() -> Vec<Start> {
                 None
             },
             said: Some(vec![inherits.to_string(), users_modify]),
+            remedy: Remedy::MoveAside(modified_by_users),
         },
         Start {
             name: "an entry missing",
             inheriting: false,
             change: |goetia| Some(NarrowedDacl::new(goetia, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")),
             said: Some(vec![no_everyone]),
+            remedy: Remedy::TakeOver,
         },
         Start {
             name: "a deny entry",
@@ -523,6 +577,7 @@ fn starts() -> Vec<Start> {
             said: Some(vec![format!(
                 "  - should not be there: {administrators} denied: create files (this folder only)"
             )]),
+            remedy: Remedy::TakeOver,
         },
         Start {
             name: "an entry of an account that does not exist",
@@ -536,6 +591,9 @@ fn starts() -> Vec<Start> {
             said: Some(vec![format!(
                 "  - should not be there: S-1-5-21-1-2-3-1001 allowed: full control {all}"
             )]),
+            remedy: Remedy::MoveAside(|goetia| {
+                format!("S-1-5-21-1-2-3-1001 can change permissions of {}", goetia.display())
+            }),
         },
         Start {
             name: "no permissions at all",
@@ -544,6 +602,7 @@ fn starts() -> Vec<Start> {
             said: Some(vec![
                 "  - the folder has no permission list, so every account has full control".to_string(),
             ]),
+            remedy: Remedy::MoveAside(|goetia| format!("{} can do anything to {}", name(1, &[0]), goetia.display())),
         },
         Start {
             name: "administrators can only read the permissions",
@@ -552,7 +611,8 @@ fn starts() -> Vec<Start> {
                 set_owner(goetia, USERS);
                 Some(NarrowedDacl::new(goetia, "D:P(A;OICI;FA;;;BU)(A;;RC;;;BA)"))
             },
-            said: Some(vec![owned_by_users.clone(), administrators_only_read.clone()]),
+            said: Some(vec![owner_is_users.clone(), administrators_only_read.clone()]),
+            remedy: Remedy::MoveAside(owned_by_users),
         },
         Start {
             name: "administrators and the owner can only read the permissions",
@@ -561,7 +621,8 @@ fn starts() -> Vec<Start> {
                 set_owner(goetia, USERS);
                 Some(NarrowedDacl::new(goetia, "D:P(A;OICI;FA;;;SY)(A;;RC;;;BA)(A;;RC;;;OW)"))
             },
-            said: Some(vec![owned_by_users.clone(), administrators_only_read, owner_only_reads]),
+            said: Some(vec![owner_is_users.clone(), administrators_only_read, owner_only_reads]),
+            remedy: Remedy::MoveAside(owned_by_users),
         },
         Start {
             name: "SYSTEM's alone",
@@ -571,6 +632,7 @@ fn starts() -> Vec<Start> {
                 Some(NarrowedDacl::new(goetia, "D:P(A;OICI;FA;;;SY)"))
             },
             said: None,
+            remedy: Remedy::MoveUnread,
         },
         Start {
             name: "administrators and the owner, another account, may not read the permissions",
@@ -580,12 +642,14 @@ fn starts() -> Vec<Start> {
                 Some(NarrowedDacl::new(goetia, NOT_READABLE))
             },
             said: None,
+            remedy: Remedy::MoveUnread,
         },
         Start {
             name: "administrators, who own it, may not read the permissions",
             inheriting: false,
             change: |goetia| Some(NarrowedDacl::new(goetia, NOT_READABLE)),
             said: None,
+            remedy: Remedy::MoveUnread,
         },
         Start {
             name: "another owner and an entry of a kind goetia does not know",
@@ -594,13 +658,48 @@ fn starts() -> Vec<Start> {
                 set_owner(goetia, USERS);
                 Some(NarrowedDacl::new(goetia, WITH_AN_UNKNOWN_ENTRY))
             },
-            said: Some(vec![owned_by_users, UNKNOWN_ENTRY.to_string()]),
+            said: Some(vec![owner_is_users, UNKNOWN_ENTRY.to_string()]),
+            remedy: Remedy::MoveAside(owned_by_users),
+        },
+        Start {
+            name: "an entry of a kind goetia does not know",
+            inheriting: false,
+            change: |goetia| Some(NarrowedDacl::new(goetia, WITH_AN_UNKNOWN_ENTRY)),
+            said: Some(vec![UNKNOWN_ENTRY.to_string()]),
+            remedy: Remedy::MoveAside(|goetia| {
+                format!("{} has an entry of a kind goetia does not know", goetia.display())
+            }),
+        },
+        Start {
+            name: "made by goetia 0.4.0, with logs that users can add to",
+            inheriting: true,
+            change: |goetia| {
+                make_inheriting(&goetia.join("logs"));
+                None
+            },
+            said: Some(vec![inherits.to_string()]),
+            remedy: Remedy::MoveAside(|goetia| added_to_by_users(&goetia.join("logs"))),
+        },
+        Start {
+            name: "made by goetia 0.4.0, with runs that another account owns",
+            inheriting: true,
+            change: |goetia| {
+                let runs = goetia.join("runs");
+                Descriptor::for_folder()
+                    .unwrap()
+                    .create_each(std::slice::from_ref(&runs), &Judged::Unjudged)
+                    .unwrap();
+                set_owner(&runs, USERS);
+                None
+            },
+            said: Some(vec![inherits.to_string()]),
+            remedy: Remedy::MoveAside(|goetia| owned_by_users(&goetia.join("runs"))),
         },
     ]
 }
 
-/// The refusal of a `Goetia` that is not as made says each thing that differs, where it can come from, to look for
-/// tampering, and last the one command to run.
+/// The refusal of a `Goetia` that is not as made says each thing that differs, where it can come from, what to do before
+/// the command, why the folder is moved where it is, and last the one command to run.
 #[skuld::test]
 fn a_refusal_says_what_differs_and_prints_one_command(#[fixture(scm_group)] _group: &Group) {
     for start in starts() {
@@ -624,11 +723,36 @@ fn a_refusal_says_what_differs_and_prints_one_command(#[fixture(scm_group)] _gro
             "{}: no older goetia made a folder administrators may not read: {said}",
             start.name
         );
-        assert!(said.contains(TAMPERED), "{}: {said}", start.name);
         let printed = printed_statements(&said);
         assert_eq!(printed.len(), 1, "{}: {said}", start.name);
+        let moves = !matches!(start.remedy, Remedy::TakeOver);
+        assert_eq!(printed[0].contains("::Move("), moves, "{}: {said}", start.name);
+        assert_eq!(said.contains(STOP_DAEMONS), moves, "{}: {said}", start.name);
+        assert_eq!(said.contains(TAMPERED), !moves, "{}: {said}", start.name);
+        if let Remedy::MoveAside(hold) = start.remedy {
+            let because = format!("because {}", hold(&goetia_folder(dir.path())));
+            assert!(said.contains(&because), "{}: no `{because}` in: {said}", start.name);
+        }
         assert!(said.ends_with(printed[0]), "{}: {said}", start.name);
     }
+}
+
+/// `logs` in a refused `Goetia` whose permissions may not be read may be another account's. The command is not run: the
+/// guard's handle is in `Goetia`, and Windows renames no folder while something in it is open.
+#[skuld::test]
+fn a_goetia_folder_with_logs_that_may_not_be_read_is_to_be_moved_aside(#[fixture(scm_group)] _group: &Group) {
+    let dir = tempfile::tempdir().unwrap();
+    set_dacl(&Descriptor::from_sddl(STOCK_PROGRAM_DATA).unwrap(), dir.path()).unwrap();
+    make_inheriting(&goetia_folder(dir.path()));
+    let logs = logs_folder(dir.path());
+    make_inheriting(&logs);
+    let _unreadable = NarrowedDacl::new(&logs, NOT_READABLE);
+
+    let said = refusal(dir.path());
+
+    let because = format!("because goetia could not read who can change {}: ", logs.display());
+    assert!(said.contains(&because), "no `{because}` in: {said}");
+    assert!(printed_statements(&said)[0].contains("::Move("), "{said}");
 }
 
 /// What differs is all the refusal lists: the rest of the folder is as goetia makes it.
@@ -643,43 +767,47 @@ fn a_refusal_lists_nothing_that_is_as_made(#[fixture(scm_group)] _group: &Group)
     assert_eq!(said.lines().filter(|l| l.starts_with("  - ")).count(), 1, "{said}");
 }
 
-/// The command, pasted into either shell, makes `Goetia` pass from every way it can differ, and keeps what is in it.
+/// After the command, pasted into either shell, the next install passes from every way `Goetia` can differ, and what was
+/// in it is kept.
 #[skuld::test]
 fn the_printed_command_makes_goetias_folder_pass_from_every_start(#[fixture(scm_group)] _group: &Group) {
     for shell in SHELLS {
         for start in starts() {
             let dir = tempfile::tempdir().unwrap();
             let _access = start.make(dir.path());
-            assert_the_printed_command_mends(dir.path(), &goetia_folder(dir.path()), shell, start.name);
+            let moves = !matches!(start.remedy, Remedy::TakeOver);
+            assert_the_printed_command_mends(dir.path(), &goetia_folder(dir.path()), moves, shell, start.name);
         }
     }
 }
 
-/// `logs` and `runs` each get their own permissions back, `logs` with nothing for Everyone.
+/// `logs` and `runs` refused alone: each gets its own permissions back, or is moved aside where another account may have a
+/// hold on it.
 #[skuld::test]
 fn the_printed_command_makes_logs_and_runs_pass(#[fixture(scm_group)] _group: &Group) {
     for shell in SHELLS {
         for folder in ["logs", "runs"] {
-            let dir = tempfile::tempdir().unwrap();
-            runs_under(dir.path())
-                .ensure_roots(&FolderCheck::new(CheckPermissions::Disable))
-                .unwrap();
-            let folder = goetia_folder(dir.path()).join(folder);
-            fs::remove_dir(&folder).unwrap();
-            make_inheriting(&folder);
-            write_kept(&folder);
-            grant_users_modify(&folder);
-            set_owner(&folder, USERS);
-            assert_the_printed_command_mends(dir.path(), &folder, shell, &folder.display().to_string());
+            for moves in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                runs_under(dir.path())
+                    .ensure_roots(&FolderCheck::new(CheckPermissions::Disable))
+                    .unwrap();
+                let folder = goetia_folder(dir.path()).join(folder);
+                fs::remove_dir(&folder).unwrap();
+                make_inheriting(&folder);
+                write_kept(&folder);
+                if moves {
+                    grant_users_modify(&folder);
+                    set_owner(&folder, USERS);
+                }
+                assert_the_printed_command_mends(dir.path(), &folder, moves, shell, &folder.display().to_string());
+            }
         }
     }
 }
 
-/// What a refusal whose command takes a daemon's access to its log says to do.
-const INSTALL_DAEMONS_AGAIN: &str = "until you run `goetia daemon install` for it again";
-
-/// The logs goetia 0.3 made inherit what their account may do from the folders above. The command for `Goetia` takes
-/// that away, as does the one for `logs`, and both refusals say so; the daemon's next install lets the account append.
+/// The logs goetia 0.3 made inherit what their account may do from the folders above. `Goetia` is moved aside with them,
+/// the daemon's next install makes a log its account may append to, and the old one is in the moved folder.
 #[skuld::test]
 fn a_log_an_older_goetia_made_is_its_accounts_again_after_an_install(#[fixture(scm_group)] _group: &Group) {
     let id = Id::try_from("frpc").unwrap();
@@ -689,134 +817,43 @@ fn a_log_an_older_goetia_made_is_its_accounts_again_after_an_install(#[fixture(s
         // The entry `CREATOR OWNER` becomes on what LocalService makes, which this test cannot run as.
         let inherited = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LS)(A;OICI;FRFX;;;BU)";
         set_dacl(&Descriptor::from_sddl(inherited).unwrap(), dir.path()).unwrap();
-        let logs = logs_folder(dir.path());
+        let (goetia, logs) = (goetia_folder(dir.path()), logs_folder(dir.path()));
         fs::create_dir_all(&logs).unwrap();
-        write_kept(&logs);
+        write_kept(&goetia);
         let log = default_log::path_in(&logs, id.as_str());
         fs::write(&log, "a line").unwrap();
-        let may = || effective_rights(&log, &mut account.clone());
-        assert_eq!(may() & DEFAULT_LOG_ACCESS, DEFAULT_LOG_ACCESS, "{}: before", shell.0);
 
-        // The refusal of `Goetia`, then of `logs`.
-        let said = refusal(dir.path());
-        assert!(said.contains(INSTALL_DAEMONS_AGAIN), "Goetia: {said}");
-        (shell.1)(&said);
-        assert_ne!(
-            may() & DEFAULT_LOG_ACCESS,
-            DEFAULT_LOG_ACCESS,
-            "{}: after Goetia's",
-            shell.0
-        );
-        let said = refusal(dir.path());
-        assert!(said.contains(INSTALL_DAEMONS_AGAIN), "{said}");
-        assert_the_printed_command_mends(dir.path(), &logs, shell, "logs of an older goetia");
-        assert_eq!(may() & DEFAULT_LOG_ACCESS, 0, "{}: after the one for logs", shell.0);
-
+        assert_the_printed_command_mends(dir.path(), &goetia, true, shell, "Goetia of an older goetia");
         default_log::ensure(dir.path(), &id, &Naming::alike(std::slice::from_ref(&account))).unwrap();
-        assert_eq!(may(), DEFAULT_LOG_ACCESS, "{}: after the install", shell.0);
-        assert_eq!(fs::read_to_string(&log).unwrap(), "a line");
+
+        let may = effective_rights(&log, &mut account.clone());
+        assert_eq!(may, DEFAULT_LOG_ACCESS, "{}: the new log", shell.0);
+        assert_eq!(fs::read_to_string(&log).unwrap(), "", "{}: the new log", shell.0);
+        let old = moved_aside(&goetia).join("logs").join(log.file_name().unwrap());
+        assert_eq!(fs::read_to_string(old).unwrap(), "a line", "{}: the old log", shell.0);
     }
 }
 
-/// A log loses its account's access where it inherits from the refused folder: always in `logs`, and in `Goetia` where
-/// `logs` is there and inherits from it. Another owner alone takes nothing from it. What goetia cannot tell counts as
-/// inherited: permissions it may not read, and an entry of a kind it does not know.
-#[skuld::test]
-fn only_a_refusal_whose_command_takes_access_to_a_log_says_to_install_again(#[fixture(scm_group)] _group: &Group) {
-    type Change = fn(&Path) -> Option<NarrowedDacl>;
-    let owner: Change = |folder| {
-        set_owner(folder, USERS);
-        None
-    };
-    let entry: Change = |folder| {
-        grant_users_modify(folder);
-        None
-    };
-    let unknown: Change = |folder| {
-        Some(NarrowedDacl::new(
-            folder,
-            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(OA;OICI;FR;bf967aba-0de6-11d0-a285-00aa003049e2;;BU)",
-        ))
-    };
-    let unreadable: Change = |folder| Some(NarrowedDacl::new(folder, NOT_READABLE));
-    let as_made: Change = |_| None;
-    let inheriting: Change = |logs| {
-        fs::remove_dir(logs).unwrap();
-        make_inheriting(logs);
-        None
-    };
-    let missing: Change = |logs| {
-        fs::remove_dir(logs).unwrap();
-        None
-    };
-    let link: Change = |logs| {
-        fs::remove_dir(logs).unwrap();
-        junction(logs, &std::env::temp_dir());
-        None
-    };
-    for (case, folder, change, logs, says_it) in [
-        ("logs, another owner", OwnFolder::Logs, owner, as_made, false),
-        ("logs, an entry", OwnFolder::Logs, entry, as_made, true),
-        ("logs, an unknown entry", OwnFolder::Logs, unknown, as_made, true),
-        ("logs, unreadable", OwnFolder::Logs, unreadable, as_made, true),
-        ("runs, an entry", OwnFolder::Runs, entry, as_made, false),
-        ("runs, unreadable", OwnFolder::Runs, unreadable, as_made, false),
-        ("Goetia, with logs as made", OwnFolder::Goetia, entry, as_made, false),
-        (
-            "Goetia, with logs that inherits",
-            OwnFolder::Goetia,
-            entry,
-            inheriting,
-            true,
-        ),
-        (
-            "Goetia, unreadable, with logs that inherits",
-            OwnFolder::Goetia,
-            unreadable,
-            inheriting,
-            true,
-        ),
-        (
-            "Goetia, with logs unreadable",
-            OwnFolder::Goetia,
-            entry,
-            unreadable,
-            true,
-        ),
-        ("Goetia, with no logs", OwnFolder::Goetia, entry, missing, false),
-        ("Goetia, with a link for logs", OwnFolder::Goetia, entry, link, false),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        runs_under(dir.path())
-            .ensure_roots(&FolderCheck::new(CheckPermissions::Disable))
-            .unwrap();
-        let _logs_access = logs(&logs_folder(dir.path()));
-        let changed = folder.path(dir.path());
-        let _access = change(&changed);
-
-        let said = refusal(dir.path());
-
-        assert!(
-            said.contains(&format!("refusing {}:", changed.display())),
-            "{case}: {said}"
-        );
-        assert_eq!(said.contains(INSTALL_DAEMONS_AGAIN), says_it, "{case}: {said}");
-    }
-}
-
-/// A path with what either shell expands, or ends a string at, is given to the command as it is: cmd's `%NAME%`,
+/// A path with what either shell expands, or ends a string at, is given to each command as it is: cmd's `%NAME%`,
 /// PowerShell's `$name` and backtick, its quotes, and a letter that is not ASCII.
 #[skuld::test]
 fn the_printed_command_names_a_path_a_shell_would_change_as_it_is(#[fixture(scm_group)] _group: &Group) {
     for shell in SHELLS {
-        let dir = tempfile::tempdir().unwrap();
-        let program_data = dir
-            .path()
-            .join("%TEMP% $x `n [1] it's  \u{2018}q\u{2019} \u{201c}é\u{201d} & ^");
-        fs::create_dir(&program_data).unwrap();
-        make_inheriting(&goetia_folder(&program_data));
-        write_kept(&goetia_folder(&program_data));
-        assert_the_printed_command_mends(&program_data, &goetia_folder(&program_data), shell, "a path to quote");
+        for moves in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let program_data = dir
+                .path()
+                .join("%TEMP% $x `n [1] it's  \u{2018}q\u{2019} \u{201c}é\u{201d} & ^");
+            let goetia = goetia_folder(&program_data);
+            fs::create_dir(&program_data).unwrap();
+            set_dacl(&Descriptor::from_sddl(STOCK_PROGRAM_DATA).unwrap(), &program_data).unwrap();
+            make_inheriting(&goetia);
+            write_kept(&goetia);
+            if moves {
+                set_owner(&goetia, USERS);
+            }
+            assert_the_printed_command_mends(&program_data, &goetia, moves, shell, "a path to quote");
+        }
     }
 }
 
@@ -947,20 +984,27 @@ fn a_link_with_goetias_owner_and_permissions_is_refused_where_nothing_is_made(#[
     assert_refused_as_no_folder(&refused.report().to_string(), &goetia, "a link");
 }
 
-/// A junction put in a folder's place once its refusal is printed, by an account that could still change it: the
-/// command leaves what the junction leads to as it was, and the next install refuses the junction.
+/// A junction put in a folder's place once its refusal is printed, by an account that could still change it: each command
+/// leaves what the junction leads to as it was. After the one that gives the folder goetia's permissions the next install
+/// refuses the junction; the other moves the junction itself aside, and the next install makes the folder.
 #[skuld::test]
-fn a_link_put_in_the_folders_place_before_the_command_is_refused_after_it(#[fixture(scm_group)] _group: &Group) {
+fn a_link_put_in_the_folders_place_before_the_command_is_refused_after_it_or_moved_by_it(
+    #[fixture(scm_group)] _group: &Group,
+) {
     for (shell, run) in SHELLS {
-        for own in OWN_FOLDERS {
-            let case = format!("{own:?}, in {shell}");
+        for (own, moves) in OWN_FOLDERS.into_iter().flat_map(|own| [(own, false), (own, true)]) {
+            let case = format!("{own:?}, moved: {moves}, in {shell}");
             let dir = tempfile::tempdir().unwrap();
+            set_dacl(&Descriptor::from_sddl(STOCK_PROGRAM_DATA).unwrap(), dir.path()).unwrap();
             let target = tempfile::tempdir().unwrap();
             write_kept(target.path());
             let security = || [target.path().to_path_buf(), target.path().join(KEPT)].map(|at| read_path(&at).unwrap());
             let before = security();
             let folder = all_but(dir.path(), own);
             make_inheriting(&folder);
+            if moves {
+                set_owner(&folder, USERS);
+            }
             let said = refusal(dir.path());
             fs::remove_dir(&folder).unwrap();
             junction(&folder, target.path());
@@ -968,7 +1012,15 @@ fn a_link_put_in_the_folders_place_before_the_command_is_refused_after_it(#[fixt
             run(&said);
 
             assert_eq!(security(), before, "{case}: what the link leads to");
-            assert_refused_as_no_folder(&refusal(dir.path()), &folder, &case);
+            if moves {
+                let moved = moved_aside(&folder).symlink_metadata().unwrap();
+                assert!(moved.is_symlink(), "{case}: the junction itself is moved");
+                runs_under(dir.path())
+                    .ensure_roots(&FolderCheck::new(CheckPermissions::Disable))
+                    .unwrap_or_else(|e| panic!("{case}: {}", e.report()));
+            } else {
+                assert_refused_as_no_folder(&refusal(dir.path()), &folder, &case);
+            }
             assert_eq!(
                 fs::read_dir(target.path()).unwrap().count(),
                 1,
@@ -1019,15 +1071,28 @@ fn goetias_folder_is_not_made_where_its_parent_leads_since_it_was_judged() {
     assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0, "nothing was made");
 }
 
-/// `logs` and `runs` are made in `Goetia` itself, and not where a mount point leads that it became, while it was empty,
-/// after it was found as made. Where that leads passes the judgement.
+/// `logs` and `runs` are made and read in `Goetia` itself, and not where a mount point leads that it became, while it was
+/// empty, after it was found as made. Where that leads passes the judgement, and may hold them as goetia makes them.
 #[skuld::test]
 fn logs_and_runs_are_not_made_where_goetia_leads_since_it_was_found_as_made(#[fixture(scm_group)] _group: &Group) {
-    for own in [OwnFolder::Logs, OwnFolder::Runs] {
+    for (own, there) in [
+        (OwnFolder::Logs, false),
+        (OwnFolder::Runs, false),
+        (OwnFolder::Logs, true),
+        (OwnFolder::Runs, true),
+    ] {
+        let case = format!("{own:?}, already where the link leads: {there}");
         let dir = tempfile::tempdir().unwrap();
         let target = tempfile::tempdir().unwrap();
         let goetia = goetia_folder(dir.path());
         make_goetia_as_an_install_does(dir.path());
+        if there {
+            let name = own.path(dir.path()).file_name().unwrap().to_owned();
+            own.descriptor()
+                .unwrap()
+                .create_each(&[target.path().join(name)], &Judged::Unjudged)
+                .unwrap();
+        }
         ensure_as_made(dir.path(), OwnFolder::Goetia, Making::Make, &|_: &Path| {
             Ok(Judged::Unjudged)
         })
@@ -1039,14 +1104,14 @@ fn logs_and_runs_are_not_made_where_goetia_leads_since_it_was_found_as_made(#[fi
         });
 
         let through = fs::read_dir(target.path()).unwrap().count();
-        assert_eq!(through, 0, "{own:?}: nothing is made through the link");
-        let refused = made.expect_err("a link is refused");
+        assert_eq!(through, usize::from(there), "{case}: nothing is made through the link");
+        let refused = made.err().unwrap_or_else(|| panic!("{case}: a link is refused"));
         assert!(
             matches!(&refused, Error::OwnFolderLink { path, .. } if path == &goetia),
-            "{own:?}: {refused:?}"
+            "{case}: {refused:?}"
         );
         let said = refused.report().to_string();
-        assert!(said.contains(REINSTALL), "{own:?}: {said}");
+        assert!(said.contains(REINSTALL), "{case}: {said}");
     }
 }
 
