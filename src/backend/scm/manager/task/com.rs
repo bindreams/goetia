@@ -25,7 +25,7 @@ use windows::core::{BSTR, HRESULT, IUnknown};
 use super::api::{Instance, Registered, Registration, Started, TaskApi, TaskInfo, disabled_run, ole_date};
 #[cfg(any(test, feature = "testing"))]
 use super::clock::{local_to_system, system_to_local};
-use crate::backend::scm::instance::{InstanceId, TASK_FOLDER, TaskAccount, TaskPath};
+use crate::backend::scm::instance::{InstanceId, Principal, TASK_FOLDER, TaskPath};
 use crate::error::{Error, Result};
 
 /// Task Scheduler itself, reached through COM.
@@ -252,7 +252,7 @@ impl Com {
         &self,
         path: &str,
         xml: &str,
-        who: &TaskAccount,
+        who: &Principal,
         password: Option<&str>,
         update: bool,
     ) -> Result<Registration> {
@@ -266,10 +266,10 @@ impl Com {
             session.ensure_folder(parent)?;
         }
         // M3: an update of a user's task with no password asks to keep its stored credentials.
-        let (user, secret, logon) = match (who, password) {
-            (TaskAccount::Service(name), _) => (name, VARIANT::default(), TASK_LOGON_SERVICE_ACCOUNT),
-            (TaskAccount::User(name), Some(password)) => (name, VARIANT::from(password), TASK_LOGON_PASSWORD),
-            (TaskAccount::User(name), None) => (name, VARIANT::default(), TASK_LOGON_NONE),
+        let (secret, logon) = match (who, password) {
+            (Principal::Service(_), _) => (VARIANT::default(), TASK_LOGON_SERVICE_ACCOUNT),
+            (Principal::User(_), Some(password)) => (VARIANT::from(password), TASK_LOGON_PASSWORD),
+            (Principal::User(_), None) => (VARIANT::default(), TASK_LOGON_NONE),
         };
         let flags = if update { TASK_UPDATE } else { TASK_CREATE };
         // SAFETY: calls on live interfaces with live strings and VARIANTs.
@@ -278,7 +278,7 @@ impl Com {
                 &BSTR::from(path),
                 &BSTR::from(xml),
                 flags.0,
-                &VARIANT::from(user.as_str()),
+                &VARIANT::from(who.user_id()),
                 &secret,
                 logon,
                 &VARIANT::default(),
@@ -412,7 +412,7 @@ impl TaskApi for Com {
         &self,
         path: &TaskPath,
         xml: &str,
-        who: &TaskAccount,
+        who: &Principal,
         password: Option<&str>,
         update: bool,
     ) -> Result<Registration> {
