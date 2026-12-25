@@ -608,6 +608,8 @@ impl Spawned for Instance {
     fn send_kill_tree(&self) -> Result<(), cosca::error::Error> {
         self.count(Op::SendKillTree);
         self.record(ProcessCall::SendKillTree);
+        // By the time a tree is killed the waiter's report has come in, so a supervisor that never read the process ends.
+        self.proc.release_report();
         let reply = lock(&self.proc.state).send_kill_tree_replies.pop_front();
         self.kill_with("send_kill_tree", tree_kill_refused, reply)
     }
