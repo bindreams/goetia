@@ -1219,6 +1219,16 @@ impl Error {
                 what: AccountFault::UidOnWindows { .. },
                 ..
             } => vec![Hint::new("Use `user.name`, or `user.id` with a SID.")],
+            Error::StartUnconfirmed { id, doubt } => match doubt {
+                StartDoubt::HeldBack => vec![Hint::new(format!(
+                    "Run `launchctl print system/{id}` to see what launchd says of it"
+                ))],
+                StartDoubt::ExitCode78 { .. }
+                | StartDoubt::Unreadable(_)
+                | StartDoubt::OtherEnd(_)
+                | StartDoubt::NoState
+                | StartDoubt::Unloaded => Vec::new(),
+            },
             Error::Kept(kept) => kept.hints(),
             Error::Os { .. }
             | Error::RawOs { .. }
@@ -1233,7 +1243,6 @@ impl Error {
             | Error::NotStarted { .. }
             | Error::Diagnosed { .. }
             | Error::WithLogTail { .. }
-            | Error::StartUnconfirmed { .. }
             | Error::StopUnconfirmed { .. }
             | Error::KillUnconfirmed { .. }
             | Error::LoadedJob { .. }
@@ -1941,12 +1950,16 @@ impl fmt::Display for LaunchEnd {
 /// Why [`Error::StartUnconfirmed`] is open.
 #[derive(Debug)]
 pub enum StartDoubt {
-    /// The launch ended with launchd's exit code 78, which one leaves whose interpreter or `cwd` is missing, and which
-    /// a program can exit with too. `finding` is what goetia then found missing.
+    /// The launch ended with exit code 78: launchd's code for a missing interpreter or `cwd`, which a program can also
+    /// exit with. `finding` is what goetia then found missing.
     ExitCode78 { finding: Option<Finding> },
     /// The manager's record of the launch cannot be read, for this reason.
     Unreadable(Box<Error>),
-    /// What the manager shows is no state that says so.
+    /// The launch ended with this, in launchd's words, which do not say whether the program ran.
+    OtherEnd(String),
+    /// launchd holds the daemon back, for a reason goetia does not know.
+    HeldBack,
+    /// The state the manager shows does not say whether the program ran.
     NoState,
     /// The daemon was unloaded from launchd during the start, by a `goetia daemon stop` for example. The start did not
     /// load it again.
@@ -1965,6 +1978,10 @@ fn start_unconfirmed_message<'a>(id: &str, doubt: &'a StartDoubt) -> Pieces<'a> 
              interpreter or `cwd`)",
         ),
         StartDoubt::Unreadable(read_failed) => message.text("its state cannot be read: ").cause(&**read_failed),
+        StartDoubt::OtherEnd(words) => message.text(format!(
+            "launchd says its launch ended with `{words}`, which does not tell whether the program ran"
+        )),
+        StartDoubt::HeldBack => message.text("launchd holds it back, for a reason goetia does not know"),
         StartDoubt::NoState => message.text("its state is not established"),
         StartDoubt::Unloaded => {
             message.text("it was unloaded from launchd during the start, by a `goetia daemon stop` for example")

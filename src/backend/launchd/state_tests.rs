@@ -145,18 +145,17 @@ fn find_field_returns_none_for_a_missing_key() {
     assert_eq!(find_field(text, "pid"), None);
 }
 
-/// A job's command can hold any text, and a line of a `sh -c` script is printed with the tabs it has. Neither that nor
-/// a field of a block (`resource coalition` has a `state` of its own) is a field of the job.
+/// Neither a job's argument, which can hold any one line of text, nor a field of a block (`resource coalition` has a
+/// `state` of its own) is a field of the job.
 #[skuld::test]
 fn find_field_reads_only_the_jobs_own_lines() {
     let body = "system/foo = {\n\
                 \targuments = {\n\
                 \t\t/bin/sh\n\
                 \t\t-c\n\
-                \t\techo begin\n\
-                \tpid = 5\n\
-                \tstate = running\n\
-                last exit code = 9\n\
+                \t\tpid = 5\n\
+                \t\tstate = running\n\
+                \t\tlast exit code = 9\n\
                 \t}\n\
                 \n\
                 \tstate = not running\n\
@@ -524,7 +523,7 @@ macro_rules! recorded {
 fn awaits_program(label: &str) -> PrintedJob {
     PrintedJob::HeldBack {
         by: PenaltyBox::Program(the_program(label).into()),
-        past: past_of(&the_program(label), 1, Some(Exit::Code(78))),
+        past: past_of(&the_program(label), 1, ended_78()),
     }
 }
 
@@ -532,7 +531,11 @@ fn the_program(label: &str) -> String {
     format!("/private/tmp/ltq/goetia.probe.{label}/program")
 }
 
-fn past(launches: u32, ended: Option<Exit>) -> Past {
+fn ended_78() -> Option<End> {
+    Some(End::Exit(Exit::Code(78)))
+}
+
+fn past(launches: u32, ended: Option<End>) -> Past {
     Past {
         launches: Some(launches),
         ended,
@@ -541,7 +544,7 @@ fn past(launches: u32, ended: Option<Exit>) -> Past {
 }
 
 /// [`past`] of a job that runs `program` in no `cwd` of its own.
-fn past_of(program: &str, launches: u32, ended: Option<Exit>) -> Past {
+fn past_of(program: &str, launches: u32, ended: Option<End>) -> Past {
     Past {
         launched: Launched {
             program: Some(program.into()),
@@ -574,7 +577,7 @@ fn printed_job_reads_each_recorded_body() {
             recorded!("mm19.nouser.never.l0.1.print-after"),
             PrintedJob::HeldBack {
                 by: PenaltyBox::Account("mm19nouser1".to_string()),
-                past: past_of("/bin/sleep", 1, Some(Exit::Code(78))),
+                past: past_of("/bin/sleep", 1, ended_78()),
             },
         ),
         (
@@ -584,7 +587,7 @@ fn printed_job_reads_each_recorded_body() {
                 past: past_of(
                     "/private/tmp/ltp/goetia.probe.lt.nointerp.never.l0.early.1/nointerp-program",
                     1,
-                    Some(Exit::Code(78)),
+                    ended_78(),
                 ),
                 stopped: true,
             },
@@ -596,7 +599,7 @@ fn printed_job_reads_each_recorded_body() {
                 past: past_of(
                     "/private/tmp/ltp/goetia.probe.lt.nointerp.onfailure.l1.early.1/nointerp-program",
                     2,
-                    Some(Exit::Code(78)),
+                    ended_78(),
                 ),
                 stopped: false,
             },
@@ -605,7 +608,7 @@ fn printed_job_reads_each_recorded_body() {
             "a program that exited 78 itself",
             recorded!("lt.exit78.never.l0.early.1.print-after"),
             PrintedJob::NoProcess {
-                past: past_of("/bin/sh", 1, Some(Exit::Code(78))),
+                past: past_of("/bin/sh", 1, ended_78()),
                 stopped: true,
             },
         ),
@@ -645,12 +648,34 @@ fn printed_job_reads_each_edited_body() {
         assert!(body.contains(from), "{from:?} is in the recorded body");
         body.replacen(from, to, 1)
     };
+    let exited_78 = recorded!("lt.exit78.never.l0.early.1.print-after");
+    let with_end = |line: &str| edited(exited_78, "last exit code = 78: EX_CONFIG", line);
+    let ended = |end| PrintedJob::NoProcess {
+        past: past_of("/bin/sh", 1, end),
+        stopped: true,
+    };
     let cases = [
+        (
+            "an end by a reason",
+            with_end("last exit reason = OS_REASON_DYLD"),
+            ended(Some(End::Other("OS_REASON_DYLD".to_string()))),
+        ),
+        (
+            "an end with no code",
+            with_end("last exit code = (abandoned)"),
+            ended(Some(End::Other("(abandoned)".to_string()))),
+        ),
+        (
+            "an end by a signal",
+            with_end("last terminating signal = Killed: 9"),
+            ended(Some(End::Exit(Exit::Signal(9)))),
+        ),
+        ("no end", with_end("last exit code = (never exited)"), ended(None)),
         (
             "a live launch beside the box, of which a probe kept only the summary",
             edited(boxed, "\truns = 1\n", "\truns = 1\n\tpid = 6300\n"),
             PrintedJob::Launching {
-                past: past_of(&the_program("ltq.q1a.missing.never.1"), 0, Some(Exit::Code(78))),
+                past: past_of(&the_program("ltq.q1a.missing.never.1"), 0, ended_78()),
             },
         ),
         (
@@ -658,7 +683,7 @@ fn printed_job_reads_each_edited_body() {
             edited(boxed, "\"Executable\"", "\"SomeFutureKey\""),
             PrintedJob::HeldBack {
                 by: PenaltyBox::Unexplained,
-                past: past_of(&the_program("ltq.q1a.missing.never.1"), 1, Some(Exit::Code(78))),
+                past: past_of(&the_program("ltq.q1a.missing.never.1"), 1, ended_78()),
             },
         ),
         (
@@ -666,7 +691,7 @@ fn printed_job_reads_each_edited_body() {
             edited(boxed, "\tevent triggers = {", "\tevent whistles = {"),
             PrintedJob::HeldBack {
                 by: PenaltyBox::Unexplained,
-                past: past_of(&the_program("ltq.q1a.missing.never.1"), 1, Some(Exit::Code(78))),
+                past: past_of(&the_program("ltq.q1a.missing.never.1"), 1, ended_78()),
             },
         ),
         (
@@ -685,26 +710,35 @@ fn printed_job_reads_each_edited_body() {
     }
 }
 
-/// `print` lists the command's arguments, which hold any text.
+/// `print` lists the command's arguments, each on one line of any text.
 #[skuld::test]
 fn printed_job_reads_nothing_from_the_commands_arguments() {
-    let argument = "properties = penalty box\n\tproperties = penalty box\n\t\"Executable\" => \"/not/this\"\n\tpid = 7";
-    let with_argument = |body: &str| {
-        let list = "\targuments = {\n";
-        assert!(body.contains(list));
-        body.replacen(list, &format!("{list}\t\t{argument}\n"), 1)
-    };
-    assert_eq!(
-        printed_job(Some(&with_argument(recorded!("ltq.q1a.missing.never.1.print-reload")))),
-        PrintedJob::NoProcess {
-            past: past_of(&the_program("ltq.q1a.missing.never.1"), 0, None),
-            stopped: true
-        }
-    );
-    assert_eq!(
-        printed_job(Some(&with_argument(recorded!("ltq.q1a.missing.never.1.print-boxed")))),
-        awaits_program("ltq.q1a.missing.never.1")
-    );
+    for argument in [
+        "properties = penalty box",
+        "\"Executable\" => \"/not/this\"",
+        "pid = 7",
+        "runs = 7",
+        "last exit reason = OS_REASON_EXEC",
+    ] {
+        let with_argument = |body: &str| {
+            let list = "\targuments = {\n";
+            assert!(body.contains(list));
+            body.replacen(list, &format!("{list}\t\t{argument}\n"), 1)
+        };
+        assert_eq!(
+            printed_job(Some(&with_argument(recorded!("ltq.q1a.missing.never.1.print-reload")))),
+            PrintedJob::NoProcess {
+                past: past_of(&the_program("ltq.q1a.missing.never.1"), 0, None),
+                stopped: true
+            },
+            "{argument}"
+        );
+        assert_eq!(
+            printed_job(Some(&with_argument(recorded!("ltq.q1a.missing.never.1.print-boxed")))),
+            awaits_program("ltq.q1a.missing.never.1"),
+            "{argument}"
+        );
+    }
 }
 
 /// The directory is a line of its own, which only a job with a `cwd` has.
@@ -749,8 +783,8 @@ fn account() -> PenaltyBox {
     PenaltyBox::Account("frp".to_string())
 }
 
-fn no_state() -> StartStep {
-    StartStep::Done(StartVerdict::NoState)
+fn held_back() -> StartStep {
+    StartStep::Done(StartVerdict::HeldBack)
 }
 
 fn unloaded() -> StartStep {
@@ -793,7 +827,10 @@ fn a_start_that_waits_decides_from_what_print_shows() {
     let stopped: Shown = |past| NoProcess { past, stopped: true };
     // launchd holds a start of it, or shows a state goetia does not know.
     let scheduled: Shown = |past| NoProcess { past, stopped: false };
-    let (code, signal) = (|n| Some(Exit::Code(n)), |n| Some(Exit::Signal(n)));
+    let code = |n| Some(End::Exit(Exit::Code(n)));
+    let signal = |n| Some(End::Exit(Exit::Signal(n)));
+    let words = |words: &str| Some(End::Other(words.to_string()));
+    let other_end = |words: &str| Done(StartVerdict::OtherEnd(words.to_string()));
 
     let launches = [
         (
@@ -808,21 +845,47 @@ fn a_start_that_waits_decides_from_what_print_shows() {
             Reload,
             not_started(LaunchEnd::NoAccount { name: "frp".into() }),
         ),
-        (unexplained, code(78), Reload, no_state()),
+        (unexplained, code(78), Reload, held_back()),
         (launching, None, ReadAgain, ReadAgain),
         (launching, code(0), ReadAgain, started()),
         (launching, code(3), ReadAgain, started()),
         (launching, signal(9), ReadAgain, started()),
         (launching, code(78), ReadAgain, cannot_run()),
+        (launching, words("OS_REASON_DYLD"), ReadAgain, started()),
+        (
+            launching,
+            words("OS_REASON_EXEC"),
+            ReadAgain,
+            other_end("OS_REASON_EXEC"),
+        ),
         (stopped, code(0), Reload, started()),
         (stopped, signal(9), Reload, started()),
         // A signal of that number is no exit code.
         (stopped, signal(78), Reload, started()),
         (stopped, code(78), Reload, cannot_run()),
+        (stopped, words("OS_REASON_DYLD"), Reload, started()),
+        (
+            stopped,
+            words("OS_REASON_CODESIGNING"),
+            Reload,
+            other_end("OS_REASON_CODESIGNING"),
+        ),
+        (stopped, words("OS_REASON_EXEC"), Reload, other_end("OS_REASON_EXEC")),
+        // launchd does not word every reason `OS_REASON_...`.
+        (stopped, words("(unknown)"), Reload, other_end("(unknown)")),
+        (
+            stopped,
+            words("EXEC_EXIT_REASON_FAIRPLAY_DECRYPT"),
+            Reload,
+            other_end("EXEC_EXIT_REASON_FAIRPLAY_DECRYPT"),
+        ),
+        (stopped, words("(abandoned)"), Reload, other_end("(abandoned)")),
         (scheduled, code(0), ReadAgain, started()),
         (scheduled, code(3), ReadAgain, started()),
         (scheduled, signal(9), ReadAgain, started()),
         (scheduled, code(78), ReadAgain, cannot_run()),
+        (scheduled, words("OS_REASON_DYLD"), ReadAgain, started()),
+        (scheduled, words("(abandoned)"), ReadAgain, other_end("(abandoned)")),
     ];
     for (shown, ended, before, since) in launches {
         for restart in RESTARTS {
@@ -832,7 +895,7 @@ fn a_start_that_waits_decides_from_what_print_shows() {
                 (LastRequest::Load, 1, &since),
                 (LastRequest::Kickstart, 1, &since),
             ] {
-                let job = shown(past(launches, ended));
+                let job = shown(past(launches, ended.clone()));
                 let step = start_step(job.clone(), asked, restart);
                 assert_eq!(&step, expected, "{job:?} after {asked:?}, {restart:?}");
             }
@@ -840,15 +903,15 @@ fn a_start_that_waits_decides_from_what_print_shows() {
     }
 }
 
-/// `runs` is what dates an end: one is of no known launch where a body does not have it, or the first read's had not.
+/// An end is dated only when both this body and the first read's have `runs`.
 #[skuld::test]
 fn an_end_without_a_date_decides_nothing() {
     use PrintedJob::{HeldBack, Launching, NoProcess};
     use StartStep::{ReadAgain, Reload};
-    let ended = Some(Exit::Code(3));
+    let ended = Some(End::Exit(Exit::Code(3)));
     let undated = Past {
         launches: None,
-        ..past(0, ended)
+        ..past(0, ended.clone())
     };
     let nothing_asked = |past| LastRequest::Nothing { past };
     for (asked, past) in [
@@ -856,23 +919,16 @@ fn an_end_without_a_date_decides_nothing() {
         (nothing_asked(None), undated.clone()),
         (nothing_asked(None), past(2, ended)),
     ] {
+        let no_process = |stopped| NoProcess {
+            past: past.clone(),
+            stopped,
+        };
+        let by = program();
         for (job, expected) in [
+            (no_process(false), ReadAgain),
+            (no_process(true), Reload),
             (Launching { past: past.clone() }, ReadAgain),
-            (
-                NoProcess {
-                    past: past.clone(),
-                    stopped: false,
-                },
-                ReadAgain,
-            ),
-            (
-                NoProcess {
-                    past: past.clone(),
-                    stopped: true,
-                },
-                Reload,
-            ),
-            (HeldBack { by: program(), past }, Reload),
+            (HeldBack { by, past: past.clone() }, Reload),
         ] {
             for restart in RESTARTS {
                 let step = start_step(job.clone(), asked, restart);
@@ -929,7 +985,7 @@ fn a_start_that_does_not_wait_decides_from_what_print_shows() {
     let requested = || Done(StartVerdict::Requested);
     let any = &RESTARTS[..];
     let itself = &[Restart::OnFailure, Restart::Always][..];
-    let past = || past(1, Some(Exit::Code(3)));
+    let past = || past(1, Some(End::Exit(Exit::Code(3))));
     let nothing = LastRequest::Nothing { past: Some(1) };
     let held_back = || HeldBack {
         by: program(),
@@ -948,7 +1004,7 @@ fn a_start_that_does_not_wait_decides_from_what_print_shows() {
         (Running, LastRequest::Load, any, requested()),
         (Launching { past: past() }, LastRequest::Load, any, requested()),
         (TearingDown, LastRequest::Load, any, unloaded()),
-        (Absent, LastRequest::Load, any, Kick(Evidence::QueuedOrRunning)),
+        (Absent, LastRequest::Load, any, unloaded()),
         (held_back(), LastRequest::Load, any, requested()),
         (stopped(true), LastRequest::Load, itself, requested()),
         (

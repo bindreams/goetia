@@ -5,26 +5,17 @@
 //! to do after each read is [`start_step`]'s to say; this module does it. No launch is followed by its pid: one that
 //! cannot run its program is over within milliseconds, before anything could be registered for it.
 //!
-//! - **What is sent.** [`Launchctl::load_job`] loads a job that is absent or going away. The read that finds one loaded
-//!   is the one the start decides from: a job that is stopped or held back is loaded again. Where launchd already holds
-//!   a start, as it does through a restart delay, nothing is sent: that launch is the one waited for. A job that is
-//!   unloaded during that wait, by a `goetia daemon stop` for example, is not loaded again: the start ends and says so.
-//! - **What launchd could not run.** A program or an account that is missing puts the job in launchd's penalty box:
-//!   `print` says so and names it, and that is the reason given. A launch that could not run its program for any other
-//!   reason ends with 78 alone, as a program can, so the start is unconfirmed. goetia looks for what is missing
-//!   ([`cause_of_78`]) and names it.
 //! - **A start under `--no-timeout` ends** only because `print` says how a launch ended (`last exit code`,
-//!   `last terminating signal`), counts the launches (`runs`), and lists `penalty box` among the job's properties, and
-//!   a start of a stopped job sends its request only because `print` says `not running` or `exited`. A macOS that words
-//!   any of these otherwise would make it wait.
+//!   `last terminating signal`, `last exit reason`), counts the launches (`runs`), and lists `penalty box` among the
+//!   job's properties, and a start of a stopped job sends its request only because `print` says `not running` or
+//!   `exited`. A macOS that words any of these otherwise would make it wait.
 //! - **A `print` that fails** is made once more. Two in a row end the start, also under `--no-timeout`: with the read's
-//!   own error until this start has loaded the job, and unconfirmed after that. The first read after the load of a
-//!   `restart: never` job, which launchd does not start by itself, still gives its own error. After a refused
-//!   `bootstrap` the refusal is the error.
+//!   own error in [`Launchctl::load_job`] and at the first read after the load of a `restart: never` job, which launchd
+//!   does not start by itself, and unconfirmed otherwise. After a refused `bootstrap` the refusal is the error.
 //! - **The deadline** bounds the waits for a launch: for the `kickstart`'s answer, and for `print` to show something
 //!   that decides. What sends a request is under none of it, the read that decides what to send and a
 //!   [`Launchctl::reload`] with its wait for the old job included: a spent budget still reaches launchd, and never
-//!   leaves the daemon unloaded.
+//!   leaves the daemon unloaded. A reload that fails after its `bootout` can leave it unloaded.
 
 use super::*;
 use crate::backend::launchd::state::{Launched, StartVerdict, request_step, start_step};
@@ -70,7 +61,8 @@ impl Launchd {
                 let finding = cause_of_78(&service.common, &launched, deadline);
                 Err(unconfirmed(&id, StartDoubt::ExitCode78 { finding }))
             }
-            StartVerdict::NoState => Err(unconfirmed(&id, StartDoubt::NoState)),
+            StartVerdict::OtherEnd(words) => Err(unconfirmed(&id, StartDoubt::OtherEnd(words))),
+            StartVerdict::HeldBack => Err(unconfirmed(&id, StartDoubt::HeldBack)),
             StartVerdict::Unloaded => Err(unconfirmed(&id, StartDoubt::Unloaded)),
             StartVerdict::NotStarted(end) => Err(not_started(&id, end)),
         }
@@ -165,21 +157,16 @@ impl Start<'_> {
     /// Reads the job until `print` shows more than that its launch goes on, or the deadline.
     fn read_until_decided(&self, asked: LastRequest, reservation: &mut Reservation) -> Result<StartStep> {
         let restart = self.restart;
-        // After a load, an earlier read has shown a launch: of a `never` job too, by another program.
-        let may_run = !matches!(asked, LastRequest::Nothing { .. });
+        let until = Until::StartDecided { asked, restart };
+        // launchd may hold a launch or have made one, or it has this start's request.
         let printed = self
-            .read(
-                self.deadline,
-                Until::StartDecided { asked, restart },
-                may_run,
-                reservation,
-            )?
+            .read(self.deadline, until, true, reservation)?
             .ok_or_else(|| self.timed_out())?;
         Ok(start_step(printed.job(), asked, restart))
     }
 
-    /// Reads the job `until` that, or `deadline` (`Ok(None)`). Two failures in a row are the read's own error, or, where
-    /// the job `may_run` since this start loaded it, leave open whether it does.
+    /// Reads the job until `until` holds; `Ok(None)` at `deadline`. Two failed reads in a row are the read's own error,
+    /// or, where the program `may_run`, [`Error::StartUnconfirmed`].
     fn read(
         &self,
         deadline: Deadline,
@@ -205,4 +192,4 @@ impl Start<'_> {
 
 #[cfg(test)]
 #[path = "start_tests.rs"]
-mod start_tests;
+pub(super) mod start_tests;

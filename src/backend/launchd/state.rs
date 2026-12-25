@@ -73,8 +73,8 @@ pub(crate) fn has_process(print_body: &str) -> Option<u32> {
 /// [`Exit::Code`], where a code with a name has it after a colon (`78: EX_CONFIG`), and
 /// `last terminating signal = Terminated: 15` (the signal's name, a colon, its number) is
 /// [`Exit::Signal`]. `None` before the first exit (`last exit code = (never exited)`), and
-/// for a body with neither line. `print` has one of the two lines at a time, and while a run is in
-/// flight (a `pid` line) it holds the run before's.
+/// for a body with neither line. `print` has one line for an end: one of these two, or `last exit reason`, which this
+/// does not read. While a run is in flight (a `pid` line) it holds the run before's.
 pub(crate) fn last_result(print_body: &str) -> Option<Exit> {
     if let Some(code) = find_field(print_body, "last exit code") {
         return code.split(':').next()?.trim().parse().ok().map(Exit::Code);
@@ -124,6 +124,39 @@ impl Launched {
     }
 }
 
+/// How a launch ended, in the one line that `launchctl print` has for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum End {
+    Exit(Exit),
+    /// Neither a code nor a signal, in launchd's words: the `last exit reason`, or a `last exit code` that is no
+    /// number, such as `(abandoned)`.
+    Other(String),
+}
+
+impl End {
+    /// `None` for a job that has never exited.
+    fn read(print_body: &str) -> Option<End> {
+        if let Some(exit) = last_result(print_body) {
+            return Some(End::Exit(exit));
+        }
+        if let Some(reason) = find_field(print_body, "last exit reason") {
+            return Some(End::Other(reason.trim().to_string()));
+        }
+        let words = find_field(print_body, "last exit code")?.trim();
+        (words != "(never exited)").then(|| End::Other(words.to_string()))
+    }
+
+    /// What a start makes of a launch of `launched` that ended so.
+    fn verdict(&self, launched: &Launched) -> StartVerdict {
+        match self {
+            End::Exit(Exit::Code(CANNOT_RUN)) => StartVerdict::ExitCode78(launched.clone()),
+            End::Exit(_) => StartVerdict::Started,
+            End::Other(words) if words == OS_REASON_DYLD => StartVerdict::Started,
+            End::Other(words) => StartVerdict::OtherEnd(words.clone()),
+        }
+    }
+}
+
 /// What `launchctl print` shows of a job's launches that are over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Past {
@@ -131,7 +164,7 @@ pub(crate) struct Past {
     /// a body without `runs`.
     pub(crate) launches: Option<u32>,
     /// How the last of them ended.
-    pub(crate) ended: Option<Exit>,
+    pub(crate) ended: Option<End>,
     pub(crate) launched: Launched,
 }
 
@@ -141,13 +174,13 @@ impl Past {
         let in_flight = u32::from(has_process(print_body).is_some());
         Past {
             launches: runs.map(|runs| runs.saturating_sub(in_flight)),
-            ended: last_result(print_body),
+            ended: End::read(print_body),
             launched: Launched::read(print_body),
         }
     }
 
     /// Whether the last of them ended after the start had `asked` for that, or after its first read if it has asked for
-    /// nothing. `false` where a body lacks what tells.
+    /// nothing. `false` if either count is unknown (a body without `runs`).
     fn is_since(&self, asked: LastRequest) -> bool {
         let before = match asked {
             LastRequest::Nothing { past } => past,
@@ -315,7 +348,7 @@ pub(crate) enum Evidence {
     /// not hold this request: after a read that did not say outright that the job has no process.
     Queued,
     /// A start queued, or the job running (`pid` attached from `xpcproxy` on): after a read that said the job is
-    /// stopped or not loaded, where a `running` is a fork after it.
+    /// stopped, where a `running` is a fork after it.
     QueuedOrRunning,
 }
 
@@ -367,15 +400,23 @@ pub(crate) enum StartVerdict {
     NotStarted(LaunchEnd),
     /// Neither is known: this was launched, and ended with [`CANNOT_RUN`].
     ExitCode78(Launched),
-    /// Neither is known, from what `print` shows.
-    NoState,
-    /// Neither is known: the job, which the start found loaded or loaded, is not loaded any more or is going away.
+    /// Neither is known: launchd says that the launch ended with this, which may be before the program's exec or
+    /// after it.
+    OtherEnd(String),
+    /// Neither is known: the job is in the penalty box, for a reason goetia does not know.
+    HeldBack,
+    /// Neither is known: the job, which the start found loaded or loaded, is not loaded any more or is going away. The
+    /// start does not load it again.
     Unloaded,
 }
 
 /// How a launch ends that could not run the program, for a missing interpreter or `cwd` among others: `xpcproxy`
 /// exits with `EX_CONFIG`. A program can exit with it too.
-const CANNOT_RUN: Exit = Exit::Code(78);
+const CANNOT_RUN: i32 = 78;
+
+/// The one reason that shows the exec succeeded: dyld runs after the exec, so it fails there too, for a missing library
+/// for example.
+const OS_REASON_DYLD: &str = "OS_REASON_DYLD";
 
 /// What a start that waits does after a `print` that shows `job`. `asked` is what it has asked for so far. The first
 /// row that fits is the step:
@@ -383,46 +424,42 @@ const CANNOT_RUN: Exit = Exit::Code(78);
 /// | job | nothing asked | loaded by this start |
 /// | --- | --- | --- |
 /// | runs its program | started | started |
-/// | a new end, other than [`CANNOT_RUN`] | started | started |
+/// | a new end by a signal, or by a code other than [`CANNOT_RUN`] | started | started |
 /// | the new end [`CANNOT_RUN`] | exit code 78 | exit code 78 |
+/// | a new end by [`OS_REASON_DYLD`] | started | started |
+/// | any other new end without a code or signal | other end | other end |
 /// | newly held back for its program or account | not started, with that reason | the same |
-/// | newly held back, unexplained | no state | no state |
+/// | newly held back, unexplained | held back | held back |
 /// | going away, or absent | unloaded | unloaded |
 /// | held back before | reload | as above |
 /// | no process, and `print` says it is stopped | reload | `never`: kick once. Otherwise read again |
 /// | no process otherwise | read again | the same |
 /// | a process before its exec | read again | read again |
 ///
-/// - **New** is of a launch that ended after the start's first read, or after its load, which sets `runs` to 0: `runs`
-///   dates an end ([`Past`]), and `print` shows one until the next launch has ended. A count that another command's
-///   load has set back dates nothing.
-/// - **Unloaded.** The start found the job loaded or loaded it, so one that is gone was unloaded since. A start that
-///   sees that does not undo it.
+/// - **A new end** is of a launch that ended after the start's first read, or after its load, which sets `runs` to 0:
+///   `runs` dates an end ([`Past`]), and `print` shows one until the next launch has ended. A count that another
+///   command's load has set back dates nothing.
 /// - **A job that is not stopped is left alone.** launchd holds a start of it, so a `bootout` could end the daemon that
 ///   launchd has just launched. A state goetia does not know is taken for that too.
-/// - **A stopped job is loaded again**, which launchd's own launch cannot meet: it plans none.
+/// - **A stopped job is loaded again**: launchd plans no launch of it, so the `bootout` cannot cut one short.
 /// - A reload needs that nothing was asked and leaves a load, and a kick needs a load and leaves a `kickstart`: each
 ///   is made at most once.
 pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, ReadAgain, Reload};
-    use StartVerdict::{ExitCode78, NoState, NotStarted, Started, Unloaded};
+    use StartVerdict::{HeldBack, NotStarted, Started, Unloaded};
     let evidence = evidence_after(&job);
     let past = job.past();
     let is_since = past.is_some_and(|past| past.is_since(asked));
     if let (true, PrintedJob::Launching { .. } | PrintedJob::NoProcess { .. }) = (is_since, &job)
         && let Some(past) = past
-        && let Some(end) = past.ended
+        && let Some(end) = past.ended.as_ref()
     {
-        return Done(if end == CANNOT_RUN {
-            ExitCode78(past.launched.clone())
-        } else {
-            Started
-        });
+        return Done(end.verdict(&past.launched));
     }
     match (asked, job) {
         (_, PrintedJob::Running) => Done(Started),
         (LastRequest::Nothing { .. }, PrintedJob::HeldBack { .. }) if !is_since => Reload,
-        (_, PrintedJob::HeldBack { by, .. }) => Done(by.launch_end().map_or(NoState, NotStarted)),
+        (_, PrintedJob::HeldBack { by, .. }) => Done(by.launch_end().map_or(HeldBack, NotStarted)),
         (_, PrintedJob::TearingDown | PrintedJob::Absent) => Done(Unloaded),
         (LastRequest::Nothing { .. }, PrintedJob::NoProcess { stopped: true, .. }) => Reload,
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart == Restart::Never => Kick(evidence),
@@ -432,25 +469,25 @@ pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) 
 
 /// [`start_step`] of a start that does not wait (`--timeout 0`): it is done once launchd has a request, its own or
 /// the one a load makes, and it loads a job again only where launchd holds it back, as a `kickstart` could start nothing
-/// there. The start found the job loaded, so before a request one that is gone is unloaded here too.
+/// there. A job that is gone is unloaded here too.
 pub(crate) fn request_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, Reload};
     use StartVerdict::{Requested, Unloaded};
     let evidence = evidence_after(&job);
     match (asked, job) {
         (LastRequest::Kickstart, _) | (_, PrintedJob::Running | PrintedJob::Launching { .. }) => Done(Requested),
-        (_, PrintedJob::TearingDown) | (LastRequest::Nothing { .. }, PrintedJob::Absent) => Done(Unloaded),
+        (_, PrintedJob::TearingDown | PrintedJob::Absent) => Done(Unloaded),
         (LastRequest::Nothing { .. }, PrintedJob::HeldBack { .. }) => Reload,
         (LastRequest::Load, PrintedJob::HeldBack { .. }) => Done(Requested),
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart != Restart::Never => Done(Requested),
-        (_, PrintedJob::NoProcess { .. } | PrintedJob::Absent) => Kick(evidence),
+        (_, PrintedJob::NoProcess { .. }) => Kick(evidence),
     }
 }
 
 /// What ends a `kickstart` sent after a read that showed `job`.
 fn evidence_after(job: &PrintedJob) -> Evidence {
     match job {
-        PrintedJob::NoProcess { stopped: true, .. } | PrintedJob::Absent => Evidence::QueuedOrRunning,
+        PrintedJob::NoProcess { stopped: true, .. } => Evidence::QueuedOrRunning,
         _ => Evidence::Queued,
     }
 }
@@ -465,8 +502,8 @@ pub(crate) fn find_field<'a>(print_body: &'a str, key: &str) -> Option<&'a str> 
 }
 
 /// The lines of a `launchctl print` body, each with the block it is in: a block runs from `\t<name> = {` to the next
-/// `\t}`, and a line in none is a field of the job, given without its tab. A block's lines are given as they are,
-/// at any indent: one of the command's arguments can hold line feeds, and what follows one is the command's text.
+/// `\t}`, and a line in none is a field of the job, given without its tab. A manifest's strings hold no control
+/// character, so each is on one line of its block, and `\t}` always ends the block.
 fn lines_of(print_body: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
     let mut block = None;
     print_body.lines().filter_map(move |line| {

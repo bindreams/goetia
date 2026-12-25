@@ -1340,6 +1340,17 @@ pub(super) fn answer(verb: &str, (code, stdout, stderr): Answer) -> Entry {
     reply(&[verb], exited(code, stdout, stderr))
 }
 
+/// A `print` that was cut after `stdout`, as one is that the deadline ends.
+pub(super) fn cut_print(stdout: &str) -> Entry {
+    let capture = bounded::Capture {
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: Vec::new(),
+        complete: false,
+    };
+    let status = std::os::unix::process::ExitStatusExt::from_raw(0);
+    reply(&["print"], Finished::Exited { status, capture })
+}
+
 /// A fake `launchctl` that answers the calls it gets, in order, from `calls`. A call with another
 /// verb, or past the last, fails the test, and so does a call left unmade at [`Fake::assert_spent`].
 fn table(calls: &[(&str, Answer)]) -> Fake {
@@ -2125,14 +2136,6 @@ fn a_kickstart_that_outlasts_the_budget_is_left_running_when_the_start_is_not_sh
 /// timeout is reported and the `kickstart` is left running.
 #[skuld::test]
 fn a_kickstart_that_outlasts_the_budget_is_left_running_when_the_print_fails() {
-    let cut = Finished::Exited {
-        status: std::os::unix::process::ExitStatusExt::from_raw(0),
-        capture: bounded::Capture {
-            stdout: SPAWN_SCHEDULED.1.as_bytes().to_vec(),
-            stderr: Vec::new(),
-            complete: false,
-        },
-    };
     let not_run = || ClientError::NotRun(std::io::Error::other("no launchctl").into());
     let failures = [
         ("a nonzero exit", answer("print", UNREADABLE)),
@@ -2141,7 +2144,7 @@ fn a_kickstart_that_outlasts_the_budget_is_left_running_when_the_print_fails() {
             answer("print", (5, SPAWN_SCHEDULED.1, "")),
         ),
         ("not loaded", answer("print", NOT_LOADED)),
-        ("output that is not whole", reply(&["print"], cut)),
+        ("output that is not whole", cut_print(SPAWN_SCHEDULED.1)),
         ("no launchctl to run", fail(&["print"], not_run())),
     ];
     for (what, entry) in failures {

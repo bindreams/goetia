@@ -1458,7 +1458,7 @@ fn install_and_start(id: &str, program: &Program, restart: &str, wait: &[&str]) 
     goetia(&args)
 }
 
-/// Exit `1`, with `account` as launchd's and the note that there is no log.
+/// Exit `1`, with `account` as the reason and the no-log note.
 #[cfg(feature = "cli")]
 #[track_caller]
 fn assert_did_not_start(run: &cmd::Run, id: &str, account: &str) {
