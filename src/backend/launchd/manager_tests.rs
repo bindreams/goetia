@@ -2787,8 +2787,12 @@ fn assert_restored_and_rerun_refused(spec: &DaemonSpec, name: &str, installed: &
     let refused = mgr.install(spec, false).expect_err("the rerun, job loaded");
     assert!(
         matches!(refused, Error::LoadedJob { .. })
-            && refused.to_string().contains(&format!("goetia daemon stop {name}")),
-        "a refusal, not an exit-4 or an up-to-date: {refused}"
+            && refused
+                .report()
+                .to_string()
+                .contains(&format!("goetia daemon stop {name}")),
+        "a refusal, not an exit-4 or an up-to-date: {}",
+        refused.report()
     );
     script.assert_spent("the rerun reads the job and is refused");
 }
