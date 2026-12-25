@@ -827,7 +827,7 @@ fn an_open_kill_says_how_far_it_got() {
         let failed = kill_failed(ID, kill_unconfirmed(100, progress, io::Error::from_raw_os_error(CODE)));
 
         assert_eq!(failed.raw_os_error(), Some(CODE));
-        assert_eq!(failed.report().to_string(), format!("kill `{ID}`: {lead}: {os}"));
+        assert_eq!(failed.report().to_string(), format!("`{ID}`: {lead}: {os}"));
     }
 }
 
@@ -860,7 +860,7 @@ fn a_failed_record_wait_for_a_process_found_gone_is_open_and_claims_no_signal() 
         );
         assert_eq!(
             failed.report().to_string(),
-            "kill `frpc`: process 100 had already exited, but goetia could not confirm that the manager recorded it: manager read failed",
+            "`frpc`: process 100 had already exited, but goetia could not confirm that the manager recorded it: manager read failed",
             "{what}"
         );
         assert!(!target.log().iter().any(|step| step.starts_with("force_end")), "{what}");
@@ -1116,11 +1116,11 @@ fn only_an_open_kill_keeps_the_report_from_reading_as_a_failed_kill() {
     for (e, lead) in [
         (
             kill_unconfirmed(7, KillProgress::Signalled, io::Error::other("wait failed")),
-            "kill `x`: process 7 was signalled, but goetia could not establish",
+            "`x`: process 7 was signalled, but goetia could not establish",
         ),
         (
             kill_unconfirmed(7, KillProgress::Exited, wrapped()),
-            "kill `x`: process 7 was signalled and has exited",
+            "`x`: process 7 was signalled and has exited",
         ),
         (
             not_signalled(7, io::Error::other("terminate failed")),

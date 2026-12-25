@@ -2361,7 +2361,7 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
             .report()
             .to_string();
         assert!(
-            refused.contains("check the account the service `frpc` is registered for")
+            refused.contains("could not check the account the service `frpc` is registered for")
                 && refused.contains("no domain controller"),
             "{live} for {user:?}: {refused}"
         );
@@ -2393,4 +2393,15 @@ fn the_registered_account_is_kept_only_for_a_hosted_service_whose_account_change
         accounts_kept_before_change(true, &new, unanswered).is_err(),
         "not known to be the same"
     );
+}
+
+/// The error for the service `frpc` whose registered account cannot be checked.
+#[cfg(feature = "cli")]
+pub(crate) fn unchecked_account() -> Error {
+    let id = Id::try_from("frpc").unwrap();
+    let unreachable = |_: &User| Err(Error::os("reach a domain controller", std::io::Error::other("denied")));
+    shown_account(&id, Some(r".\bob".to_string()), &User::Root, unreachable, |_, _| {
+        panic!("no account was looked up")
+    })
+    .expect_err("an account that could not be checked is an error")
 }

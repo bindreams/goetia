@@ -646,7 +646,7 @@ fn status_names_a_failed_read_of_the_installed_host_as_that() {
 
     assert_eq!(
         err.report().to_string(),
-        "read `frpc`'s installed host: failed to query configuration for `frpc`: access denied"
+        "could not read `frpc`'s installed host: failed to query configuration for `frpc`: access denied"
     );
     assert!(matches!(err, Error::InstalledUnreadable { .. }), "{err:?}");
 }
@@ -665,7 +665,7 @@ fn list_names_a_failed_read_of_the_installed_host_as_that() {
     assert_eq!(name, "frpc");
     assert_eq!(
         entry.unusable_reason().as_deref(),
-        Some("read `frpc`'s installed host: failed to query configuration for `frpc`: access denied")
+        Some("could not read `frpc`'s installed host: failed to query configuration for `frpc`: access denied")
     );
 }
 

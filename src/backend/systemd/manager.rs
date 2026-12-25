@@ -82,6 +82,9 @@ mod task;
 mod unit_log;
 mod write;
 
+#[cfg(all(test, feature = "cli"))]
+pub(crate) use task::task_tests::unreadable_last_run;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;

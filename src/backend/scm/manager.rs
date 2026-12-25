@@ -2843,6 +2843,8 @@ fn set_start_type(service: &Service, start_type: ServiceStartType) -> std::io::R
 #[cfg(test)]
 #[path = "manager_tests.rs"]
 mod manager_tests;
+#[cfg(all(test, feature = "cli"))]
+pub(crate) use manager_tests::unchecked_account;
 
 /// The `list` entry standing for every service goetia could not classify, and
 /// `None` when there were none — an ordinary listing must carry nothing under

@@ -1,7 +1,13 @@
 use super::*;
+use crate::backend::kill::kill_failed;
+#[cfg(windows)]
+use crate::backend::scm::manager::unchecked_account;
+use crate::backend::scm::shim::sweep::image_of;
+#[cfg(target_os = "linux")]
+use crate::backend::systemd::manager::unreadable_last_run;
 use crate::cli::ExitCode;
 use crate::error::error_tests::{exit_status, os};
-use crate::error::{KillProgress, LaunchEnd, StartAccount, StartDoubt, within};
+use crate::error::{KillProgress, LaunchEnd, StartAccount, StartDoubt, kill_unconfirmed, within};
 use crate::manager::{Excerpt, LogTail, NoLog};
 use crate::message::Styling;
 
@@ -390,4 +396,62 @@ fn a_label_is_styled_only_on_a_styled_stream() {
         );
         assert_eq!(String::from_utf8(err).unwrap(), line, "{styling:?}");
     }
+}
+
+/// With no lead before it, the text of an error that names the daemon is a statement, not an order.
+#[skuld::test]
+fn an_error_that_names_the_daemon_reads_as_a_statement() {
+    let unreadable = Error::InstalledUnreadable {
+        id: "frpc".to_string(),
+        source: Box::new(os("read", "/p", "denied")),
+    };
+    assert_eq!(
+        printed(Some(About::new("frpc", Verb::Status)), &unreadable),
+        "[ERROR] Could not read `frpc`'s installed host: failed to read /p: denied\n"
+    );
+
+    // A kill whose outcome is open claims no failure: the daemon's name leads what is known of the process.
+    let open = kill_failed(
+        "frpc",
+        kill_unconfirmed(100, KillProgress::Signalled, std::io::Error::other("wait failed")),
+    );
+    assert_eq!(
+        printed(Some(About::new("frpc", Verb::Kill)), &open),
+        "[ERROR] `frpc`: process 100 was signalled, but goetia could not establish that it exited: wait failed\n"
+    );
+    assert_eq!(ExitCode::of(&open), ExitCode::Indeterminate);
+
+    let denied = |what| Error::os(what, std::io::Error::other("denied"));
+    let unread = image_of("frpc", Err(denied("open the key")), || Err(denied("query the service"))).unwrap_err();
+    assert_eq!(
+        printed(Some(About::new("frpc", Verb::Uninstall)), &unread),
+        "[ERROR] Could not read which program the service `frpc` runs, from SCM or from its registry key: its \
+         registry key: failed to open the key: denied; then: SCM: failed to query the service: denied\n\
+         Hint: An administrator must make each named service's registry key readable, or let SCM query it \
+         (`SERVICE_QUERY_CONFIG`)\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[skuld::test]
+fn a_systemd_step_reads_as_a_statement() {
+    let e = unreadable_last_run();
+    let printed = printed(Some(About::new("x", Verb::Status)), &e);
+    assert!(
+        printed.starts_with(
+            "[ERROR] Could not read the last run of `x` from the system journal (run as root or a member of \
+             `systemd-journal`): "
+        ),
+        "{printed}"
+    );
+}
+
+#[cfg(windows)]
+#[skuld::test]
+fn an_scm_step_reads_as_a_statement() {
+    assert_eq!(
+        printed(Some(About::new("frpc", Verb::Install)), &unchecked_account()),
+        "[ERROR] Could not check the account the service `frpc` is registered for: failed to reach a domain \
+         controller: denied\n"
+    );
 }
