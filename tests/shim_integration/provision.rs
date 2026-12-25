@@ -1133,29 +1133,33 @@ fn a_goetia_waiting_for_the_install_lock_says_so_on_stderr(#[fixture(scm_group)]
             let stderr = child.stderr.take().expect("stderr is piped");
             let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
             let mut before = Vec::new();
-            let note = format!("{label} {NOTE}");
-            let said = lines.any(|line| {
-                let is_note = line == note;
-                before.push(line);
+            // Found by its words, whatever its label: the child waits after it, so a read past it would not end.
+            let said = lines.find(|line| {
+                let is_note = line.ends_with(NOTE);
+                if !is_note {
+                    before.push(line.clone());
+                }
                 is_note
             });
-            assert!(
-                said,
-                "--color={color}: the child's stderr ended without the note; {}",
-                if before.is_empty() {
-                    "it said nothing, so it ended early: it did not wait for the lock".to_string()
-                } else {
-                    format!("it said: {before:?}")
-                }
-            );
-            waiting.push((color, child, lines));
+            let said = said.unwrap_or_else(|| {
+                panic!(
+                    "--color={color}: the child's stderr ended without the note; {}",
+                    if before.is_empty() {
+                        "it said nothing, so it ended early: it did not wait for the lock".to_string()
+                    } else {
+                        format!("it said: {before:?}")
+                    }
+                )
+            });
+            waiting.push((color, child, lines, said, format!("{label} {NOTE}")));
         }
     });
 
     // The install has let go, so each child gets the lock and ends. Its stderr is read to the end first, so
     // that nothing it still writes meets a closed pipe.
     assert_eq!(waiting.len(), COLOURS.len(), "the probe ran");
-    for (color, mut child, lines) in waiting {
+    for (color, mut child, lines, said, note) in waiting {
+        assert_eq!(said, note, "--color={color}");
         let after: Vec<String> = lines.collect();
         let status = child.wait().expect("wait for the child");
         assert_eq!(
