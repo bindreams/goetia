@@ -40,6 +40,7 @@ fn a_goetia_error_the_read_carries_is_the_source_of_a_hold_that_could_not_tell_a
         request: "read".to_string(),
         reached: false,
         note: None,
+        hints: Vec::new(),
         source: "no answer".into(),
     };
     let e = unread_after_open_refused(7, denied(), io::Error::other(carried()));
@@ -105,7 +106,7 @@ fn a_failure_said_within_a_context_by_a_target_is_still_a_failure_of_the_operati
     let carrying = target_failed("kill `x`", within("stdout", io::Error::other(Error::blob("carried"))));
     assert_eq!(
         carrying.report().to_string(),
-        "failed to kill `x`: stdout: blob: carried"
+        "failed to kill `x`: stdout: goetia's metadata cannot be used: carried"
     );
     assert!(matches!(carrying.cause(), Error::Blob { .. }), "{carrying:?}");
 
@@ -156,6 +157,7 @@ fn in_doubt() -> Error {
         request: "read".to_string(),
         reached: false,
         note: None,
+        hints: Vec::new(),
         source: "no answer".into(),
     }
 }
@@ -183,7 +185,7 @@ fn a_targets_failure_is_the_goetia_error_it_carries_in_whatever_payload() {
         );
         assert_eq!(
             failed.report().to_string(),
-            "failed to kill `x`: blob: carried",
+            "failed to kill `x`: goetia's metadata cannot be used: carried",
             "{how}"
         );
     }
@@ -223,7 +225,7 @@ fn a_kill_that_signalled_is_told_with_no_verdict_in_whatever_payload() {
         assert_eq!(
             failed.report().to_string(),
             "`x`: process 7 was signalled and has exited, but goetia could not confirm that the manager \
-             recorded it: blob: carried",
+             recorded it: goetia's metadata cannot be used: carried",
             "{how}"
         );
     }

@@ -505,14 +505,14 @@ fn an_exit_entry_that_cannot_be_read_is_an_unrecorded_exit_with_that_failure_as_
     assert!(lacking(&unreadable), "{unreadable:?}");
     assert_eq!(
         unreadable.report().to_string(),
-        "the run of `x` ended without recording its exit status: its exit entry in the journal does not say how it ended: `journalctl` answered without an exit status, so goetia cannot tell its live state"
+        "the exit status of the run of `x` is not known: its exit entry in the journal does not say how it ended: `journalctl` answered without an exit status, so goetia cannot tell its live state"
     );
 
     let failed = read(vec![failed_with("inv", "resources")]);
     assert!(!lacking(&failed), "{failed:?}");
     assert_eq!(
         failed.report().to_string(),
-        "the run of `x` ended without recording its exit status: systemd failed the unit as `resources` and recorded no exit for the run"
+        "the exit status of the run of `x` is not known: systemd failed the unit as `resources` and recorded no exit for the run"
     );
 }
 
@@ -651,7 +651,7 @@ fn an_exit_the_follower_passed_over_is_read_once_the_unit_is_seen_to_have_failed
 
         match (exit, expected) {
             (Ok(exit), Ok(expected)) => assert_eq!(exit, expected, "{what}"),
-            (Err(Error::RunUnrecorded { id, reason, source }), Err((expected, cause))) => {
+            (Err(Error::RunUnrecorded { id, reason, source, .. }), Err((expected, cause))) => {
                 assert_eq!((id.as_str(), reason.as_str()), ("x", expected), "{what}");
                 let source = source.map(|source| source.report().to_string());
                 assert_eq!(source.is_some(), cause.is_some(), "{what}: {source:?}");

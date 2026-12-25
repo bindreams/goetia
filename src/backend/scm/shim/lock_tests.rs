@@ -34,8 +34,7 @@ fn a_lock_the_token_cannot_own_is_a_need_for_elevation() {
     assert!(matches!(error, Error::ElevationRequired { .. }), "{error:?}");
     assert_eq!(
         error.to_string(),
-        "creating or opening the install lock `Global\\goetia-shim` requires elevation (root/Administrator): re-run \
-         as root or Administrator"
+        "creating or opening the install lock `Global\\goetia-shim` needs root or Administrator rights"
     );
     assert!(!error.is_indeterminate());
 }
@@ -62,15 +61,13 @@ fn a_denied_administrator_is_told_only_what_is_known() {
 
     assert_eq!(
         readable.to_string(),
-        "access to the install lock `Global\\goetia-shim`, which is owned by EVE\\eve, was denied to a token with \
-         Administrators enabled: either the lock's permissions or the token's integrity level or privileges refuse \
-         it. If the lock is someone else's, close every handle to it, by ending the processes that have it open"
+        "the install lock `Global\\goetia-shim`, owned by EVE\\eve, could not be opened, although goetia has \
+         Administrator rights: the lock's permissions, or this process's integrity level or privileges, refuse it"
     );
     assert_eq!(
         unreadable.to_string(),
-        "access to the install lock `Global\\goetia-shim` was denied to a token with Administrators enabled, and its \
-         owner could not be read: either the lock's permissions or the token's integrity level or privileges refuse \
-         it. If the lock is someone else's, close every handle to it, by ending the processes that have it open"
+        "the install lock `Global\\goetia-shim` could not be opened, although goetia has Administrator rights: the \
+         lock's permissions, or this process's integrity level or privileges, refuse it. Its owner could not be read"
     );
 }
 

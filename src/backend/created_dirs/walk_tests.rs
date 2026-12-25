@@ -36,10 +36,12 @@ fn dotdot_at_the_root_stays_at_the_root_and_must_open_it() {
 /// what to do.
 #[skuld::test]
 fn a_path_that_changed_under_the_walk_says_so_and_says_to_run_the_install_again() {
-    let said = changed_while_read().to_string();
+    let e = Error::os_at("read", "/p", changed_while_read());
 
-    assert!(said.contains("changed while it was being read"), "{said}");
-    assert!(said.contains("running the install again reads it again"), "{said}");
+    assert_eq!(
+        e.report().to_string(),
+        "failed to read /p: the path changed while it was being read. Run the install again"
+    );
 }
 
 /// macOS opens a name that `fstatat` saw as a directory with `O_NOFOLLOW`: if it was replaced by a link or

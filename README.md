@@ -743,7 +743,7 @@ rejects the Windows-only mistake:
 
 ```console
 $ goetia daemon show -f goetia.yaml
-[ERROR] Daemon `frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account.
+[ERROR] `frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account.
 ```
 
 **`restart: always` is valid in the base spec, and refused when installing on
@@ -755,7 +755,8 @@ in `install` and `install --dry-run`:
 
 ```console
 $ goetia daemon install --dry-run -f goetia.yaml
-[ERROR] Daemon `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit. To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`.
+[ERROR] `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit.
+Hint: To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`.
 ```
 
 Override `restart: always` for Windows:
@@ -1120,7 +1121,7 @@ with the request standing.
   program's tree with it. A run in flight at a system shutdown is ended by
   Windows and may leave no record.
   `kill` terminates the host, and its Job Object takes the program's tree with
-  it; a waiting `run` then reports that the run ended without recording its exit
+  it; a waiting `run` then reports that the run's exit status is not known
   (exit `4`), as it does for a shutdown or a host failure. When a stop could not
   end everything the program started, the command that stopped it says so (it reads
   that in the run's record, so not if that write missed), and so do the host's log
@@ -1205,7 +1206,7 @@ group is one trigger per hour it names (a repetition inside the hour, or a lone
 trigger for one minute). A schedule that compiles to more than 48 is refused:
 
 ```console
-[ERROR] Daemon `backup`: schedule `0-10,30 * * * *` compiles to 72 Task Scheduler triggers, and a task holds at most 48.
+[ERROR] `backup`: schedule `0-10,30 * * * *` compiles to 72 Task Scheduler triggers, and a task holds at most 48.
 ```
 
 `*/15 * * * *` and `* * * * *` are 48 each. The grouping is greedy and does not
@@ -1856,7 +1857,9 @@ Tasks run under the same host, which Task Scheduler starts with `--goetia-task
 arguments through its own argument parser, and leave them last. The last is a
 registration token that the host must pass on unchanged.
 
-Any other source of the shim implements `goetia::shim::ShimProvider`.
+Any other source of the shim implements `goetia::shim::ShimProvider`. An install whose provider places another host
+than its `preview` named fails and registers nothing. The file it placed stays, and the provider's next sweep may
+remove it if nothing references it.
 
 ## Waiting for a start or stop
 
@@ -2126,25 +2129,24 @@ The shim reports the service as stopping (`STOP_PENDING`) from the moment the
 command's end or a `stop` is decided until it reports stopped, so the service
 never reads `running` while its job is being terminated. In that window
 `goetia daemon status` and `list` show `unknown`, the state they show for any
-transitional one. A `start` fails and says the service is stopping, that SCM may
-start it again itself under its restart policy, and to run the `start` again
-once the service has stopped; it does not queue a start behind the stop. A
-`stop` waits for the stopping to finish and then exits `0`, unless the shim
-recorded the incomplete stop below. A `stop` of a
+transitional one. A `start` fails and says the service is still stopping, and
+to run the command again once it has stopped; it does not queue a start behind the
+stop. SCM may start the service again itself under its restart policy. A `stop` waits for the stopping to finish and then exits `0`,
+unless the shim recorded the incomplete stop below. A `stop` of a
 running service that does not accept one fails and names `goetia daemon kill`;
 it does not wait. A `stop` (or the stop of a `restart`) that arrives while SCM is
 starting the service, as in a restart after a failure, fails and says the STOP
-was not delivered and is not queued, and to run `stop` again once the service is
+was not delivered, and to run the command again once the service is
 running; if the service accepts STOP by the time `stop` looks, it says the STOP
-was not delivered and to run `stop` again. A `stop` that sees the service
+was not delivered and to run the command again. A `stop` that sees the service
 running or starting again after it began to stop (SCM restarted it after a
 failure, under its restart policy) fails and says so, and to run `stop` again;
 it does not wait for the restart. SCM treats the `STOPPED` that follows as it
 would one that follows `running`: a failure is restarted per `restart:`, a
 stop is not.
 
-A `stop` that finds that record fails: it exits non-zero and says the command's
-process tree may still be running. So does the stop of a `restart`, which then
+A `stop` that finds that record fails: it exits non-zero and says the daemon
+may still be running. So does the stop of a `restart`, which then
 does not start. A `stop` with `--timeout 0`, and the stop of
 `restart --timeout 0`, do not wait for the stop, and do not read the record.
 `goetia daemon uninstall` stops the service first and refuses to
@@ -2214,7 +2216,7 @@ is followed by the last lines the daemon's log gained during the start:
 
 ```text
 [ERROR] `sample` did not start: /opt/sample/run is not executable. (exit code 203)
-    last lines of the journal for sample.service since the start:
+    Last lines of the journal for `sample.service` since the start:
         systemd[1]: Starting sample.service - sample...
         systemd[1]: sample.service: Main process exited, code=exited, status=203/EXEC
         systemd[1]: sample.service: Failed with result 'exit-code'.
@@ -2636,11 +2638,11 @@ on `5`.**
 nothing else — so a drop-in under another search root (`/usr/lib`,
 `/etc/systemd/system.control`, where `systemctl set-property` writes) survives
 the overwrite, and the run after it reports the identical conflict. Both
-`install` and `diff` say which case a conflict is: either "re-run with
-`--force` to overwrite", or the paths to remove by hand followed by
-`systemctl daemon-reload`. The exit code is `5` for both — it is a conflict
+`install` and `diff` say which case a conflict is: the hint on stderr is either
+"`goetia daemon install --force` with the manifest of `<id>` overwrites it", or the paths to remove by hand
+followed by `systemctl daemon-reload`. The exit code is `5` for both — it is a conflict
 either way, and only the remedy differs — so a script that branches on `5`
-alone and forces unconditionally can loop. Read the message.
+alone and forces unconditionally can loop. Read the hint.
 
 ### What a consumer can rely on
 
@@ -2875,7 +2877,7 @@ Per platform:
   `<id>.service.d` drop-in that could not be read is reported the same way,
   named, **with no fragment at all** — that read is what would have told
   goetia whether anything occupies the id, so `status` and `list` answer it
-  identically instead of one saying "cannot determine" while the other
+  identically instead of one saying "cannot tell whether" while the other
   leaves the id out. A task's `<id>.timer` is read as part of its id: a `<id>.timer`
   that is not goetia's makes the id foreign when goetia's own unit is a task, or
   absent, and an unreadable one beside a task is a failed read of the id. Beside
@@ -2914,7 +2916,7 @@ and launchd it is facts only, and any remedy belongs to the per-id
 `errors[].message`. SCM appends one: a named entry carries the same remedy
 `status <that-id>` gives for the same failed read — one denied read gets one
 sentence, whichever verb asked — and an aggregate, having no single errno to
-go on, names re-running elevated as the usual one.
+go on, says to run the command as Administrator if it was not.
 
 A standing non-empty `undetermined` is not unique to Windows. An unelevated
 `goetia daemon list` on Linux carries one named entry per unit it cannot open,

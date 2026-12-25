@@ -13,6 +13,7 @@ use crate::backend::scm::shim::run::os::fake::{
 use crate::backend::scm::shim::run::test_support::{
     assert_failures, assert_one_failure, began, fallback_refused_failure, supervisor, tree_refused_failure,
 };
+use crate::error::Chain;
 
 const ID: &str = "goetia-shim-stop-bus-test";
 

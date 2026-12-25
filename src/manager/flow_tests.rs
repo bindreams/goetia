@@ -415,6 +415,7 @@ fn a_failed_hook_keeps_what_it_made_and_its_error_is_the_installs() {
     fake.seed_ensure_fails("frpc", || Error::DirectoryRefused {
         path: "/var/log/frpc".into(),
         why: "seeded".to_string(),
+        hints: Vec::new(),
     });
     let settled_before = fake.settles();
 
@@ -465,7 +466,10 @@ fn a_write_that_loses_to_an_ours_entry_follows_that_entry() {
 /// `preview_install`; only `--force` over what a write does remove goes through.
 #[skuld::test]
 fn external_configuration_is_carried_into_the_outcome() {
-    let recovery = "remove /etc/drop-in by hand".to_string();
+    let recovery = decide::Recovery {
+        note: None,
+        hint: "Remove /etc/drop-in by hand".into(),
+    };
 
     let hand_edited = Fake::new();
     hand_edited.install_then_hand_edit(&mk("frpc"), "# hand-added directive\n");
@@ -611,6 +615,7 @@ fn a_failed_read_of_the_installed_host_is_told_from_a_spec_that_cannot_be_regene
 fn a_failed_read_of_the_installed_host_is_found_under_a_step_or_a_kept_error() {
     let stepped = Error::Step {
         what: "regenerate".to_string(),
+        hints: Vec::new(),
         source: Box::new(installed_host_unreadable()),
     };
     let kept = Error::Kept(Arc::new(installed_host_unreadable()));
@@ -629,6 +634,7 @@ fn a_failed_read_of_the_installed_host_is_found_under_a_step_or_a_kept_error() {
     assert!(matches!(
         RegenerationFailure::of(Error::Step {
             what: "regenerate".to_string(),
+            hints: Vec::new(),
             source: Box::new(Error::os("resolve the account", std::io::Error::other("gone"))),
         }),
         RegenerationFailure::SpecUnregenerable(_)
@@ -795,7 +801,7 @@ fn list_reports_an_undecodable_blob_before_a_name_that_is_not_an_id() {
             assert_eq!(got, name);
             let reason = entry.unusable_reason().expect("an unusable entry has a reason");
             assert!(
-                reason.starts_with("blob: "),
+                reason.starts_with("goetia's metadata cannot be used: "),
                 "the blob's reason, not the name's: {reason}"
             );
         }
@@ -834,12 +840,13 @@ fn list_aborts_on_no_manager() {
 fn status_and_gate_carry_a_backend_foreign_recovery() {
     let fake = Fake::new();
     fake.seed_residual_artifact("leftover");
-    fake.seed_residual_recovery("advised", "remove the leftover by hand");
+    let advised = decide::Recovery {
+        note: Some("something is left".to_string()),
+        hint: "Remove the leftover by hand".into(),
+    };
+    fake.seed_residual_recovery("advised", advised.clone());
 
-    for (id, recovery) in [
-        ("leftover", decide::foreign_recovery("leftover")),
-        ("advised", "remove the leftover by hand".to_string()),
-    ] {
+    for (id, recovery) in [("leftover", decide::foreign_recovery("leftover")), ("advised", advised)] {
         let id = Id::try_from(id).unwrap();
         for (what, result) in [
             ("status", fake.status(&id).map(drop)),
@@ -1346,10 +1353,7 @@ fn run_of_a_service_is_not_a_task() {
     let (result, out) = run_of(&fake, "frpc");
 
     let e = result.expect_err("a service has no runs");
-    assert_eq!(
-        e.to_string(),
-        "`frpc` is a service, not a task: `run` applies only to a task"
-    );
+    assert_eq!(e.to_string(), "`frpc` is a service, and `run` applies only to a task");
     assert!(!began_a_run(&fake));
     assert_eq!(out, "");
 }
@@ -1384,7 +1388,7 @@ fn run_of_a_running_task_is_already_running_and_sends_nothing() {
     let e = result.expect_err("a run in flight is not joined");
     assert_eq!(
         e.to_string(),
-        "`nightly` is already running: `run` needs an idle task (`goetia daemon stop nightly` ends the run in flight)"
+        "`nightly` is already running, and `run` needs an idle task"
     );
     assert!(!e.is_indeterminate());
     assert!(!began_a_run(&fake), "nothing was requested");
@@ -1527,6 +1531,7 @@ fn a_run_that_fails_ends_the_line_its_output_left_open() {
         fake.seed_run_wait_fails("nightly", || Error::RunUnrecorded {
             id: "nightly".to_string(),
             reason: "no record (seeded)".to_string(),
+            hints: Vec::new(),
             source: None,
         });
 
@@ -1551,6 +1556,7 @@ fn a_run_whose_exit_is_not_recorded_shows_no_marker_note() {
     fake.seed_run_wait_fails("nightly", || Error::RunUnrecorded {
         id: "nightly".to_string(),
         reason: "no record (seeded)".to_string(),
+        hints: Vec::new(),
         source: None,
     });
 
@@ -1601,6 +1607,7 @@ fn a_wait_error_and_a_stream_error_are_both_reported_and_an_open_outcome_stays_o
         Error::RunUnrecorded {
             id: "nightly".to_string(),
             reason: "no record (seeded)".to_string(),
+            hints: Vec::new(),
             source: None,
         }
     }
@@ -1609,6 +1616,7 @@ fn a_wait_error_and_a_stream_error_are_both_reported_and_an_open_outcome_stays_o
             request: "systemctl start nightly.service".to_string(),
             reached: true,
             note: None,
+            hints: Vec::new(),
             source: Box::new(std::io::Error::other("no journal (seeded)")),
         }
     }
@@ -1667,6 +1675,7 @@ fn the_output_that_also_failed_is_a_cause_found_beside_an_open_wait() {
         request: "systemctl start nightly.service".to_string(),
         reached: true,
         note: None,
+        hints: Vec::new(),
         source: Box::new(std::io::Error::from_raw_os_error(5)),
     });
 
@@ -1707,7 +1716,7 @@ fn a_stream_error_after_a_good_wait_names_the_exit() {
 // enable ==============================================================================================================
 
 const NOTHING_TO_ARM: &str =
-    "daemon `nightly`: `schedule` is missing, so there is nothing to arm: `enable` applies to a task with a schedule";
+    "`nightly`: `schedule` is missing, so there is nothing to arm: `enable` applies to a task with a schedule";
 
 fn enabled(fake: &Fake, id: &str) -> bool {
     fake.status(&Id::try_from(id).unwrap()).unwrap().common().enabled
@@ -1885,9 +1894,8 @@ fn a_stop_of_a_definition_that_will_not_decode_names_no_budget_reports_what_was_
     assert_eq!(
         e.report().to_string(),
         format!(
-            "the stop was refused and nothing was sent: with no `--timeout` or `--no-timeout` the wait comes from \
-             the daemon's stop action, which could not be taken from its installed definition: {kept_failure}. Pass \
-             `--timeout <duration>` or `--no-timeout` to name the wait yourself."
+            "nothing was sent: how long to wait comes from the daemon's `stop-action`, which could not be read from \
+             its installed definition: {kept_failure}. Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself"
         )
     );
     assert!(!e.is_indeterminate());
@@ -1923,7 +1931,7 @@ fn a_stop_budget_refusal_carries_the_failure_the_snapshot_kept() {
     }
     assert_eq!(
         crate::error::error_tests::hints(&e),
-        ["Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself."]
+        ["Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself"]
     );
 }
 

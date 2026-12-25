@@ -33,13 +33,13 @@ use crate::backend::scm::manager::{
     Logon, Scm, ScmSnapshot, accounts_kept_before_change, apply_gated, make_default_log, prepare,
     registered_account_sid, written_user,
 };
-use crate::backend::scm::runs::{Runs, unfinished_change};
+use crate::backend::scm::runs::{Runs, UNFINISHED_CHANGE, finish_change};
 use crate::backend::scm::shim::acl::{CheckPermissions, FolderCheck, Judged};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::sid::{Sid, distinct, sid_from_parts, try_sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token};
 use crate::backend::{EnableOutcome, Identity, InstalledService, WriteOutcome};
-use crate::error::{AccountFault, Error, Result};
+use crate::error::{AccountFault, Error, Hint, Result, advised, force_install};
 use crate::manager::{RunInFlight, State};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
@@ -305,7 +305,10 @@ impl Scm {
             self.task_register(id, definition, logon, registering)
         });
         created.map_err(|e| Error::Step {
-            what: removed_and_not_recreated(id, stored.has_triggers && definition.has_schedule()),
+            what: format!(
+                "`{id}` is not installed: its old task was removed, and installing it as another account failed"
+            ),
+            hints: vec![recreate(id, stored.has_triggers && definition.has_schedule())],
             source: Box::new(e),
         })
     }
@@ -320,6 +323,7 @@ impl Scm {
                 failed,
                 Error::Step {
                     what: format!("could not enable `{id}` again"),
+                    hints: Vec::new(),
                     source: Box::new(e),
                 },
             ])
@@ -455,33 +459,36 @@ fn run_records(id: &Id, runs: &Runs, accounts: &[Sid]) -> Result<()> {
             "could not make the run records of `{id}` writable by {}",
             whose(accounts)
         ),
+        hints: Vec::new(),
         source: Box::new(e),
     })
 }
 
 /// What `enable` and `disable` say of a task whose registration is for `registered`, which is not the account
 /// the blob's user names now.
-fn registered_for_another_account(id: &Id, registered: &str) -> String {
-    format!(
-        "`{id}` is registered for `{registered}`, which is not the account its user names now (a user deleted and \
-         created again, or renamed, keeps the old account's SID); run `goetia daemon install --force` with a `user:` \
-         that exists to register it for that account"
+fn registered_for_another_account(id: &Id, registered: &str) -> std::io::Error {
+    advised(
+        std::io::ErrorKind::Other,
+        format!("`{id}` is registered for `{registered}`, which is not the account its user names now"),
+        format!(
+            "Run {} to register the task for the account its `user:` names. If that account does not exist, change \
+             `user:` first",
+            force_install(id.as_str())
+        ),
     )
 }
 
-/// The error of an account change that fails after deleting the old task: it is gone, install again.
+/// What to do about an account change that failed after deleting the old task.
 /// `enable_after`: the old task was armed and the new definition has a schedule, so say to `enable` it (an install
 /// creates it disarmed).
-fn removed_and_not_recreated(id: &Id, enable_after: bool) -> String {
-    let enable = if enable_after {
-        format!(", then run `goetia daemon enable {id}`, as the old task was armed")
+fn recreate(id: &Id, enable_after: bool) -> Hint<'static> {
+    if enable_after {
+        Hint::new(format!(
+            "Install again, then run `goetia daemon enable {id}`: the old task was armed"
+        ))
     } else {
-        String::new()
-    };
-    format!(
-        "installing `{id}` as another account failed after its old task was already removed, so nothing is installed \
-         at `{id}`: re-run install{enable}"
-    )
+        Hint::new("Install again")
+    }
 }
 
 /// "its account" or "its accounts", counting duplicates once.
@@ -615,7 +622,7 @@ impl Scm {
     /// Registers `snapshot`'s task again armed or not, and nothing else changed ([`armed_registration`]).
     /// `password` gets the real user's password for the user's name and how the blob's spec wrote it (`None` for a
     /// principal), before anything is sent; `lookup` finds an account's SID. Refused first under the removal's
-    /// marker ([`unfinished_change`]), before the password is asked for.
+    /// marker ([`UNFINISHED_CHANGE`]), before the password is asked for.
     ///
     /// [`EnableOutcome::Raced`], with nothing changed, when a person had to be waited for ([`Answer::Asked`]: the
     /// marker and the task are old by now), or as [`Self::register_over`] answers it.
@@ -662,7 +669,7 @@ impl Scm {
     }
 }
 
-/// Refuses `verb` of task `id` while the removal's marker stands ([`unfinished_change`]).
+/// Refuses `verb` of task `id` while the removal's marker stands ([`UNFINISHED_CHANGE`]).
 fn refuse_under_marker(runs: &Runs, verb: &str, id: &Id) -> Result<()> {
     let closed = runs
         .is_closed()
@@ -670,7 +677,11 @@ fn refuse_under_marker(runs: &Runs, verb: &str, id: &Id) -> Result<()> {
     if closed {
         return Err(Error::os(
             format!("{verb} `{id}`"),
-            std::io::Error::new(std::io::ErrorKind::ResourceBusy, unfinished_change(id.as_str())),
+            advised(
+                std::io::ErrorKind::ResourceBusy,
+                UNFINISHED_CHANGE,
+                finish_change(id.as_str()),
+            ),
         ));
     }
     Ok(())
@@ -717,7 +728,7 @@ fn armed_registration<'s>(
             if let Some(shown) = other {
                 return Err(Error::os(
                     format!("{verb} `{id}`"),
-                    std::io::Error::other(registered_for_another_account(id, &shown)),
+                    registered_for_another_account(id, &shown),
                 ));
             }
             written_user(&blob.spec.common().user)

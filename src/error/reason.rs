@@ -3,8 +3,8 @@
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
-use super::Error;
-use super::report::{Pieces, Sink, write_report};
+use super::report::{Pieces, Sink, write_hints, write_report};
+use super::{Error, Hint};
 
 /// Why goetia says what it does about an id it cannot use or classify: a refused install, or a
 /// `list` entry. It is cheap to clone, and two reasons are equal when they read the same.
@@ -22,6 +22,8 @@ pub enum Reason {
         error: Arc<Error>,
         after: String,
     },
+    /// `reason`, and what to do about it.
+    Advised { reason: Box<Reason>, hint: Hint<'static> },
 }
 
 impl Reason {
@@ -37,6 +39,7 @@ impl Reason {
     pub fn because(what: impl Into<String>, error: Error) -> Self {
         Reason::failed(Error::Step {
             what: what.into(),
+            hints: Vec::new(),
             source: Box::new(error),
         })
     }
@@ -49,11 +52,25 @@ impl Reason {
         }
     }
 
+    /// This reason, with `hint` after it: what to do about it.
+    pub fn with_hint(self, hint: impl Into<Hint<'static>>) -> Self {
+        Reason::Advised {
+            reason: Box::new(self),
+            hint: hint.into(),
+        }
+    }
+
     /// The error classification reads (see [`Error::cause`]), when there is one.
     pub fn cause(&self) -> Option<&Error> {
+        self.error().map(|error| error.cause())
+    }
+
+    /// The error in this reason, when there is one.
+    pub(crate) fn error(&self) -> Option<&Arc<Error>> {
         match self {
             Reason::Said(_) => None,
-            Reason::Failed(error) | Reason::Around { error, .. } => Some(error.cause()),
+            Reason::Failed(error) | Reason::Around { error, .. } => Some(error),
+            Reason::Advised { reason, .. } => reason.error(),
         }
     }
 }
@@ -85,19 +102,9 @@ impl Reason {
                 .cause(error.as_ref())
                 .text(after.as_str())
                 .write_to(out),
-        }
-    }
-
-    /// This reason said after `installed but unusable: `: what `list` and `status` say of an
-    /// installed daemon goetia cannot use.
-    #[cfg(feature = "cli")]
-    pub(crate) fn installed_but_unusable(&self) -> Reason {
-        const PREFIX: &str = "installed but unusable: ";
-        match self {
-            Reason::Said(text) => Reason::Said(format!("{PREFIX}{text}")),
-            Reason::Failed(error) => Reason::around(PREFIX, Arc::clone(error), ""),
-            Reason::Around { before, error, after } => {
-                Reason::around(format!("{PREFIX}{before}"), Arc::clone(error), after.as_str())
+            Reason::Advised { reason, hint } => {
+                reason.write_to(out)?;
+                write_hints(out, std::slice::from_ref(hint))
             }
         }
     }

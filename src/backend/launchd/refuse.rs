@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::backend::launchd::generate;
 use crate::backend::launchd::keep_alive::keeps_alive;
 use crate::backend::launchd::state::exit_of;
-use crate::error::{Error, Occupant, Result, RunReading};
+use crate::error::{Error, Hint, Occupant, Result, RunReading};
 use crate::spec::{DaemonKind, Id};
 
 /// Whether writing `desired` over `on_disk` would give the plist other content, which is what a
@@ -87,9 +87,10 @@ pub(crate) fn changed_during_install(id: &Id, path: &Path) -> Error {
 pub(crate) fn refuse_kept_alive(id: &Id, job: Result<(&Path, &str)>, run: RunReading) -> Result<()> {
     let undecided = |source: Error| Error::Step {
         what: format!(
-            "`--no-stop` was refused and nothing was changed: whether launchd keeps `{id}` alive could not be \
-             read from its job's plist (the `KeepAlive` key)"
+            "`--no-stop` was refused and nothing was changed: goetia could not read from the plist of `{id}` whether \
+             launchd keeps it alive"
         ),
+        hints: Vec::new(),
         source: Box::new(source),
     };
     let (path, text) = job.map_err(undecided)?;
@@ -118,11 +119,11 @@ pub(crate) fn stranded_hold(id: &Id, source: Error) -> Error {
         "the run was not started"
     };
     Error::Step {
-        what: format!(
-            "`launchctl debug` held the next launch of `{id}` and {run}: a launch that took the hold waits \
-             stopped until `goetia daemon stop {id}` ends it, and a hold no launch has taken is consumed by \
-             the next `goetia daemon run {id}`"
-        ),
+        what: format!("`launchctl debug` held the next launch of `{id}`, and {run}"),
+        hints: vec![Hint::new(format!(
+            "Run `goetia daemon stop {id}` to end a launch that took the hold. If none did, the next `goetia daemon run \
+             {id}` uses it"
+        ))],
         source: Box::new(source),
     }
 }
@@ -138,6 +139,7 @@ pub(crate) fn run_unfollowed(id: &Id, pid: u32) -> Error {
             "the `launchctl kickstart` goetia made for it launched process {pid} with no hold on it, so goetia \
              does not follow it"
         ),
+        hints: Vec::new(),
         source: None,
     }
 }
@@ -148,6 +150,7 @@ pub(crate) fn run_ended_without_status(id: &Id) -> Error {
     Error::RunUnrecorded {
         id: id.to_string(),
         reason: "the kernel did not report it".to_string(),
+        hints: Vec::new(),
         source: None,
     }
 }
@@ -165,8 +168,9 @@ pub(crate) fn run_ended_unfollowed(id: &Id, status: Option<i32>) -> Error {
         id: id.to_string(),
         reason: format!(
             "its launch ended before goetia could follow it{status}: its program may have failed to start or \
-             exited at once, or a `goetia daemon stop` or `kill` ended it"
+             exited at once, or a `goetia daemon stop {id}` or `kill` ended it"
         ),
+        hints: Vec::new(),
         source: None,
     }
 }
@@ -184,6 +188,7 @@ pub(crate) fn run_vanished(id: &Id, pid: u32) -> Error {
              could watch it: if it was gone, it was this run's (its program may have failed to start, or a \
              `stop` or `kill` ended it), or a scheduled run that was in flight"
         )),
+        hints: Vec::new(),
         source: Box::new(io::Error::new(
             io::ErrorKind::NotFound,
             format!("process {pid} was gone, or was not the job's launch"),
@@ -214,6 +219,7 @@ pub(crate) fn run_unresumed(id: &Id) -> Error {
     Error::RunUnrecorded {
         id: id.to_string(),
         reason: "it was ended before goetia could resume it".to_string(),
+        hints: Vec::new(),
         source: None,
     }
 }
@@ -225,6 +231,7 @@ pub(crate) fn run_lost(id: &Id, source: Error) -> Error {
         request: format!("launchctl kickstart -p system/{id}"),
         reached: true,
         note: Some("its run could not be waited for".to_string()),
+        hints: Vec::new(),
         source: Box::new(source),
     }
 }

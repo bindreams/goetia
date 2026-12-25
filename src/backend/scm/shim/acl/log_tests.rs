@@ -95,11 +95,11 @@ fn invalid_refusal(log: &Path) -> String {
     }
 }
 
-/// The refusal of `log` for a folder that does not exist, as the report the CLI prints writes it.
+/// The refusal of `log`, for a folder that does not exist or for the path itself, as the report the CLI prints writes it.
 fn missing_refusal(log: &Path) -> String {
     match check(log) {
         Err(e @ (Error::LogFolderMissing(_) | Error::Invalid { .. })) => e.report().to_string(),
-        other => panic!("{} must be refused for a missing folder: {other:?}", log.display()),
+        other => panic!("{} must be refused: {other:?}", log.display()),
     }
 }
 
@@ -545,10 +545,16 @@ fn a_link_at_the_logs_name_is_refused(#[fixture(temp_dir)] dir: &Path) {
     let log = folder.join("app.log");
     junction(&log, &elsewhere);
 
-    let said = invalid_refusal(&log);
+    let said = missing_refusal(&log);
 
-    assert!(said.contains("is a link"), "{said}");
-    assert!(said.contains(&log.display().to_string()), "{said}");
+    assert!(
+        said.ends_with(&format!(
+            "`logs: {}` is a link, which the daemon's log does not follow. Remove it, or name the file the log is to be \
+             in",
+            log.display()
+        )),
+        "{said}"
+    );
 }
 
 #[skuld::test]
@@ -558,9 +564,16 @@ fn a_log_with_two_names_is_refused(#[fixture(temp_dir)] dir: &Path) {
     make_file(&log);
     fs::hard_link(&log, folder.join("other-name")).unwrap();
 
-    let said = invalid_refusal(&log);
+    let said = missing_refusal(&log);
 
-    assert!(said.contains("more than one name"), "{said}");
+    assert!(
+        said.ends_with(&format!(
+            "`logs: {}` has more than one name (a hard link), so appending to it may change a file that is somewhere \
+             else. Delete the extra names, or name another file",
+            log.display()
+        )),
+        "{said}"
+    );
 }
 
 /// A stream is opened through the entry it belongs to, which the check would not see: a junction, or a file that
@@ -670,10 +683,12 @@ fn a_log_on_a_drive_that_is_not_there_is_refused_with_no_folder_to_make() {
         .expect("a drive letter that is not mapped");
     let log = PathBuf::from(format!(r"{letter}:\logs\app.log"));
 
-    let said = invalid_refusal(&log);
+    let said = missing_refusal(&log);
 
     assert!(
-        said.contains(&format!(r"is on {letter}:\, a drive or share that is not there")),
+        said.ends_with(&format!(
+            r"is on {letter}:\, a drive or share that is not there. Name a `logs:` path on a drive or share that is there. Or remove `logs:` to use goetia's own log"
+        )),
         "{said}"
     );
     assert_no_statement(&said);
@@ -727,9 +742,15 @@ fn a_missing_folder_whose_path_is_not_unicode_is_refused_with_no_statement(#[fix
     let unpaired = std::ffi::OsString::from_wide(&[u16::from(b'x'), 0xD800]);
     let log = root.join(unpaired).join("app.log");
 
-    let said = invalid_refusal(&log);
+    let said = missing_refusal(&log);
 
-    assert!(said.contains("not valid Unicode"), "{said}");
+    assert!(
+        said.ends_with(
+            "and goetia does not make it. Its path is not valid Unicode, so no statement can be printed to make it. \
+             Name a `logs:` path that is valid Unicode. Or remove `logs:` to use goetia's own log"
+        ),
+        "{said}"
+    );
     assert_no_statement(&said);
 }
 
@@ -747,6 +768,13 @@ fn a_missing_folder_whose_path_holds_a_control_character_is_printed_escaped_with
 
     assert!(said.contains(r"a\u{85}b"), "{said}");
     assert!(!said.contains('\u{85}'), "{said}");
+    assert!(
+        said.ends_with(
+            "and goetia does not make it. Its path holds a character that is escaped when printed, so no statement can \
+             be printed to make it. Name a `logs:` path with no such character. Or remove `logs:` to use goetia's own log"
+        ),
+        "{said}"
+    );
     assert_no_statement(&said);
 }
 
@@ -760,10 +788,14 @@ fn a_dangling_junction_on_the_way_is_refused_with_no_folder_to_make(#[fixture(te
     fs::remove_dir(&gone).unwrap();
 
     for log in [link.join("app.log"), link.join("app").join("app.log")] {
-        let said = invalid_refusal(&log);
+        let said = missing_refusal(&log);
 
         assert!(
-            said.contains(&format!("{} is a link", display_path(&link).display())),
+            said.ends_with(&format!(
+                "is in a folder that does not exist: {} is a link that leads to nothing, and goetia makes no folder. \
+                 Remove the link, or name another `logs:` path. Or remove `logs:` to use goetia's own log",
+                display_path(&link).display()
+            )),
             "{said}"
         );
         assert_no_statement(&said);

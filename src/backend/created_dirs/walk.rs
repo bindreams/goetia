@@ -17,7 +17,7 @@ use nix::fcntl::{OFlag, open, openat, readlinkat};
 use nix::sys::stat::fstatat;
 use nix::sys::stat::{FileStat, Mode, SFlag, fstat};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, advised};
 
 /// What a walk found.
 pub(super) struct Walk {
@@ -260,7 +260,11 @@ fn open_failure_after_seeing_a_directory(errno: Errno) -> io::Error {
 /// macOS makes.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 fn changed_while_read() -> io::Error {
-    io::Error::other("the path changed while it was being read; running the install again reads it again")
+    advised(
+        io::ErrorKind::Other,
+        "the path changed while it was being read",
+        "Run the install again",
+    )
 }
 
 /// Resolve `dir`, which must be absolute, from `/` one component at a time, on descriptors, following

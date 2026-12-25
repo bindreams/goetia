@@ -10,7 +10,7 @@
 //! just before the disable can reach the marker and be refused by its shim. The marker stands from the
 //! step that places it until the re-run (or an install run again with `--force`) finishes: a failure
 //! before it leaves the task disabled with `enable` and `disable` working, and the verbs refuse after it
-//! with the message of [`unfinished_change`](crate::backend::scm::runs::unfinished_change).
+//! with the message of [`UNFINISHED_CHANGE`](crate::backend::scm::runs::UNFINISHED_CHANGE).
 //!
 //! [`RunInFlight::Leave`] is the same removal without the stop of the runs and without any wait ([`remove_records`]):
 //! a run that is still going keeps its pin, so its records and the marker stay, which is the second state above,
@@ -29,7 +29,7 @@ use crate::backend::scm::manager::{Scm, Uninstalled, shim_exe};
 use crate::backend::scm::runs::{MarkerCheck, PauseKind, RemoveUnheldOutcome, Runs};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::task_xml::TaskXml;
-use crate::error::{Error, RECORD_HOLDERS, Result};
+use crate::error::{Error, Hint, RECORD_HOLDERS, Result};
 use crate::manager::{Budget, RunInFlight};
 use crate::message::{Label, Message, notice};
 use crate::spec::Id;
@@ -61,25 +61,25 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
     };
     let what = match left {
         Left::Unknown => {
-            format!("`{id}` was NOT deleted, and whether it is still enabled is not known. Re-run `{command}` to retry")
+            format!("`{id}` was not deleted, and whether it is still enabled is not known")
         }
         Left::Disabled => {
-            format!("`{id}` was NOT deleted. It is disabled, so nothing starts it. Re-run `{command}` to retry")
+            format!("`{id}` was not deleted. It is disabled, so nothing starts it")
         }
         Left::Records => {
-            format!("`{id}` is deleted, but its run records could not be removed. Re-run `{command}` to remove them")
+            format!("`{id}` is deleted, but its run records could not be removed")
         }
-        Left::LeftoverRecords => format!(
-            "`{id}` is not installed, and run records left for it could not be removed. Re-run `{command}` to remove \
-             them"
-        ),
+        Left::LeftoverRecords => {
+            format!("`{id}` is not installed, and run records left for it could not be removed")
+        }
         Left::LeftoverRecordsUnswept => format!(
-            "`{id}` is not installed, and run records left for it could not be removed; the sweep of shim files \
-             nothing uses was not tried. Re-run `{command}` to remove them and sweep"
+            "`{id}` is not installed, and run records left for it could not be removed. The sweep of shim files \
+             nothing uses was not tried"
         ),
     };
     Error::Step {
         what,
+        hints: vec![Hint::new(format!("Run `{command}` again"))],
         source: Box::new(cause),
     }
 }
@@ -133,7 +133,7 @@ fn left_notice(id: &Id, left: &Path, kind: PauseKind) -> Message {
             format!("{command} them"),
         ),
     };
-    Message::said(Label::Warning, text).hint(&hint)
+    Message::said(Label::Warning, text).hint(hint)
 }
 
 /// The run records of a task that is removed, or of an id that is not installed. Under [`RunInFlight::Stop`] they

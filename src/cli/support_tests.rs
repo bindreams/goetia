@@ -12,6 +12,7 @@ fn rendered(id: Option<Id>) -> String {
     let warnings = [Warning {
         id,
         message: "a message".to_string(),
+        hints: Vec::new(),
     }];
     let mut out: Vec<u8> = Vec::new();
     print_warnings(&warnings, &mut EscapedStream::new(&mut out, Styling::Plain));
@@ -33,6 +34,21 @@ fn a_manifest_level_warning_is_printed_with_no_id() {
 }
 
 #[skuld::test]
+fn a_warnings_hints_are_under_it() {
+    let warnings = [Warning {
+        id: None,
+        message: "a message".to_string(),
+        hints: vec!["write `a`".into(), "or `b\n`".into()],
+    }];
+    let mut out: Vec<u8> = Vec::new();
+    print_warnings(&warnings, &mut EscapedStream::new(&mut out, Styling::Plain));
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "[WARNING] A message.\nHint: Write `a`.\nHint: Or `b\\u{a}`.\n"
+    );
+}
+
+#[skuld::test]
 fn a_subcommand_that_needs_elevation_is_named_in_backticks() {
     let mut err: Vec<u8> = Vec::new();
 
@@ -47,7 +63,7 @@ fn a_subcommand_that_needs_elevation_is_named_in_backticks() {
 
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "[ERROR] `daemon install` requires elevation (root/Administrator): re-run as root or Administrator.\n"
+        "[ERROR] `daemon install` needs root or Administrator rights.\n"
     );
 }
 
@@ -56,6 +72,7 @@ fn a_warning_is_printed_with_control_and_direction_characters_escaped() {
     let warnings = [Warning {
         id: None,
         message: "manifest directory `-f a\nb\u{202e}`".to_string(),
+        hints: Vec::new(),
     }];
     let mut out: Vec<u8> = Vec::new();
     print_warnings(&warnings, &mut EscapedStream::new(&mut out, Styling::Plain));
@@ -86,9 +103,9 @@ fn an_unusable_or_undetermined_entry_is_printed_with_control_and_direction_chara
     assert_eq!(
         String::from_utf8(out).unwrap(),
         concat!(
-            r"[WARNING] `a\u{a}b`: installed but unusable: why\u{1b}[0m.",
+            r"[WARNING] `a\u{a}b` is installed but unusable: why\u{1b}[0m.",
             "\n",
-            r"[WARNING] `c\u{202e}d`: installation state could not be determined: no\u{2028}pe.",
+            r"[WARNING] Cannot tell whether `c\u{202e}d` is installed: no\u{2028}pe.",
             "\n",
             r"[WARNING] All\u{d}gone.",
             "\n",
@@ -144,7 +161,8 @@ fn a_reason_wrapping_a_command_error_keeps_the_lines_of_the_stderr() {
     assert_eq!(
         String::from_utf8(out).unwrap(),
         format!(
-            "[WARNING] `x`: installed but unusable: {shown}\n[WARNING] `y`: installation state could not be determined: {shown}\n[WARNING] {shown}\n"
+            "[WARNING] `x` is installed but unusable: {shown}\n[WARNING] Cannot tell whether `y` is installed: {shown}\n\
+             [WARNING] {shown}\n"
         )
     );
 }

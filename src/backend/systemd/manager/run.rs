@@ -346,6 +346,7 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: Job, ending: JobE
                 request: format!("systemctl start {unit}"),
                 reached: true,
                 note: Some(NO_RECORD.to_string()),
+                hints: Vec::new(),
                 source: Box::new(lacks("an entry of the run: the start job ended with none")),
             })
         }
@@ -373,6 +374,7 @@ fn after_the_request(unit: &str, e: Error) -> Error {
             request: format!("systemctl start {unit}"),
             reached: true,
             note: Some("its run could not be followed in the journal".to_string()),
+            hints: Vec::new(),
             source: Box::new(e),
         },
     }
@@ -515,6 +517,7 @@ impl Run {
         Error::RunUnrecorded {
             id: self.id.to_string(),
             reason,
+            hints: Vec::new(),
             source: source.map(Box::new),
         }
     }

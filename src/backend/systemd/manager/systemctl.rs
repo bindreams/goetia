@@ -186,6 +186,7 @@ fn unran(purpose: Purpose, args: &[&str], error: ClientError) -> Error {
             request,
             reached,
             note: None,
+            hints: Vec::new(),
             source: source.into(),
         }
     } else {
@@ -502,13 +503,13 @@ impl Systemctl {
     pub(super) fn daemon_reload_or_report(&self, id: &str, held: &mut Held) -> Result<()> {
         self.daemon_reload(held).map_err(|e| match e {
             e @ Error::RequestInDoubt { .. } => {
-                e.in_doubt_context(format!("the unit file for `{id}` is on disk, so systemd may not have picked it up yet"))
+                e.in_doubt_context(format!("the unit file for `{id}` is on disk, so systemd may not have picked it up yet"), Vec::new())
             }
             e => Error::Step {
                 what: format!(
                     "the unit file for `{id}` is on disk but `systemctl daemon-reload` failed, so systemd may not have picked it up yet"
                 ),
-                source: Box::new(e),
+                hints: Vec::new(), source: Box::new(e),
             },
         })
     }
@@ -552,6 +553,7 @@ impl Systemctl {
         if !status.success() {
             return Err(Error::Step {
                 what: format!("goetia cannot tell whether this is systemd {SYSTEMD_FLOOR}+"),
+                hints: Vec::new(),
                 source: Box::new(Error::command("systemctl --version", status, &capture.stderr)),
             });
         }
@@ -563,6 +565,7 @@ impl Systemctl {
         if !status.success() {
             return Err(Error::Step {
                 what: format!("goetia cannot tell whether the running systemd is {SYSTEMD_FLOOR}+"),
+                hints: Vec::new(),
                 source: Box::new(Error::command(command(), status, &manager.stderr)),
             });
         }

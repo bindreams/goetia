@@ -129,7 +129,7 @@ fn a_user_that_is_no_account_is_refused_by_its_form() {
         ),
         (
             AccountFault::UidOnWindows { uid: 7 },
-            "`user.id: 7` is a numeric uid, which names no Windows account. Use `user.name`, or `user.id` with a SID.",
+            "`user.id: 7` is a numeric uid, which names no Windows account. Use `user.name`, or `user.id` with a SID",
         ),
         (
             AccountFault::NotAUser {

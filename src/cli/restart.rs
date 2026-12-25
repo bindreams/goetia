@@ -20,7 +20,7 @@ use super::ExitCode;
 use super::messages::Verb;
 use super::support::{WordedVerbCall, run_worded_verb};
 use super::wait::{self, WaitArgs};
-use crate::error::{Error, EscapedStream, Result};
+use crate::error::{Error, EscapedStream, Hint, Result, status_hint};
 use crate::manager::budget::{self, Deadline, budget_for};
 use crate::manager::{Budget, ServiceManager, Step};
 use crate::spec::Id;
@@ -169,53 +169,60 @@ fn stop_leg(requested: Budget, left: Budget) -> Budget {
 /// The stop leg's expiry (the stop, or the exit of the process it stopped, ran
 /// out of budget, or the budget was spent before it was issued), re-worded
 /// before it propagates: it is a stop in doubt, which may have stopped the
-/// daemon. The variant is preserved (exit `4`); the words change because the
+/// daemon. The variant is preserved (exit `4`); the words are added because the
 /// shared texts ([`budget::timed_out`]'s, [`budget::process_timed_out`]'s and
 /// the in-doubt request's) speak for a bare `stop` and do not say the restart
 /// was abandoned or that the daemon may be left down; `waited` is
 /// likewise re-based (see [`as_given`]). Every other failure passes through: a
 /// stop that determinately failed changed nothing and is still exit `1`.
 fn abandoned_before_start(id: &Id, e: Error, given: Option<Budget>) -> Error {
+    let left = |how| format!("restart was abandoned: no start was issued, so `{id}` {how} left stopped");
     e.map_cause(|leaf| match leaf {
         Error::WaitTimeout {
-            id, awaited, waited, ..
-        } => Error::WaitTimeout {
-            waited: as_given(given, waited),
-            recovery: format!(
-                "the restart was abandoned: no start was issued, so `{id}` may be left stopped — \
-                 and the stop was not cancelled, so it may or may not have reached stopped by the \
-                 time you look. `goetia daemon status {id}` shows the manager's current view, and \
-                 `goetia daemon start {id}` brings it back up. Allow longer with `--timeout \
-                 <duration>`, or wait indefinitely with `--no-timeout`."
-            ),
-            id,
+            id: of,
             awaited,
+            waited,
+            note,
+            mut hints,
+        } => Error::WaitTimeout {
+            id: of,
+            awaited,
+            waited: as_given(given, waited),
+            note: format!("{note}. The {}", left("may be")),
+            hints: {
+                hints.push(start_hint(id));
+                hints
+            },
         },
         // SCM confirmed the stop; its process had not exited when the budget ran out.
         Error::ProcessWaitTimeout {
-            id,
+            id: of,
             pid,
             waited,
             terminate_failed,
+            note,
             ..
         } => Error::ProcessWaitTimeout {
-            terminate_failed,
-            waited: as_given(given, waited),
-            recovery: format!(
-                "The restart was abandoned: no start was issued, so `{id}` is left stopped, while its \
-                 process keeps the files it runs in use until it exits. `goetia daemon status {id}` shows \
-                 the manager's current view, and `goetia daemon start {id}` brings it back up. Allow \
-                 longer with `--timeout <duration>`, or wait indefinitely with `--no-timeout`."
-            ),
-            id,
+            id: of,
             pid,
+            waited: as_given(given, waited),
+            terminate_failed,
+            note: format!("{note}. The {}", left("is")),
+            hints: vec![
+                budget::process_exit_hint(id.as_str(), pid, Verb::Restart.subcommand()),
+                start_hint(id),
+            ],
         },
-        e @ Error::RequestInDoubt { .. } => e.in_doubt_context(format!(
-            "the restart was abandoned: no start was issued, so `{id}` may be left stopped. `goetia daemon \
-             status {id}` shows the manager's current view, and `goetia daemon start {id}` brings it back up"
-        )),
+        e @ Error::RequestInDoubt { .. } => e.in_doubt_context(
+            format!("the {}", left("may be")),
+            vec![status_hint(id.as_str()), start_hint(id)],
+        ),
         other => other,
     })
+}
+
+fn start_hint(id: &Id) -> Hint<'static> {
+    Hint::new(format!("Run `goetia daemon start {id}` to start it"))
 }
 
 /// The start leg's [`Leg::Spent`]: the stop *succeeded* (confirmed, under a
@@ -227,17 +234,20 @@ fn abandoned_before_start(id: &Id, e: Error, given: Option<Budget>) -> Error {
 fn spent_before_start(id: &Id, budget: Budget) -> Error {
     match budget::timed_out(id.as_str(), "running", budget) {
         Error::WaitTimeout {
-            id, awaited, waited, ..
-        } => Error::WaitTimeout {
-            recovery: format!(
-                "`{id}` was stopped, and the budget ran out before a start could be issued. The \
-                 restart was abandoned: no start was issued, so `{id}` is left stopped. `goetia \
-                 daemon start {id}` brings it back up. Allow longer with `--timeout <duration>`, \
-                 or wait indefinitely with `--no-timeout`."
-            ),
-            id,
+            id: of,
             awaited,
             waited,
+            mut hints,
+            ..
+        } => Error::WaitTimeout {
+            id: of,
+            awaited,
+            waited,
+            note: format!("`{id}` was stopped, and the time ran out before a start could be issued"),
+            hints: {
+                hints.push(start_hint(id));
+                hints
+            },
         },
         other => other,
     }
@@ -271,8 +281,15 @@ fn after_start_failed(id: &Id, given: Option<Budget>, e: Error) -> Error {
             refused: Box::new(e),
         },
         Error::WaitTimeout { .. } => e.map_cause(reworded),
+        // An open start is not one that failed.
         _ => Error::Step {
-            what: "stopped but failed to restart".to_string(),
+            what: if e.is_indeterminate() {
+                START_UNCONFIRMED
+            } else {
+                "the stop succeeded, but the start failed"
+            }
+            .to_string(),
+            hints: Vec::new(),
             source: Box::new(e),
         },
     }
@@ -286,18 +303,21 @@ fn rewrapped_start_leg(id: &Id, given: Option<Budget>, leaf: Error) -> Error {
             id,
             reason: Box::new(Error::Step {
                 what: after_stop_clause(given).to_string(),
+                hints: Vec::new(),
                 source: reason,
             }),
             recovery,
         },
-        e @ Error::RequestInDoubt { .. } => e.in_doubt_context(start_after_stop_clause(id, given)),
+        e @ Error::RequestInDoubt { .. } => e.in_doubt_context(start_after_stop_clause(id, given), Vec::new()),
         Error::WaitTimeout {
             id,
             awaited,
             waited,
-            recovery,
+            note,
+            hints,
         } => Error::WaitTimeout {
-            recovery: format!("`{id}` was stopped and the start was issued. {recovery}"),
+            note: format!("`{id}` was stopped and the start was issued. {note}"),
+            hints,
             waited: as_given(given, waited),
             id,
             awaited,
@@ -337,12 +357,14 @@ fn start_after_stop_clause(id: &Id, given: Option<Budget>) -> String {
     }
 }
 
+const START_UNCONFIRMED: &str = "the stop succeeded, but the start is not confirmed";
+
 /// What the stop leg established, as the clause a start leg's failure hangs
 /// off. A budget that waited saw `stop` return `Ok`, a confirmed stop; one
 /// that did not wait confirmed nothing and must not claim otherwise.
 fn after_stop_clause(given: Option<Budget>) -> &'static str {
     if waits(given) {
-        "stopped but failed to restart"
+        START_UNCONFIRMED
     } else {
         "the stop was issued without waiting for it, and the start that followed was not determined"
     }

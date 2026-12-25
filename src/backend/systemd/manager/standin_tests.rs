@@ -21,7 +21,7 @@ use crate::backend::client::fake::{Entry, Fake, exited, fail, reply};
 use crate::backend::systemd::generate;
 use crate::backend::{Backend, ReadOutcome};
 use crate::decide::Outcome;
-use crate::error::Error;
+use crate::error::{Error, Hint};
 use crate::manager::conformance::fresh_id;
 use crate::manager::{RunInFlight, ServiceManager, flow};
 use crate::spec::{DaemonSpec, Id};
@@ -1689,6 +1689,20 @@ fn a_timer_alone_clears_its_failed_timer_and_never_touches_the_job_unit(#[fixtur
     );
 }
 
+/// What the error says to do, one hint after another.
+fn advice(e: &Error) -> String {
+    let hints: Vec<String> = e.hints().iter().map(ToString::to_string).collect();
+    hints.join(". ")
+}
+
+/// The hint for a service unit whose listing is not known.
+fn clearing_of_a_service(id: &str) -> String {
+    format!(
+        "If `systemctl list-units --all {id}.service` lists it as failed, run `systemctl reset-failed {id}.service`. \
+         If as activating `auto-restart` or `auto-restart-queued`, run `systemctl stop {id}.service`"
+    )
+}
+
 /// The words of the error a failed clearing is: the daemon is uninstalled, the unit is named with the command
 /// that clears it by hand, and a re-run of the uninstall, which removes nothing and so clears nothing, is not
 /// offered.
@@ -1697,8 +1711,10 @@ fn assert_failed_state_left(e: &Error, id: &str, unit: &str) {
         panic!("a step that could not finish: {e:?}");
     };
     assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
-    assert!(what.contains(&format!("`systemctl reset-failed {unit}`")), "{what}");
-    assert!(!what.to_lowercase().contains("re-run"), "{what}");
+    assert!(!what.contains("systemctl"), "{what}");
+    let advice = advice(e);
+    assert!(advice.contains(&format!("`systemctl reset-failed {unit}`")), "{advice}");
+    assert!(!advice.contains("again"), "{advice}");
 }
 
 /// A `reset-failed` that fails is the call's error, with the daemon uninstalled: its files are gone and the
@@ -1761,15 +1777,11 @@ fn a_refused_stop_of_a_waiting_restart_is_the_calls_error_and_the_daemon_is_unin
             .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
             .expect_err("the stop failed");
 
-        let Error::Step { what, source } = &e else {
+        let Error::Step { what, source, .. } = &e else {
             panic!("{sub}: a step that could not finish: {e:?}");
         };
         assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
-        assert!(what.contains(&format!("`systemctl stop {id}.service`")), "{what}");
-        assert!(
-            what.contains(&format!("`systemctl reset-failed {id}.service`")),
-            "{what}"
-        );
+        assert_eq!(e.hints(), [Hint::new(clearing_of_a_service(&id))], "{sub}");
         assert!(matches!(**source, Error::Command { .. }), "{e:?}");
         assert_eq!(calls_of(&fake).last(), Some(&stop_call(&id)), "{sub}");
         assert!(!unit_path(&id, UnitKind::Service).exists(), "{sub}: uninstalled");
@@ -1800,16 +1812,12 @@ fn a_stop_of_a_waiting_restart_that_did_not_take_is_the_calls_error(#[fixture(sy
             .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
             .expect_err("the restart still waits");
 
-        let Error::Step { what, source } = &e else {
+        let Error::Step { what, source, .. } = &e else {
             panic!("{sub}: a step that could not finish: {e:?}");
         };
         assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
         assert!(what.contains("may still be listed as activating"), "{what}");
-        assert!(what.contains(&format!("`systemctl stop {id}.service`")), "{what}");
-        assert!(
-            what.contains(&format!("`systemctl reset-failed {id}.service`")),
-            "{sub}: {what}"
-        );
+        assert_eq!(e.hints(), [Hint::new(clearing_of_a_service(&id))], "{sub}");
         assert!(matches!(**source, Error::StopUnconfirmed { .. }), "{e:?}");
         assert_eq!(
             calls_of(&fake)[3..],
@@ -1851,14 +1859,11 @@ fn a_clearing_in_doubt_says_the_unit_may_still_be_listed(#[fixture(systemd_group
         let message = e.to_string();
         assert!(message.contains(&format!("`{id}` is uninstalled")), "{message}");
         assert!(message.contains("may still be listed"), "{message}");
-        assert!(
-            message.contains(&format!("`systemctl {verb} {id}.service`")),
-            "{message}"
-        );
-        assert!(
-            message.contains(&format!("`systemctl reset-failed {id}.service`")),
-            "{verb}: {message}"
-        );
+        let clearing = match verb {
+            "reset-failed" => format!("Run `systemctl reset-failed {id}.service` to clear it"),
+            _ => clearing_of_a_service(&id),
+        };
+        assert_eq!(e.hints(), [Hint::new(clearing)], "{verb}");
         assert!(!message.contains("stays listed"), "{message}");
     }
 }
@@ -1900,8 +1905,8 @@ fn a_failed_read_after_the_reload_is_the_calls_error_and_the_other_unit_is_still
     };
     assert_failed_state_left(first, &id, &format!("{id}.service"));
     assert!(
-        first.to_string().contains(&format!("`systemctl stop {id}.service`")),
-        "a service's remedy names the stop of a waiting restart: {first}"
+        advice(first).contains(&format!("`systemctl stop {id}.service`")),
+        "a service's remedy names the stop of a waiting restart: {first:?}"
     );
     assert_failed_state_left(then, &id, &format!("{id}.timer"));
     assert!(paths(&id).iter().all(|p| !p.exists()), "uninstalled");
@@ -1972,7 +1977,7 @@ fn a_failed_reload_names_what_clears_each_removed_unit_and_nothing_is_cleared_af
         }
         let message = e.report().to_string();
         assert!(message.contains(&format!("`{id}` is uninstalled")), "{message}");
-        assert!(message.contains("`systemctl daemon-reload`"), "{message}");
+        assert_eq!(e.hints()[0], Hint::new("Run `systemctl daemon-reload` first"));
         for unit in [format!("{id}.service"), format!("{id}.timer")] {
             assert!(
                 message.contains(&format!("`systemctl reset-failed {unit}`")),
@@ -2030,7 +2035,7 @@ fn a_failed_removal_of_the_job_after_the_timers_names_what_clears_the_timer(#[fi
             !message.contains("still installed"),
             "{case}: no guess at the job: {message}"
         );
-        assert!(message.contains("`systemctl daemon-reload`"), "{case}: {message}");
+        assert_eq!(e.hints()[0], Hint::new("Run `systemctl daemon-reload` first"), "{case}");
         assert!(
             message.contains(&format!("`systemctl reset-failed {id}.timer`")),
             "{case}: {message}"
@@ -2064,12 +2069,13 @@ fn a_failed_clearing_of_a_removed_standin_does_not_say_the_daemon_is_uninstalled
     let Error::Step { what, .. } = &e else {
         panic!("a step that could not finish: {e:?}");
     };
-    assert!(
-        what.contains(&format!("`systemctl reset-failed {id}.service`")),
-        "{what}"
+    assert_eq!(
+        e.hints(),
+        [Hint::new(format!(
+            "Run `systemctl reset-failed {id}.service` to clear it"
+        ))]
     );
     assert!(!what.contains("is uninstalled"), "{what}");
-    assert!(!what.to_lowercase().contains("re-run"), "{what}");
     assert_eq!(standin_text(&id), None);
 }
 
@@ -2178,9 +2184,11 @@ fn an_installs_failed_clearing_is_handed_back_as_its_warning(#[fixture(systemd_g
     let Error::Step { what, .. } = &warning else {
         panic!("a step that could not finish: {warning:?}");
     };
-    assert!(
-        what.contains(&format!("`systemctl reset-failed {id}.service`")),
-        "{what}"
+    assert_eq!(
+        warning.hints(),
+        [Hint::new(format!(
+            "Run `systemctl reset-failed {id}.service` to clear it"
+        ))]
     );
     assert!(what.contains("stand-in"), "{what}");
     assert_eq!(calls_of(&fake).last(), Some(&reset_call(&id)));

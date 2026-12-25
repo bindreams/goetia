@@ -65,17 +65,16 @@ fn a_run_refused_for_a_disabled_task_names_the_cause_and_both_remedies() {
     let disabled = Error::os("start `\\Goetia\\x`", windows::core::Error::from(SCHED_E_TASK_DISABLED));
     let said = disabled_run(disabled, "x");
 
-    let text = said.to_string();
-    assert!(
-        text.contains("`x` is disabled")
-            && text.contains("`x` is being, or did not finish being, installed or uninstalled"),
-        "the cause is named: {text}"
+    assert_eq!(
+        said.to_string(),
+        "`x` is disabled: an install or uninstall of it is under way or did not finish"
     );
-    assert!(
-        text.contains("run the install again with `--force`") && text.contains("`goetia daemon uninstall x`"),
-        "both remedies are named: {text}"
+    assert_eq!(
+        said.hints(),
+        [crate::error::Hint::new(
+            "If nothing is doing that now, run `goetia daemon install --force` with the manifest of `x` or `goetia daemon uninstall x`"
+        )]
     );
-    assert!(!text.contains("enable"), "no `enable`: {text}");
     assert!(com_code(&said) == Some(SCHED_E_TASK_DISABLED), "the cause is kept");
 
     let other = Error::os("start `\\Goetia\\x`", windows::core::Error::from(E_ACCESSDENIED));
@@ -127,6 +126,7 @@ fn only_task_schedulers_not_running_code_says_the_run_had_ended() {
     let ended = Error::os("stop an instance", windows::core::Error::from(SCHED_E_TASK_NOT_RUNNING));
     let wrapped = Error::Step {
         what: "stop `x`".to_owned(),
+        hints: Vec::new(),
         source: Box::new(Error::os(
             "stop an instance",
             windows::core::Error::from(SCHED_E_TASK_NOT_RUNNING),
