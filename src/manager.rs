@@ -86,7 +86,7 @@ pub trait ServiceManager {
     /// [`RunInFlight::Stop`] stops it first, and [`RunInFlight::Leave`] sends it nothing and waits for
     /// nothing of it (`goetia daemon uninstall --no-stop`). The definition and everything that would
     /// start another run are removed either way. With no run in flight the two do the same, so a run
-    /// is never left for want of one. Which backends honour `Leave`, and what each leaves while the
+    /// is never left for want of one, except for a stopped Windows service (below). Which backends honour `Leave`, and what each leaves while the
     /// run lives, is the README's "Uninstalling a daemon".
     ///
     /// **systemd**: a run still in its start job gets a stand-in unit under `/run/systemd/system` (see
@@ -108,7 +108,9 @@ pub trait ServiceManager {
     ///
     /// **Windows service**: a service that has not stopped is disabled and deleted with no STOP. SCM keeps it, marked
     /// for deletion, until it stops. Until then it reads as running and disabled, and an `install` of the id is
-    /// refused with [`Error::MarkedForDeletion`]. Its shim file is left for a later sweep.
+    /// refused with [`Error::MarkedForDeletion`]. Its shim file is left for a later sweep. A stopped service whose shim
+    /// recorded that the command may still be running is deleted under `Leave`, and what still runs is left. `Stop`
+    /// refuses it.
     ///
     /// On Windows a `protocol: plain` service leaves shim files behind (see
     /// `EmbeddedStockShim`), and this removes the ones no other

@@ -49,7 +49,7 @@
 //! retry. A service that ran a shim file also has that file to clean up: `uninstall` holds the
 //! install lock, holds the host's process before the stop, waits for it after the delete, and then
 //! sweeps what nothing references (see `Scm::finish_uninstall`). `--no-stop` accepts the mark: a run in flight is
-//! left, and SCM removes the record once it has stopped.
+//! left, with its shim file, and SCM removes the record once it has stopped.
 //!
 //! **4. A real account needs `SeServiceLogonRight`.** `CreateServiceW`
 //! succeeds without it; the first start then fails with error 1069
@@ -686,13 +686,16 @@ impl Scm {
         }
     }
 
-    /// A service that runs a shim, or that may (see [`plan_uninstall`]), takes the install lock first
-    /// and keeps it to the end, so that no install places or sweeps a file between the stop and the
+    /// Under [`RunInFlight::Stop`], a service that runs a shim, or that may (see [`plan_uninstall`]), takes the
+    /// install lock first and keeps it to the end, so that no install places or sweeps a file between the stop and the
     /// sweep. If the service's host is a shim file by name, its process is held after the service is
     /// disabled, before the stop or the wait for one under way (see [`uninstall_locked`]), and once
     /// the service is stopped and deleted the uninstall waits for that process and sweeps the folders
-    /// the files can be in: see [`Scm::finish_uninstall`]. Anything else is [`uninstall_locked`] alone, and so
-    /// is a service whose run `in_flight` leaves: that run uses the file.
+    /// the files can be in: see [`Scm::finish_uninstall`]. Anything else is [`uninstall_locked`] alone.
+    ///
+    /// Under [`RunInFlight::Leave`] the lock is not taken before the delete: another `uninstall` may hold it while it
+    /// waits for the very run that called this one. A service that had stopped takes it for the sweep alone. One whose
+    /// run is left takes none and sweeps nothing: that run uses the file.
     fn service_uninstall(&self, snapshot: ScmSnapshot, in_flight: RunInFlight) -> Result<()> {
         // An install of the id that this waits for stands if it changed the daemon's kind, as if it had run after.
         let plan = plan_uninstall(snapshot.blob(), in_flight, InstallLock::acquire, || {
@@ -701,16 +704,15 @@ impl Scm {
                 .map(|config| config.executable_path.to_string_lossy().into_owned())
         })?;
         let hold = plan.hold();
-        let UninstallPlan {
-            lock: _lock,
-            answer,
-            host,
-        } = plan;
+        let UninstallPlan { lock, answer, host } = plan;
         // `uninstall_locked` opens its own handles, and its delete needs this one closed: an open
         // handle leaves the service only marked for deletion.
         let id = snapshot.into_id();
         let uninstalled = self.service_remove(&id, &answer, hold, in_flight)?;
-        self.after_uninstall(&id, uninstalled, host, || Ok(()))
+        self.after_uninstall(&id, uninstalled, host, || match in_flight {
+            RunInFlight::Stop => Ok(lock),
+            RunInFlight::Leave => InstallLock::acquire().map(Some),
+        })
     }
 
     /// The service stopped and deleted, with its process held (`hold`) for the caller to wait for, or, where `in_flight`
@@ -1972,10 +1974,9 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// the record is removed, which is what `uninstall` is for. A second `uninstall` racing the first
 /// can meet 1060 at the first open.
 ///
-/// Under [`RunInFlight::Leave`] a service that has not stopped once it is disabled ([`uninstall_run_on`]) is deleted as it
-/// is: no STOP, no hold, no wait. SCM then keeps the record, marked for deletion, until the service stops, and the
-/// disable keeps a crash from restarting it (measured). One that was marked before is left as it was found. One
-/// that has stopped is uninstalled as under [`RunInFlight::Stop`].
+/// Under [`RunInFlight::Leave`] the service is deleted as it is once it is disabled ([`uninstall_run_on`]): no STOP, no
+/// hold, no wait. If it has not stopped, SCM keeps the record, marked for deletion, until it does, and the disable
+/// keeps a crash from restarting it (measured). One that was marked before is left as it was found.
 ///
 /// With `hold`, the service's process is held once it is disabled: just before each STOP, once the
 /// state has settled, or at once for a service already `STOP_PENDING`, with no STOP of ours. It is
@@ -2030,7 +2031,7 @@ fn uninstall_locked(
     // Closed before the delete: an open handle would keep the record after it.
     drop(actor);
     if marked {
-        return Ok(Uninstalled::Left);
+        return Ok(uninstalled);
     }
 
     let service = match scm.open_service(id.as_str(), ServiceAccess::DELETE) {
@@ -2125,7 +2126,14 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
     }
 }
 
-/// What an uninstall does with the run of the service `actor` watches.
+/// What an uninstall does with the run of the service `actor` watches, once the service is disabled, so that a
+/// `STOPPED` stays one.
+///
+/// Under [`RunInFlight::Stop`] it is `stop`, whose result is the process held. Under [`RunInFlight::Leave`] nothing is
+/// registered, sent or waited for: the state is read once, and in any state but `STOPPED` the run is left, whatever its
+/// process is doing. A `STOPPED` one is not judged by its record: what an incomplete stop left running is left too.
+///
+/// `marked` and `previous` are what the disable found, which a failure tells.
 pub(super) fn uninstall_run_on<A: super::wait::ScmActor, P>(
     actor: &mut A,
     id: &Id,
@@ -2134,20 +2142,21 @@ pub(super) fn uninstall_run_on<A: super::wait::ScmActor, P>(
     in_flight: RunInFlight,
     stop: impl FnOnce(&mut A) -> Result<HoldOutcome<P>>,
 ) -> Result<Uninstalled<P>> {
-    if in_flight == RunInFlight::Leave {
-        let status = actor.query_status().map_err(|e| {
-            uninstall_failed(
+    match in_flight {
+        RunInFlight::Stop => stop(actor).map(|process| Uninstalled::Deleted { process }),
+        RunInFlight::Leave => match actor.query_status() {
+            Ok(status) if status.state == QueriedState::Stopped => Ok(Uninstalled::Deleted {
+                process: HoldOutcome::NoProcess,
+            }),
+            Ok(_) => Ok(Uninstalled::Left),
+            Err(e) => Err(uninstall_failed(
                 id,
                 in_flight,
                 &UninstallFailure::RunLeft { marked, previous },
                 Error::os(format!("query status for `{id}`"), e),
-            )
-        })?;
-        if status.state != QueriedState::Stopped {
-            return Ok(Uninstalled::Left);
-        }
+            )),
+        },
     }
-    stop(actor).map(|process| Uninstalled::Deleted { process })
 }
 
 /// How far a successful [`uninstall_locked`] got.
@@ -2157,9 +2166,8 @@ pub(super) enum Uninstalled<P> {
     /// ran is running or will start again, once the process SCM reported has exited. `process` is
     /// what holding it came to: never an expiry, since the hold has no bound.
     Deleted { process: HoldOutcome<P> },
-    /// Nothing of this call's is left to wait for: the service was already gone (1060), or someone
-    /// else had marked it for deletion, so it was stopped but not deleted by this call. What it ran
-    /// is left for the next sweep.
+    /// There is nothing to wait for or sweep: the service was already gone (1060), or its run was left
+    /// ([`RunInFlight::Leave`]) and still uses its shim file, which the next sweep after the run removes.
     Left,
 }
 
@@ -2167,7 +2175,7 @@ pub(super) enum Uninstalled<P> {
 
 /// What an uninstall settles before it opens SCM.
 pub(super) struct UninstallPlan<L> {
-    /// The install lock, held to the end, for a service that runs a shim or may.
+    /// The install lock, held to the end, for a service that runs a shim or may. `None` under [`RunInFlight::Leave`].
     pub(super) lock: Option<L>,
     pub(super) answer: ShimAnswer,
     /// What [`registered_shim`] read, for a service judged to run a shim.
@@ -2182,8 +2190,8 @@ impl<L> UninstallPlan<L> {
     }
 }
 
-/// Whether an uninstall takes the install lock: for a blob that is `protocol: plain` and for one that will
-/// not decode, whose service may run a shim whatever its image says.
+/// Whether an uninstall that stops the service takes the install lock: for a blob that is `protocol: plain` and for one
+/// that will not decode, whose service may run a shim whatever its image says.
 fn takes_install_lock(blob: std::result::Result<&Blob, &Arc<Error>>) -> bool {
     blob.map_or(true, |blob| generate::hosted(&blob.spec))
 }
@@ -2191,17 +2199,24 @@ fn takes_install_lock(blob: std::result::Result<&Blob, &Arc<Error>>) -> bool {
 /// `acquire` the lock if the blob says the service may run a shim, and only then read the service's
 /// `image` for [`shim_answer`] and for the host: an install in progress is about to change what that
 /// read finds, and it is cached for the rest of the uninstall.
+///
+/// Under [`RunInFlight::Leave`] no lock is taken here (see [`Scm::service_uninstall`]), so the host may be the one an
+/// install in progress replaces. It only says whether there is a file to sweep and in which folder: what is swept is
+/// decided under the lock.
 pub(super) fn plan_uninstall<L>(
     blob: std::result::Result<&Blob, &Arc<Error>>,
-    _in_flight: RunInFlight,
+    in_flight: RunInFlight,
     acquire: impl FnOnce() -> Result<L>,
     image: impl Fn() -> Result<String>,
 ) -> Result<UninstallPlan<L>> {
-    let lock = takes_install_lock(blob).then(acquire).transpose()?;
+    let lock = match in_flight {
+        RunInFlight::Stop => takes_install_lock(blob).then(acquire).transpose()?,
+        RunInFlight::Leave => None,
+    };
     let answer = shim_answer(blob, || image().ok());
     debug_assert!(
-        lock.is_some() || !answer.judges_stop_record(),
-        "a service judged to run a shim is uninstalled under the lock"
+        lock.is_some() || !answer.judges_stop_record() || in_flight == RunInFlight::Leave,
+        "a service judged to run a shim is stopped under the lock"
     );
     let host = if answer.judges_stop_record() {
         registered_shim(image())
@@ -2422,16 +2437,17 @@ impl Scm {
 
     /// What follows an `uninstall_locked` that succeeded: [`Self::finish_uninstall`] for a service it
     /// deleted whose host is a shim file or could not be read. A host that is not a shim file has
-    /// nothing to wait for or sweep, and no cleanup to report, and a service it left was not deleted.
+    /// nothing to wait for or sweep, and no cleanup to report, and neither has a service it left. `lock` is
+    /// [`Self::finish_uninstall`]'s.
     fn after_uninstall<L>(
         &self,
         id: &Id,
         uninstalled: Uninstalled<Held>,
         host: Result<Option<PathBuf>>,
-        _lock: impl FnOnce() -> Result<L>,
+        lock: impl FnOnce() -> Result<L>,
     ) -> Result<()> {
         match (uninstalled, host.transpose()) {
-            (Uninstalled::Deleted { process }, Some(host)) => self.finish_uninstall(id, host, process),
+            (Uninstalled::Deleted { process }, Some(host)) => self.finish_uninstall(id, host, process, lock),
             _ => Ok(()),
         }
     }
@@ -2460,10 +2476,19 @@ impl Scm {
     /// stock providers fail their sweep on the same cause, which is then reported once; for another
     /// provider it is told beside a failure of the cleanup, see [`finished_cleanup`].
     ///
+    /// `lock` gives the install lock, asked for right before the read of what references the files: the one the caller
+    /// has held since before the stop, or one taken now. One that cannot be taken is a failure of the cleanup.
+    ///
     /// A failure here leaves the service deleted, and says so, naming each file that remains and
     /// what removes it: see [`left_behind`]. A file kept because a service names it or a process
     /// runs it is in use, and is skipped without an error: the next sweep removes it once it is free.
-    fn finish_uninstall(&self, id: &Id, host: Result<PathBuf>, process: HoldOutcome<Held>) -> Result<()> {
+    fn finish_uninstall<L>(
+        &self,
+        id: &Id,
+        host: Result<PathBuf>,
+        process: HoldOutcome<Held>,
+        lock: impl FnOnce() -> Result<L>,
+    ) -> Result<()> {
         let (host, unread) = match host {
             Ok(host) => (Some(normalise(&host)), None),
             Err(e) => (None, Some(e)),
@@ -2524,6 +2549,13 @@ impl Scm {
         if host.is_none() {
             return finish(failures, false);
         }
+        let _lock = match lock() {
+            Ok(lock) => lock,
+            Err(e) => {
+                failures.push(e.into());
+                return finish(failures, false);
+            }
+        };
         // After the wait: what has exited no longer references its file.
         let referenced = match referenced_hosts(&*self.tasks) {
             Ok(referenced) => referenced,
@@ -2762,11 +2794,14 @@ fn uninstall_failed(id: &Id, in_flight: RunInFlight, state: &UninstallFailure, c
         } => {
             let (text, restore) = disabled(*previous);
             let mut hints = vec![Hint::new(format!(
-                "If you know that the daemon's processes are gone, run `sc.exe delete {id}`"
+                "To remove the service and leave whatever still runs, run `{}`",
+                uninstall_command(id, RunInFlight::Leave)
             ))];
             hints.extend(restore);
             (
-                format!("{text}. `uninstall` fails the same way while SCM holds the record of this stop"),
+                format!(
+                    "{text}. `uninstall` without `--no-stop` fails the same way while SCM holds the record of this stop"
+                ),
                 hints,
             )
         }

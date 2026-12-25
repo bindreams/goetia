@@ -2033,7 +2033,7 @@ fn a_service_uninstall_with_an_unusable_task_scheduler_reports_the_leftover_shim
     let host = PathBuf::from(format!(r"C:\app\goetia-shim-{SHIM_HEX}.exe"));
 
     let said = scm
-        .finish_uninstall(&id, Ok(host), HoldOutcome::NoProcess)
+        .finish_uninstall(&id, Ok(host), HoldOutcome::NoProcess, || Ok(()))
         .expect_err("the cleanup could not finish")
         .report()
         .to_string();
