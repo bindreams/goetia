@@ -7,8 +7,8 @@ use std::sync::mpsc;
 use super::*;
 use crate::backend::scm::shim::run::os::fake::{
     AskReply, Fake, FakeGuard, FakeProcess, KillReply, Op, ProcessCall, TreeWaitReply, WaitReply, WaiterEnd,
-    ask_beside_sent, ask_io, ask_may_have_started, ask_no_console, ask_not_yet, ask_unassessable, ask_untold,
-    tree_kill_refused, try_wait_failed, wait_failed, wait_failed_with_code, wait_tree_failed,
+    ask_beside_sent, ask_io, ask_may_have_started, ask_no_console, ask_not_yet, ask_out_of_time, ask_unassessable,
+    ask_untold, tree_kill_refused, try_wait_failed, wait_failed, wait_failed_with_code, wait_tree_failed,
 };
 use crate::backend::scm::shim::run::test_support::{
     assert_failures, assert_one_failure, began, fallback_refused_failure, supervisor, tree_refused_failure,
@@ -2083,6 +2083,28 @@ fn an_ask_that_is_not_yet_possible_with_the_timeout_spent_is_not_asked_again() {
         [format!("{}0s to exit", asking_prefix("Ctrl+C"))],
         "a timeout that is spent leaves nothing to give"
     );
+}
+
+/// The same where the `timeout` runs out between the shim's check and cosca's: cosca then starts no proxy and says so.
+#[skuld::test]
+fn an_ask_that_the_spent_timeout_kept_from_being_made_is_told_as_never_asked() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::OutOfTime);
+
+    let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::ZERO)));
+
+    assert!(matches!(outcome, WaitOutcome::Stopping { .. }));
+    assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
+    assert_failures(
+        &fake.take_failures(),
+        ID,
+        &failure_line(format!(
+            "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked",
+            Chain(&ask_out_of_time())
+        )),
+    );
+    assert_eq!(fake.take_warnings(), Vec::<String>::new());
+    let _ = fake.take_infos();
 }
 
 /// A `timeout` that runs out while the daemon is being asked again ends the asking, and the teardown follows. The
