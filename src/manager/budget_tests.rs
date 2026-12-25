@@ -172,7 +172,7 @@ fn a_process_that_outlives_the_budget_after_a_confirmed_stop_says_so() {
     let e = process_timed_out("frpc", 4242, Budget::Bounded(Duration::from_secs(1)), None);
 
     let expected = "`frpc` is stopped, but its process 4242 had not exited within 1s. The files it runs stay in use until it exits";
-    let hint = "Wait until process 4242 has exited before you replace the files it runs. To have `stop` wait longer next \
+    let hint = "Wait until process 4242 has exited before you replace the files it runs. To have `goetia daemon stop frpc` wait longer next \
                 time, pass `--timeout <duration>` or `--no-timeout`";
     assert_eq!(e.to_string(), expected);
     assert_eq!(e.report().to_string(), format!("{expected}. {hint}"));
@@ -197,7 +197,7 @@ fn a_process_that_could_not_be_terminated_says_so_when_it_outlives_the_budget() 
         "`frpc` is stopped, but its process 4242 had not exited within 1s, and terminating it failed: {terminate_failed}. \
          The files it runs stay in use until it exits"
     );
-    let hint = "Wait until process 4242 has exited before you replace the files it runs. To have `stop` wait longer next \
+    let hint = "Wait until process 4242 has exited before you replace the files it runs. To have `goetia daemon stop frpc` wait longer next \
                 time, pass `--timeout <duration>` or `--no-timeout`";
     assert_eq!(e.to_string(), expected);
     assert_eq!(e.report().to_string(), format!("{expected}. {hint}"));

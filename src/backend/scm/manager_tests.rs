@@ -178,7 +178,8 @@ fn the_scm_undetermined_recovery_names_both_causes_and_not_uninstall() {
                 "Run the command as Administrator"
             } else {
                 "Resolve that failure and run the command again"
-            },
+            }
+            .into(),
             "{raw}"
         );
     }
@@ -316,7 +317,7 @@ fn an_aggregate_standing_for_one_service_names_it() {
             assert_eq!(name.as_deref(), Some("MsSecFlt"));
             assert_eq!(
                 reason,
-                named_unreadable_notice(one.detail, one.recovery.as_deref()),
+                named_unreadable_notice(one.detail, one.recovery),
                 "the entry carries the notice verbatim"
             );
         }
@@ -369,7 +370,7 @@ fn a_named_entry_offers_the_same_remedy_status_renders() {
         };
         let reason = reason.to_string();
         assert!(
-            reason.contains(&recovery),
+            reason.contains(recovery.text()),
             "`list` and `status` answer one condition once (access_denied={access_denied}): {reason}"
         );
     }
@@ -455,7 +456,7 @@ fn a_failed_parameters_read_keeps_its_rendered_cause() {
     assert!(
         carried
             .recovery
-            .is_some_and(|r| r == "Run the command as Administrator"),
+            .is_some_and(|r| r == "Run the command as Administrator".into()),
         "the remedy the errno earned travels with the cause"
     );
 }
@@ -481,7 +482,9 @@ fn a_wrapped_parameters_read_failure_keeps_the_inner_cause_and_remedy() {
         "read the parameters: failed to read the key: unreadable"
     );
     assert!(
-        parts.recovery.is_some_and(|r| r == "Run the command as Administrator"),
+        parts
+            .recovery
+            .is_some_and(|r| r == "Run the command as Administrator".into()),
         "the remedy of the inner `Undetermined` travels"
     );
 }
@@ -494,14 +497,14 @@ fn no_aggregate_entry_is_emitted_when_nothing_was_unreadable() {
     assert!(unreadable_aggregate(Vec::new()).is_none());
 }
 
-/// The count covers every read that failed, so it names no cause, and offers elevation only on the condition that it was
-/// missing. A named entry has one cause, and the remedy [`undetermined`] chose for it. Both are one sentence and a hint.
+/// The count covers every read that failed, so it names no cause, and offers elevation only to a command
+/// that did not run as Administrator. A named entry has one cause, and the remedy [`undetermined`] chose for it. Both are one sentence and a hint.
 #[skuld::test]
 fn an_unreadable_notice_says_what_it_stands_for_and_its_remedy_is_a_hint() {
     let denied = denied("MsSecFlt");
     let printed = |reason: Reason| Message::new(Label::Warning, |sink| reason.write_to(sink)).compose(Styling::Plain);
     assert_eq!(
-        printed(named_unreadable_notice(denied.detail, denied.recovery.as_deref())),
+        printed(named_unreadable_notice(denied.detail, denied.recovery)),
         "[WARNING] Failed to open HKLM\\...\\MsSecFlt\\Parameters: denied, so whether this service is one of \
          goetia's is unknown.\n\
          Hint: Run the command as Administrator.\n"
@@ -925,7 +928,7 @@ fn a_refusal_forgets_the_answer_of_its_account_or_every_answer_when_it_names_non
 /// answer is forgotten. The test ends the lookup.
 #[skuld::test]
 fn a_refused_accounts_lookup_that_does_not_answer_has_failed() {
-    let host = command(r"C:pppp.exe");
+    let host = command(r"C:\app\app.exe");
     let (provider, _) = FakeProvider::new(host.clone(), host);
     let prompt = identity::Stated::answering(vec![Ok("first".to_owned()), Ok("second".to_owned())]);
     let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());
@@ -1407,7 +1410,7 @@ fn a_failed_hold_keeps_the_class_of_the_goetia_error_the_read_carried() {
     let read = Error::Undetermined {
         id: "frpc".to_string(),
         reason: Box::new(Error::os("read", std::io::Error::other("SCM did not answer"))),
-        recovery: "re-run".to_string(),
+        recovery: "re-run".into(),
     };
 
     let error = hold_failed(&Id::try_from("frpc").unwrap(), std::io::Error::other(read));

@@ -24,9 +24,11 @@ use std::time::Duration;
 use cosca::Containment;
 use cosca::containment::TreeDrain;
 use cosca::error::ChildFate;
+use cosca::stop::SendOutcome;
 
-use super::{Channels, LogKind, Os, Severity, Spawned};
+use super::{AskError, Channels, LogKind, Os, Severity, Spawned};
 use crate::backend::scm::shim::run::logging::Log;
+use crate::error::advised;
 
 /// The message of the usual refused thread: `io::Error::other(NO_THREAD)`.
 pub(crate) const NO_THREAD: &str = "no thread may be made (fake)";
@@ -38,13 +40,20 @@ const WAIT_TREE_FAILED: &str = "the wait for the tree failed (fake)";
 const ASK_IO: &str = "the proxy could not be started (fake)";
 const ASK_MAY_HAVE_STARTED: &str = "the proxy may have run (fake)";
 const ASK_UNASSESSABLE: &str = "whether the event was sent is unknown (fake)";
-const ASK_UNSUPPORTED: &str = "the daemon has no console yet (fake)";
+const ASK_NOT_YET: &str = "the daemon has no console yet (fake)";
+const ASK_NO_CONSOLE: &str = "the daemon finished starting without a console (fake)";
+const ASK_UNTOLD: &str = "whether the daemon has finished starting is unknown (fake)";
+const ASK_READ_FAILED: &str = "the read of its start-up state failed (fake)";
+const ASK_FOUND_EXITED: &str = "the daemon had exited when cosca looked (fake)";
+const ASK_BESIDE_SENT: &str = "a check after the send failed (fake)";
 /// The error a failing append fails with.
 pub(crate) const APPEND_FAILED: &str = "the append failed (fake)";
 /// The error a failing [`Os::open_log`] fails with.
 pub(crate) const OPEN_LOG_FAILED: &str = "the log could not be opened (fake)";
 
 pub(crate) const HOLD_FAILED: &str = "the log could not be held (fake)";
+/// What to do about [`HOLD_FAILED`], as the error of a linked default log says it.
+pub(crate) const HOLD_HINT: &str = "Mend the fake";
 
 /// A refused [`Spawned::kill`].
 pub(crate) fn kill_refused() -> cosca::error::Error {
@@ -75,13 +84,30 @@ pub(crate) fn ask_io() -> cosca::error::Error {
     cosca::error::Error::Io(io::Error::other(ASK_IO))
 }
 
-pub(crate) fn ask_unsupported() -> cosca::error::Error {
+fn ask_unsupported(detail: &str, source: Option<cosca::error::Error>) -> cosca::error::Error {
     cosca::error::Error::Unsupported {
         op: "terminate_tree".to_owned(),
         platform: "windows",
-        detail: ASK_UNSUPPORTED.to_owned(),
-        source: None,
+        detail: detail.to_owned(),
+        source: source.map(Arc::new),
     }
+}
+
+pub(crate) fn ask_not_yet() -> cosca::error::Error {
+    ask_unsupported(ASK_NOT_YET, None)
+}
+
+pub(crate) fn ask_no_console() -> cosca::error::Error {
+    ask_unsupported(ASK_NO_CONSOLE, None)
+}
+
+pub(crate) fn ask_untold() -> cosca::error::Error {
+    let read = cosca::error::Error::Io(io::Error::other(ASK_READ_FAILED));
+    ask_unsupported(ASK_UNTOLD, Some(read))
+}
+
+pub(crate) fn ask_beside_sent() -> cosca::error::Error {
+    cosca::error::Error::Io(io::Error::other(ASK_BESIDE_SENT))
 }
 
 pub(crate) fn ask_may_have_started() -> cosca::error::Error {
@@ -160,26 +186,38 @@ pub(crate) enum KillReply {
     Panics,
 }
 
-/// What a [`Spawned::terminate_tree`] answers, by the contract the supervisor reads (`stop_bus`'s
-/// `judge_ask`). A variant names the `cosca::error::Error` it answers with (none: `Ok`), and what else the `Fake`
-/// does when it answers.
+/// What a [`Spawned::terminate_tree`] answers: the outcome and the error stated beside each variant, and what else the
+/// `Fake` does when it answers.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AskReply {
+    /// `Ok`.
     Sent,
-    /// The daemon exits with this code.
+    /// `Ok`. The daemon exits with this code.
     SentAndExits(i32),
+    /// `Sent`, with an error beside it.
+    SentWithError,
+    /// `NotSent`: an `Io`.
     Io,
-    Unsupported,
+    /// `NotSent`: an `Unsupported` with no source.
+    NoConsole,
+    /// `NotSent`: an `Unsupported` whose source is a failed read of the daemon.
+    Untold,
+    /// `NotSent`: an `Unassessable`. The daemon has exited with this code while the waiter's report of it lags.
+    FoundExited(i32),
+    /// `NotYet`: an `Unsupported` with no source, as for the next three.
+    NotYet,
     /// The daemon exits meanwhile with this code.
-    UnsupportedAndExits(i32),
+    NotYetAndExits(i32),
     /// The daemon has exited with this code while the waiter's report of it lags: only a read of the process itself
     /// ([`Spawned::try_wait`]) shows it.
-    UnsupportedAndExitedUnreported(i32),
+    NotYetAndExitedUnreported(i32),
+    /// `Unknown`.
     MayHaveStarted,
+    /// `Unknown`.
     Unassessable,
     /// The wait on the process fails; the daemon is not ended.
-    UnsupportedAndWaitFails,
-    /// The daemon has exited with this code.
+    NotYetAndWaitFails,
+    /// `Unknown`. The daemon has exited with this code.
     UnassessableAndExited(i32),
 }
 
@@ -263,6 +301,8 @@ struct ProcState {
     report_held: bool,
     tree_waits: VecDeque<TreeWaitReply>,
     calls: Vec<ProcessCall>,
+    /// The bound each ask was given, in order.
+    ask_bounds: Vec<Duration>,
     exit: Option<ExitStatus>,
     killed: bool,
     /// Whether the process had already ended when the first kill or tree kill reached it, replied to or not.
@@ -299,7 +339,7 @@ impl Proc {
     }
 
     /// Block until the process is ended and its report is not held, or the wait is made to fail
-    /// ([`AskReply::UnsupportedAndWaitFails`]); its status.
+    /// ([`AskReply::NotYetAndWaitFails`]); its status.
     fn wait_ended(&self) -> Result<ExitStatus, cosca::error::Error> {
         let state = self
             .ended
@@ -330,6 +370,7 @@ impl FakeProcess {
                 report_held: false,
                 tree_waits: VecDeque::new(),
                 calls: Vec::new(),
+                ask_bounds: Vec::new(),
                 exit: None,
                 killed: false,
                 ended_at_teardown: None,
@@ -422,6 +463,11 @@ impl FakeProcess {
     /// Every ask, tree wait and kill made on the process, in order.
     pub(crate) fn calls(&self) -> Vec<ProcessCall> {
         lock(&self.0.state).calls.clone()
+    }
+
+    /// The bound each ask was given, in order.
+    pub(crate) fn ask_bounds(&self) -> Vec<Duration> {
+        lock(&self.0.state).ask_bounds.clone()
     }
 
     /// End the process by hand, as it would end on its own: the part of a test that does what the
@@ -555,48 +601,54 @@ impl Spawned for Instance {
         self.kill_with("send_kill_tree", tree_kill_refused, reply)
     }
 
-    fn terminate_tree(&self) -> Result<(), cosca::error::Error> {
+    fn terminate_tree(&self, timeout: Duration) -> Result<(), AskError> {
         self.count(Op::Ask);
         self.record(ProcessCall::Ask);
         // The proxy takes long enough for the waiter's report to have come in.
         self.proc.release_report();
         let reply = {
             let mut state = lock(&self.proc.state);
+            state.ask_bounds.push(timeout);
             state.asks.pop_front().or(state.asking_always)
         };
         let Some(reply) = reply else {
             self.unstated("terminate_tree")
         };
+        let exited_unreported = |code| {
+            let mut state = lock(&self.proc.state);
+            state.report_held = true;
+            state.exit = Some(status(code));
+        };
         match reply {
-            AskReply::Sent => Ok(()),
-            AskReply::SentAndExits(code) => {
+            AskReply::SentAndExits(code) | AskReply::NotYetAndExits(code) | AskReply::UnassessableAndExited(code) => {
                 self.proc.end(status(code));
-                Ok(())
             }
-            AskReply::Io => Err(ask_io()),
-            AskReply::Unsupported => Err(ask_unsupported()),
-            AskReply::UnsupportedAndExits(code) => {
-                self.proc.end(status(code));
-                Err(ask_unsupported())
-            }
-            AskReply::UnsupportedAndExitedUnreported(code) => {
-                let mut state = lock(&self.proc.state);
-                state.report_held = true;
-                state.exit = Some(status(code));
-                Err(ask_unsupported())
-            }
-            AskReply::UnsupportedAndWaitFails => {
+            AskReply::NotYetAndExitedUnreported(code) | AskReply::FoundExited(code) => exited_unreported(code),
+            AskReply::NotYetAndWaitFails => {
                 lock(&self.proc.state).wait_fails = true;
                 self.proc.ended.notify_all();
-                Err(ask_unsupported())
             }
-            AskReply::MayHaveStarted => Err(ask_may_have_started()),
-            AskReply::Unassessable => Err(ask_unassessable()),
-            AskReply::UnassessableAndExited(code) => {
-                self.proc.end(status(code));
-                Err(ask_unassessable())
-            }
+            _ => {}
         }
+        let (error, outcome) = match reply {
+            AskReply::Sent | AskReply::SentAndExits(_) => return Ok(()),
+            AskReply::SentWithError => (ask_beside_sent(), SendOutcome::Sent),
+            AskReply::Io => (ask_io(), SendOutcome::NotSent),
+            AskReply::NoConsole => (ask_no_console(), SendOutcome::NotSent),
+            AskReply::Untold => (ask_untold(), SendOutcome::NotSent),
+            AskReply::FoundExited(_) => {
+                let detail = ASK_FOUND_EXITED.to_owned();
+                let found = cosca::error::Error::Unassessable { detail, source: None };
+                (found, SendOutcome::NotSent)
+            }
+            AskReply::NotYet
+            | AskReply::NotYetAndExits(_)
+            | AskReply::NotYetAndExitedUnreported(_)
+            | AskReply::NotYetAndWaitFails => (ask_not_yet(), SendOutcome::NotYet),
+            AskReply::MayHaveStarted => (ask_may_have_started(), SendOutcome::Unknown),
+            AskReply::Unassessable | AskReply::UnassessableAndExited(_) => (ask_unassessable(), SendOutcome::Unknown),
+        };
+        Err(AskError { error, outcome })
     }
 
     fn wait_tree_timeout(&self, timeout: Duration) -> Result<TreeDrain, cosca::error::Error> {
@@ -788,7 +840,7 @@ impl Fake {
         lock(&self.shared.state).append_failures.push(path.to_path_buf());
     }
 
-    /// The next `hold_default` of `path` fails with [`HOLD_FAILED`].
+    /// The next `hold_default` of `path` fails with [`HOLD_FAILED`] and [`HOLD_HINT`].
     pub(crate) fn will_fail_hold(&self, path: &Path) {
         lock(&self.shared.state).hold_failures.push(path.to_path_buf());
     }
@@ -1106,7 +1158,7 @@ impl Channels for Fake {
         match state.hold_failures.iter().position(|failing| failing == path) {
             Some(i) => {
                 state.hold_failures.remove(i);
-                Err(io::Error::other(HOLD_FAILED))
+                Err(advised(io::ErrorKind::Other, HOLD_FAILED, HOLD_HINT))
             }
             None => {
                 if !state.held_defaults.iter().any(|held| held == path) {

@@ -625,7 +625,7 @@ fn a_failed_read_after_a_refused_open_is_the_reads_class_and_tells_the_open() {
     let read = Error::Undetermined {
         id: ID.to_string(),
         reason: Box::new(Error::os("read", io::Error::other("manager read failed"))),
-        recovery: "re-run".to_string(),
+        recovery: "re-run".into(),
     };
     let mut target = Scripted::new([Some(100)], [Open::Fails])
         .failing_read(2)
@@ -655,7 +655,7 @@ fn a_carried_error_inside_the_refused_open_keeps_its_stderr_and_remedy() {
 service"
                 .to_string(),
         }),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
     let mut target = Scripted::new([Some(100)], [Open::FailsCarrying(open)]).failing_read(2);
 

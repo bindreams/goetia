@@ -6,7 +6,7 @@
 
 use crate::blob::{self, Blob};
 use crate::diff;
-use crate::error::Reason;
+use crate::error::{Hint, Reason};
 use crate::spec::{DaemonSpec, Id};
 
 // Ownership ===========================================================================================================
@@ -49,7 +49,10 @@ pub enum Ownership {
     ///
     /// `reason` is the failure itself, so its chain stays typed; `recovery` is the action that
     /// unblocks the id, or `None` when discovery names none — a drop-in that cannot be read.
-    OursUnusable { reason: Reason, recovery: Option<String> },
+    OursUnusable {
+        reason: Reason,
+        recovery: Option<Hint<'static>>,
+    },
     /// A Goetia-marked service the manager found at this id, whose embedded spec names the
     /// different daemon `installed`: a manager that matches ids case-insensitively answers a
     /// request for `FRPC` with `frpc`'s service. Refused unconditionally — see `decide`.
@@ -61,13 +64,13 @@ pub enum Ownership {
 
 // Recovery ============================================================================================================
 
-/// The way out of a refusal goetia itself has no action for.
+/// What is in the way of a refusal goetia itself has no action for, and the way out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recovery {
     /// What is in the way, a sentence of its own to follow the refusal; `None` where the refusal says it.
     pub note: Option<String>,
     /// What to do: the refusal's [hint](crate::error::Error::hints).
-    pub hint: String,
+    pub hint: Hint<'static>,
 }
 
 /// The note as the sentence after the refusal; nothing where there is none.
@@ -157,7 +160,10 @@ pub enum Outcome {
     RefuseForeign { recovery: Recovery },
     /// A Goetia-marked artifact goetia cannot compare; the causes are on
     /// [`Ownership::OursUnusable`], whose `recovery` is carried through.
-    RefuseUnusable { reason: Reason, recovery: Option<String> },
+    RefuseUnusable {
+        reason: Reason,
+        recovery: Option<Hint<'static>>,
+    },
     /// The service found at the requested id is another daemon's, `installed`. No flag overrides
     /// this: installing would replace that daemon's service. [`other_daemon_refusal`] says why, and
     /// [`other_daemon_recovery`] what to do.
@@ -173,17 +179,17 @@ pub enum Outcome {
 pub fn foreign_recovery(id: &str) -> Recovery {
     Recovery {
         note: None,
-        hint: format!(
+        hint: Hint::new(format!(
             "Remove or rename the existing `{id}` with the platform's own service manager (systemctl, launchctl or \
              services.msc), then install again"
-        ),
+        )),
     }
 }
 
 /// The hint for an id whose blob will not decode. Shared so a backend's discovery and the CLI give the identical
 /// wording.
-pub fn unusable_recovery(id: &str) -> String {
-    format!("Run `goetia daemon uninstall {id}`, then install again")
+pub fn unusable_recovery(id: &str) -> Hint<'static> {
+    Hint::new(format!("Run `goetia daemon uninstall {id}`, then install again"))
 }
 
 /// Why, for [`Outcome::RefuseOtherDaemon`]. Shared so `install` and `diff` give the identical wording, as
@@ -193,8 +199,10 @@ pub fn other_daemon_refusal(installed: &str) -> String {
 }
 
 /// The hint for [`Outcome::RefuseOtherDaemon`].
-pub fn other_daemon_recovery(installed: &str) -> String {
-    format!("Give this daemon a different id, or uninstall `{installed}` first")
+pub fn other_daemon_recovery(installed: &str) -> Hint<'static> {
+    Hint::new(format!(
+        "Give this daemon a different id, or uninstall `{installed}` first"
+    ))
 }
 
 /// The install policy, in one place.

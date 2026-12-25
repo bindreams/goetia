@@ -400,8 +400,7 @@ fn uninstall_leaves_nothing(#[fixture(scm_group)] _group: &Group) {
 
     mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
 
-    let query = support::cmd::run("sc.exe", &["query", &id]);
-    assert!(!query.ok(), "service should no longer exist:\n{query}");
+    support::scm_wait::wait_for_record_gone(&id);
 
     let installed = mgr.list().expect("list");
     assert!(
@@ -503,18 +502,12 @@ fn uninstall_errors_when_service_will_not_stop(#[fixture(scm_group)] _group: &Gr
         "start type should be left DISABLED after the failed uninstall:\n{config}"
     );
 
-    // The named remedy, then the retry: it succeeds and the record is gone (1060).
+    // The named remedy, then the retry: it succeeds and the record goes.
     mgr.kill(&spec.common().id)
         .expect("kill the service uninstall could not stop");
     mgr.uninstall(&spec.common().id, RunInFlight::Stop)
         .expect("re-running uninstall after the kill");
-    let query = support::cmd::run("sc.exe", &["query", &id]);
-    assert_eq!(
-        query.code,
-        Some(1060),
-        "the record should be gone:
-{query}"
-    );
+    support::scm_wait::wait_for_record_gone(&id);
 }
 
 /// Measures which code SCM gives a STOP to a RUNNING service that accepts none (the unit tests
@@ -584,7 +577,7 @@ fn interrupted_install_is_recoverable(#[fixture(scm_group)] _group: &Group) {
             .install(&spec, force)
             .unwrap_or_else(|e| panic!("install over the orphan must not error (force={force}): {e}"));
         match outcome {
-            Outcome::RefuseForeign { recovery } => assert!(!recovery.hint.is_empty()),
+            Outcome::RefuseForeign { recovery } => assert!(!recovery.hint.to_string().is_empty()),
             other => panic!("expected RefuseForeign (force={force}), got {other:?}"),
         }
     }
@@ -1357,6 +1350,42 @@ fn a_start_whose_image_is_gone_names_it(#[fixture(scm_group)] _group: &Group) {
     assert_says("is not a program this Windows can run. (os error 216)".to_owned());
 }
 
+/// A start that does not wait names the cause too, as does the start of a `restart` that does not. After that stop,
+/// which nobody waited for, where the service ended up is not established.
+#[skuld::test]
+fn a_request_whose_image_is_gone_names_it(#[fixture(scm_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = dir.path().join("the program.exe");
+    std::fs::copy(support::current_exe_str(), &exe).expect("copy a program");
+    let mut fields = service_fields(conformance_mk(&id));
+    fields.protocol = Protocol::Native;
+    fields.common.command[0] = exe.to_str().expect("a UTF-8 path").to_owned();
+    let spec = ServiceSpec::new(fields).map(DaemonSpec::from).expect("a spec");
+    Scm::new().install(&spec, false).expect("install");
+    std::fs::remove_file(&exe).expect("remove the program");
+    let request = |verb| support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", verb, &id, "--timeout", "0"]);
+    let refused = format!("ailed to start `{id}`: {} does not exist. (os error 2)", exe.display());
+
+    let started = request("start");
+    assert_eq!(started.code, Some(1), "{started}");
+    assert_eq!(
+        started.stderr.lines().next(),
+        Some(&*format!("[ERROR] F{refused}")),
+        "{started}"
+    );
+
+    let restarted = request("restart");
+    assert_eq!(restarted.code, Some(4), "{restarted}");
+    let first = restarted.stderr.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with(&format!("[ERROR] `{id}` was not restarted")),
+        "{restarted}"
+    );
+    assert!(first.ends_with(&format!(": f{refused}")), "{restarted}");
+}
+
 /// SCM refuses both logons with one code. Only an account that is gone is named, and the hint is about that.
 #[skuld::test]
 fn a_logon_refusal_tells_a_deleted_account_from_a_right_it_lacks(#[fixture(scm_group)] _group: &Group) {
@@ -1831,7 +1860,10 @@ fn install_refuses_an_always_blob_as_unusable(#[fixture(scm_group)] _group: &Gro
     };
     let reason = reason.to_string();
     assert!(reason.contains("restart: always"), "{reason}");
-    let recovery = recovery.as_deref().expect("a refused blob carries a recovery");
+    let recovery = recovery
+        .as_ref()
+        .expect("a refused blob carries a recovery")
+        .to_string();
     assert!(
         recovery.contains(&format!("goetia daemon uninstall {id}")),
         "{recovery}"
@@ -1910,7 +1942,7 @@ fn status_of_a_service_whose_parameters_deny_reading_is_undetermined(#[fixture(s
     };
     assert_eq!(reported, &id);
     assert!(
-        recovery.contains("Run the command as Administrator"),
+        recovery.to_string().contains("Run the command as Administrator"),
         "a denial is the one cause elevation fixes: {recovery}"
     );
 }
@@ -2213,7 +2245,7 @@ fn status_of_a_service_whose_object_denies_querying_is_undetermined(#[fixture(sc
     };
     assert_eq!(reported, &id);
     assert!(
-        recovery.contains("Run the command as Administrator"),
+        recovery.to_string().contains("Run the command as Administrator"),
         "a denial is the one cause elevation fixes: {recovery}"
     );
 }

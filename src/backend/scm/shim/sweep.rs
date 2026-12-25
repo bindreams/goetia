@@ -12,11 +12,11 @@
 
 use std::path::{Path, PathBuf};
 
-use super::embedded::shim_file;
+use super::embedded::shim_name;
 use crate::backend::scm::parameters::RegistryReadOutcome;
-use crate::error::{Error, Result};
+use crate::error::{Error, Hint, Result};
 
-/// The files of `files` that are shim files (see [`shim_file`]) and that none of `referenced`
+/// The files of `files` that are shim files (see [`shim_name`]) and that none of `referenced`
 /// names, in the order given. Paths are compared without regard to case, and are expected
 /// `normalise`d. A referenced path with no folder is a file name alone, which names every file of
 /// that name: how a process whose image could not be read is known.
@@ -31,11 +31,7 @@ pub(crate) fn unreferenced(files: &[PathBuf], referenced: &[PathBuf]) -> Vec<Pat
     files
         .iter()
         .filter(|file| {
-            let is_shim = file
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(shim_file)
-                .is_some();
+            let is_shim = file.to_str().and_then(shim_name).is_some();
             is_shim && !referenced.iter().any(|reference| named_by(file, reference))
         })
         .cloned()
@@ -87,8 +83,7 @@ pub(crate) fn image_references(raw: &str, expanded: &str) -> Vec<String> {
         references.extend(host_candidates(raw));
         let names: Vec<String> = references
             .iter()
-            .filter_map(|path| path.rsplit(['\\', '/']).next())
-            .filter(|name| shim_file(name).is_some())
+            .filter_map(|path| shim_name(path))
             .map(str::to_string)
             .collect();
         references.extend(names);
@@ -239,7 +234,7 @@ impl ProviderFolder {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct LeftBehind {
     pub(crate) text: String,
-    pub(crate) hint: Option<String>,
+    pub(crate) hint: Option<Hint<'static>>,
 }
 
 /// What an uninstall says when it deleted the service `id` but could not clean up: which shim files
@@ -260,7 +255,7 @@ pub(crate) fn left_behind(
 ) -> LeftBehind {
     let provider_folder = provider.path();
     let in_providers = |folder: &Path| provider_folder.is_some_and(|provider| same_path(provider, folder));
-    let retry = |what: &str| format!("Run `goetia daemon uninstall {id}` again to retry {what}");
+    let retry = |what: &str| Hint::new(format!("Run `goetia daemon uninstall {id}` again to retry {what}"));
     let elsewhere = "the next install or uninstall of a manager whose provider uses that folder removes";
     let list = |paths: &[&Path]| {
         paths

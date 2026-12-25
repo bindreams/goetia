@@ -8,7 +8,7 @@ use windows_sys::Win32::Foundation::{ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERRO
 use super::Cwd;
 use crate::error::Finding;
 
-/// What is wrong with the program that Windows found none of `programs` to be.
+/// What is wrong with the program where Windows found none of `programs`.
 pub(super) fn program(programs: &[PathBuf], _cwd: &Cwd) -> Option<Finding> {
     super::missing(programs)
 }

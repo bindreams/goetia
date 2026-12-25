@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::backend::kill::kill_failed;
 #[cfg(target_os = "macos")]
@@ -9,9 +11,13 @@ use crate::backend::scm::shim::sweep::image_of;
 use crate::backend::systemd::manager::unreadable_last_run;
 use crate::cli::ExitCode;
 use crate::error::error_tests::{exit_status, os};
-use crate::error::{AccountKey, Finding, KillProgress, LaunchEnd, StartAccount, StartDoubt, kill_unconfirmed, within};
+use crate::error::{
+    AccountKey, Finding, KillProgress, LaunchEnd, MissingLogFolder, RefusalCode, StartAccount, StartDoubt,
+    kill_unconfirmed, within,
+};
 use crate::manager::{Excerpt, Exit, LogTail, NoLog};
 use crate::message::Styling;
+use crate::spec::Protocol;
 
 fn printed(about: Option<About<'_>>, e: &Error) -> String {
     let mut out = Vec::new();
@@ -50,6 +56,12 @@ fn with_tail(failed: Error) -> Error {
 fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
     let not_running = || Error::NotRunning {
         id: "prometheus".to_string(),
+    };
+    let judged_as = |judged_as| Error::StartJudgedWithoutBlob {
+        id: "prometheus".to_string(),
+        judged_as,
+        blob: Arc::new(os("read", "/blob", "denied")),
+        source: Box::new(os("read", "/p", "denied")),
     };
     vec![
         // Named by a variant.
@@ -119,11 +131,64 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
              Hint: Set GOETIA_SERVICE_PASSWORD and run the command again.",
             ExitCode::Error,
         ),
+        // As an error that was kept.
+        (
+            Error::Kept(Arc::new(not_running())),
+            "`prometheus` is not running: there is no process to kill.",
+            ExitCode::Error,
+        ),
+        (
+            Error::Kept(Arc::new(os("read", "/p", "denied"))),
+            "Failed to start `prometheus`: failed to read /p: denied",
+            ExitCode::Error,
+        ),
+        (
+            Error::LogFolderMissing(Box::new(MissingLogFolder {
+                daemon: "prometheus".to_string(),
+                log: "/logs/p.log".into(),
+                missing: "/logs".into(),
+                account: "svc".to_string(),
+                statements: vec!["mkdir /logs".to_string()],
+            })),
+            "`logs: /logs/p.log` of `prometheus` is in a folder that does not exist (/logs), and goetia does not make \
+             it.\nHint: Make it so that only administrators and svc can change it. Run these lines in an elevated \
+             Windows PowerShell, then install again:\n    mkdir /logs\nHint: Or remove `logs:` to use goetia's own log.",
+            ExitCode::Error,
+        ),
+        // One of the two ways to judge it names the daemon.
+        (
+            judged_as(Protocol::Plain),
+            "`prometheus`'s spec blob could not be read, so the start was judged as a goetia shim's, by the registered \
+             image (failed to read /blob: denied): failed to read /p: denied",
+            ExitCode::Error,
+        ),
+        (
+            judged_as(Protocol::Native),
+            "Failed to start `prometheus`: its spec blob could not be read, so the start was judged as a `protocol: \
+             native` service's (failed to read /blob: denied): failed to read /p: denied",
+            ExitCode::Error,
+        ),
         // Not known to have failed.
         (
             in_doubt("systemctl start prometheus.service"),
             "`prometheus`: `systemctl start prometheus.service` may have started before it failed, so it may or may not \
              have reached the service manager: lost",
+            ExitCode::Indeterminate,
+        ),
+        // Its note is free text.
+        (
+            in_doubt("systemctl daemon-reload").in_doubt_context(
+                "`prometheus` is uninstalled, but the manager may not have reloaded".to_string(),
+                Vec::new(),
+            ),
+            "`systemctl daemon-reload` may have started before it failed, so it may or may not have reached the service \
+             manager: `prometheus` is uninstalled, but the manager may not have reloaded: lost",
+            ExitCode::Indeterminate,
+        ),
+        (
+            in_doubt("systemctl daemon-reload").in_doubt_context("`x` is uninstalled".to_string(), Vec::new()),
+            "`prometheus`: `systemctl daemon-reload` may have started before it failed, so it may or may not have \
+             reached the service manager: `x` is uninstalled: lost",
             ExitCode::Indeterminate,
         ),
         (
@@ -169,10 +234,10 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
 
 /// The starts whose cause goetia found: one whole line for each backend, with the code its manager gave.
 fn diagnosed_starts() -> Vec<(Error, &'static str)> {
-    let diagnosed = |finding, code: Option<i32>, refusal| {
+    let diagnosed = |finding, code, refusal| {
         Box::new(Error::Diagnosed {
             finding,
-            code: code.map(Exit::Code),
+            code,
             refusal: Box::new(refusal),
         })
     };
@@ -180,6 +245,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
         id: "prometheus".to_string(),
         account: StartAccount::Manager(said),
     };
+    let exited = |code| RefusalCode::Exit(Exit::Code(code));
     let win32 = |code| Error::RawOs {
         os: std::io::Error::from_raw_os_error(code),
     };
@@ -195,7 +261,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                 Finding::NotExecutable {
                     path: "/opt/prometheus/run".into(),
                 },
-                Some(203),
+                exited(203),
                 job_failed,
             )),
             "`prometheus` did not start: /opt/prometheus/run is not executable. (exit code 203)",
@@ -206,7 +272,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                 Finding::DirectoryMissing {
                     path: r"C:\srv\prometheus".into(),
                 },
-                Some(267),
+                exited(267),
                 os("wait", "/p", "denied"),
             )),
             r"`prometheus` did not start: its `cwd` C:\srv\prometheus does not exist. (exit code 267)",
@@ -217,7 +283,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                 Finding::ProgramMissing {
                     path: r"C:\bin\prometheus.exe".into(),
                 },
-                None,
+                RefusalCode::Os(2),
                 win32(2),
             )),
             r"`prometheus` did not start: C:\bin\prometheus.exe does not exist. (os error 2)",
@@ -230,7 +296,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                     Finding::NotAProgram {
                         path: r"C:\bin\prometheus.exe".into(),
                     },
-                    None,
+                    RefusalCode::Os(216),
                     win32(216),
                 ),
             ),
@@ -243,7 +309,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                     Finding::AccountNotFound {
                         account: AccountKey::Name(r".\metrics".to_string()),
                     },
-                    None,
+                    RefusalCode::Os(1069),
                     win32(1069),
                 ),
             },
@@ -304,8 +370,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
         ),
         (
             unconfirmed("prometheus", StartDoubt::Unloaded),
-            "`prometheus` may not have started: it was unloaded from launchd during the start, by a `goetia daemon \
-             stop` for example.",
+            "`prometheus` may not have started: it was unloaded from launchd during the start, by a `goetia daemon stop prometheus` for example.",
             ExitCode::Indeterminate,
         ),
         (
@@ -344,7 +409,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
             "`prometheus` did not start: launchd cannot run /opt/a\\u{a}b: it is missing, not executable, or not a \
              program this Mac can run.\n    \
              Launchd keeps no output of a launch whose program did not run\n\
-             Hint: After a `chmod +x`, run `goetia daemon start prometheus` again: launchd does not try again by itself.",
+             Hint: Check that the file is there, is executable and is built for this Mac, then run `goetia daemon start prometheus` again: launchd does not try again by itself.",
             ExitCode::Error,
         ),
         // The account has the daemon's name.
@@ -407,6 +472,9 @@ fn an_error_about_no_daemon_is_its_own_text() {
     );
 }
 
+#[cfg(unix)]
+#[path = "messages_tests/commands.rs"]
+mod commands;
 #[path = "messages_tests/wording.rs"]
 mod wording;
 
@@ -487,7 +555,7 @@ fn a_remedy_is_a_hint_and_report_keeps_it_inline() {
     let undetermined = || Error::Undetermined {
         id: "x".to_string(),
         reason: Box::new(os("read", "/p", "denied")),
-        recovery: "Run the command as root".to_string(),
+        recovery: "Run the command as root".into(),
     };
     let text = "cannot tell whether `x` is installed: failed to read /p: denied";
     assert_eq!(
@@ -562,7 +630,7 @@ fn an_error_that_names_the_daemon_reads_as_a_statement() {
         "[ERROR] Could not read which program the service `frpc` runs, from SCM or from its registry key: its \
          registry key: failed to open the key: denied; then: SCM: failed to query the service: denied\n\
          Hint: An administrator must make each named service's registry key readable, or let SCM query it \
-         (`SERVICE_QUERY_CONFIG`)\n"
+         (`SERVICE_QUERY_CONFIG`).\n"
     );
 }
 

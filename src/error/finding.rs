@@ -4,12 +4,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use super::{Error, Pieces};
+use super::{BoxError, Error, Pieces};
+use crate::manager::Exit;
 
-/// Why a program did not start, seen after the service manager had refused it.
+/// What goetia found wrong with what a start needs, looking after the service manager reported that it failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finding {
-    /// The account the daemon runs as does not exist.
+    /// The lookup of the account the daemon runs as found none.
     AccountNotFound { account: AccountKey },
     /// There is nothing at the daemon's `cwd`.
     DirectoryMissing { path: PathBuf },
@@ -77,15 +78,15 @@ pub enum AccountKey {
 }
 
 impl AccountKey {
-    /// Says that there is no such account. "On this machine" is said only of a name with no domain in it.
+    /// Says that the lookup found no such account: "on this machine" for a uid and for a name with no domain.
     fn not_found(&self) -> String {
         match self {
             AccountKey::Name(name) if name.strip_prefix(r".\").unwrap_or(name).contains(['\\', '@']) => {
                 format!("`{name}` was not found")
             }
             AccountKey::Name(name) => format!("user `{name}` was not found on this machine"),
-            AccountKey::Uid(uid) => format!("no account has uid {uid} on this machine"),
-            AccountKey::Sid(sid) => format!("no account has the SID `{sid}`"),
+            AccountKey::Uid(uid) => format!("uid {uid} was not found on this machine"),
+            AccountKey::Sid(sid) => format!("the SID `{sid}` was not found"),
         }
     }
 }
@@ -102,24 +103,33 @@ impl fmt::Display for AccountKey {
 
 /// Why a [`User`](crate::spec::User) is no account a daemon can run as: see
 /// [`Error::AccountLookup`].
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum AccountFault {
-    /// There is no such account. `refusal` is what the lookup failed with, where the system answers with an error: the
-    /// message gives its code alone.
+    /// The lookup found no such account. The system can answer so for an account whose server it does not reach too.
+    /// `refusal` is what the lookup failed with, where the system answers with an error: the message gives its code
+    /// alone, so it is not the `source()`.
     NotFound {
         account: AccountKey,
         refusal: Option<std::io::Error>,
     },
-    /// The lookup failed, for the error's `source`, and says nothing of whether the account exists.
-    LookupFailed { account: AccountKey },
-    /// `value`, a field with its value or a value alone, is no SID.
-    NotASid { value: String },
+    /// The lookup failed, for `source`, and says nothing of whether the account exists.
+    LookupFailed { account: AccountKey, source: BoxError },
+    /// `value`, which the spec's `field` holds if there is one, is no SID. `source` is the system's refusal of it.
+    NotASid {
+        field: Option<&'static str>,
+        value: String,
+        source: Option<BoxError>,
+    },
     /// A `user.id` for Windows, on Unix.
     SidOnUnix { sid: String },
     /// A `user.id` for Unix, on Windows.
     UidOnWindows { uid: u32 },
-    /// `subject` exists and is `kind`, such as a group.
-    NotAUser { subject: String, kind: &'static str },
+    /// `value`, which the spec's `field` holds if there is one, exists and is `kind`, such as a group.
+    NotAUser {
+        field: Option<&'static str>,
+        value: String,
+        kind: &'static str,
+    },
     /// systemd refuses a unit that runs as this uid.
     UidNotForUnit { uid: u32 },
     /// The uid or gid that means "unchanged" where an owner is set.
@@ -129,7 +139,7 @@ pub enum AccountFault {
 }
 
 impl AccountFault {
-    /// The account, if this says that it does not exist.
+    /// The account, if this says that the lookup found none.
     pub fn missing(&self) -> Option<&AccountKey> {
         match self {
             AccountFault::NotFound { account, .. } => Some(account),
@@ -141,24 +151,34 @@ impl AccountFault {
         let text = match self {
             AccountFault::NotFound { account, refusal } => {
                 let message = Pieces::new().text(account.not_found());
-                return match refusal {
-                    Some(refusal) => coded(message, os_code(refusal)).hidden(refusal),
+                let Some(refusal) = refusal else { return message };
+                let message = match refusal.raw_os_error() {
+                    Some(code) => coded(message, RefusalCode::Os(code)),
                     None => message,
                 };
+                return message.hidden(refusal);
             }
-            AccountFault::LookupFailed { account } => format!("could not look up {account}"),
-            AccountFault::NotASid { value } => format!("`{value}` is not a SID"),
+            AccountFault::LookupFailed { account, .. } => format!("could not look up {account}"),
+            AccountFault::NotASid { field, value, .. } => {
+                let field = field.map(|field| format!("{field}: ")).unwrap_or_default();
+                format!("`{field}{value}` is not a SID")
+            }
             AccountFault::SidOnUnix { sid } => {
                 format!("`user.id: {sid}` is a Windows SID, which names no Unix account")
             }
             AccountFault::UidOnWindows { uid } => {
                 format!("`user.id: {uid}` is a numeric uid, which names no Windows account")
             }
-            AccountFault::NotAUser { subject, kind } => format!("{subject} is not a user account (it is {kind})"),
+            AccountFault::NotAUser { field, value, kind } => {
+                let account = written(*field, "account", value);
+                format!("{account} is not a user account (it is {kind})")
+            }
             AccountFault::UidNotForUnit { uid } => {
                 format!("systemd will not run a unit as uid {uid}: it is not a valid uid")
             }
-            AccountFault::IdOfNoAccount { id } => format!("id {id} names no account"),
+            AccountFault::IdOfNoAccount { id } => {
+                format!("id {id} names no account: `chown` reads it as \"unchanged\"")
+            }
             AccountFault::NotAServiceAccount { sid } => {
                 format!("`{sid}` is not SYSTEM, LocalService or NetworkService")
             }
@@ -167,27 +187,53 @@ impl AccountFault {
     }
 }
 
+impl fmt::Display for AccountFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.pieces().fmt(f)
+    }
+}
+
+/// `value` under the spec's `field` that holds it, or under `noun` where none does. It is plain; the report escapes it.
+/// No account stands alone in backticks, since a daemon can have its name and would then pass for named
+/// (`Error::names_daemon`).
+pub(crate) fn written(field: Option<&str>, noun: &str, value: &str) -> String {
+    match field {
+        Some(field) => format!("`{field}: {value}`"),
+        None => format!("{noun} {value}"),
+    }
+}
+
 impl Error {
     /// The error of a lookup that found no `account` and gave no error of its own.
     pub(crate) fn no_account(account: AccountKey) -> Error {
         Error::AccountLookup {
             what: AccountFault::NotFound { account, refusal: None },
-            source: None,
         }
     }
 }
 
-/// `message`, then the `code` a refusal gave, in parentheses.
-pub(super) fn coded(message: Pieces<'_>, code: Option<String>) -> Pieces<'_> {
-    match code {
-        Some(code) => message.text(format!(". ({code})")),
-        None => message,
+/// The code a refused start gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalCode {
+    /// How the program ended, or what goetia-shim stopped with in its place.
+    Exit(Exit),
+    /// What the operating system's own call failed with.
+    Os(i32),
+}
+
+/// An OS error is written as the standard library writes it after the system's text.
+impl fmt::Display for RefusalCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RefusalCode::Exit(exit) => exit.fmt(f),
+            RefusalCode::Os(code) => write!(f, "os error {code}"),
+        }
     }
 }
 
-/// The code of an OS failure, as the standard library writes it after the system's text.
-pub(super) fn os_code(e: &super::report::Dyn) -> Option<String> {
-    super::report::os_error_in(e).map(|code| format!("os error {code}"))
+/// `message`, then the `code` of a refusal, in parentheses.
+pub(super) fn coded(message: Pieces<'_>, code: RefusalCode) -> Pieces<'_> {
+    message.text(format!(". ({code})"))
 }
 
 #[cfg(test)]

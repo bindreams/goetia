@@ -6,13 +6,14 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::backend::scm::shim::run::os::fake::{
-    AskReply, Fake, FakeGuard, FakeProcess, KillReply, Op, ProcessCall, TreeWaitReply, WaitReply, WaiterEnd, ask_io,
-    ask_may_have_started, ask_unassessable, ask_unsupported, tree_kill_refused, try_wait_failed, wait_failed,
-    wait_failed_with_code, wait_tree_failed,
+    AskReply, Fake, FakeGuard, FakeProcess, KillReply, Op, ProcessCall, TreeWaitReply, WaitReply, WaiterEnd,
+    ask_beside_sent, ask_io, ask_may_have_started, ask_no_console, ask_not_yet, ask_unassessable, ask_untold,
+    tree_kill_refused, try_wait_failed, wait_failed, wait_failed_with_code, wait_tree_failed,
 };
 use crate::backend::scm::shim::run::test_support::{
     assert_failures, assert_one_failure, began, fallback_refused_failure, supervisor, tree_refused_failure,
 };
+use crate::error::Chain;
 
 const ID: &str = "goetia-shim-stop-bus-test";
 
@@ -611,12 +612,15 @@ fn stopped_after_exit(fake: &FakeGuard, daemon: &FakeProcess, plan: StopPlan) ->
 }
 
 fn ask_and_wait(timeout: Option<Duration>) -> StopPlan {
-    ask_and_wait_with(cosca::CtrlEvent::CtrlC, timeout)
+    ask_and_wait_with(CTRL_C, timeout)
 }
 
-fn ask_and_wait_with(event: cosca::CtrlEvent, timeout: Option<Duration>) -> StopPlan {
-    StopPlan::AskAndWait { event, timeout }
+fn ask_and_wait_with(ask: AskWith, timeout: Option<Duration>) -> StopPlan {
+    StopPlan::AskAndWait { ask, timeout }
 }
+
+const CTRL_C: AskWith = AskWith::Console(cosca::CtrlEvent::CtrlC);
+const CTRL_BREAK: AskWith = AskWith::Console(cosca::CtrlEvent::CtrlBreak);
 
 /// The start of the line a stop logs before it asks, for the event named; what follows is how long the daemon is given.
 fn asking_prefix(event: &str) -> String {
@@ -838,7 +842,7 @@ fn a_read_before_a_second_ask_that_finds_the_daemon_gone_keeps_its_exit_when_the
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::FailsWhenEnded)
-        .ask(AskReply::UnsupportedAndExitedUnreported(5))
+        .ask(AskReply::NotYetAndExitedUnreported(5))
         .send_kill_tree(KillReply::Ends);
 
     let (outcome, told) = stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
@@ -850,7 +854,7 @@ fn a_read_before_a_second_ask_that_finds_the_daemon_gone_keeps_its_exit_when_the
     assert_eq!(told, [WaitEnd::Stop]);
     assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
     assert_eq!(fake.take_failures().len(), 1, "the waiter's failure");
-    assert_eq!(fake.take_warnings(), [unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [asked_again_warning()]);
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
         [exited_unasked_line()]
@@ -1169,8 +1173,8 @@ fn a_short_period_cuts_a_short_timeout_into_slices_and_ends_it_at_its_deadline()
 #[skuld::test]
 fn the_reasks_report_the_stop_as_going_on_at_their_own_pace() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
-        .ask(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
+        .ask(AskReply::NotYet)
         .ask(AskReply::SentAndExits(0))
         .wait_tree(TreeWaitReply::Drained);
 
@@ -1204,16 +1208,17 @@ fn a_daemon_that_ignores_the_ask_is_killed_when_the_wait_expires() {
 
 /// One line for an asked stop, saying what happened: the ask, then how the wait ended.
 #[skuld::test]
-fn an_asked_stop_tells_the_event_it_sent_and_that_the_daemon_exited_within_the_wait() {
-    let events = [
-        (cosca::CtrlEvent::CtrlC, "Ctrl+C"),
-        (cosca::CtrlEvent::CtrlBreak, "Ctrl+Break"),
+fn an_asked_stop_tells_what_it_sent_and_that_the_daemon_exited_within_the_wait() {
+    let asks = [
+        (CTRL_C, "Ctrl+C"),
+        (CTRL_BREAK, "Ctrl+Break"),
+        (AskWith::CloseWindows, "WM_CLOSE"),
     ];
-    for (event, named) in events {
+    for (ask, named) in asks {
         let fake = FakeGuard::new();
         let daemon = asked(AskReply::Sent).wait_tree(TreeWaitReply::Drained);
 
-        stopped_by(&fake, &daemon, ask_and_wait_with(event, Some(HOUR)));
+        stopped_by(&fake, &daemon, ask_and_wait_with(ask, Some(HOUR)));
 
         assert_eq!(
             told_asking_within_the_hour(fake.take_infos(), named),
@@ -1435,47 +1440,197 @@ fn failure_line(text: String) -> [String; 1] {
     [text]
 }
 
-/// `Error::Io`: nothing was sent, and asking again cannot help: no wait, the teardown at once.
+/// Nothing was sent, and asking again cannot help: no wait, the teardown at once, with a `timeout` and without.
 #[skuld::test]
 fn an_ask_that_sent_nothing_is_logged_and_the_daemon_is_ended_at_once() {
+    let answers: [(AskReply, fn() -> cosca::error::Error); 2] =
+        [(AskReply::Io, ask_io), (AskReply::NoConsole, ask_no_console)];
+    for ((reply, error), timeout) in answers.into_iter().flat_map(|a| [Some(HOUR), None].map(|t| (a, t))) {
+        let fake = FakeGuard::new();
+        let daemon = asked(reply);
+
+        let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(timeout));
+
+        assert!(matches!(outcome, WaitOutcome::Stopping { .. }), "{reply:?}");
+        assert_eq!(
+            daemon.calls(),
+            [ProcessCall::Ask, ProcessCall::SendKillTree],
+            "{reply:?}"
+        );
+        assert_failures(
+            &fake.take_failures(),
+            ID,
+            &failure_line(format!(
+                "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked",
+                Chain(&error())
+            )),
+        );
+        assert_eq!(fake.take_warnings(), Vec::<String>::new(), "{reply:?}");
+        assert_eq!(
+            fake.take_infos().len(),
+            1,
+            "{reply:?}: the line comes before the ask, so an ask that sent nothing has it too"
+        );
+    }
+}
+
+/// The daemon exited by itself between the read before the ask and the ask: nothing was sent, which is no failure. Its
+/// exit is the stop's, and what it left was never asked, so it is not waited for.
+#[skuld::test]
+fn an_ask_that_finds_the_daemon_gone_is_told_as_its_exit_and_waits_for_nothing() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Io);
+    let daemon = asked(AskReply::FoundExited(3));
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
 
-    assert!(matches!(outcome, WaitOutcome::Stopping { .. }));
+    let WaitOutcome::Stopping(RootExit::Status(status)) = outcome else {
+        panic!("not a stop of a root that exited with a status");
+    };
+    assert_eq!(status.code(), Some(3));
     assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
-    assert_failures(
-        &fake.take_failures(),
-        ID,
-        &failure_line(format!(
-            "the stop could not ask the daemon to exit: {}; nothing was sent, so the daemon is ended without being asked",
-            Chain(&ask_io())
-        )),
-    );
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    assert_eq!(fake.take_warnings(), Vec::<String>::new());
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
-        Vec::<String>::new(),
-        "the line comes before the ask, so an ask that sent nothing has it too"
+        [exited_unasked_line()]
     );
 }
 
-/// The answer is a warning, not a failure, and it says which event may have been sent.
+/// cosca could not tell whether the daemon had finished starting (a 32-bit one, right after its start): it is asked
+/// again, as one that had not.
+#[skuld::test]
+fn an_ask_that_cosca_could_not_judge_is_asked_again_until_it_is_sent() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::Untold)
+        .ask(AskReply::SentAndExits(0))
+        .wait_tree(TreeWaitReply::Drained);
+
+    stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
+
+    let [
+        ProcessCall::Ask,
+        ProcessCall::Ask,
+        ProcessCall::WaitTree(_),
+        ProcessCall::SendKillTree,
+    ] = daemon.calls()[..]
+    else {
+        panic!("asked twice, waited, then ended: {:?}", daemon.calls());
+    };
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    assert_eq!(fake.take_warnings(), [asked_again_warning_of(&ask_untold())]);
+    let _ = fake.take_infos();
+}
+
+/// What a daemon with no window to ask is under `wm-close`: ended at once, and asked once, whatever the error says. A
+/// refused post is an `Unsupported` with a source, which a console event alone is asked again on.
+#[skuld::test]
+fn a_close_that_reached_no_window_is_not_asked_again() {
+    let answers: [(AskReply, fn() -> cosca::error::Error); 2] =
+        [(AskReply::NoConsole, ask_no_console), (AskReply::Untold, ask_untold)];
+    for ((reply, error), timeout) in answers.into_iter().flat_map(|a| [Some(HOUR), None].map(|t| (a, t))) {
+        let fake = FakeGuard::new();
+        let daemon = asked(reply);
+
+        let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait_with(AskWith::CloseWindows, timeout));
+
+        assert!(matches!(outcome, WaitOutcome::Stopping(RootExit::NotSeen)), "{reply:?}");
+        assert_eq!(
+            daemon.calls(),
+            [ProcessCall::Ask, ProcessCall::SendKillTree],
+            "{reply:?}"
+        );
+        assert_failures(
+            &fake.take_failures(),
+            ID,
+            &failure_line(format!(
+                "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked",
+                Chain(&error())
+            )),
+        );
+        assert_eq!(fake.take_warnings(), Vec::<String>::new(), "{reply:?}");
+        let _ = fake.take_infos();
+    }
+}
+
+/// The event went out and a check after it failed: the error is told, and the daemon has its `timeout`.
+#[skuld::test]
+fn an_error_beside_a_sent_ask_is_logged_and_the_daemon_is_waited_for() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::SentWithError).wait_tree(TreeWaitReply::Drained);
+
+    stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
+
+    let [ProcessCall::Ask, ProcessCall::WaitTree(_), ProcessCall::SendKillTree] = daemon.calls()[..] else {
+        panic!("asked, waited, then ended: {:?}", daemon.calls());
+    };
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    assert_eq!(
+        fake.take_warnings(),
+        [format!(
+            "goetia-shim[{ID}]: the stop sent Ctrl+C to ask the daemon to exit, and then failed: {}; waiting for it as asked",
+            Chain(&ask_beside_sent())
+        )]
+    );
+    let _ = fake.take_infos();
+}
+
+/// Each ask may take what is left of a `timeout` shorter than the cap, which counts from when the stop was seen: the
+/// second has the pause before it less.
+#[skuld::test]
+fn each_ask_is_bounded_by_what_is_left_of_the_timeout() {
+    const TIMEOUT: Duration = Duration::from_secs(19);
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::NotYet)
+        .ask(AskReply::Sent)
+        .wait_tree(TreeWaitReply::Drained);
+    let started = Instant::now();
+
+    stopped_by(&fake, &daemon, ask_and_wait(Some(TIMEOUT)));
+
+    let least = TIMEOUT.saturating_sub(started.elapsed());
+    let [first, second] = daemon.ask_bounds()[..] else {
+        panic!("two asks: {:?}", daemon.ask_bounds());
+    };
+    assert!(first <= TIMEOUT && first >= least, "{first:?} of {TIMEOUT:?}");
+    assert!(
+        second <= TIMEOUT - REASK_PACE_FIRST && second >= least,
+        "{second:?} of {TIMEOUT:?}"
+    );
+    let _ = (fake.take_warnings(), fake.take_infos());
+}
+
+/// With no `timeout`, or a longer one, an ask is given 20 s, which leaves room before Windows ends a silent service at
+/// a shutdown (about 45 s).
+#[skuld::test]
+fn an_ask_with_no_timeout_or_a_long_one_is_bounded_by_the_cap() {
+    for timeout in [None, Some(HOUR)] {
+        let fake = FakeGuard::new();
+        let daemon = asked(AskReply::Sent).wait_tree(TreeWaitReply::Drained);
+
+        stopped_by(&fake, &daemon, ask_and_wait(timeout));
+
+        assert_eq!(daemon.ask_bounds(), [Duration::from_secs(20)], "{timeout:?}");
+        let _ = fake.take_infos();
+    }
+}
+
+/// The answer is a warning, not a failure, and it says what may have been sent.
 #[skuld::test]
 fn an_ask_that_may_have_been_sent_is_waited_for() {
     let answers: [(AskReply, fn() -> cosca::error::Error); 2] = [
         (AskReply::MayHaveStarted, ask_may_have_started),
         (AskReply::Unassessable, ask_unassessable),
     ];
-    let events = [
-        (cosca::CtrlEvent::CtrlC, "Ctrl+C"),
-        (cosca::CtrlEvent::CtrlBreak, "Ctrl+Break"),
+    let asks = [
+        (CTRL_C, "Ctrl+C"),
+        (CTRL_BREAK, "Ctrl+Break"),
+        (AskWith::CloseWindows, "WM_CLOSE"),
     ];
-    for ((reply, error), (event, named)) in answers.into_iter().flat_map(|a| events.map(|e| (a, e))) {
+    for ((reply, error), (ask, named)) in answers.into_iter().flat_map(|a| asks.map(|e| (a, e))) {
         let fake = FakeGuard::new();
         let daemon = asked(reply).wait_tree(TreeWaitReply::Expires(Duration::ZERO));
 
-        let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait_with(event, Some(BRIEF)));
+        let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait_with(ask, Some(BRIEF)));
 
         assert!(matches!(outcome, WaitOutcome::Stopping { .. }), "{reply:?}");
         let [ProcessCall::Ask, ProcessCall::WaitTree(_), ProcessCall::SendKillTree] = daemon.calls()[..] else {
@@ -1495,12 +1650,12 @@ fn an_ask_that_may_have_been_sent_is_waited_for() {
     }
 }
 
-/// Right after a start the first ask is `Unsupported` (no console yet), and the second, a few
+/// Right after a start the first ask is `NotYet`, and the second, a few
 /// milliseconds later, is sent (measured).
 #[skuld::test]
-fn an_ask_that_is_unsupported_is_asked_again_until_it_is_sent() {
+fn an_ask_that_is_not_yet_possible_is_asked_again_until_it_is_sent() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
         .ask(AskReply::SentAndExits(0))
         .wait_tree(TreeWaitReply::Drained);
 
@@ -1517,29 +1672,33 @@ fn an_ask_that_is_unsupported_is_asked_again_until_it_is_sent() {
         panic!("asked twice, waited, then ended: {:?}", daemon.calls());
     };
     assert_eq!(fake.take_failures(), Vec::<String>::new());
-    assert_eq!(fake.take_warnings(), [unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [asked_again_warning()]);
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
         [exited_line()]
     );
 }
 
-fn unsupported_warning() -> String {
+fn asked_again_warning() -> String {
+    asked_again_warning_of(&ask_not_yet())
+}
+
+fn asked_again_warning_of(error: &cosca::error::Error) -> String {
     format!(
-        "goetia-shim[{ID}]: the daemon cannot be sent the exit event yet (it has no console, or never will): {}; asking again until it answers otherwise, the daemon exits or the timeout is over",
-        Chain(&ask_unsupported())
+        "goetia-shim[{ID}]: the daemon could not be asked to exit, and may still be starting: {}; asking again until it answers otherwise, the daemon exits or the timeout is over",
+        Chain(error)
     )
 }
 
 /// The daemon may or may not have been asked again before its exit is reported, so the answers after the first are
 /// not counted.
 #[skuld::test]
-fn an_ask_that_is_unsupported_stops_when_the_daemon_exits() {
+fn an_ask_that_is_not_yet_possible_stops_when_the_daemon_exits() {
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
-        .ask(AskReply::UnsupportedAndExits(3))
-        .asking_always(AskReply::Unsupported)
+        .ask(AskReply::NotYetAndExits(3))
+        .asking_always(AskReply::NotYet)
         .send_kill_tree(KillReply::Ends);
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
@@ -1553,7 +1712,7 @@ fn an_ask_that_is_unsupported_stops_when_the_daemon_exits() {
         "the daemon had exited, yet it was waited for: {calls:?}"
     );
     assert_eq!(fake.take_failures(), Vec::<String>::new());
-    assert_eq!(fake.take_warnings(), [unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [asked_again_warning()]);
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
         [exited_unasked_line()]
@@ -1577,9 +1736,9 @@ fn a_daemon_that_has_exited_unreported_is_neither_asked_nor_waited_for() {
     assert_eq!(fake.take_warnings(), Vec::<String>::new());
 }
 
-/// A daemon that exited after an `Unassessable` ask is still waited for (see `judge_ask`).
+/// A launcher that may have been sent the event and exited can have a worker that is shutting down.
 #[skuld::test]
-fn an_ask_answered_unassessable_is_waited_for_though_the_daemon_has_exited() {
+fn an_ask_that_may_have_been_sent_is_waited_for_though_the_daemon_has_exited() {
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
@@ -1613,14 +1772,14 @@ fn a_daemon_that_exited_while_it_was_asked_again_is_not_asked_a_third_time() {
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
-        .ask(AskReply::UnsupportedAndExitedUnreported(3))
+        .ask(AskReply::NotYetAndExitedUnreported(3))
         .send_kill_tree(KillReply::Ends);
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
 
     assert!(matches!(outcome, WaitOutcome::Stopping { .. }));
     assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
-    assert_eq!(fake.take_warnings(), [unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [asked_again_warning()]);
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
         [exited_unasked_line()]
@@ -1632,8 +1791,8 @@ fn a_daemon_that_exited_while_it_was_asked_again_is_not_asked_a_third_time() {
 #[skuld::test]
 fn an_exit_that_cannot_be_read_is_told_once_however_often_the_daemon_is_asked() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
-        .ask(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
+        .ask(AskReply::NotYet)
         .ask(AskReply::Sent)
         .try_wait_fails()
         .wait_tree(TreeWaitReply::Drained);
@@ -1645,7 +1804,7 @@ fn an_exit_that_cannot_be_read_is_told_once_however_often_the_daemon_is_asked() 
         "goetia-shim[{ID}]: could not read whether the daemon has exited: {}",
         Chain(&try_wait_failed())
     );
-    assert_eq!(fake.take_warnings(), [unreadable, unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [unreadable, asked_again_warning()]);
     let _ = fake.take_infos();
 }
 
@@ -1682,13 +1841,13 @@ fn an_exit_that_cannot_be_read_leaves_an_unassessable_ask_waited_for() {
 }
 
 /// The tree wait's deadline counts from when the stop was seen, not from when the wait begins: the time the re-asks
-/// took is spent. One `Unsupported` answer is followed by the first pause, which never ends before it is over, so the
+/// took is spent. One `NotYet` answer is followed by the first pause, which never ends before it is over, so the
 /// first slice, which the period does not cut here, is at most the `timeout` less that pause. The `timeout` is an hour,
 /// so no scheduler delay can use it up.
 #[skuld::test]
 fn the_tree_wait_counts_its_timeout_from_when_the_stop_was_seen() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
         .ask(AskReply::SentAndExits(0))
         .wait_tree(TreeWaitReply::Drained);
     let (supervisor, waiter, child) = launched_with_period(&fake, &daemon, HOUR);
@@ -1712,7 +1871,7 @@ fn the_tree_wait_counts_its_timeout_from_when_the_stop_was_seen() {
     let _ = (fake.take_warnings(), fake.take_infos());
 }
 
-/// Every pass of `Unsupported` starts a proxy, so the pauses between passes grow: the first re-ask is fast, and
+/// Every ask starts a proxy, so the pauses between passes grow: the first re-ask is fast, and
 /// the pauses stop growing at the ceiling.
 #[skuld::test]
 fn the_pauses_between_reasks_grow_and_stop_growing_at_the_ceiling() {
@@ -1726,14 +1885,14 @@ fn the_pauses_between_reasks_grow_and_stop_growing_at_the_ceiling() {
     assert_eq!(ms, [25, 50, 100, 200, 400, 800, 1000, 1000, 1000]);
 }
 
-/// The loop takes the growing pauses: three `Unsupported` answers are followed by pauses of at least
+/// The loop takes the growing pauses: three `NotYet` answers are followed by pauses of at least
 /// 25, 50 and 100 ms. A lower bound only: a pause never ends before it is over, so a slow host cannot fail it.
 #[skuld::test]
-fn the_loop_pauses_longer_between_each_unsupported_answer() {
+fn the_loop_pauses_longer_between_each_unsent_answer() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
-        .ask(AskReply::Unsupported)
-        .ask(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
+        .ask(AskReply::NotYet)
+        .ask(AskReply::NotYet)
         .ask(AskReply::Sent)
         .wait_tree(TreeWaitReply::Drained);
     let started = Instant::now();
@@ -1759,8 +1918,8 @@ fn a_wait_that_fails_while_the_daemon_is_asked_again_ends_the_asking_and_is_not_
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
-        .ask(AskReply::UnsupportedAndWaitFails)
-        .asking_always(AskReply::Unsupported)
+        .ask(AskReply::NotYetAndWaitFails)
+        .asking_always(AskReply::NotYet)
         .send_kill_tree(KillReply::Refuses)
         .kill(KillReply::Ends);
 
@@ -1799,9 +1958,9 @@ fn a_wait_that_fails_while_the_daemon_is_asked_again_ends_the_asking_and_is_not_
 /// A `timeout` already over ends the asking at its first check: no clock is read but the one the spec's
 /// `timeout` is counted on.
 #[skuld::test]
-fn an_ask_that_is_unsupported_with_the_timeout_spent_is_not_asked_again() {
+fn an_ask_that_is_not_yet_possible_with_the_timeout_spent_is_not_asked_again() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported);
+    let daemon = asked(AskReply::NotYet);
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::ZERO)));
 
@@ -1812,7 +1971,7 @@ fn an_ask_that_is_unsupported_with_the_timeout_spent_is_not_asked_again() {
         ID,
         &failure_line(format!(
             "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked",
-            Chain(&ask_unsupported())
+            Chain(&ask_not_yet())
         )),
     );
     assert_eq!(fake.take_warnings(), Vec::<String>::new());
@@ -1831,7 +1990,7 @@ fn a_timeout_that_runs_out_while_the_daemon_is_asked_again_is_followed_by_the_te
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
-        .asking_always(AskReply::Unsupported)
+        .asking_always(AskReply::NotYet)
         .send_kill_tree(KillReply::Ends);
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::from_millis(1))));
@@ -1849,7 +2008,7 @@ fn a_timeout_that_runs_out_while_the_daemon_is_asked_again_is_followed_by_the_te
         ID,
         &failure_line(format!(
             "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked",
-            Chain(&ask_unsupported())
+            Chain(&ask_not_yet())
         )),
     );
     let _ = fake.take_warnings();
@@ -1886,90 +2045,51 @@ fn a_failed_wait_for_the_tree_is_logged_and_the_daemon_is_ended() {
 
 // The plans -----------------------------------------------------------------------------------------------------------
 
+/// Ctrl+C for the signals Windows maps to it, Ctrl+Break for the two it maps to that, a close of the windows for
+/// `wm-close`, each with the spec's `timeout`; `kill` asks nothing.
 #[skuld::test]
-fn a_service_asks_for_every_signal_but_kill_and_wm_close() {
+fn each_signal_but_kill_asks_with_what_it_is_on_windows() {
     use crate::spec::StopSignal::{CtrlBreak, CtrlC, Interrupt, Kill, Quit, Terminate, WmClose};
-    let timeout = Some(Duration::from_secs(5));
-    use cosca::CtrlEvent;
-    let events = [
-        (Terminate, CtrlEvent::CtrlC),
-        (Interrupt, CtrlEvent::CtrlC),
-        (Quit, CtrlEvent::CtrlBreak),
-        (CtrlC, CtrlEvent::CtrlC),
-        (CtrlBreak, CtrlEvent::CtrlBreak),
-    ];
-    for (signal, event) in events {
-        assert_eq!(
-            StopPlan::of(&service_stopping_by(signal, timeout)),
-            ask_and_wait_with(event, timeout),
-            "{signal}"
-        );
+    for timeout in [Some(Duration::from_secs(5)), None] {
+        for (signal, ask) in [
+            (Terminate, CTRL_C),
+            (Interrupt, CTRL_C),
+            (CtrlC, CTRL_C),
+            (Quit, CTRL_BREAK),
+            (CtrlBreak, CTRL_BREAK),
+            (WmClose, AskWith::CloseWindows),
+        ] {
+            assert_eq!(
+                StopPlan::of(&service_stopping_by(signal, timeout)),
+                StopPlan::AskAndWait { ask, timeout },
+                "{signal}"
+            );
+        }
     }
-    assert_eq!(
-        StopPlan::of(&service_stopping_by(Terminate, None)),
-        ask_and_wait(None),
-        "`timeout: null` is a wait with no bound"
-    );
-    for signal in [Kill, WmClose] {
-        assert_eq!(
-            StopPlan::of(&service_stopping_by(signal, None)),
-            StopPlan::AtOnce,
-            "{signal}"
-        );
-    }
+    assert_eq!(StopPlan::of(&service_stopping_by(Kill, None)), StopPlan::AtOnce);
 }
 
-/// Ctrl+C for the signals Windows maps to it, Ctrl+Break for the two it maps to that, and nothing to send for
-/// `kill` and `wm-close`.
+/// A daemon whose stop asks is spawned with the cooperative stop set to what it is asked with. Only a console event needs
+/// it to have no process group of its own; any other daemon is spawned with cosca's default.
 #[skuld::test]
-fn each_signal_is_the_console_event_it_is_on_windows() {
-    use crate::spec::StopSignal::{CtrlBreak, CtrlC, Interrupt, Kill, Quit, Terminate, WmClose};
-    use cosca::CtrlEvent::{CtrlBreak as Break, CtrlC as C};
-    let events = [
-        (Terminate, Some(C)),
-        (Interrupt, Some(C)),
-        (CtrlC, Some(C)),
-        (Quit, Some(Break)),
-        (CtrlBreak, Some(Break)),
-        (Kill, None),
-        (WmClose, None),
-    ];
-    for (signal, event) in events {
-        assert_eq!(console_event(signal), event, "{signal}");
+fn a_daemon_is_spawned_for_what_its_plan_asks_with() {
+    let asking = |ask| StopPlan::AskAndWait { ask, timeout: None };
+    for (plan, ask_with, process_group) in [
+        (asking(CTRL_C), Some(CTRL_C), Some(false)),
+        (asking(CTRL_BREAK), Some(CTRL_BREAK), Some(false)),
+        (asking(AskWith::CloseWindows), Some(AskWith::CloseWindows), None),
+        (StopPlan::AtOnce, None, None),
+        (StopPlan::WaitOnly, None, None),
+    ] {
+        assert_eq!(
+            plan.spawn_setup(),
+            SpawnSetup {
+                ask_with,
+                process_group
+            },
+            "{plan:?}"
+        );
     }
-}
-
-/// A daemon whose stop asks is spawned with the cooperative stop set to the event of its signal and no process group of
-/// its own; one whose stop does not ask is spawned with cosca's defaults.
-#[skuld::test]
-fn a_daemon_is_spawned_for_a_stop_that_asks_exactly_where_its_plan_asks() {
-    use crate::spec::StopSignal::{CtrlBreak, CtrlC, Interrupt, Kill, Quit, Terminate, WmClose};
-    use cosca::CtrlEvent::{CtrlBreak as Break, CtrlC as C};
-    let signals = [
-        (Terminate, Some(C)),
-        (Interrupt, Some(C)),
-        (CtrlC, Some(C)),
-        (Quit, Some(Break)),
-        (CtrlBreak, Some(Break)),
-        (Kill, None),
-        (WmClose, None),
-    ];
-    for (signal, event) in signals {
-        let plan = StopPlan::of(&service_stopping_by(signal, Some(Duration::from_secs(5))));
-        let setup = plan.spawn_setup();
-
-        assert_eq!(setup.ask_with, event, "{signal}");
-        assert_eq!(setup.process_group, event.map(|_| false), "{signal}");
-        assert_eq!(plan.asks(), setup.ask_with.is_some(), "{signal}");
-    }
-    assert_eq!(
-        StopPlan::of(&crate::testing::task(ID, vec!["C:/daemon.exe".to_string()], None)).spawn_setup(),
-        SpawnSetup {
-            ask_with: None,
-            process_group: None
-        },
-        "a task is spawned with cosca's defaults"
-    );
 }
 
 /// Task Scheduler's stop is the console close event, which reaches the program on its own: goetia sends nothing
@@ -1982,10 +2102,15 @@ fn a_task_waits_only_for_the_programs_own_exit() {
     );
 }
 
-/// Only a stop that asks needs a host that called `init_helpers`.
+/// Only a console event goes through the proxy: the shim posts `WM_CLOSE` itself.
 #[skuld::test]
-fn only_an_ask_needs_the_proxy() {
-    assert!(ask_and_wait(None).asks());
-    assert!(!StopPlan::AtOnce.asks());
-    assert!(!StopPlan::WaitOnly.asks());
+fn only_a_console_event_needs_the_proxy() {
+    assert!(ask_and_wait(None).needs_proxy());
+    for plan in [
+        ask_and_wait_with(AskWith::CloseWindows, None),
+        StopPlan::AtOnce,
+        StopPlan::WaitOnly,
+    ] {
+        assert!(!plan.needs_proxy(), "{plan:?}");
+    }
 }

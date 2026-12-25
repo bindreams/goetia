@@ -69,7 +69,7 @@ fn what_is_at_the_id() {
                 id: id(),
                 recovery: crate::decide::Recovery {
                     note: Some("`/x.timer` is not goetia's, and a task needs that name for its schedule".to_string()),
-                    hint: "Remove or rename `/x.timer`, then run the command again".to_string(),
+                    hint: "Remove or rename `/x.timer`, then run the command again".into(),
                 },
             },
             "`x` exists but is not managed by goetia. `/x.timer` is not goetia's, and a task needs that name for its \
@@ -276,7 +276,7 @@ fn what_is_wrong_with_a_folder() {
             log(LogRefusal::Volume),
             "Failed to install `x`: refusing to use /p: CORP\\bob can change it, so it could point the log of the \
              daemon, which runs as frpc, at any file frpc can write.\n\
-             Hint: Put `logs:` on a volume that keeps permissions (NTFS)\n\
+             Hint: Put `logs:` on an NTFS volume, which keeps permissions.\n\
              Hint: Or remove `logs:` to use goetia's own log.",
         ),
         (
@@ -549,14 +549,14 @@ fn what_a_wait_that_ran_out_says() {
             process_timed_out("x", 7, ten, None),
             "`x` is stopped, but its process 7 had not exited within 10s. The files it runs stay in use until it \
              exits.\n\
-             Hint: Wait until process 7 has exited before you replace the files it runs. To have `stop` wait longer \
+             Hint: Wait until process 7 has exited before you replace the files it runs. To have `goetia daemon stop x` wait longer \
              next time, pass `--timeout <duration>` or `--no-timeout`.",
         ),
         (
             process_timed_out("x", 7, ten, Some(failed)),
             "`x` is stopped, but its process 7 had not exited within 10s, and terminating it failed: no such handle. \
              The files it runs stay in use until it exits.\n\
-             Hint: Wait until process 7 has exited before you replace the files it runs. To have `stop` wait longer \
+             Hint: Wait until process 7 has exited before you replace the files it runs. To have `goetia daemon stop x` wait longer \
              next time, pass `--timeout <duration>` or `--no-timeout`.",
         ),
     ]);

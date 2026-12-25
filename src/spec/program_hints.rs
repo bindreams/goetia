@@ -8,7 +8,7 @@ use cosca::lookup::{self, ErrorPolicy};
 
 use super::interpolate;
 use super::vars::Vars;
-use crate::error::Error;
+use crate::error::{Error, Hint};
 
 /// The `env` whose `PATH` the hints search: the one this host's daemon would have, whichever pass refuses the name.
 /// `authored` is the manifest's as this host's backend merges it, not yet substituted. A value that does not
@@ -32,7 +32,7 @@ pub(super) fn with_hints(mut err: Error, env: &BTreeMap<String, String>, base_di
 }
 
 /// A lookup that fails gives no hint: the refusal is the error.
-fn hints_for(program: &str, env: &BTreeMap<String, String>, base_dir: &Path) -> Vec<String> {
+fn hints_for(program: &str, env: &BTreeMap<String, String>, base_dir: &Path) -> Vec<Hint<'static>> {
     let policy = ErrorPolicy::PASS_OVER_ANY;
     let mut hints = Vec::new();
 
@@ -43,19 +43,19 @@ fn hints_for(program: &str, env: &BTreeMap<String, String>, base_dir: &Path) -> 
     if let Ok(Some(beside)) = lookup::find(relative.as_ref(), Some(base_dir), no_env, &policy)
         && beside.file.is_file()
     {
-        hints.push(format!(
-            "`{program}` is found in the manifest directory; write `{relative}` to use a relative path."
-        ));
+        hints.push(Hint::new(format!(
+            "`{program}` is found in the manifest directory; write `{relative}` to use a relative path"
+        )));
     }
 
     // The manifest's `env` first: `find` takes the first `PATH` there is, by the host's own comparison of names.
     let env = env.iter().map(|(name, value)| (name.into(), value.into()));
     let env = env.chain(std::env::vars_os());
     if let Ok(Some(on_path)) = lookup::find(program.as_ref(), None, env, &policy) {
-        hints.push(format!(
-            "`{program}` is found on PATH as `{}`; use absolute path to skip lookup.",
+        hints.push(Hint::new(format!(
+            "`{program}` is found on PATH as `{}`; use absolute path to skip lookup",
             on_path.file.display()
-        ));
+        )));
     }
 
     hints

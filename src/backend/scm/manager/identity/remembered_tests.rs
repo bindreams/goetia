@@ -160,7 +160,7 @@ fn a_failed_prompt_is_reported_with_its_cause_every_time() {
             err.report().to_string(),
             format!(
                 "failed to ask for the password of {named}: the console went away. Set GOETIA_SERVICE_PASSWORD and \
-                 run the command again."
+                 run the command again"
             )
         );
     }

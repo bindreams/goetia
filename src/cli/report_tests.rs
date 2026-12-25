@@ -151,7 +151,7 @@ fn an_undetermined_error_is_not_reported_as_unusable() {
             "/run/systemd/system/frpc.service.d",
             std::io::Error::other("Permission denied"),
         )),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
 
     let report = status_error("frpc", e);
@@ -341,7 +341,7 @@ fn every_rendering_of_an_unusable_entry_says_the_same() {
 
     let reasons = [
         (Reason::said("damaged"), "."),
-        // The library's words are its own.
+        // A text ending in the OS's words, or already in a period, gets none added.
         (Reason::failed(os("read", "/p", "denied")), ""),
         (Reason::around("scan (", os("read", "/p", "denied"), ")."), ""),
     ];

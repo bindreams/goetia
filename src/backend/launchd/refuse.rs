@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::backend::launchd::generate;
 use crate::backend::launchd::keep_alive::keeps_alive;
 use crate::backend::launchd::state::exit_of;
-use crate::error::{Error, Occupant, Result, RunReading};
+use crate::error::{Error, Hint, Occupant, Result, RunReading};
 use crate::spec::{DaemonKind, Id};
 
 /// Whether writing `desired` over `on_disk` would give the plist other content, which is what a
@@ -120,10 +120,10 @@ pub(crate) fn stranded_hold(id: &Id, source: Error) -> Error {
     };
     Error::Step {
         what: format!("`launchctl debug` held the next launch of `{id}`, and {run}"),
-        hints: vec![format!(
+        hints: vec![Hint::new(format!(
             "Run `goetia daemon stop {id}` to end a launch that took the hold. If none did, the next `goetia daemon run \
              {id}` uses it"
-        )],
+        ))],
         source: Box::new(source),
     }
 }
@@ -168,7 +168,7 @@ pub(crate) fn run_ended_unfollowed(id: &Id, status: Option<i32>) -> Error {
         id: id.to_string(),
         reason: format!(
             "its launch ended before goetia could follow it{status}: its program may have failed to start or \
-             exited at once, or a `goetia daemon stop` or `kill` ended it"
+             exited at once, or a `goetia daemon stop {id}` or `kill` ended it"
         ),
         hints: Vec::new(),
         source: None,

@@ -166,7 +166,7 @@ fn a_stop_leg_whose_process_outlasted_the_budget_abandons_the_restart_under_the_
         e.report().to_string(),
         "`frpc` is stopped, but its process 4242 had not exited within 30s. The files it runs stay in use until it \
          exits. The restart was abandoned: no start was issued, so `frpc` is left stopped. Wait until process 4242 has \
-         exited before you replace the files it runs. To have `restart` wait longer next time, pass `--timeout \
+         exited before you replace the files it runs. To have `goetia daemon restart frpc` wait longer next time, pass `--timeout \
          <duration>` or `--no-timeout`. Run `goetia daemon start frpc` to start it"
     );
 }
@@ -220,7 +220,7 @@ fn an_undetermined_start_leg_keeps_its_read_under_the_stop_clause() {
     let undetermined = Error::Undetermined {
         id: "frpc".to_string(),
         reason: Box::new(Error::os("read", std::io::Error::other("denied"))),
-        recovery: "Run the command as root".to_string(),
+        recovery: "Run the command as root".into(),
     };
 
     let e = after_start_failed(&id, Some(Budget::DEFAULT), undetermined);
@@ -241,7 +241,7 @@ fn an_undetermined_start_leg_after_an_unwaited_stop_says_so_before_the_read_and_
     let undetermined = Error::Undetermined {
         id: "frpc".to_string(),
         reason: Box::new(Error::os("read", std::io::Error::other("denied"))),
-        recovery: "Run the command as root".to_string(),
+        recovery: "Run the command as root".into(),
     };
 
     let e = after_start_failed(&id, Some(Budget::Immediate), undetermined);

@@ -147,7 +147,11 @@ stderr:
 ///
 /// `support::list_json` ties the exit code to the `--json` document: `errors`
 /// empty, and `4` exactly when `undetermined` is not.
-#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE, SCM_DENIAL], serial = UNIT_DIR_EXCLUSIVE | SCM_DENIAL)]
+#[skuld::test(
+    requires = [support::native_manager_enabled],
+    labels = [UNIT_DIR_EXCLUSIVE, SCM_DENIAL],
+    serial = UNIT_DIR_EXCLUSIVE | SCM_DENIAL
+)]
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn native_backend_answers_list_unelevated() {
     let dir = tempfile::tempdir().unwrap();

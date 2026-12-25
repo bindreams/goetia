@@ -10,7 +10,8 @@
 //! A test joins a group by taking its fixture: `#[fixture(scm_group)] _group: &Group`.
 //!
 //! A test that needs something a host may lack, and changes no system state, has a switch and no
-//! consent: see `need`.
+//! consent: see `need`. So has a test that only reads this host's service manager: see
+//! [`native_manager_enabled`].
 
 use super::elevation::ELEVATED;
 
@@ -194,6 +195,19 @@ macro_rules! group {
             Group = enter($spec.env, $spec.what, process_var, cosca::elevation::is_elevated)
         );
     };
+}
+
+/// The `requires` of a test that reads this host's service manager and changes nothing: ignored where the manager's
+/// group is off, with no consent and no elevation.
+pub fn native_manager_enabled() -> Result<(), String> {
+    let spec = if cfg!(windows) {
+        SCM
+    } else if cfg!(target_os = "macos") {
+        LAUNCHD
+    } else {
+        SYSTEMD
+    };
+    require_enabled(spec.env, process_var)
 }
 
 group!(scm_group, scm_enabled, SCM);

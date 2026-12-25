@@ -403,7 +403,10 @@ fn refuses_foreign_even_with_force(mgr: &dyn ServiceManager, mk: &dyn Fn(&str) -
             .unwrap_or_else(|e| panic!("install over a foreign id must not error, got {}", e.report()));
         match outcome {
             crate::decide::Outcome::RefuseForeign { recovery } => {
-                assert!(!recovery.hint.is_empty(), "recovery must be non-empty (force={force})");
+                assert!(
+                    !recovery.hint.to_string().is_empty(),
+                    "recovery must be non-empty (force={force})"
+                );
             }
             other => panic!("expected RefuseForeign regardless of force={force}, got {other:?}"),
         }

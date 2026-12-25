@@ -69,7 +69,7 @@ use super::dir::{Dir, ParentDir, SHARE_ALL};
 use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
 use super::shim::acl::{Descriptor, FolderCheck, Judged};
 use super::sid::{Sid, distinct};
-use crate::error::{Error, OwnFolderKind, Result, advised};
+use crate::error::{Error, Hint, OwnFolderKind, Result, advised, force_install};
 use crate::spec::Id;
 
 use super::instance::InstanceId;
@@ -138,13 +138,15 @@ struct StoredStopping {
     pin: String,
 }
 
-/// What a refusal says of a task whose removal's marker stands, after what it names it by. One text for every refusal
-/// the marker causes; [`finish_change`] is its hint.
+/// Follows the task's name in every refusal the removal's marker causes; [`finish_change`] is its hint.
 pub(crate) const UNFINISHED_CHANGE: &str = "an install or uninstall of it is under way or did not finish";
 
 /// The hint of [`UNFINISHED_CHANGE`]: only an install or an uninstall of `id` finishes it.
-pub(crate) fn finish_change(id: &str) -> String {
-    format!("If nothing is doing that now, install again with `--force`, or run `goetia daemon uninstall {id}`")
+pub(crate) fn finish_change(id: &str) -> Hint<'static> {
+    Hint::new(format!(
+        "If nothing is doing that now, run {} or `goetia daemon uninstall {id}`",
+        force_install(id)
+    ))
 }
 
 /// The directory of one task's records.

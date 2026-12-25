@@ -201,7 +201,7 @@ fn no_record(id: &Id) -> Error {
     Error::RunUnrecorded {
         id: id.to_string(),
         reason: UNRECORDED.to_owned(),
-        hints: vec![SEE_THE_LOGS.to_owned()],
+        hints: vec![SEE_THE_LOGS.into()],
         source: None,
     }
 }

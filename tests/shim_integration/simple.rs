@@ -164,8 +164,7 @@ fn uninstall_leaves_nothing(#[fixture(scm_group)] _group: &Group) {
 
     mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
 
-    let query = support::cmd::run("sc.exe", &["query", &id]);
-    assert!(!query.ok(), "service should no longer exist:\n{query}");
+    support::scm_wait::wait_for_record_gone(&id);
 
     let installed = mgr.list().expect("list");
     assert!(
@@ -189,7 +188,7 @@ fn list_ignores_foreign_services(#[fixture(scm_group)] _group: &Group) {
     );
 }
 
-/// A program Windows cannot run: `start` fails and says so, and under it is the shim's line that says why, from the log it is in
+/// A program Windows cannot run: `start` fails, and under it is the shim's line that says why, from the log it is in
 /// alone. Once the program can run the same command starts it, and shows no log.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
 fn a_command_that_cannot_run_shows_the_shims_line(#[fixture(scm_group)] _group: &Group) {
@@ -253,7 +252,7 @@ fn a_command_that_cannot_run_shows_the_shims_line(#[fixture(scm_group)] _group: 
     }
 }
 
-/// `goetia daemon start` of a service fails with `said` as the whole of its first line, and a wait is over with it.
+/// `goetia daemon start` of a service fails with `said` as the whole of its first line.
 #[track_caller]
 fn assert_does_not_start(id: &str, said: &str) {
     let failed = support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", "start", id]);

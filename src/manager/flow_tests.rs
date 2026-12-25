@@ -468,7 +468,7 @@ fn a_write_that_loses_to_an_ours_entry_follows_that_entry() {
 fn external_configuration_is_carried_into_the_outcome() {
     let recovery = decide::Recovery {
         note: None,
-        hint: "Remove /etc/drop-in by hand".to_string(),
+        hint: "Remove /etc/drop-in by hand".into(),
     };
 
     let hand_edited = Fake::new();
@@ -842,7 +842,7 @@ fn status_and_gate_carry_a_backend_foreign_recovery() {
     fake.seed_residual_artifact("leftover");
     let advised = decide::Recovery {
         note: Some("something is left".to_string()),
-        hint: "Remove the leftover by hand".to_string(),
+        hint: "Remove the leftover by hand".into(),
     };
     fake.seed_residual_recovery("advised", advised.clone());
 
@@ -1520,6 +1520,30 @@ fn a_run_whose_marker_is_missing_is_a_note_and_its_real_exit() {
     assert!(!err.contains("nobody's"), "{err}");
 }
 
+/// A terminal shows both streams, so a line the output left open is ended before the error is returned.
+#[skuld::test]
+fn a_run_that_fails_ends_the_line_its_output_left_open() {
+    for (written, said) in [("progress 50%", "\n"), ("done\n", ""), ("", "")] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new();
+        fake.install(&a_task("nightly"), false).unwrap();
+        fake.seed_run_writes("nightly", &dir.path().join("job.log"), written);
+        fake.seed_run_wait_fails("nightly", || Error::RunUnrecorded {
+            id: "nightly".to_string(),
+            reason: "no record (seeded)".to_string(),
+            hints: Vec::new(),
+            source: None,
+        });
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let result = run_with(&fake, &Id::try_from("nightly").unwrap(), &mut out, &mut err);
+
+        assert!(matches!(result, Err(Error::RunUnrecorded { .. })), "{result:?}");
+        assert_eq!(String::from_utf8(out).unwrap(), written);
+        assert_eq!(String::from_utf8(err).unwrap(), said, "{written:?}");
+    }
+}
+
 /// The wait found no exit: its error is the result, and no note about a marker comes beside it.
 #[skuld::test]
 fn a_run_whose_exit_is_not_recorded_shows_no_marker_note() {
@@ -1871,7 +1895,7 @@ fn a_stop_of_a_definition_that_will_not_decode_names_no_budget_reports_what_was_
         e.report().to_string(),
         format!(
             "nothing was sent: how long to wait comes from the daemon's `stop-action`, which could not be read from \
-             its installed definition: {kept_failure}. Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself."
+             its installed definition: {kept_failure}. Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself"
         )
     );
     assert!(!e.is_indeterminate());
@@ -1907,7 +1931,7 @@ fn a_stop_budget_refusal_carries_the_failure_the_snapshot_kept() {
     }
     assert_eq!(
         crate::error::error_tests::hints(&e),
-        ["Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself."]
+        ["Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself"]
     );
 }
 

@@ -10,7 +10,7 @@ fn id() -> Id {
 fn hint(hint: &str) -> Recovery {
     Recovery {
         note: None,
-        hint: hint.to_string(),
+        hint: hint.to_string().into(),
     }
 }
 
@@ -43,7 +43,7 @@ fn a_conflict_that_force_resolves_names_force() {
             ExitCode::Conflict,
             "frpc: conflict (re-run with --force to overwrite)\n-a\n+b\n".to_string(),
             "[ERROR] `frpc` was changed outside goetia, so the install changed nothing.\n\
-             Hint: `install --force` overwrites it.\n"
+             Hint: `goetia daemon install --force` with the manifest of `frpc` overwrites it.\n"
                 .to_string()
         )
     );
@@ -54,7 +54,7 @@ fn a_conflict_that_force_resolves_names_force() {
             "frpc: would conflict (hand-edited outside goetia; `install --force` would overwrite it)\n-a\n+b\n"
                 .to_string(),
             "[ERROR] `frpc` was changed outside goetia, so an install would refuse.\n\
-             Hint: `install --force` overwrites it.\n"
+             Hint: `goetia daemon install --force` with the manifest of `frpc` overwrites it.\n"
                 .to_string()
         )
     );
@@ -78,7 +78,7 @@ fn a_conflict_that_force_leaves_names_its_own_recovery() {
 fn what_is_in_the_way_is_said_before_what_to_do() {
     let recovery = Recovery {
         note: Some("`/x.d` is in the way".to_string()),
-        hint: "Remove it".to_string(),
+        hint: "Remove it".into(),
     };
     let (_, out, err) = conflict(Mood::Would, Some(recovery.clone()), "");
     assert_eq!(out, "frpc: would conflict. `/x.d` is in the way. Remove it\n");
@@ -127,7 +127,7 @@ fn each_refusal_is_told_on_both_streams_and_has_its_own_exit_code() {
                 (
                     ExitCode::Error,
                     format!(
-                        "frpc: {refused}: {other_reason}. Give this daemon a different id, or uninstall `other` first.\n"
+                        "frpc: {refused}: {other_reason}. Give this daemon a different id, or uninstall `other` first\n"
                     ),
                     format!(
                         "[ERROR] {led}: {other_reason}.\n\
@@ -160,7 +160,7 @@ fn an_unusable_refusal_has_the_hints_of_its_reason_and_its_recovery() {
         path: None,
     });
     let (_, _, err) = reported(Mood::Done, |lines, out, err| {
-        lines.unusable(&reason, Some("uninstall it"), out, err)
+        lines.unusable(&reason, Some(&"uninstall it".into()), out, err)
     });
     let (line, hints) = err.split_once('\n').expect("a line and its hints");
     assert!(line.starts_with("[ERROR] `frpc` was refused: "), "{err}");
@@ -170,7 +170,7 @@ fn an_unusable_refusal_has_the_hints_of_its_reason_and_its_recovery() {
 #[skuld::test]
 fn a_recovery_is_appended_to_an_unusable_refusal_after_the_reason() {
     let (_, out, _) = reported(Mood::Done, |lines, out, err| {
-        lines.unusable(&Reason::said("blob is damaged"), Some("uninstall it"), out, err)
+        lines.unusable(&Reason::said("blob is damaged"), Some(&"uninstall it".into()), out, err)
     });
     assert_eq!(out, "frpc: refused: blob is damaged. uninstall it\n");
 }
@@ -183,7 +183,7 @@ fn a_recovery_follows_a_reason_that_ends_in_a_period_without_doubling_it() {
         "). Ownership is unknown.",
     );
     let (_, out, _) = reported(Mood::Done, |lines, out, err| {
-        lines.unusable(&reason, Some("uninstall it"), out, err)
+        lines.unusable(&reason, Some(&"uninstall it".into()), out, err)
     });
     assert!(
         out.ends_with(
@@ -202,14 +202,14 @@ fn what_a_refusal_quotes_is_escaped_so_it_starts_no_line() {
     let escaped = r"\u{a}forged\u{1b}[31m\u{202e}";
     let noted_hostile = Recovery {
         note: Some(hostile.to_string()),
-        hint: hostile.to_string(),
+        hint: hostile.into(),
     };
     for mood in [Mood::Done, Mood::Would] {
         let reports = [
             conflict(mood, Some(noted_hostile.clone()), ""),
             reported(mood, |lines, out, err| lines.foreign(&noted_hostile, out, err)),
             reported(mood, |lines, out, err| {
-                lines.unusable(&Reason::said(hostile), Some(hostile), out, err)
+                lines.unusable(&Reason::said(hostile), Some(&hostile.into()), out, err)
             }),
         ];
         for (n, (_, out, err)) in reports.iter().enumerate() {
@@ -240,7 +240,7 @@ fn an_unusable_refusal_writes_a_childs_stderr_in_the_layout() {
     assert!(shown.ends_with("first\n[ERROR] forged\\u{1b}[31m"), "{shown:?}");
     for mood in [Mood::Done, Mood::Would] {
         let (_, out, err) = reported(mood, |lines, out, err| {
-            lines.unusable(&reason, Some("uninstall it"), out, err)
+            lines.unusable(&reason, Some(&"uninstall it".into()), out, err)
         });
         let (line, led) = match mood {
             Mood::Done => ("refused", "was refused"),

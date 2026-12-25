@@ -40,6 +40,8 @@ pub use user::{AccountId, User};
 // `spec::backend`.
 pub(crate) use backend::{scm_restart_delay, systemd_defect, systemd_raw_value_defect, windows_builtin};
 // Read by `diff`, which renders what a stop action writes.
+#[cfg(windows)]
+pub(crate) use stop_action::StopRequest;
 pub(crate) use stop_action::Written;
 // Named from `generate_tests.rs` alone.
 #[cfg(test)]
@@ -53,7 +55,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::error::Error;
+use crate::error::{Error, Hint};
 
 // Id ==================================================================================================================
 
@@ -372,8 +374,8 @@ pub struct Normalization {
 pub struct Warning {
     pub id: Option<Id>,
     pub message: String,
-    /// What to do about it, each a sentence.
-    pub hints: Vec<String>,
+    /// What to do about it.
+    pub hints: Vec<Hint<'static>>,
 }
 
 #[cfg(test)]

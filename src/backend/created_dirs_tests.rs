@@ -95,7 +95,9 @@ fn leftovers(dir: &Path) -> Vec<String> {
 pub(super) fn refusal(err: &Error) -> String {
     match err {
         Error::DirectoryRefused { why, hints, .. } => {
-            let sentences: Vec<&str> = std::iter::once(why).chain(hints).map(String::as_str).collect();
+            let sentences: Vec<&str> = std::iter::once(why.as_str())
+                .chain(hints.iter().map(Hint::text))
+                .collect();
             sentences.join(". ")
         }
         other => panic!("expected a refused directory, got {other:?}"),
@@ -819,6 +821,29 @@ fn make_refuses_what_appeared_at_the_final_name_after_the_walk_and_leaves_it_as_
     }
 }
 
+/// What took the name may be gone or unreadable by the time it is looked at, which is no failure of the rename: the
+/// refusal says which it was, and the OS's error where there was one.
+#[skuld::test]
+fn what_took_a_name_and_cannot_be_looked_at_is_said() {
+    let layout = Layout::new();
+    let parent = OwnedFd::from(fs::File::open(layout.system()).unwrap());
+    let too_long = "x".repeat(5000);
+
+    for (name, why) in [
+        ("gone", "it appeared while the install ran, and is gone again"),
+        (
+            &too_long,
+            "it appeared while the install ran, and is left as it is. What it is could not be read (ENAMETOOLONG: \
+             File name too long)",
+        ),
+    ] {
+        assert_eq!(
+            layout.dirs().taken_why(&parent, OsStr::new(name)),
+            (why.to_string(), "Run the install again"),
+        );
+    }
+}
+
 /// An existing directory is used as it is found, whatever stands above it: a group-writable ancestor is
 /// judged by its mode, and the walk reads nothing more of it (its POSIX ACL is read by the log check
 /// alone, which needs it). One that this account cannot read, as a directory on NFS or FUSE may not be,
@@ -860,9 +885,10 @@ fn make_says_two_paths_name_the_same_directory_when_the_name_taken_is_one_it_mad
 
     let err = dirs.place().expect_err("the first tree is at the name");
 
+    let why = refusal(&err);
     assert!(
-        refusal(&err).contains("two paths in the spec name the same directory"),
-        "{err:?}"
+        why.contains("two paths in the spec name the same directory") && why.ends_with(". Use one spelling"),
+        "{why}"
     );
 }
 
@@ -1556,6 +1582,9 @@ fn the_refusal_of_a_plan_through_a_handed_directory_names_the_path_the_asking_pl
         .make(vec![(first, Some(stranger_owner())), (again, None)])
         .expect_err("the directory is handed to an account");
 
+    let why = refusal(&err);
+    assert!(why.ends_with(". Keep the two paths apart"), "{why}");
+
     let Error::DirectoryRefused { path, .. } = &err else {
         panic!("expected a refused directory, got {err:?}")
     };
@@ -1749,12 +1778,12 @@ fn a_directory_that_could_not_be_removed_is_described_by_how_it_was_made() {
 
     assert_eq!(
         undone,
-        "[WARNING] Could not remove /var/lib/app, which the failed install created: it holds a file.\n"
+        "[WARNING] Could not remove /var/lib/app, which the failed install created: it holds a file\n"
     );
     assert!(unplaced.contains("never put in place"), "{unplaced}");
     assert!(!unplaced.contains("failed install"), "{unplaced}");
     assert!(
-        unplaced.contains("/var/lib/app") && unplaced.ends_with("it holds a file.\n"),
+        unplaced.contains("/var/lib/app") && unplaced.ends_with("it holds a file\n"),
         "{unplaced}"
     );
 }
@@ -1770,7 +1799,7 @@ fn a_warning_escapes_the_paths_it_names() {
     assert_eq!(
         warning,
         format!(
-            "[WARNING] Could not remove {}, which the failed install created: it is in use.\n",
+            "[WARNING] Could not remove {}, which the failed install created: it is in use\n",
             r"/var/lib/a\u{a}error: b\u{1b}[2J"
         )
     );
