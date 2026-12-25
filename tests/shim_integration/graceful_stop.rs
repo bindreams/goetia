@@ -561,16 +561,17 @@ fn a_32_bit_program_with_no_console_is_asked_again_until_its_timeout_is_over(#[f
     });
 
     let log = std::fs::read_to_string(stopped.logs.path_for(&stopped.id)).expect("read the daemon's log");
-    for told in [
-        "the daemon could not be asked to exit, and may still be starting: ",
-        "the daemon was never asked to exit: ",
-    ] {
-        let line = format!("goetia-shim[{}]: {told}", stopped.id);
-        assert!(
-            log.lines().any(|l| l.starts_with(&line)),
-            "the log has no {told:?}:\n{log}"
-        );
-    }
+    let told = |line: &str| {
+        let line = format!("goetia-shim[{}]: {line}", stopped.id);
+        log.lines().any(|l| l.starts_with(&line))
+    };
+    // An answer that is not worth asking again on: the daemon is ended at once.
+    assert!(!told("the stop could not ask the daemon to exit: "), "{log}");
+    // An ask that the end of the `timeout` cuts is told as one that may have been sent.
+    assert!(
+        told("the daemon was never asked to exit: ") || told("the stop may have sent Ctrl+C "),
+        "{log}"
+    );
     assert!(
         stopped.stop_took >= timeout,
         "the daemon was ended after {:?}, before its timeout of {timeout:?}",
@@ -759,7 +760,7 @@ fn wm_close_asks_the_window_of_a_launchers_worker(#[fixture(scm_group)] _group: 
 }
 
 /// Nothing to ask: a window that is never shown is not posted to, and a console program has none of its own. The shim
-/// looks again until the `timeout` is over and then ends the daemon, and the log says both.
+/// looks again until the `timeout` is over and then ends the daemon, and the log says so.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn wm_close_looks_for_a_window_until_the_timeout_is_over(#[fixture(scm_group)] _group: &Group) {
     let timeout = Duration::from_secs(1);
@@ -769,13 +770,17 @@ fn wm_close_looks_for_a_window_until_the_timeout_is_over(#[fixture(scm_group)] _
     for (name, program) in programs {
         stop_by_wm_close(name, timeout, false, program, |stopped, log| {
             assert_eq!(stopped.record(), Vec::<String>::new(), "it was sent something");
-            for told in [
-                "the daemon shows no window to send WM_CLOSE to: ",
-                "the daemon was never asked to exit: it showed no window before its timeout was over",
-            ] {
-                let times = log.iter().filter(|line| line.starts_with(told)).count();
-                assert_eq!(times, 1, "{told:?} is told once: {log:#?}");
-            }
+            let told = |start: &str| log.iter().filter(|line| line.starts_with(start)).count();
+            assert_eq!(
+                told("the daemon was never asked to exit: it showed no window before its timeout was over"),
+                1,
+                "{log:#?}"
+            );
+            // Not told at all where the first look takes the whole `timeout`.
+            assert!(
+                told("the daemon shows no window to send WM_CLOSE to: ") <= 1,
+                "{log:#?}"
+            );
             assert!(stopped.stop_took >= timeout, "ended after {:?}", stopped.stop_took);
         });
     }
