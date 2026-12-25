@@ -26,6 +26,10 @@ pub(crate) const DEBUG_PRIVILEGE: &str = "GOETIA_TEST_DEBUG_PRIVILEGE";
 /// nothing outside their own temporary directory, so there is no consent variable.
 pub(crate) const ROOT_DIRS: &str = "GOETIA_TEST_ROOT_DIRS";
 
+/// The switch of the tests that take a folder they make for one an untrusted account owns. For some elevated accounts
+/// Windows makes Administrators the owner of every new folder.
+pub(crate) const OWN_FOLDERS: &str = "GOETIA_TEST_OWN_FOLDERS";
+
 /// A group's variable and what its tests do (for the consent message).
 struct Spec {
     env: &'static str,
@@ -68,13 +72,13 @@ fn read_group(group_var: &str, var: &impl Fn(&str) -> Option<String>) -> Result<
     Ok((switch(group_var, var)?, switch(&format!("{group_var}_CONSENT"), var)?))
 }
 
-/// Every variable of every group goetia knows, and the [`DEBUG_PRIVILEGE`] and [`ROOT_DIRS`] switches, whether
-/// or not this OS has tests that use them. `Err` names the first invalid one.
+/// Every variable of every group goetia knows, and the [`DEBUG_PRIVILEGE`], [`ROOT_DIRS`] and [`OWN_FOLDERS`]
+/// switches, whether or not this OS has tests that use them. `Err` names the first invalid one.
 pub(crate) fn validate_all(var: impl Fn(&str) -> Option<String>) -> Result<(), String> {
     [SCM, SYSTEMD, LAUNCHD]
         .iter()
         .try_for_each(|spec| read_group(spec.env, &var).map(drop))?;
-    [DEBUG_PRIVILEGE, ROOT_DIRS]
+    [DEBUG_PRIVILEGE, ROOT_DIRS, OWN_FOLDERS]
         .iter()
         .try_for_each(|name| switch(name, &var).map(drop))
 }
@@ -226,6 +230,21 @@ switched!(
         process_var,
         "this token does not hold SeDebugPrivilege; run with a token that does (an elevated one usually does)",
         crate::backend::scm::kill::holds_debug_privilege,
+    )
+);
+
+#[cfg(all(windows, test))]
+switched!(
+    /// Fixture of the tests that take a folder they make for one an untrusted account owns.
+    own_folders,
+    own_folders_enabled,
+    OWN_FOLDERS;
+    () = need(
+        OWN_FOLDERS,
+        process_var,
+        "the folders this account makes belong to an account goetia trusts (Administrators or SYSTEM), and these tests \
+         need them to belong to the account itself; run them from a shell that is not elevated",
+        crate::backend::scm::test_support::own_folders_are_untrusted,
     )
 );
 

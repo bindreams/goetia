@@ -7,8 +7,8 @@ use super::printed;
 use crate::cli::messages::{About, Verb};
 use crate::error::error_tests::os;
 use crate::error::{
-    Error, FolderRole, LogRefusal, MissingLogFolder, Occupant, OwnFolderKind, PromptAbsence, PutBackFound,
-    RecordHolder, RunReading,
+    Error, FolderRole, LogRefusal, MissingLogFolder, Occupant, OwnFolderFound, OwnFolderKind, OwnFolderRemedy,
+    PromptAbsence, PutBackFound, RecordHolder, RunReading,
 };
 use crate::manager::Budget;
 use crate::manager::budget::{process_timed_out, timed_out};
@@ -281,10 +281,24 @@ fn what_is_wrong_with_a_folder() {
              Hint: Or remove `logs:` to use goetia's own log.",
         ),
         (
-            Error::FolderNotAsMade { path: path() },
-            "Failed to install `x`: refusing /p: its owner or permissions are not those goetia gives the folder.\n\
-             Hint: Delete the folder and run the command again. It holds the records of finished runs and the \
-             daemons' default logs: keep any you want first.",
+            Error::FolderNotAsMade {
+                path: path(),
+                found: Box::new(OwnFolderFound::Folder {
+                    differences: vec!["owner: a; goetia sets b".to_string(), "missing: c (d)".to_string()],
+                    remedy: OwnFolderRemedy::TakeOver {
+                        command: "mend /p".to_string(),
+                    },
+                }),
+            },
+            "Failed to install `x`: refusing /p: its owner or permissions are not those goetia gives the folder. What \
+             differs:\n    - owner: a; goetia sets b\n    - missing: c (d)\n\
+             Hint: An older goetia may have made the folder this way, or somebody changed it. First make sure the \
+             folder has not been tampered with: that it is still a folder and not a link, and that nothing is in it \
+             that you do not expect.\n\
+             Hint: Then run this command in an elevated Command Prompt or PowerShell. Until it is done, other accounts \
+             may still be able to change the folder, so look again after it, and only then run the goetia command \
+             again. The command gives the folder goetia's owner and permissions, and keeps the logs and records in \
+             it:\n    mend /p",
         ),
         (
             Error::FolderNotAsJudged {

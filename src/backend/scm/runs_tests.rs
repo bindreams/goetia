@@ -17,12 +17,13 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::*;
 use crate::backend::scm::shim::acl::acl_tests::windows::junction;
 use crate::backend::scm::shim::acl::{Ace, CheckPermissions, Judged, ObjectSecurity, is_as_wanted, read_object};
-use crate::backend::scm::sid::{administrators, sid_from_parts, system};
+use crate::backend::scm::sid::{administrators, sid_display, sid_from_parts, system};
 use crate::backend::scm::test_support::{
-    Undeletable, delete_pending, directory_delete_pending, directory_held_open, directory_with_a_file, make_mount_point,
+    ADOPTED, Undeletable, delete_pending, directory_delete_pending, directory_held_open, directory_with_a_file,
+    make_mount_point, set_dacl, set_owner,
 };
 use crate::elevation::test_support::process_user_sid;
-use crate::testing::groups::{Group, scm_group};
+use crate::testing::groups::{Group, own_folders, scm_group};
 
 const FULL: u32 = 0x1F_01FF;
 const MODIFY: u32 = 0x13_01BF;
@@ -55,8 +56,8 @@ fn record(n: u8, started: u64) -> RunRecord {
 }
 
 /// The task's directory made plainly in `dir`, then given the permissions an install gives it for
-/// `principal`. A directory that exists has only its permissions set, which needs no elevation; making
-/// it with Administrators as its owner does, and is the tests of the `scm` group.
+/// `principal`. Setting the permissions of a directory that exists needs no elevation; making Administrators
+/// its owner does, and is the tests of the `scm` group.
 fn made_for(runs: &Runs, principal: &crate::backend::scm::sid::Sid) {
     fs::create_dir_all(&runs.dir).unwrap();
     runs.ensure(std::slice::from_ref(principal)).unwrap();
@@ -2276,6 +2277,46 @@ fn the_directory_is_made_owned_by_administrators_with_a_protected_dacl_naming_th
     assert_eq!(entries_of(&runs.dir), dacl_for(process_user_sid()));
 }
 
+/// A directory that is there ends as one the install makes, whoever owns it (an owner could give itself any permission
+/// back) and wherever Administrators may at least change its permissions. What is in it stays.
+#[skuld::test]
+fn a_directory_another_account_owns_ends_as_one_an_install_makes(#[fixture(scm_group)] _group: &Group) {
+    let account = sid_from_parts(5, &[19]);
+
+    let mut ended = Vec::new();
+    for (start, owner, sddl) in ADOPTED {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = Runs::of(dir.path(), &id());
+        fs::create_dir_all(&runs.dir).unwrap();
+        fs::write(runs.dir.join("kept"), "a line").unwrap();
+        set_owner(&runs.dir, owner);
+        if let Some(sddl) = sddl {
+            set_dacl(&Descriptor::from_sddl(sddl).unwrap(), &runs.dir).unwrap();
+        }
+        assert_eq!(sid_display(&security_of(&runs.dir).owner), owner, "{start}: its owner");
+        let end = runs
+            .ensure(std::slice::from_ref(&account))
+            .map(|()| {
+                let kept = fs::read_to_string(runs.dir.join("kept")).unwrap();
+                (security_of(&runs.dir).owner, entries_of(&runs.dir), kept)
+            })
+            .map_err(|e| e.report().to_string());
+        ended.push((start, end));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let new = Runs::of(dir.path(), &id());
+    fs::create_dir_all(new.dir.parent().unwrap()).unwrap();
+    new.ensure(std::slice::from_ref(&account)).unwrap();
+    let made = (
+        security_of(&new.dir).owner,
+        entries_of(&new.dir),
+        String::from("a line"),
+    );
+    assert_eq!(made.0, administrators());
+    assert_eq!(ended, ADOPTED.map(|(start, ..)| (start, Ok(made.clone()))));
+}
+
 #[skuld::test]
 fn a_directory_that_is_there_gets_a_protected_dacl_naming_the_principal() {
     let (_dir, runs) = fixture();
@@ -2431,7 +2472,7 @@ fn a_goetia_folder_that_is_there_and_is_not_as_made_is_refused_and_left_alone() 
 
     let refused = runs.ensure_roots(&enabled()).unwrap_err();
 
-    let Error::FolderNotAsMade { path } = &refused else {
+    let Error::FolderNotAsMade { path, .. } = &refused else {
         panic!("expected a refusal, got {refused:?}");
     };
     assert_eq!(path, &goetia);
@@ -2455,11 +2496,47 @@ fn a_runs_folder_that_is_there_and_is_not_as_wanted_is_refused_and_left_alone(#[
 
     let refused = runs.ensure_roots(&disabled()).unwrap_err();
 
-    let Error::FolderNotAsMade { path } = &refused else {
+    let Error::FolderNotAsMade { path, .. } = &refused else {
         panic!("expected a refusal, got {refused:?}");
     };
     assert_eq!(path, &root);
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "nothing was made in it");
+}
+
+/// A `Goetia` that another account takes over while a missing `runs` is judged, and a `runs` that account makes then,
+/// are refused with what differs and the command, as when the install finds them so.
+#[skuld::test]
+fn a_folder_changed_while_runs_is_judged_is_refused_with_the_command(#[fixture(scm_group)] _group: &Group) {
+    const USERS: &str = "S-1-5-32-545";
+    for changed in ["Goetia", r"Goetia\runs"] {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = Runs::of(dir.path(), &id());
+        let changed = dir.path().join(changed);
+
+        let refused = runs
+            .roots(
+                |path| {
+                    if path != runs.root {
+                        return Ok(Judged::Unjudged);
+                    }
+                    if !changed.exists() {
+                        fs::create_dir(&changed).unwrap();
+                    }
+                    set_owner(&changed, USERS);
+                    enabled().judge(path)
+                },
+                Making::Make,
+            )
+            .unwrap_err();
+
+        assert!(
+            matches!(&refused, Error::FolderNotAsMade { path, .. } if path == &changed),
+            "{refused:?}"
+        );
+        let said = refused.report().to_string();
+        assert!(said.contains("  - owner: "), "{said}");
+        assert_eq!(crate::testing::printed_statements(&said).len(), 1, "{said}");
+    }
 }
 
 /// Making the folders names Administrators as their owner, which only an elevated token may.
@@ -2499,7 +2576,7 @@ fn no_judge(path: &Path) -> Result<Judged> {
 /// goetia's: one an untrusted account owns (here, the test's own account), a link (one to nowhere too), and a file.
 /// `ensure_roots` refuses the same folder, as the install that would make folders in it must.
 #[skuld::test]
-fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
+fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias(#[fixture(own_folders)] _own: &()) {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let goetia = dir.path().join("Goetia");
@@ -2508,7 +2585,7 @@ fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
     assert_eq!(runs.judge_roots(no_judge).unwrap(), FolderOutcome::Foreign);
     let refused = runs.ensure_roots(&enabled()).unwrap_err();
     assert!(
-        matches!(&refused, Error::FolderNotAsMade { path } if path == &goetia),
+        matches!(&refused, Error::FolderNotAsMade { path, .. } if path == &goetia),
         "{refused:?}"
     );
     assert_eq!(fs::read_dir(&goetia).unwrap().count(), 0, "nothing was made in it");
@@ -2552,7 +2629,7 @@ fn judging_the_roots_reads_runs_from_itself_and_refuses_one_not_as_made(#[fixtur
         runs.ensure_roots(&disabled()).unwrap_err(),
     ] {
         assert!(
-            matches!(&refused, Error::FolderNotAsMade { path } if path == &runs.root),
+            matches!(&refused, Error::FolderNotAsMade { path, .. } if path == &runs.root),
             "{refused:?}"
         );
     }

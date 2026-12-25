@@ -39,14 +39,20 @@
 //! three, since a writer that is the shim's own account gains nothing by redirecting its own appends.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod difference;
 #[cfg(windows)]
 mod log;
+mod powershell;
 mod protected;
 
+#[cfg(windows)]
+pub(crate) use difference::differences;
 #[cfg(windows)]
 pub(crate) use log::check_log;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub(crate) use log::missing_folder_statements;
+#[cfg(windows)]
+pub(crate) use powershell::{moving_aside_command, restoring_command, taking_and_moving_aside_command};
 
 use std::path::PathBuf;
 
@@ -55,7 +61,7 @@ use crate::backend::scm::sid::sid_display;
 use crate::backend::scm::sid::{Sid, administrators, everyone, owner_rights, system, trusted_installer};
 
 #[cfg(windows)]
-pub(crate) use protected::{DEFAULT_LOG_ACCESS, Descriptor, is_as_wanted, missing_components};
+pub(crate) use protected::{DEFAULT_LOG_ACCESS, Descriptor, appeared, is_as_wanted, missing_components};
 #[cfg(all(windows, test))]
 pub(crate) use system::read_chain;
 #[cfg(all(windows, any(test, feature = "testing")))]
@@ -64,7 +70,7 @@ pub use system::{Dacl, kernel_object_dacl};
 #[cfg(windows)]
 pub(crate) use system::{
     ObjectId, display_path, file_id, file_owner, index_at, is_unreadable, kernel_object_owner, normalise as lexical,
-    object_id, open as open_unfollowed, read_object, read_path, require_acls_under,
+    object_id, open as open_unfollowed, read_object, read_path, read_permissions, require_acls_under,
 };
 
 #[cfg(windows)]
@@ -140,7 +146,12 @@ pub(crate) struct Unsafe {
     pub(crate) right: &'static str,
 }
 
+// The ACE header's flags.
+const OBJECT_INHERIT_ACE: u8 = 0x01;
+const CONTAINER_INHERIT_ACE: u8 = 0x02;
+const NO_PROPAGATE_INHERIT_ACE: u8 = 0x04;
 const INHERIT_ONLY_ACE: u8 = 0x08;
+const INHERITED_ACE: u8 = 0x10;
 
 const DELETE: u32 = 0x1_0000;
 const WRITE_DAC: u32 = 0x4_0000;
@@ -294,6 +305,18 @@ fn map_generic(mask: u32) -> u32 {
         }
     }
     mapped
+}
+
+/// The entries a file made in `folder` inherits, as they are on the file: each that is passed on to files, whether or
+/// not it applies to the folder itself. `CREATOR OWNER` is kept, where Windows puts the account that makes the file.
+fn inherited_by_files(folder: &ObjectSecurity) -> impl Iterator<Item = Ace> {
+    let entries = folder.dacl.iter().flatten();
+    entries
+        .filter(|ace| ace.flags & OBJECT_INHERIT_ACE != 0)
+        .map(|ace| Ace {
+            flags: 0,
+            ..ace.clone()
+        })
 }
 
 // FolderCheck =========================================================================================================
@@ -798,16 +821,47 @@ mod system {
         read_object(&file, shown)
     }
 
-    /// The owner and DACL of an object on a volume that keeps ACLs ([`require_acls`]).
-    pub(crate) fn read_object(file: &File, path: PathBuf) -> Result<ObjectSecurity> {
+    /// The owner and DACL of what is to be a folder of goetia's own, on a volume that keeps ACLs, and the types of the
+    /// entries goetia does not know, which the DACL leaves out. `file` is `folder` as
+    /// [`open_to_read_permissions`](crate::backend::scm::dir::open_to_read_permissions) opened it. The result's `kind`
+    /// is `Folder` whatever is there.
+    pub(crate) fn read_permissions(file: &File, folder: &Path) -> Result<(ObjectSecurity, Vec<u8>)> {
         let handle = file.as_raw_handle() as HANDLE;
-        let info = security_info(
+        let shown = display_path(folder);
+        require_acls(handle, &shown)?;
+        let info = owner_and_dacl(handle, &shown)?;
+        let mut unknown = Vec::new();
+        let listing = &mut |kind| {
+            unknown.push(kind);
+            Ok(())
+        };
+        // SAFETY: `owner` and `dacl` point into `descriptor`, which `info` keeps live.
+        let security = unsafe {
+            describe(
+                info.descriptor,
+                info.owner,
+                info.dacl,
+                shown,
+                ObjectKind::Folder,
+                listing,
+            )?
+        };
+        Ok((security, unknown))
+    }
+
+    fn owner_and_dacl(handle: HANDLE, path: &Path) -> Result<SecurityInfo> {
+        security_info(
             handle,
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             "read the permissions of",
-            &path,
-        )?;
+            path,
+        )
+    }
+
+    /// The owner and DACL of an object on a volume that keeps ACLs ([`require_acls`]).
+    pub(crate) fn read_object(file: &File, path: PathBuf) -> Result<ObjectSecurity> {
+        let info = owner_and_dacl(file.as_raw_handle() as HANDLE, &path)?;
         let kind = file.metadata().map(|metadata| {
             if std::os::windows::fs::MetadataExt::file_attributes(&metadata) & FILE_ATTRIBUTE_DIRECTORY != 0 {
                 ObjectKind::Folder
@@ -817,7 +871,10 @@ mod system {
         });
         match kind {
             // SAFETY: `owner` and `dacl` point into `descriptor`, which `info` keeps live.
-            Ok(kind) => unsafe { describe(info.descriptor, info.owner, info.dacl, path, kind) },
+            Ok(kind) => unsafe {
+                let refuse = &mut refuse_unknown(&path);
+                describe(info.descriptor, info.owner, info.dacl, path.clone(), kind, refuse)
+            },
             Err(e) => Err(Error::os_at("read the type of", path, e)),
         }
     }
@@ -868,11 +925,12 @@ mod system {
         // SAFETY: `descriptor` is live, and `dacl` points into it.
         let protected = unsafe { is_protected(info.descriptor, name)? };
         // SAFETY: as above.
-        let aces = unsafe { parse_dacl(info.dacl, name)? };
+        let aces = unsafe { parse_dacl(info.dacl, name, &mut refuse_unknown(name))? };
         Ok(Dacl { protected, aces })
     }
 
     /// Copies the owner, the DACL and whether it is protected out of a security descriptor of an object of `kind`.
+    /// `unknown` decides on each entry of a type goetia does not know, as [`parse_dacl`] says.
     ///
     /// # Safety
     /// `descriptor` is a live security descriptor, and `owner` and `dacl` point into it (the DACL
@@ -883,11 +941,12 @@ mod system {
         dacl: *mut ACL,
         path: PathBuf,
         kind: ObjectKind,
+        unknown: &mut dyn FnMut(u8) -> Result<()>,
     ) -> Result<ObjectSecurity> {
         // SAFETY: the caller's contract covers `descriptor`.
         let protected = unsafe { is_protected(descriptor, &path)? };
         // SAFETY: the caller's contract covers `owner` and `dacl`.
-        let (owner, dacl) = unsafe { parse(owner, dacl, &path)? };
+        let (owner, dacl) = unsafe { parse(owner, dacl, &path, unknown)? };
         Ok(ObjectSecurity {
             path,
             owner,
@@ -984,19 +1043,41 @@ mod system {
     /// # Safety
     /// `owner` and `dacl` are what `GetSecurityInfo` returned, and the descriptor they point into
     /// is live.
-    pub(super) unsafe fn parse(owner: PSID, dacl: *mut ACL, path: &Path) -> Result<(Sid, Option<Vec<Ace>>)> {
+    pub(super) unsafe fn parse(
+        owner: PSID,
+        dacl: *mut ACL,
+        path: &Path,
+        unknown: &mut dyn FnMut(u8) -> Result<()>,
+    ) -> Result<(Sid, Option<Vec<Ace>>)> {
         // SAFETY: the caller's contract covers `owner`.
         let owner = unsafe { copy_sid(owner, "read the permissions of", path)? };
         // SAFETY: the caller's contract covers `dacl`.
-        let aces = unsafe { parse_dacl(dacl, path)? };
+        let aces = unsafe { parse_dacl(dacl, path, unknown)? };
         Ok((owner, aces))
     }
 
-    /// Copies the entries out of a DACL, `None` for a NULL one.
+    /// What [`parse_dacl`] makes of an entry of an unknown type where the entries are to be judged: an error for
+    /// `path` ([`is_unreadable`]).
+    pub(super) fn refuse_unknown(path: &Path) -> impl FnMut(u8) -> Result<()> {
+        move |kind| {
+            Err(unreadable(
+                "read the permissions of",
+                path,
+                format!("an entry of type {kind}, which goetia cannot read"),
+            ))
+        }
+    }
+
+    /// Copies the entries out of a DACL, `None` for a NULL one. An entry of a type goetia does not know is left out
+    /// when `unknown`, handed the type, returns `Ok`.
     ///
     /// # Safety
     /// `dacl` is what `GetSecurityInfo` returned, and the descriptor it points into is live.
-    unsafe fn parse_dacl(dacl: *mut ACL, path: &Path) -> Result<Option<Vec<Ace>>> {
+    unsafe fn parse_dacl(
+        dacl: *mut ACL,
+        path: &Path,
+        unknown: &mut dyn FnMut(u8) -> Result<()>,
+    ) -> Result<Option<Vec<Ace>>> {
         if dacl.is_null() {
             return Ok(None);
         }
@@ -1029,11 +1110,8 @@ mod system {
                 ACCESS_DENIED_ACE_TYPE => (false, false),
                 ACCESS_DENIED_CALLBACK_ACE_TYPE => (false, true),
                 other => {
-                    return Err(unreadable(
-                        "read the permissions of",
-                        path,
-                        format!("an entry of type {other}, which goetia cannot read"),
-                    ));
+                    unknown(other)?;
+                    continue;
                 }
             };
             aces.push(Ace {

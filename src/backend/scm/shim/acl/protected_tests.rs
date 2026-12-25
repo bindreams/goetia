@@ -121,7 +121,6 @@ mod windows {
     use super::*;
     use crate::backend::scm::dir::ParentDir;
     use crate::backend::scm::dir::dir_tests::link_target;
-    use crate::backend::scm::folder::{Making, ensure_as_made};
     use crate::backend::scm::shim::acl::acl_tests::windows::{junction, open_to_everyone};
     use crate::backend::scm::shim::acl::system::read_chain;
     use crate::backend::scm::shim::acl::{
@@ -384,7 +383,7 @@ mod windows {
     /// Which of the missing folders is made in the parent.
     #[derive(Debug, Clone, Copy)]
     enum Position {
-        /// The first, under the check in this mode (`ensure_as_made`, which judges and then makes).
+        /// The first, under the check in this mode (`Descriptor::create_each` in the folder as judged).
         First(CheckPermissions),
         /// A later one, which is made in the folder goetia made before it (`Descriptor::create_in_made`) and is judged
         /// in no mode.
@@ -483,7 +482,9 @@ mod windows {
                     Ok(judged)
                 };
                 let wanted = made.join("deeper");
-                let result = ensure_as_made(&wanted, &open_to_everyone(), Making::Make, &judge).map(drop);
+                let judged = judge(&wanted).unwrap();
+                let missing = missing_components(&wanted).unwrap();
+                let result = open_to_everyone().create_each(&missing, &judged);
                 (result, wanted)
             }
             Position::Later => {

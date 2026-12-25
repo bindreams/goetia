@@ -39,6 +39,8 @@ pub(crate) struct Sink<'a> {
     escaped: bool,
     stderr: bool,
     last: Option<char>,
+    /// Whether the last line is one that the message's own layout began.
+    laid_out: bool,
     voice: Voice,
     first_line: FirstLine,
     /// What the lines after the first begin with.
@@ -103,6 +105,7 @@ impl<'a> Sink<'a> {
             escaped,
             stderr: true,
             last: None,
+            laid_out: false,
             voice: Voice::Goetia,
             first_line: FirstLine {
                 first: None,
@@ -140,6 +143,7 @@ impl<'a> Sink<'a> {
     fn write_line_break(&mut self) -> fmt::Result {
         self.first_line.ended = true;
         self.last = Some('\n');
+        self.laid_out = true;
         self.out.write_str("\n")?;
         self.out.write_str(self.indent)
     }
@@ -177,10 +181,10 @@ impl Sink<'_> {
         self.write_str(remedy)
     }
 
-    /// Writes `hint` after what is written so far, its commands on lines of their own: at the start of a line if
-    /// `after_commands`, which are the last line written, else as [`write_remedy`](Self::write_remedy) does.
-    fn write_hint(&mut self, hint: &Hint, after_commands: bool) -> fmt::Result {
-        if after_commands {
+    /// Writes `hint` after what is written so far, its commands on lines of their own: at the start of a line after one
+    /// that the layout began (a command, or an item of a list), else as [`write_remedy`](Self::write_remedy) does.
+    fn write_hint(&mut self, hint: &Hint) -> fmt::Result {
+        if std::mem::take(&mut self.laid_out) {
             self.out.write_str("\n")?;
             self.write_str(hint.text())?;
         } else {
@@ -534,12 +538,7 @@ pub(super) fn write_hints(out: &mut Sink, hints: &[Hint]) -> fmt::Result {
         }
         return Ok(());
     }
-    let mut after_commands = false;
-    for hint in hints {
-        out.write_hint(hint, after_commands)?;
-        after_commands = !hint.commands().is_empty();
-    }
-    Ok(())
+    hints.iter().try_for_each(|hint| out.write_hint(hint))
 }
 
 #[cfg(test)]
