@@ -42,7 +42,7 @@ use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 
 use super::ExitCode;
 use super::messages::{About, Verb, print_error, print_labeled};
-use super::support::{InstalledIndex, state_str};
+use super::support::{InstalledIndex, print_unusable, state_str};
 use crate::error::{Error, EscapedStream, Pieces, Reason};
 use crate::manager::{Exit, Status};
 use crate::message::Label;
@@ -110,8 +110,8 @@ enum Origin {
     Words,
     /// The error failed on, which [`Error::report`] writes.
     Error(Error),
-    /// A [`Reason`], which `Display` writes as the report does.
-    Reason(Reason),
+    /// Why goetia cannot use the installed daemon `name`.
+    Unusable { name: String, reason: Reason },
 }
 
 impl ErrorReport {
@@ -252,15 +252,14 @@ pub(crate) fn from_index(index: &InstalledIndex, zone: &TimeZone) -> Report {
         errors: index
             .unusable
             .iter()
-            .map(|(name, reason)| {
-                let reason = reason.installed_but_unusable();
-                let message = reason.unescaped().to_string();
-                ErrorReport {
-                    id: Some(name.clone()),
-                    kind: Kind::Unusable,
-                    message,
-                    origin: Origin::Reason(reason),
-                }
+            .map(|(name, reason)| ErrorReport {
+                id: Some(name.clone()),
+                kind: Kind::Unusable,
+                message: format!("installed but unusable: {}", reason.unescaped()),
+                origin: Origin::Unusable {
+                    name: name.clone(),
+                    reason: reason.clone(),
+                },
             })
             .collect(),
         // Already ordered: `partition_installed` sorts as it builds, so the
@@ -389,7 +388,7 @@ pub(crate) fn unsupported(subcommand: &str) -> Report {
             None,
             Kind::Unsupported,
             format!(
-                "`daemon {subcommand}` does not support --json: drop --json, or use `daemon list` or `daemon status`"
+                "`daemon {subcommand}` does not support `--json`. Use `daemon list` or `daemon status`, or drop `--json`"
             ),
         )],
         undetermined: Vec::new(),
@@ -405,7 +404,7 @@ pub(crate) fn print_errors(report: &Report, err: &mut EscapedStream<'_>) {
         match &error.origin {
             Origin::Error(e) => print_error(err, id.map(|id| About::new(id, Verb::Status)), e),
             Origin::Words => print_labeled(err, Label::Error, id, |sink| sink.write_str(&error.message)),
-            Origin::Reason(reason) => print_labeled(err, Label::Error, id, |sink| reason.write_to(sink)),
+            Origin::Unusable { name, reason } => print_unusable(err, Label::Error, name, reason),
         }
     }
 }

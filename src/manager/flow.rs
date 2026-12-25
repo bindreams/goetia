@@ -392,6 +392,7 @@ pub(crate) fn status<B: Backend>(b: &B, id: &Id) -> Result<Status> {
             RegenerationFailure::HostUnreadable(read) => read,
             RegenerationFailure::SpecUnregenerable(e) => Error::Step {
                 what: format!("`{id}`'s embedded spec cannot be regenerated"),
+                hints: Vec::new(),
                 source: Box::new(e),
             },
         })?;
@@ -618,6 +619,7 @@ impl<R: RunHandle> Waiter<R> {
             (Ok(exit), Ok(())) => Ok(exit),
             (Ok(exit), Err(shown)) => Err(Error::Step {
                 what: format!("`{id}` ended with {exit}, but goetia stopped showing its output"),
+                hints: Vec::new(),
                 source: Box::new(shown),
             }),
         }

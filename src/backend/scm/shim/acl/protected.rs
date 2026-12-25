@@ -375,6 +375,7 @@ mod system {
                  vouch for it",
                 path.display()
             ),
+            hints: Vec::new(),
             source: Box::new(error),
         }
     }

@@ -488,6 +488,7 @@ pub(super) fn installed(snapshot: &Fragment) -> Result<InstalledDefinition<Units
 pub(super) fn unreadable_dropins(failure: ReadFailure) -> Error {
     Error::Step {
         what: "a drop-in directory could not be read, so what systemd applies to it cannot be compared".to_string(),
+        hints: Vec::new(),
         source: Box::new(failure.into_os_error()),
     }
 }

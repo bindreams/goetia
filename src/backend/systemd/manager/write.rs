@@ -131,6 +131,7 @@ fn restore_or_chain(id: &str, backup_path: &Path, final_path: &Path, primary: Er
             first: Box::new(primary),
             then: Box::new(Error::Step {
                 what: format!("restoring the quarantined original at {} failed", backup_path.display()),
+                hints: Vec::new(),
                 source: Box::new(restore_err),
             }),
         },

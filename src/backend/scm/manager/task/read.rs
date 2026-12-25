@@ -67,6 +67,7 @@ impl TaskSnapshot {
             Some(principal) => {
                 known_account(identity::sid_of_principal(principal.user_id())).map_err(|e| Error::Step {
                     what: format!("could not look up the account of the registration of `{}`", self.id),
+                    hints: Vec::new(),
                     source: Box::new(e),
                 })?
             }
@@ -90,6 +91,7 @@ impl TaskSnapshot {
         let (blob, compared) = self.other_account(lookup)?;
         let other = compared.map_err(|e| Error::Step {
             what: format!("could not check the account the task `{}` is registered for", self.id),
+            hints: Vec::new(),
             source: Box::new(e),
         })?;
         Ok((blob, other))
@@ -113,6 +115,7 @@ impl TaskSnapshot {
         };
         let principal = TaskXml::principal(&self.registered.xml).map_err(|e| Error::Step {
             what: format!("could not read the principal of the registration of `{}`", self.id),
+            hints: Vec::new(),
             source: Box::new(e),
         })?;
         let Some(principal) = principal else {

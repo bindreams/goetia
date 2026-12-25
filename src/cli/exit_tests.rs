@@ -55,6 +55,7 @@ fn of_maps_an_interrupted_prompt_to_interrupted() {
     };
     let carried = crate::Error::Step {
         what: "enable `x`".to_owned(),
+        hints: Vec::new(),
         source: Box::new(interrupted()),
     };
 

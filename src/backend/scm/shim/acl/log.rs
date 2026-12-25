@@ -36,6 +36,7 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
     let refuse = |message: String| Error::Invalid {
         daemon: id.to_string(),
         message,
+        hints: Vec::new(),
         source: None,
     };
     let absolute = std::path::absolute(log).map_err(|e| Error::os_at("make absolute", log, e))?;

@@ -105,6 +105,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::Invalid {
             daemon: id(),
             message: String::new(),
+            hints: Vec::new(),
             source: None,
         },
         Error::blob(String::new()),
@@ -556,6 +557,7 @@ fn report_joins_the_chain_once() {
 fn report_joins_each_level_of_a_step() {
     let e = Error::Step {
         what: "regenerate `x`".to_string(),
+        hints: Vec::new(),
         source: Box::new(os("read", "/a", "boom")),
     };
     assert_eq!(e.report().to_string(), "regenerate `x`: failed to read /a: boom");
@@ -641,6 +643,7 @@ fn a_shim_lock_that_denied_administrators_says_so_and_names_the_owner_when_read(
 fn report_prints_a_both_under_a_step_once() {
     let e = Error::Step {
         what: "uninstall".to_string(),
+        hints: Vec::new(),
         source: Box::new(Error::Both {
             first: Box::new(os("remove", "/a", "boom")),
             then: Box::new(os("reload", "/b", "bang")),
@@ -673,8 +676,10 @@ fn report_prints_an_in_doubt_restore_failure_once() {
 fn cause_reads_through_step() {
     let e = Error::Step {
         what: "a".to_string(),
+        hints: Vec::new(),
         source: Box::new(Error::Step {
             what: "b".to_string(),
+            hints: Vec::new(),
             source: Box::new(not_installed()),
         }),
     };
@@ -685,6 +690,7 @@ fn cause_reads_through_step() {
 fn step(what: &str, source: Error) -> Error {
     Error::Step {
         what: what.to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     }
 }
@@ -883,6 +889,7 @@ fn both_is_indeterminate_only_when_both_halves_are() {
 fn a_step_over_an_indeterminate_error_is_indeterminate() {
     let step = |source: Error| Error::Step {
         what: "x".to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     };
     assert!(step(in_doubt()).is_indeterminate());
@@ -1057,6 +1064,7 @@ fn a_log_tail_changes_nothing_of_the_failure_it_is_added_to() {
 
     let restarted = Error::Step {
         what: "restart".to_string(),
+        hints: Vec::new(),
         source: Box::new(with_log),
     };
     assert_eq!(restarted.log_tail().map(|log| log.0.len()), Some(1));
@@ -1326,6 +1334,7 @@ fn an_interrupted_prompt_is_found_wherever_it_is_carried() {
         (
             Error::Step {
                 what: "enable".to_owned(),
+                hints: Vec::new(),
                 source: Box::new(interrupted()),
             },
             true,
@@ -1768,6 +1777,7 @@ pub(crate) fn undetermined(recovery: &str) -> Error {
 fn a_step_over_an_undetermined_id_prints_the_remedy_after_the_whole_chain() {
     let e = Error::Step {
         what: "check `x`".to_string(),
+        hints: Vec::new(),
         source: Box::new(undetermined("re-run as root")),
     };
     assert_eq!(
@@ -1945,6 +1955,7 @@ fn report_of_a_start_judged_as_managed_names_the_unreadable_blob_and_then_the_fa
 fn an_undetermined_step_chain_gives_up_its_read_and_recovery() {
     let step = Error::Step {
         what: "check".to_string(),
+        hints: Vec::new(),
         source: Box::new(undetermined("re-run as root")),
     };
     let (reason, recovery) = step.into_undetermined().expect("the chain ends in Undetermined");
@@ -1953,6 +1964,7 @@ fn an_undetermined_step_chain_gives_up_its_read_and_recovery() {
 
     let other = Error::Step {
         what: "check".to_string(),
+        hints: Vec::new(),
         source: Box::new(not_installed()),
     };
     let back = other.into_undetermined().expect_err("not an Undetermined");
@@ -1967,6 +1979,7 @@ fn a_failed_read_of_the_installed_host_is_found_under_every_wrapper_and_only_the
     };
     let step = |source: Error| Error::Step {
         what: "regenerate".to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     };
     let start = |source: Error| Error::StartJudgedWithoutBlob {
@@ -2001,6 +2014,7 @@ fn os_code(code: i32) -> Error {
 fn the_os_error_is_found_through_every_wrapper() {
     let step = |source: Error| Error::Step {
         what: "step".to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     };
     let undetermined = Error::Undetermined {
@@ -2024,6 +2038,7 @@ fn the_os_error_of_a_both_is_the_first_halfs_else_the_seconds() {
     };
     let nested = Error::Step {
         what: "outer".to_string(),
+        hints: Vec::new(),
         source: Box::new(both(not_installed(), os_code(7))),
     };
 
@@ -2118,6 +2133,7 @@ fn the_os_error_under_a_shared_source_is_found() {
     let invalid = |source: SharedError| Error::Invalid {
         daemon: "d".to_string(),
         message: "m".to_string(),
+        hints: Vec::new(),
         source: Some(source),
     };
 

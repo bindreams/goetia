@@ -692,7 +692,7 @@ fn a_read_that_fails_once_is_made_again() {
 
 /// A failure after the reload's `bootout` says that the daemon is not known to be loaded, over the failure itself.
 fn left_unloaded(e: &Error, cause: fn(&Error) -> bool) -> bool {
-    matches!(e, Error::Step { what, source } if cause(source)
+    matches!(e, Error::Step { what, source, .. } if cause(source)
         && what == "`goetia-reaper-probe-never-installed` was unloaded to start it afresh, and is not known to be \
                      loaded again")
 }

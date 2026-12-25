@@ -1666,7 +1666,7 @@ fn a_read_again_that_cannot_be_made_says_the_timer_is_out() {
 
     let e = leave(&tree, &fake).expect_err("the read again could not be made");
 
-    let Error::Step { what, source } = &e else {
+    let Error::Step { what, source, .. } = &e else {
         panic!("expected a step, got {e:?}")
     };
     assert!(what.contains("is not loaded: re-run uninstall"), "{what}");
@@ -1892,7 +1892,7 @@ fn an_unreadable_keep_alive_matters_only_for_a_run_in_flight() {
     tree.put(true, ID, &text);
     let fake = Fake::new([Shows::Process.read()]);
     let e = leave(&tree, &fake).expect_err("a key that cannot be read");
-    let Error::Step { what, source } = &e else {
+    let Error::Step { what, source, .. } = &e else {
         panic!("expected a step, got {e:?}")
     };
     assert!(

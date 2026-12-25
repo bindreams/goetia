@@ -286,7 +286,7 @@ fn a_manifest_level_warning_prints_with_no_daemon_id() {
     let lines: Vec<&str> = err.lines().filter(|l| l.starts_with("[WARNING] ")).collect();
     assert_eq!(lines.len(), 1, "stderr:\n{err}");
     assert!(
-        lines[0].starts_with("[WARNING] Manifest directory "),
+        lines[0].starts_with(&format!("[WARNING] `-f {relative}` is a drive-relative path: ")),
         "a manifest-level warning must not be prefixed with a daemon id: {}",
         lines[0]
     );

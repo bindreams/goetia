@@ -159,6 +159,7 @@ pub(crate) fn disabled_run(error: Error, id: &str) -> Error {
     }
     Error::Step {
         what: format!("`{id}` is disabled: {}", unfinished_change(id)),
+        hints: Vec::new(),
         source: Box::new(error),
     }
 }

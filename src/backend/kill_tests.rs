@@ -1150,10 +1150,10 @@ fn a_wrapped_error_before_the_signal_is_the_cause_of_the_failed_kill() {
 
     let failed = kill_failed("x", not_signalled(7, wrapped));
 
-    let Error::Step { what: kill, source } = &failed else {
+    let Error::Step { what: kill, source, .. } = &failed else {
         panic!("a step: {failed:?}");
     };
-    let Error::Step { what, source } = &**source else {
+    let Error::Step { what, source, .. } = &**source else {
         panic!("a step under the kill: {failed:?}");
     };
     assert_eq!(kill, "failed to kill `x`");

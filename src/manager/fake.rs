@@ -1048,6 +1048,7 @@ impl crate::backend::Backend for Fake {
                 return Err(Error::Invalid {
                     daemon: spec.common().id.to_string(),
                     message: "unfit for install (seeded)".to_string(),
+                    hints: Vec::new(),
                     source: None,
                 });
             }

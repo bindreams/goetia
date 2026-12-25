@@ -343,6 +343,7 @@ fn a_step_over_a_leg_in_doubt_is_reworded_under_the_step() {
     let id = Id::try_from("frpc").unwrap();
     let step = || Error::Step {
         what: "start".to_string(),
+        hints: Vec::new(),
         source: Box::new(in_doubt()),
     };
 

@@ -307,6 +307,7 @@ impl Scm {
         });
         created.map_err(|e| Error::Step {
             what: removed_and_not_recreated(id, stored.has_triggers && definition.has_schedule()),
+            hints: Vec::new(),
             source: Box::new(e),
         })
     }
@@ -321,6 +322,7 @@ impl Scm {
                 failed,
                 Error::Step {
                     what: format!("could not enable `{id}` again"),
+                    hints: Vec::new(),
                     source: Box::new(e),
                 },
             ])
@@ -456,6 +458,7 @@ fn run_records(id: &Id, runs: &Runs, accounts: &[Sid]) -> Result<()> {
             "could not make the run records of `{id}` writable by {}",
             whose(accounts)
         ),
+        hints: Vec::new(),
         source: Box::new(e),
     })
 }

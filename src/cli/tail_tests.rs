@@ -53,8 +53,8 @@ fn journal(gained: &[&[u8]]) -> Excerpt {
 fn each_place_has_a_header_and_its_lines_indented() {
     assert_eq!(
         printed(Styling::Plain, vec![journal(&[b"one", b"", b"two"]), file(&[b"three"])]),
-        "last lines of the journal for x.service since the start:\n    one\n    \n    two\n\
-         last lines of /var/log/x.log since the start:\n    three\n"
+        "Last lines of the journal for `x.service` since the start:\n    one\n    \n    two\n\
+         Last lines of /var/log/x.log since the start:\n    three\n"
     );
 }
 
@@ -62,8 +62,8 @@ fn each_place_has_a_header_and_its_lines_indented() {
 fn a_place_that_gained_nothing_is_one_line() {
     assert_eq!(
         printed(Styling::Plain, vec![file(&[]), journal(&[])]),
-        "/var/log/x.log gained no lines during the start\n\
-         the journal for x.service gained no lines during the start\n"
+        "The log /var/log/x.log gained no lines during the start\n\
+         The journal for `x.service` gained no lines during the start\n"
     );
 }
 
@@ -76,8 +76,8 @@ fn a_log_emptied_during_the_start_is_said_to_be() {
     };
     assert_eq!(
         printed(Styling::Plain, vec![emptied(&[b"one"]), emptied(&[])]),
-        "last lines of /var/log/x.log, which was emptied or replaced during the start:\n    one\n\
-         /var/log/x.log was emptied or removed during the start\n"
+        "Last lines of /var/log/x.log, which was emptied or replaced during the start:\n    one\n\
+         The log /var/log/x.log was emptied or removed during the start\n"
     );
 }
 
@@ -93,8 +93,8 @@ fn a_place_with_no_log_and_one_that_cannot_be_read_are_one_line_each() {
     };
     assert_eq!(
         printed(Styling::Plain, vec![no_log, no_program, unread]),
-        "goetia keeps no log of `x`\nlaunchd keeps no output of a launch whose program did not run\n\
-         /var/log/x.log could not be read: denied\n"
+        "Goetia keeps no log of `x`\nLaunchd keeps no output of a launch whose program did not run\n\
+         The log /var/log/x.log could not be read: denied\n"
     );
 }
 
@@ -109,7 +109,7 @@ fn the_block_is_escaped_and_never_styled() {
         };
         assert_eq!(
             printed(styling, vec![hostile]),
-            "last lines of /a\\u{a}b.log since the start:\n    \\u{1b}[31mred\ta\\u{d}b \u{fffd}\n",
+            "Last lines of /a\\u{a}b.log since the start:\n    \\u{1b}[31mred\ta\\u{d}b \u{fffd}\n",
             "{styling:?}"
         );
     }
@@ -127,6 +127,6 @@ fn a_cut_line_says_how_much_was_left_out() {
     };
     assert_eq!(
         printed(Styling::Plain, vec![cut]),
-        "last lines of /var/log/x.log since the start:\n    xxx... (5904 more bytes)\n"
+        "Last lines of /var/log/x.log since the start:\n    xxx... (5904 more bytes)\n"
     );
 }

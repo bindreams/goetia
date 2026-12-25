@@ -120,12 +120,14 @@ fn a_report_escapes_control_and_direction_characters_in_every_link_of_the_chain(
         Error::Invalid {
             daemon: "x".to_string(),
             message: "field `restart` is `a\nb\u{202e}c`".to_string(),
+            hints: Vec::new(),
             source: None,
         },
         Error::os_at("read", PathBuf::from("/a\nb\u{202e}c"), std::io::Error::other("x")),
         os("read", "/p", "cause\u{1b}[0m\u{202e}"),
         Error::Step {
             what: "step\r".to_string(),
+            hints: Vec::new(),
             source: Box::new(os("read", "/p", "denied")),
         },
         undetermined("re-run\u{2028}as root"),
@@ -153,6 +155,7 @@ fn a_report_leaves_a_windows_path_and_a_persian_name_as_written() {
     let name = "می\u{200c}خواهم";
     let e = Error::Step {
         what: format!("cannot start `{name}`"),
+        hints: Vec::new(),
         source: Box::new(os("read", "/p", "denied")),
     };
     assert_eq!(
@@ -185,6 +188,7 @@ fn a_commands_stderr_keeps_its_layout_and_loses_the_rest_of_the_set() {
 fn the_unescaped_report_carries_every_character_as_it_is() {
     let e = Error::Step {
         what: "step\u{202e}".to_string(),
+        hints: Vec::new(),
         source: Box::new(command("a\u{1b}b")),
     };
     assert_eq!(

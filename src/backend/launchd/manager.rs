@@ -614,6 +614,7 @@ fn undo_write(target: &Path, wrote: &str, previous: Option<&str>) -> Result<()> 
     };
     undone.map_err(|e| Error::Step {
         what: format!("{} still holds what install wrote", target.display()),
+        hints: Vec::new(),
         source: Box::new(e),
     })
 }
@@ -1278,6 +1279,7 @@ impl Launchctl {
             .and_then(|_| self.load(id, path, reservation))
             .map_err(|source| Error::Step {
                 what: format!("`{id}` was unloaded to start it afresh, and is not known to be loaded again"),
+                hints: Vec::new(),
                 source: Box::new(source),
             })
     }

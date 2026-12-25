@@ -465,6 +465,7 @@ fn a_failed_parameters_read_keeps_its_rendered_cause() {
 fn a_wrapped_parameters_read_failure_keeps_the_inner_cause_and_remedy() {
     let wrapped = Error::Step {
         what: "read the parameters".to_string(),
+        hints: Vec::new(),
         source: Box::new(undetermined(
             "MsSecFlt",
             Error::os("read the key", std::io::Error::other("unreadable")),
@@ -1202,6 +1203,7 @@ fn an_unnamed_provider_folder_is_no_failed_cleanup_and_is_context_for_one() {
     let unknown = || {
         Some(Error::Step {
             what: "the folder of this program's shim provider could not be determined".to_string(),
+            hints: Vec::new(),
             source: Box::new(Error::ShimPathRelative {
                 path: PathBuf::from("host.exe"),
             }),

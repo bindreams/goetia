@@ -121,7 +121,7 @@ impl Message {
     }
 
     /// Adds a hint: a sentence of goetia's, on a line of its own after everything else.
-    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "cli", target_os = "linux", windows)), allow(dead_code))]
     pub(crate) fn hint(self, text: &str) -> Message {
         self.with_hint(&Hint::new(text))
     }

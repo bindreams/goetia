@@ -90,6 +90,7 @@ pub(crate) fn refuse_kept_alive(id: &Id, job: Result<(&Path, &str)>, run: RunRea
             "`--no-stop` was refused and nothing was changed: whether launchd keeps `{id}` alive could not be \
              read from its job's plist (the `KeepAlive` key)"
         ),
+        hints: Vec::new(),
         source: Box::new(source),
     };
     let (path, text) = job.map_err(undecided)?;
@@ -123,6 +124,7 @@ pub(crate) fn stranded_hold(id: &Id, source: Error) -> Error {
              stopped until `goetia daemon stop {id}` ends it, and a hold no launch has taken is consumed by \
              the next `goetia daemon run {id}`"
         ),
+        hints: Vec::new(),
         source: Box::new(source),
     }
 }

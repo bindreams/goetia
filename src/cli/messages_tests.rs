@@ -22,6 +22,7 @@ fn printed(about: Option<About<'_>>, e: &Error) -> String {
 fn step(what: &str, source: Error) -> Error {
     Error::Step {
         what: what.to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     }
 }
@@ -155,12 +156,12 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
         // What is under the line does not name it in the line.
         (
             with_tail(os("read", "/p", "denied")),
-            "Failed to start `prometheus`: failed to read /p: denied\n    goetia keeps no log of `prometheus`",
+            "Failed to start `prometheus`: failed to read /p: denied\n    Goetia keeps no log of `prometheus`",
             ExitCode::Error,
         ),
         (
             with_tail(not_running()),
-            "`prometheus` is not running: there is no process to kill.\n    goetia keeps no log of `prometheus`",
+            "`prometheus` is not running: there is no process to kill.\n    Goetia keeps no log of `prometheus`",
             ExitCode::Error,
         ),
     ]
@@ -342,7 +343,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
             }),
             "`prometheus` did not start: launchd cannot run /opt/a\\u{a}b: it is missing, not executable, or not a \
              program this Mac can run.\n    \
-             launchd keeps no output of a launch whose program did not run\n\
+             Launchd keeps no output of a launch whose program did not run\n\
              Hint: After a `chmod +x`, run `goetia daemon start prometheus` again: launchd does not try again by itself.",
             ExitCode::Error,
         ),
@@ -352,7 +353,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
                 name: "prometheus".to_string(),
             }),
             "`prometheus` did not start: the account `prometheus` does not exist.\n    \
-             launchd keeps no output of a launch whose program did not run",
+             Launchd keeps no output of a launch whose program did not run",
             ExitCode::Error,
         ),
     ]
@@ -504,7 +505,7 @@ fn a_remedy_is_a_hint_and_report_keeps_it_inline() {
     assert_eq!(
         printed(Some(about), &twice),
         format!(
-            "[ERROR] C{0}; then: c{0}\n    goetia keeps no log of `prometheus`\nHint: Run it as root.\n",
+            "[ERROR] C{0}; then: c{0}\n    Goetia keeps no log of `prometheus`\nHint: Run it as root.\n",
             &text[1..]
         )
     );

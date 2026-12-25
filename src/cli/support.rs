@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::Path;
 
 use super::ExitCode;
-use super::messages::{About, Verb, print_error, print_labeled};
+use super::messages::{About, Verb, labeled, print_error, print_labeled};
 use crate::error::{Error, EscapedStream, Reason, Result, Sink, escape};
 use crate::manager::{Installed, ServiceManager, State, Status};
 use crate::message::Label;
@@ -30,13 +30,14 @@ pub(crate) fn print_line(to: &mut dyn Write, scope: Option<&str>, body: impl FnO
 }
 
 /// Renders ``[WARNING] `<id>`: <message>`` for a daemon's advisory and
-/// `[WARNING] <message>` for a manifest-level one. Only the drive-relative
+/// `[WARNING] <message>` for a manifest-level one, each with its hints under it. Only the drive-relative
 /// `-f` advisory (`spec::resolve`'s `absolutize`) takes the second arm: it
 /// belongs to no daemon.
 pub(crate) fn print_warnings(warnings: &[Warning], err: &mut EscapedStream<'_>) {
     for warning in warnings {
         let id = warning.id.as_ref().map(Id::as_str);
-        print_labeled(err, Label::Warning, id, |sink| sink.write_str(&warning.message));
+        let message = labeled(Label::Warning, id, |sink| sink.write_str(&warning.message));
+        let _ = err.write_message(&warning.hints.iter().fold(message, |message, hint| message.hint(hint)));
     }
 }
 
@@ -123,23 +124,35 @@ pub(crate) fn partition_installed(installed: Vec<Installed>) -> InstalledIndex {
 
 pub(crate) fn print_unusable_warnings(unusable: &BTreeMap<String, Reason>, err: &mut EscapedStream<'_>) {
     for (name, reason) in unusable {
-        print_labeled(err, Label::Warning, Some(name), |sink| {
-            reason.installed_but_unusable().write_to(sink)
-        });
+        print_unusable(err, Label::Warning, name, reason);
     }
+}
+
+/// Writes that `name` is installed but unusable, and why.
+pub(crate) fn print_unusable(err: &mut EscapedStream<'_>, label: Label, name: &str, reason: &Reason) {
+    print_labeled(err, label, None, |sink| {
+        write!(sink, "`{name}` is installed but unusable: ")?;
+        reason.write_to(sink)
+    });
 }
 
 /// Report the `undetermined` half, as [`print_unusable_warnings`] does the
 /// other. An aggregate's `reason` is a complete sentence and stands alone.
 pub(crate) fn print_undetermined_warnings(undetermined: &[UndeterminedEntry], err: &mut EscapedStream<'_>) {
     for entry in undetermined {
-        print_labeled(err, Label::Warning, entry.name.as_deref(), |sink| {
-            if entry.name.is_some() {
-                sink.write_str("installation state could not be determined: ")?;
-            }
-            entry.reason.write_to(sink)
-        });
+        match &entry.name {
+            Some(name) => print_undetermined(err, Label::Warning, name, &entry.reason),
+            None => print_labeled(err, Label::Warning, None, |sink| entry.reason.write_to(sink)),
+        }
     }
+}
+
+/// Writes that whether `name` is installed is not known, and why.
+pub(crate) fn print_undetermined(err: &mut EscapedStream<'_>, label: Label, name: &str, reason: &Reason) {
+    print_labeled(err, label, None, |sink| {
+        write!(sink, "cannot tell whether `{name}` is installed: ")?;
+        reason.write_to(sink)
+    });
 }
 
 pub(crate) fn state_str(state: State) -> &'static str {

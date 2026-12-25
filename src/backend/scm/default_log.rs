@@ -317,6 +317,7 @@ pub(crate) fn refuse_logs_in_folder(program_data: &Path, id: &Id, logs: Option<&
                 logs.display(),
                 folder.display()
             ),
+            hints: Vec::new(),
             source: None,
         });
     }

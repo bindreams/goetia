@@ -33,7 +33,9 @@ fn a_conflict_that_force_resolves_names_force() {
         (
             ExitCode::Conflict,
             "frpc: conflict (re-run with --force to overwrite)\n-a\n+b\n".to_string(),
-            "[ERROR] `frpc`: conflict (re-run with --force to overwrite)\n".to_string()
+            "[ERROR] `frpc` was changed outside goetia, so the install changed nothing.\n\
+             Hint: `install --force` overwrites it.\n"
+                .to_string()
         )
     );
     assert_eq!(
@@ -42,67 +44,92 @@ fn a_conflict_that_force_resolves_names_force() {
             ExitCode::Conflict,
             "frpc: would conflict (hand-edited outside goetia; `install --force` would overwrite it)\n-a\n+b\n"
                 .to_string(),
-            "[ERROR] `frpc`: would conflict (hand-edited outside goetia; `install --force` would overwrite it)\n"
+            "[ERROR] `frpc` was changed outside goetia, so an install would refuse.\n\
+             Hint: `install --force` overwrites it.\n"
                 .to_string()
         )
     );
 }
 
 #[skuld::test]
-fn each_refusal_is_one_line_on_both_streams_and_its_own_exit_code() {
+fn a_conflict_that_force_leaves_names_its_own_recovery() {
+    assert_eq!(
+        conflict(Mood::Done, Some("remove /x.d by hand"), ""),
+        (
+            ExitCode::Conflict,
+            "frpc: conflict. remove /x.d by hand\n".to_string(),
+            "[ERROR] `frpc` was changed outside goetia, so the install changed nothing.\nHint: Remove /x.d by hand.\n"
+                .to_string()
+        )
+    );
+}
+
+/// One line on stdout, and on stderr the reason with what to do under it.
+#[skuld::test]
+fn each_refusal_is_told_on_both_streams_and_has_its_own_exit_code() {
     let other = Id::try_from("other").unwrap();
-    let other_text = "the service manager finds the installed daemon `other` at this id, and installing would replace \
-                      it. Give this daemon a different id, or uninstall `other` first.";
-    for (mood, foreign_line, other_line, unusable_line, unusable_code) in [
-        (
-            Mood::Done,
-            "frpc: refused: not a goetia-managed service. move it".to_string(),
-            format!("frpc: refused: {other_text}"),
-            "frpc: refused: blob is damaged",
-            ExitCode::Error,
-        ),
-        (
-            Mood::Would,
-            "frpc: would be refused: not a goetia-managed service. move it".to_string(),
-            format!("frpc: would be refused: {other_text}"),
-            "frpc: would be refused: blob is damaged",
-            ExitCode::Indeterminate,
-        ),
+    let other_reason =
+        "the service manager finds the installed daemon `other` at this id, and installing would replace it";
+    for (mood, refused, unusable_code) in [
+        (Mood::Done, "refused", ExitCode::Error),
+        (Mood::Would, "would be refused", ExitCode::Indeterminate),
     ] {
-        let reasons = [
+        let led = match mood {
+            Mood::Done => "`frpc` was refused",
+            Mood::Would => "`frpc` would be refused",
+        };
+        let cases = [
             (
                 reported(mood, |lines, out, err| lines.foreign("move it", out, err)),
-                ExitCode::Error,
-                foreign_line,
+                (
+                    ExitCode::Error,
+                    format!("frpc: {refused}: not a goetia-managed service. move it\n"),
+                    format!("[ERROR] {led}: not a goetia-managed service.\nHint: Move it.\n"),
+                ),
             ),
             (
                 reported(mood, |lines, out, err| lines.other_daemon(&other, out, err)),
-                ExitCode::Error,
-                other_line,
+                (
+                    ExitCode::Error,
+                    format!(
+                        "frpc: {refused}: {other_reason}. Give this daemon a different id, or uninstall `other` first.\n"
+                    ),
+                    format!(
+                        "[ERROR] {led}: {other_reason}.\n\
+                         Hint: Give this daemon a different id, or uninstall `other` first.\n"
+                    ),
+                ),
             ),
             (
                 reported(mood, |lines, out, err| {
                     lines.unusable(&Reason::said("blob is damaged"), None, out, err)
                 }),
-                unusable_code,
-                unusable_line.to_string(),
+                (
+                    unusable_code,
+                    format!("frpc: {refused}: blob is damaged\n"),
+                    format!("[ERROR] {led}: blob is damaged.\n"),
+                ),
             ),
         ];
-        for (reported, code, line) in reasons {
-            assert_eq!(
-                reported,
-                (
-                    code,
-                    format!("{line}\n"),
-                    format!(
-                        "[ERROR] {}.\n",
-                        line.trim_end_matches('.').replacen("frpc", "`frpc`", 1)
-                    )
-                ),
-                "{mood:?}"
-            );
+        for (reported, expected) in cases {
+            assert_eq!(reported, expected, "{mood:?}");
         }
     }
+}
+
+/// What the reason's own error says to do comes before the refusal's recovery.
+#[skuld::test]
+fn an_unusable_refusal_has_the_hints_of_its_reason_and_its_recovery() {
+    let reason = Reason::failed(Error::ConcurrentChange {
+        id: id().to_string(),
+        path: None,
+    });
+    let (_, _, err) = reported(Mood::Done, |lines, out, err| {
+        lines.unusable(&reason, Some("uninstall it"), out, err)
+    });
+    let (line, hints) = err.split_once('\n').expect("a line and its hints");
+    assert!(line.starts_with("[ERROR] `frpc` was refused: "), "{err}");
+    assert_eq!(hints, "Hint: Run the command again.\nHint: Uninstall it.\n");
 }
 
 #[skuld::test]
@@ -135,9 +162,9 @@ fn a_recovery_follows_a_reason_that_ends_in_a_period_without_doubling_it() {
 /// `recovery` and `reason` carry text from outside, and a line feed in one would start a line of
 /// its own on either stream.
 #[skuld::test]
-fn what_a_refusal_quotes_is_escaped_so_the_line_stays_one_line() {
+fn what_a_refusal_quotes_is_escaped_so_it_starts_no_line() {
     let hostile = "a\nforged\u{1b}[31m\u{202e}";
-    let escaped = r"a\u{a}forged\u{1b}[31m\u{202e}";
+    let escaped = r"\u{a}forged\u{1b}[31m\u{202e}";
     for mood in [Mood::Done, Mood::Would] {
         let reports = [
             conflict(mood, Some(hostile), ""),
@@ -147,9 +174,13 @@ fn what_a_refusal_quotes_is_escaped_so_the_line_stays_one_line() {
             }),
         ];
         for (n, (_, out, err)) in reports.iter().enumerate() {
+            assert_eq!(out.lines().count(), 1, "{n} {mood:?}: {out}");
             for text in [out, err] {
                 assert!(text.contains(escaped), "{n} {mood:?}: {text}");
-                assert_eq!(text.lines().count(), 1, "{n} {mood:?}: {text}");
+                assert!(
+                    !text.lines().any(|line| line.starts_with("forged")),
+                    "{n} {mood:?}: {text}"
+                );
                 assert!(!text.contains(['\u{1b}', '\u{202e}']), "{n} {mood:?}: {text}");
             }
         }
@@ -157,7 +188,7 @@ fn what_a_refusal_quotes_is_escaped_so_the_line_stays_one_line() {
 }
 
 /// A reason holding a command's stderr prints as `list` prints it: the line strict, the stderr in
-/// the layout, and goetia's recovery continuing after it.
+/// the layout, and goetia's recovery after it.
 #[skuld::test]
 fn an_unusable_refusal_writes_a_childs_stderr_in_the_layout() {
     let command = Error::Command {
@@ -172,11 +203,17 @@ fn an_unusable_refusal_writes_a_childs_stderr_in_the_layout() {
         let (_, out, err) = reported(mood, |lines, out, err| {
             lines.unusable(&reason, Some("uninstall it"), out, err)
         });
-        let line = format!("{}: {shown}. uninstall it", refused(mood));
-        assert_eq!(out, format!("frpc: {line}\n"), "{mood:?}");
+        let (line, led) = match mood {
+            Mood::Done => ("refused", "was refused"),
+            Mood::Would => ("would be refused", "would be refused"),
+        };
+        assert_eq!(out, format!("frpc: {line}: {shown}. uninstall it\n"), "{mood:?}");
         assert_eq!(
             err,
-            format!("[ERROR] `frpc`: {}\n", line.replace('\n', "\n    ")),
+            format!(
+                "[ERROR] `frpc` {led}: {}\nHint: Uninstall it.\n",
+                shown.replace('\n', "\n    ")
+            ),
             "{mood:?}"
         );
     }

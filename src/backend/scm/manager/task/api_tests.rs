@@ -127,6 +127,7 @@ fn only_task_schedulers_not_running_code_says_the_run_had_ended() {
     let ended = Error::os("stop an instance", windows::core::Error::from(SCHED_E_TASK_NOT_RUNNING));
     let wrapped = Error::Step {
         what: "stop `x`".to_owned(),
+        hints: Vec::new(),
         source: Box::new(Error::os(
             "stop an instance",
             windows::core::Error::from(SCHED_E_TASK_NOT_RUNNING),

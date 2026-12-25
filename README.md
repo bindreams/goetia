@@ -755,7 +755,8 @@ in `install` and `install --dry-run`:
 
 ```console
 $ goetia daemon install --dry-run -f goetia.yaml
-[ERROR] `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit. To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`.
+[ERROR] `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit.
+Hint: To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`.
 ```
 
 Override `restart: always` for Windows:
@@ -2216,7 +2217,7 @@ is followed by the last lines the daemon's log gained during the start:
 
 ```text
 [ERROR] `sample` did not start: /opt/sample/run is not executable. (exit code 203)
-    last lines of the journal for sample.service since the start:
+    Last lines of the journal for `sample.service` since the start:
         systemd[1]: Starting sample.service - sample...
         systemd[1]: sample.service: Main process exited, code=exited, status=203/EXEC
         systemd[1]: sample.service: Failed with result 'exit-code'.
@@ -2610,8 +2611,8 @@ on `5`.**
 nothing else — so a drop-in under another search root (`/usr/lib`,
 `/etc/systemd/system.control`, where `systemctl set-property` writes) survives
 the overwrite, and the run after it reports the identical conflict. Both
-`install` and `diff` say which case a conflict is: either "re-run with
-`--force` to overwrite", or the paths to remove by hand followed by
+`install` and `diff` say which case a conflict is: the hint on stderr is either
+"`install --force` overwrites it", or the paths to remove by hand followed by
 `systemctl daemon-reload`. The exit code is `5` for both — it is a conflict
 either way, and only the remedy differs — so a script that branches on `5`
 alone and forces unconditionally can loop. Read the message.

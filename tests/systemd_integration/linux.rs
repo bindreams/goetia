@@ -1512,7 +1512,7 @@ fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _gr
     ];
     for (lead, run) in failed {
         assert_eq!(run.code, Some(1), "{run}");
-        let header = format!("last lines of the journal for {id}.service since the start:\n");
+        let header = format!("Last lines of the journal for `{id}.service` since the start:\n");
         let (error, block) = run.stderr.split_once(&header).unwrap_or_else(|| panic!("{run}"));
         assert_eq!(
             error,

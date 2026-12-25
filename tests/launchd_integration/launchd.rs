@@ -1469,10 +1469,10 @@ fn assert_did_not_start(run: &cmd::Run, id: &str, account: &str) {
     );
     assert!(
         run.stderr
-            .contains("launchd keeps no output of a launch whose program did not run"),
+            .contains("Launchd keeps no output of a launch whose program did not run"),
         "{run}"
     );
-    assert!(!run.stderr.contains("last lines of"), "{run}");
+    assert!(!run.stderr.contains("Last lines of"), "{run}");
 }
 
 /// Exit `4`, with what is missing: a program can exit with 78 too.
@@ -1485,8 +1485,8 @@ fn assert_may_not_have_started(run: &cmd::Run, id: &str, missing: &str) {
             .contains(&format!("`{id}` may not have started: {missing}. (exit code 78)")),
         "{run}"
     );
-    assert!(!run.stderr.contains("launchd keeps no output"), "{run}");
-    assert!(!run.stderr.contains("last lines of"), "{run}");
+    assert!(!run.stderr.contains("Launchd keeps no output"), "{run}");
+    assert!(!run.stderr.contains("Last lines of"), "{run}");
 }
 
 #[cfg(feature = "cli")]

@@ -486,6 +486,7 @@ impl Executor<'_> {
                                 "the changed plists of `{id}` were not installed and the installed ones are \
                                  untouched: re-run install"
                             ),
+                            hints: Vec::new(),
                             source: Box::new(Error::os(
                                 format!("read whether the job of `{id}` is idle"),
                                 std::io::Error::other(shown),
@@ -608,6 +609,7 @@ impl Executor<'_> {
             .map(never_expires)
             .map_err(|source| Error::Step {
                 what,
+                hints: Vec::new(),
                 source: Box::new(source),
             })
     }
@@ -665,6 +667,7 @@ impl Executor<'_> {
         };
         Error::Step {
             what,
+            hints: Vec::new(),
             source: Box::new(error),
         }
     }

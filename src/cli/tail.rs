@@ -27,11 +27,11 @@ fn block(excerpt: &Excerpt) -> (String, &[Line]) {
             lines,
             emptied: true,
         } => {
-            let file = file(path);
             let header = if lines.is_empty() {
-                format!("{file} was emptied or removed during the start")
+                format!("{} was emptied or removed during the start", the_log(path))
             } else {
-                format!("last lines of {file}, which was emptied or replaced during the start:")
+                let file = file(path);
+                format!("Last lines of {file}, which was emptied or replaced during the start:")
             };
             (header, lines)
         }
@@ -39,28 +39,29 @@ fn block(excerpt: &Excerpt) -> (String, &[Line]) {
             path,
             lines,
             emptied: false,
-        } => (gained(&file(path), lines), lines),
-        Excerpt::Journal { unit, lines } => (gained(&journal(unit), lines), lines),
-        Excerpt::NoLog(NoLog::NativeService { id }) => (format!("goetia keeps no log of `{}`", escape(id)), &[]),
+        } => (gained(&file(path), &the_log(path), lines), lines),
+        Excerpt::Journal { unit, lines } => (gained(&journal(unit), &the_journal(unit), lines), lines),
+        Excerpt::NoLog(NoLog::NativeService { id }) => (format!("Goetia keeps no log of `{}`", escape(id)), &[]),
         Excerpt::NoLog(NoLog::BeforeProgram) => (
-            "launchd keeps no output of a launch whose program did not run".to_string(),
+            "Launchd keeps no output of a launch whose program did not run".to_string(),
             &[],
         ),
         Excerpt::Unread { place, error } => {
             let place = match place {
-                LogPlace::File(path) => file(path),
-                LogPlace::Journal { unit } => journal(unit),
+                LogPlace::File(path) => the_log(path),
+                LogPlace::Journal { unit } => the_journal(unit),
             };
             (format!("{place} could not be read: {}", error.report()), &[])
         }
     }
 }
 
-fn gained(place: &str, lines: &[Line]) -> String {
+/// The header of `lines`, with `named` for the place in the middle of a sentence and `leading` at the start of one.
+fn gained(named: &str, leading: &str, lines: &[Line]) -> String {
     if lines.is_empty() {
-        format!("{place} gained no lines during the start")
+        format!("{leading} gained no lines during the start")
     } else {
-        format!("last lines of {place} since the start:")
+        format!("Last lines of {named} since the start:")
     }
 }
 
@@ -69,7 +70,15 @@ fn file(path: &Path) -> String {
 }
 
 fn journal(unit: &str) -> String {
-    format!("the journal for {}", escape(unit))
+    format!("the journal for `{}`", escape(unit))
+}
+
+fn the_log(path: &Path) -> String {
+    format!("The log {}", file(path))
+}
+
+fn the_journal(unit: &str) -> String {
+    format!("The journal for `{}`", escape(unit))
 }
 
 fn shown(line: &Line) -> String {

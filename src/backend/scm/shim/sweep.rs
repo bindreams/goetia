@@ -139,6 +139,7 @@ pub(crate) fn image_of(
     through_scm().map_err(|scm| {
         let scm = Error::Step {
             what: "SCM".to_string(),
+            hints: Vec::new(),
             source: Box::new(scm),
         };
         Error::ServiceImageUnreadable {
@@ -147,6 +148,7 @@ pub(crate) fn image_of(
                 Some(registry) => Error::Both {
                     first: Box::new(Error::Step {
                         what: "its registry key".to_string(),
+                        hints: Vec::new(),
                         source: Box::new(registry),
                     }),
                     then: Box::new(scm),
@@ -403,6 +405,7 @@ mod system {
         let mut failed = Vec::new();
         let step = |name: &str, source: Error| Error::Step {
             what: format!("could not read what task `{name}` runs"),
+            hints: Vec::new(),
             source: Box::new(source),
         };
         match tasks.names() {
@@ -433,6 +436,7 @@ mod system {
             None => Ok(found),
             Some(e) => Err(Error::Step {
                 what: what.to_string(),
+                hints: Vec::new(),
                 source: Box::new(e),
             }),
         }

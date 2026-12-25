@@ -611,6 +611,7 @@ fn a_failed_read_of_the_installed_host_is_told_from_a_spec_that_cannot_be_regene
 fn a_failed_read_of_the_installed_host_is_found_under_a_step_or_a_kept_error() {
     let stepped = Error::Step {
         what: "regenerate".to_string(),
+        hints: Vec::new(),
         source: Box::new(installed_host_unreadable()),
     };
     let kept = Error::Kept(Arc::new(installed_host_unreadable()));
@@ -629,6 +630,7 @@ fn a_failed_read_of_the_installed_host_is_found_under_a_step_or_a_kept_error() {
     assert!(matches!(
         RegenerationFailure::of(Error::Step {
             what: "regenerate".to_string(),
+            hints: Vec::new(),
             source: Box::new(Error::os("resolve the account", std::io::Error::other("gone"))),
         }),
         RegenerationFailure::SpecUnregenerable(_)

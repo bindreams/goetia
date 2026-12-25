@@ -1759,7 +1759,7 @@ fn a_refused_stop_of_a_waiting_restart_is_the_calls_error_and_the_daemon_is_unin
             .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
             .expect_err("the stop failed");
 
-        let Error::Step { what, source } = &e else {
+        let Error::Step { what, source, .. } = &e else {
             panic!("{sub}: a step that could not finish: {e:?}");
         };
         assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");
@@ -1798,7 +1798,7 @@ fn a_stop_of_a_waiting_restart_that_did_not_take_is_the_calls_error(#[fixture(sy
             .uninstall_units(snapshot, RunInFlight::Leave, &mut held(&mgr))
             .expect_err("the restart still waits");
 
-        let Error::Step { what, source } = &e else {
+        let Error::Step { what, source, .. } = &e else {
             panic!("{sub}: a step that could not finish: {e:?}");
         };
         assert!(what.contains(&format!("`{id}` is uninstalled")), "{what}");

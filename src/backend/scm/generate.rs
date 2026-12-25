@@ -297,9 +297,12 @@ fn build(
             return Err(Error::Invalid {
                 daemon: s.common.id.to_string(),
                 message: "`restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire \
-                          after a clean exit. To keep `always` on systemd and launchd, set \
-                          `backend-specific: scm: { restart: on-failure }`"
+                          after a clean exit"
                     .to_string(),
+                hints: vec![
+                    "To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`"
+                        .to_string(),
+                ],
                 source: None,
             });
         }
@@ -420,6 +423,7 @@ fn refuse_unwritable_executable(daemon: &Id, which: ExecutablePath, executable: 
             "{} {text:?} cannot be written into the service registration: {reason}",
             which.label()
         ),
+        hints: Vec::new(),
         source: None,
     })
 }

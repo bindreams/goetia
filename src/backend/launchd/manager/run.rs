@@ -422,6 +422,7 @@ fn kernel<T>(pid: u32, read: impl FnOnce(u32) -> io::Result<Option<T>>) -> Resul
 fn unestablished(id: &Id, why: String) -> Error {
     Error::Step {
         what: why,
+        hints: Vec::new(),
         source: Box::new(Error::StartUnconfirmed {
             id: id.to_string(),
             doubt: StartDoubt::NoState,

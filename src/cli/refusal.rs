@@ -9,11 +9,10 @@ use std::io::Write;
 use std::ops::ControlFlow;
 
 use super::ExitCode;
-use super::messages::print_labeled;
 use super::support::print_line;
 use crate::decide::{self, Outcome};
 use crate::error::{EscapedStream, Reason, Sink};
-use crate::message::Label;
+use crate::message::{Label, Message};
 use crate::spec::Id;
 
 /// Whether the outcome happened or is the one the command would meet: `install` says `refused`,
@@ -32,7 +31,7 @@ pub(super) enum NotRefused<'a> {
     Stale { from_version: &'a str },
 }
 
-/// The lines of a conflict or a refusal of `id`. A line is written as
+/// The texts of a conflict or a refusal of `id`: a result line on stdout, and a message on stderr. Each is written as
 /// [`Error::report`](crate::error::Error::report) writes an error: goetia's own words through the
 /// strict writer, since the `recovery` and the id come from the artifact and the host and a line
 /// feed in either would start a line of its own, and a `reason`'s child's stderr with its layout.
@@ -42,10 +41,9 @@ pub(super) struct Lines<'a> {
 }
 
 impl Lines<'_> {
-    /// For a conflict or a refusal: writes its line and breaks with the exit code. The line goes
-    /// to `out` with the diff under it, and to `err` as an `[ERROR]` message, so a script that only
-    /// captures stderr still learns of it. Any other outcome writes nothing and continues with
-    /// what the caller reports.
+    /// For a conflict or a refusal: writes its line to `out`, with the diff under it, and an `[ERROR]` message to
+    /// `err`, so a script that only captures stderr still learns of it, and breaks with the exit code. Any other
+    /// outcome writes nothing and continues with what the caller reports.
     pub(super) fn refusal<'o>(
         &self,
         outcome: &'o Outcome,
@@ -83,28 +81,32 @@ impl Lines<'_> {
             (Some(recovery), Mood::Done) => format!("conflict. {recovery}"),
             (Some(recovery), Mood::Would) => format!("would conflict. {recovery}"),
         };
-        self.emit(artifact_diff, out, err, |sink| sink.write_str(&line));
+        print_line(out, Some(self.id.as_str()), |sink| sink.write_str(&line));
+        let _ = write!(out, "{artifact_diff}");
+        let effect = match self.mood {
+            Mood::Done => "the install changed nothing",
+            Mood::Would => "an install would refuse",
+        };
+        self.print_error(
+            err,
+            Some(unclearable_recovery.unwrap_or("`install --force` overwrites it")),
+            |sink| write!(sink, " was changed outside goetia, so {effect}"),
+        );
         ExitCode::Conflict
     }
 
     fn foreign(&self, recovery: &str, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
-        let mood = refused(self.mood);
-        self.emit("", out, err, |sink| {
-            write!(sink, "{mood}: not a goetia-managed service. {recovery}")
+        self.refused(out, err, Some(recovery), |sink| {
+            sink.write_str("not a goetia-managed service")
         });
         ExitCode::Error
     }
 
     fn other_daemon(&self, installed: &Id, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
-        let mood = refused(self.mood);
-        self.emit("", out, err, |sink| {
-            let installed = installed.as_str();
-            write!(
-                sink,
-                "{mood}: {}. {}.",
-                decide::other_daemon_refusal(installed),
-                decide::other_daemon_recovery(installed)
-            )
+        let installed = installed.as_str();
+        let recovery = format!("{}.", decide::other_daemon_recovery(installed));
+        self.refused(out, err, Some(&recovery), |sink| {
+            sink.write_str(&decide::other_daemon_refusal(installed))
         });
         ExitCode::Error
     }
@@ -116,12 +118,7 @@ impl Lines<'_> {
         out: &mut dyn Write,
         err: &mut EscapedStream<'_>,
     ) -> ExitCode {
-        let mood = refused(self.mood);
-        self.emit("", out, err, |sink| {
-            write!(sink, "{mood}: ")?;
-            reason.write_to(sink)?;
-            recovery.map_or(Ok(()), |recovery| sink.write_remedy(recovery))
-        });
+        self.refused(out, err, recovery, |sink| reason.write_to(sink));
         // `install` failed to install; `diff` could not answer.
         match self.mood {
             Mood::Done => ExitCode::Error,
@@ -129,26 +126,45 @@ impl Lines<'_> {
         }
     }
 
-    /// Writes the line `body` writes, led by the id, to both streams: to `out` with `diff` under
-    /// it, and to `err` as an `[ERROR]` message.
-    fn emit(
+    /// Writes a refusal for what `reason` writes: to `out` one line with `recovery` after the reason, and to `err` with
+    /// `recovery` as a hint.
+    fn refused(
         &self,
-        diff: &str,
         out: &mut dyn Write,
         err: &mut EscapedStream<'_>,
-        body: impl Fn(&mut Sink) -> fmt::Result,
+        recovery: Option<&str>,
+        reason: impl Fn(&mut Sink) -> fmt::Result,
     ) {
-        let id = Some(self.id.as_str());
-        print_line(out, id, &body);
-        let _ = write!(out, "{diff}");
-        print_labeled(err, Label::Error, id, &body);
+        let (line, message) = match self.mood {
+            Mood::Done => ("refused", "was refused"),
+            Mood::Would => ("would be refused", "would be refused"),
+        };
+        print_line(out, Some(self.id.as_str()), |sink| {
+            write!(sink, "{line}: ")?;
+            reason(sink)?;
+            recovery.map_or(Ok(()), |recovery| sink.write_remedy(recovery))
+        });
+        self.print_error(err, recovery, |sink| {
+            write!(sink, " {message}: ")?;
+            reason(sink)
+        });
     }
-}
 
-fn refused(mood: Mood) -> &'static str {
-    match mood {
-        Mood::Done => "refused",
-        Mood::Would => "would be refused",
+    /// Writes an `[ERROR]` message to `err`: the id, what `body` writes, and `recovery` as its last hint.
+    fn print_error(
+        &self,
+        err: &mut EscapedStream<'_>,
+        recovery: Option<&str>,
+        body: impl FnOnce(&mut Sink) -> fmt::Result,
+    ) {
+        let message = Message::new(Label::Error, |sink| {
+            write!(sink, "`{}`", self.id)?;
+            body(sink)
+        });
+        let _ = err.write_message(&match recovery {
+            Some(recovery) => message.hint(recovery),
+            None => message,
+        });
     }
 }
 

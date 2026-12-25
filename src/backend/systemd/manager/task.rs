@@ -349,6 +349,7 @@ fn left_disabled(id: &str, cause: Option<Error>, arming: Error) -> Error {
             "`{id}`'s timer could not be armed again after this update disarmed it, or tried to, so the task may \
              not be armed: run `goetia daemon status {id}` to see, and `goetia daemon enable {id}` to arm it"
         ),
+        hints: Vec::new(),
         source: Box::new(source),
     }
 }
@@ -505,6 +506,7 @@ impl Systemd {
         let done = match both(removed, reloaded) {
             Err(e @ Error::Both { .. }) if installed.is_some() => Err(Error::Step {
                 what: format!("uninstall for `{id}` partially failed, and the unit fragment is already gone"),
+                hints: Vec::new(),
                 source: Box::new(e),
             }),
             done => done,
@@ -619,6 +621,7 @@ fn left_listed(done: &str, unit: &str, listed: &str, remedy: &str, source: Error
             };
             Error::Step {
                 what: format!("{done}, but `{unit}` {state} {listed}: {remedy}"),
+                hints: Vec::new(),
                 source: Box::new(source),
             }
         }
@@ -632,6 +635,7 @@ fn failed_state_unread(done: &str, unit: &str, kind: UnitKind, source: Error) ->
             "{done}, but goetia could not read `{unit}`: {}",
             clearing_by_hand(unit, kind)
         ),
+        hints: Vec::new(),
         source: Box::new(source),
     }
 }
@@ -662,6 +666,7 @@ fn unreloaded(done: &str, id: &str, gone: &[UnitKind], source: Error) -> Error {
         ),
         source => Error::Step {
             what: format!("{done}, but the manager was not reloaded: {remedy}"),
+            hints: Vec::new(),
             source: Box::new(source),
         },
     }
@@ -794,6 +799,7 @@ impl Systemd {
                 "could not read the last run of `{id}` from the system journal (run as root or a member of \
                  `systemd-journal`)"
             ),
+            hints: Vec::new(),
             source: Box::new(e),
         })?;
         // PID 1 journals a run's terminal entry before the unit leaves `activating` or `deactivating`,

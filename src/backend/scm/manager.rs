@@ -1364,6 +1364,7 @@ fn shown_account(
 ) -> Result<Option<String>> {
     let unchecked = |e| Error::Step {
         what: format!("could not check the account the service `{id}` is registered for"),
+        hints: Vec::new(),
         source: Box::new(e),
     };
     let Some(identity) = identity::known_account(resolve(user)).map_err(unchecked)? else {
@@ -2199,6 +2200,7 @@ fn is_gone_or_marked(error: &Error) -> bool {
 fn hold_process(id: &Id, operation: &str, deadline: Deadline, not_done: &str) -> Result<HoldOutcome<Held>> {
     let not_done = |e: Error| Error::Step {
         what: not_done.to_string(),
+        hints: Vec::new(),
         source: Box::new(e),
     };
     let (_scm, service) = match open_existing(id, operation, ServiceAccess::QUERY_STATUS) {
@@ -2273,6 +2275,7 @@ fn unconfirmed_stop(id: &Id, pid: u32, budget: Budget) -> Error {
              was gone), so it cannot confirm that the service's process exited, whether or not SCM reports the \
              service stopped"
         ),
+        hints: Vec::new(),
         source: Box::new(budget::timed_out(id.as_str(), "stopped", budget)),
     }
 }
@@ -2302,6 +2305,7 @@ impl Scm {
                 ProviderFolder::Unknown,
                 Some(Error::Step {
                     what: "the folder of this program's shim provider could not be determined".to_string(),
+                    hints: Vec::new(),
                     source: Box::new(e),
                 }),
             ),
@@ -2360,6 +2364,7 @@ impl Scm {
             failures.push(
                 Error::Step {
                     what: format!("`{id}`'s host could not be read, so no shim file of it was swept"),
+                    hints: Vec::new(),
                     source: Box::new(unread),
                 }
                 .into(),
@@ -2451,6 +2456,7 @@ fn finished_cleanup(
         };
         Err(Error::Step {
             what: left_behind_text(id, provider, unswept, &files),
+            hints: Vec::new(),
             source: cause,
         })
     })
@@ -2614,6 +2620,7 @@ fn uninstall_failed(id: &Id, state: &UninstallFailure, cause: Error) -> Error {
     };
     Error::Step {
         what,
+        hints: Vec::new(),
         source: Box::new(cause),
     }
 }
@@ -2773,6 +2780,7 @@ fn open_refused(operation: &str, target: &str, context: &str, e: std::io::Error)
     }
     Error::Step {
         what: format!("`{operation}` was denied access to {target}"),
+        hints: Vec::new(),
         source: Box::new(failed),
     }
 }
@@ -2961,7 +2969,7 @@ fn unreadable_parts(name: String, e: Error) -> Unreadable {
 }
 
 /// The text an entry that *names* its one service carries, rendered by `cli::support` after that
-/// name: ``[WARNING] `MsSecFlt`: installation state could not be determined: <this>``.
+/// name: ``[WARNING] Cannot tell whether `MsSecFlt` is installed: <this>``.
 ///
 /// `detail` is [`registry::read_parameters`]'s own rendering of what failed, carried through rather
 /// than replaced by a static sentence: it names the key, the operation and the Win32 error, which is

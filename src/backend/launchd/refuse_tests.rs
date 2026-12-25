@@ -476,7 +476,7 @@ fn a_key_that_cannot_be_read_is_a_step_over_the_reads_own_error() {
     let path = std::path::Path::new("/p/frpc.plist");
 
     let e = refuse_kept_alive(&id, Ok((path, "this is not a plist")), RunReading::InFlight).expect_err("not a plist");
-    let Error::Step { what, source } = &e else {
+    let Error::Step { what, source, .. } = &e else {
         panic!("expected a step, got {e:?}")
     };
     assert!(what.contains("`frpc`") && what.contains("KeepAlive"), "{what}");
@@ -493,7 +493,7 @@ fn a_key_that_cannot_be_read_is_a_step_over_the_reads_own_error() {
     )
     .expect_err("no plist");
     assert!(
-        matches!(&e, Error::Step { what, source }
+        matches!(&e, Error::Step { what, source, .. }
             if what.contains("KeepAlive") && matches!(**source, Error::Blob { .. })),
         "{e:?}"
     );

@@ -289,6 +289,7 @@ fn after_start_failed(id: &Id, given: Option<Budget>, e: Error) -> Error {
                 "the stop succeeded, but the start failed"
             }
             .to_string(),
+            hints: Vec::new(),
             source: Box::new(e),
         },
     }
@@ -302,6 +303,7 @@ fn rewrapped_start_leg(id: &Id, given: Option<Budget>, leaf: Error) -> Error {
             id,
             reason: Box::new(Error::Step {
                 what: after_stop_clause(given).to_string(),
+                hints: Vec::new(),
                 source: reason,
             }),
             recovery,

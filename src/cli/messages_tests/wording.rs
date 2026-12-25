@@ -420,6 +420,7 @@ fn what_is_wrong_with_a_definition() {
             Error::Invalid {
                 daemon: id(),
                 message: "field `command` is empty".to_string(),
+                hints: Vec::new(),
                 source: None,
             },
             "`x`: field `command` is empty.",

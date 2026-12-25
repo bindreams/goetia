@@ -1324,7 +1324,7 @@ fn a_failure_after_the_delete_says_what_it_left() {
             )
             .unwrap_err();
 
-        let Error::Step { what, source } = &failed else {
+        let Error::Step { what, source, .. } = &failed else {
             panic!("armed={armed}: a failure after the delete is told as what it left: {failed:?}")
         };
         assert!(what.contains("old task") && what.contains("already removed"), "{what}");
@@ -1966,7 +1966,7 @@ fn a_running_task_with_its_pin_held_is_refused_as_running() {
         .unwrap_err();
 
     assert!(matches!(refused, Error::AccountChangeRunning { .. }), "{refused:?}");
-    assert!(refused.to_string().contains("goetia daemon stop"), "{refused}");
+    assert!(refused.report().to_string().contains("goetia daemon stop"), "{refused}");
     assert_eq!(
         fake.calls(),
         [

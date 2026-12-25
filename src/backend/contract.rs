@@ -462,6 +462,7 @@ pub(crate) fn leave_not_built(id: &Id, what: &str) -> Error {
     Error::Invalid {
         daemon: id.to_string(),
         message: format!("`--no-stop` is not built for {what} yet, so nothing was changed: uninstall without it"),
+        hints: Vec::new(),
         source: None,
     }
 }

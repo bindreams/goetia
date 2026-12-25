@@ -91,6 +91,8 @@ pub enum Error {
     #[error("{what}")]
     Step {
         what: String,
+        /// Its [`hints`](Error::hints).
+        hints: Vec<String>,
         #[source]
         source: Box<Error>,
     },
@@ -508,6 +510,8 @@ pub enum Error {
     Invalid {
         daemon: String,
         message: String,
+        /// Its [`hints`](Error::hints).
+        hints: Vec<String>,
         #[source]
         source: Option<SharedError>,
     },
@@ -1177,7 +1181,9 @@ impl Error {
             Error::StopUnconfirmed { hints, .. }
             | Error::WaitTimeout { hints, .. }
             | Error::ProcessWaitTimeout { hints, .. }
-            | Error::RequestInDoubt { hints, .. } => hints.iter().map(Hint::new).collect(),
+            | Error::RequestInDoubt { hints, .. }
+            | Error::Step { hints, .. }
+            | Error::Invalid { hints, .. } => hints.iter().map(Hint::new).collect(),
             Error::ConcurrentChange { .. } | Error::TaskContradiction { .. } => {
                 vec![Hint::new("Run the command again")]
             }
@@ -1315,7 +1321,6 @@ impl Error {
             | Error::RawOs { .. }
             | Error::Command { .. }
             | Error::Spawn { .. }
-            | Error::Step { .. }
             | Error::InstalledUnreadable { .. }
             | Error::Both { .. }
             | Error::NotStarted { .. }
@@ -1341,7 +1346,6 @@ impl Error {
             | Error::EnvFile { .. }
             | Error::Interpolate { .. }
             | Error::Yaml(_)
-            | Error::Invalid { .. }
             | Error::Blob { .. }
             | Error::NotInstalled { .. }
             | Error::NotRunning { .. }

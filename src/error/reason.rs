@@ -37,6 +37,7 @@ impl Reason {
     pub fn because(what: impl Into<String>, error: Error) -> Self {
         Reason::failed(Error::Step {
             what: what.into(),
+            hints: Vec::new(),
             source: Box::new(error),
         })
     }
@@ -85,20 +86,6 @@ impl Reason {
                 .cause(error.as_ref())
                 .text(after.as_str())
                 .write_to(out),
-        }
-    }
-
-    /// This reason said after `installed but unusable: `: what `list` and `status` say of an
-    /// installed daemon goetia cannot use.
-    #[cfg(feature = "cli")]
-    pub(crate) fn installed_but_unusable(&self) -> Reason {
-        const PREFIX: &str = "installed but unusable: ";
-        match self {
-            Reason::Said(text) => Reason::Said(format!("{PREFIX}{text}")),
-            Reason::Failed(error) => Reason::around(PREFIX, Arc::clone(error), ""),
-            Reason::Around { before, error, after } => {
-                Reason::around(format!("{PREFIX}{before}"), Arc::clone(error), after.as_str())
-            }
         }
     }
 }

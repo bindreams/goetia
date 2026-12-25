@@ -86,6 +86,7 @@ fn told(e: io::Error) -> Error {
         Ok(Within { context, source }) => {
             return Error::Step {
                 what: context,
+                hints: Vec::new(),
                 source: Box::new(told(source)),
             };
         }
@@ -118,6 +119,7 @@ pub(crate) fn target_failed(what: impl Into<String>, e: io::Error) -> Error {
             );
             Error::Step {
                 what: format!("failed to {what}"),
+                hints: Vec::new(),
                 source: Box::new(told(e)),
             }
         }
@@ -134,6 +136,7 @@ pub(crate) fn open_kill_failed(id: &str, e: io::Error) -> Result<Error, io::Erro
     }
     Ok(Error::Step {
         what: format!("`{id}`"),
+        hints: Vec::new(),
         source: Box::new(told(e)),
     })
 }

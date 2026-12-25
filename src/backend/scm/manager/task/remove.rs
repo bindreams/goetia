@@ -80,6 +80,7 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
     };
     Error::Step {
         what,
+        hints: Vec::new(),
         source: Box::new(cause),
     }
 }

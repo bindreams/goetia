@@ -1701,10 +1701,12 @@ fn a_gone_service_a_missing_marker_and_an_undecodable_spec_are_refused() {
         Err(Error::Invalid {
             daemon: ID.to_string(),
             message: "id is not valid".to_string(),
+            hints: Vec::new(),
             source: None,
         }),
         Err(Error::Step {
             what: "read the spec".to_string(),
+            hints: Vec::new(),
             source: Box::new(Error::NotInstalled { id: ID.to_string() }),
         }),
         Err(Error::Kept(std::sync::Arc::new(Error::NotInstalled {
@@ -1765,6 +1767,7 @@ fn a_read_that_did_not_complete_is_a_restartable_failure_naming_the_read() {
     let io = std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32);
     let read = Err(Error::Step {
         what: "read the spec".to_string(),
+        hints: Vec::new(),
         source: Box::new(undetermined(Error::Os {
             what: r"enumerate HKLM\SYSTEM\CurrentControlSet\Services\x\Parameters".to_string(),
             path: None,
@@ -1794,6 +1797,7 @@ fn a_read_that_did_not_complete_is_a_restartable_failure_naming_the_read() {
 fn a_definite_os_error_is_a_restartable_failure_carrying_it() {
     let read = Err(Error::Step {
         what: "read the spec".to_string(),
+        hints: Vec::new(),
         source: Box::new(Error::Os {
             what: r"read HKLM\SYSTEM\CurrentControlSet\Services\x\Parameters".to_string(),
             path: None,

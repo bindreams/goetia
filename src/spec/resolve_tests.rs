@@ -893,6 +893,7 @@ fn a_contract_violation_from_a_non_rule_error_keeps_it_as_the_source() {
         daemon,
         message,
         source,
+        ..
     } = &err
     else {
         panic!("a contract violation is `Invalid`: {err:?}");
@@ -1696,7 +1697,9 @@ fn huge_restart_delay_saturates_instead_of_overflowing() {
         panic!("expected exactly one warning, got {warnings:?}");
     };
     assert!(
-        warning.message.contains(&format!("round it up to {}s", u64::MAX)),
+        warning
+            .message
+            .contains(&format!("launchd rounds it up to {}s", u64::MAX)),
         "the warning must name the saturated value, not a wrapped one: {}",
         warning.message
     );
@@ -1953,15 +1956,14 @@ fn drive_relative_path_resolves_against_the_drives_current_directory_and_warns()
     );
 
     assert_eq!(warnings.len(), 1);
-    assert!(
-        warnings[0].message.contains("command"),
-        "warning should name the field: {}",
-        warnings[0].message
-    );
-    assert!(
-        warnings[0].message.contains("C:bin/frpc.exe"),
-        "warning should quote the raw path: {}",
-        warnings[0].message
+    assert_eq!(
+        (warnings[0].message.as_str(), warnings[0].hints.as_slice()),
+        (
+            "field `command` is `C:bin/frpc.exe`, a drive-relative path: it depends on the current directory of that \
+             drive, not on the manifest",
+            [r"Write a full path (`C:\bin\frpc.exe`) or a manifest-relative one (`.\bin\frpc.exe`)".to_string()]
+                .as_slice()
+        )
     );
 }
 
@@ -2022,6 +2024,28 @@ fn a_drive_relative_manifest_directory_resolves_and_warns() {
     assert_eq!(warnings.len(), 1);
     // A manifest-level advisory belongs to no daemon.
     assert_eq!(warnings[0].id, None);
+    assert_eq!(
+        (warnings[0].message.as_str(), warnings[0].hints.as_slice()),
+        (
+            "`-f C:proj` is a drive-relative path: it depends on the current directory of that drive",
+            [r"Pass a full path (`C:\repo`) or a `.`-relative one".to_string()].as_slice()
+        )
+    );
+}
+
+#[skuld::test]
+fn a_current_directory_that_cannot_be_resolved_is_told_with_the_way_around_it(#[fixture(temp_dir)] dir: &Path) {
+    let err = canonicalize_cwd(&dir.join("gone")).expect_err("there is no such directory");
+
+    let said = err.report().to_string();
+    assert!(
+        said.starts_with(
+            "the current directory could not be resolved: it may be unreadable, or on a volume with no drive letter or \
+             mount point: failed to canonicalise "
+        ),
+        "{said}"
+    );
+    assert!(said.ends_with(". Pass `-f` with an absolute path"), "{said}");
 }
 
 #[cfg(windows)]
@@ -2617,14 +2641,22 @@ fn native_pass_alone_emits_every_native_advisory() {
     // it may simulate; the Linux and Windows lanes together cover every row.
     let cases = [
         // `warn_on_sub_second_restart_delay`
-        (BackendKind::Launchd, "restart-delay: 500ms", "ThrottleInterval"),
+        (
+            BackendKind::Launchd,
+            "restart-delay: 500ms",
+            "launchd rounds it up to 1s",
+        ),
         // `warn_on_windows_divergences`
-        (BackendKind::Scm, "protocol: native\ncwd: .", "silently unavailable"),
+        (
+            BackendKind::Scm,
+            "protocol: native\ncwd: .",
+            "have no effect on Windows",
+        ),
         // `warn_on_over_long_restart_delay`: the clamp, then the rounding.
         (
             BackendKind::Scm,
             "restart: on-failure\nrestart-delay: 100d",
-            "exceeds the ~49.71 days",
+            "is more than Windows can hold",
         ),
         (
             BackendKind::Scm,
@@ -3167,7 +3199,10 @@ restart-delay: 500500us
                 let [divergence, rounding] = warnings.as_slice() else {
                     panic!("scm owes exactly its own two advisories: {warnings:?}");
                 };
-                assert!(divergence.message.contains("silently unavailable"), "{divergence:?}");
+                assert!(
+                    divergence.message.contains("have no effect on Windows"),
+                    "{divergence:?}"
+                );
                 assert!(
                     rounding.message.contains("not a whole number of milliseconds"),
                     "{rounding:?}"
