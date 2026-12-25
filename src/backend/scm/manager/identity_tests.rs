@@ -519,7 +519,7 @@ fn a_name_that_is_no_user_account_is_refused() {
     // `NT AUTHORITY\SYSTEM`, which need none, so they are pinned only here.
     for (name, said) in [
         ("", "`user.name: ` is not a user account (it is a domain)"),
-        (r"\", r"`\` was not found. (os error 1332)"),
+        (r"\", r"`user.name: \` is not a user account (it is a domain)"),
         (r".\", r"`user.name: .\` is not a user account (it is a domain)"),
         (
             r"NT SERVICE\",
