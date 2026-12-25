@@ -7,20 +7,18 @@
 //!   and nothing runs. A plist that would change what a loaded job reads is refused and nothing is
 //!   written (see `refuse`). A `Create` over a loaded job of the same label boots that job out
 //!   first.
-//! - `start` `launchctl bootstrap`s the plist from wherever it is (if not already loaded), and
-//!   `launchctl kickstart`s it if it has no process, which is what launches a job with no
-//!   `KeepAlive`/`RunAtLoad` (a `restart: never` daemon). Under a budget that waits, the launch is followed
-//!   to the program's exec, which is what confirms the start; a job that launchd holds back, or that is going
-//!   away, is booted out and loaded again first (see `start`).
-//!   The kickstart then asks for the pid (`-p`), and so blocks on launchd's respawn throttle
-//!   whenever the job has respawn history, as a crash-looping job has once launchd has run it. The
-//!   throttle is launchd's `ThrottleInterval`: goetia writes it from `spec.restart_delay` when `restart` is
-//!   not `never`, and launchd's default is about 10s. It runs from the job's last fork, not from the kick,
-//!   and the budget from the verb's entry, so a throttle that outlasts what is left of the budget is a
-//!   `WaitTimeout`. The request then stands. Its `launchctl` is ended only once a `launchctl print` shows
-//!   launchd holding the start (`Evidence`), and is otherwise left running until the throttle ends: up to
-//!   `restart_delay`. The budget bounds the waits for a launch and nothing else: every `launchctl` call that
-//!   issues the request runs to completion.
+//! - `start` `launchctl bootstrap`s the plist from wherever it is, and loads a job again that it finds with no
+//!   process. It `launchctl kickstart`s a `restart: never` daemon, which has no `KeepAlive`/`RunAtLoad` to launch
+//!   it at the load. Under a budget that waits, `launchctl print` then says how the launch went (see `start`), and
+//!   the kickstart asks for the pid (`-p`), and so blocks on launchd's respawn throttle whenever the job has
+//!   respawn history. The throttle holds back the launch at a load too. It is launchd's `ThrottleInterval`:
+//!   goetia writes it from `spec.restart_delay` when `restart` is not `never`, and launchd's default is about 10s.
+//!   It runs from the job's last fork, and the budget from the verb's entry, so a throttle that outlasts what is
+//!   left of the budget is a `WaitTimeout`. The request then stands. A `kickstart`'s `launchctl` is ended only
+//!   once one `launchctl print` shows launchd holding the start (`Evidence`): ended before launchd has the
+//!   request, the start is lost. On any doubt, including a `print` that fails, is cut or outlasts
+//!   `HELD_READ_BOUND`, it is left running until the throttle ends. The budget bounds the waits for a launch and
+//!   nothing else: every `launchctl` call that issues the request runs to completion.
 //! - `stop` `launchctl bootout`s the job, from whichever directory it was loaded, and waits for it to
 //!   be removed (see "Waits for a job's removal").
 //! - `enable` moves the plist from [`STAGING_DIR`] into [`ENABLED_DIR`] (`/Library/LaunchDaemons`).
@@ -69,12 +67,12 @@ use std::{fs, io};
 use cosca::Process;
 
 use crate::backend::account::{Account, resolve_account};
-use crate::backend::bounded::{self, Finished, Kept, Reservation, Role};
+use crate::backend::bounded::{self, Finished, Kept, Left, Reservation, Role};
 use crate::backend::client::{Client, ClientError, Real, Wait};
 use crate::backend::created_dirs::{CreatedDirs, Planned, refuse_writable_log_dir};
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service, process};
 use crate::backend::launchd::generate::Plists;
-use crate::backend::launchd::state::{Evidence, PrintedJob};
+use crate::backend::launchd::state::{Evidence, LastRequest, PrintedJob, StartStep};
 use crate::backend::launchd::task::enabled_in;
 use crate::backend::launchd::{generate, refuse, state};
 use crate::backend::{
@@ -93,7 +91,6 @@ use task::{Artifact, Assembled, Body};
 
 mod interrupts;
 mod kill;
-mod launch;
 mod proc;
 mod run;
 mod start;
@@ -730,32 +727,24 @@ fn never_expires<T>(step: Option<T>) -> T {
     step.expect("this call passed an unbounded deadline, which never expires")
 }
 
-/// What [`Launchctl::kickstart`] established about the job.
-#[derive(Debug, PartialEq, Eq)]
-enum KickstartOutcome {
+/// What a `kickstart` established about the job.
+enum Kickstarted {
     /// launchd forked the job and named this pid on a whole capture. That a pid parsed is the
     /// confirmation.
     Confirmed(u32),
     /// `kickstart` succeeded but named no pid this code will trust: the plain form, which never
     /// prints one, or a `-p` whose stdout is not the whole `<digits>\n` line.
     NoPid,
-    /// `kickstart` was ended before it answered: no launch will come of it, as `print` shows the job held back,
-    /// going away or not loaded.
-    Stalled(PrintedJob),
 }
 
-/// How long a `print` made while a `kickstart` waits, or once a deadline is spent, may take before it counts as
-/// doubt. A failure bound for an external process that might never exit, never taken as proof of state: expiry
-/// only leaves the `kickstart` running. `print` answers in milliseconds.
+/// How long the `print` after an expired `kickstart` may take before it counts as doubt. A failure
+/// bound for an external process that might never exit, never taken as proof of state: expiry only
+/// leaves the `kickstart` running. `print` answers in milliseconds.
 const HELD_READ_BOUND: Duration = Duration::from_secs(5);
 
 /// How long [`Launchctl::bootout`]'s wait rests between two reads of the label. Pacing, never proof
 /// of state: each read asks launchd, and the wait ends on its answer.
 const UNLOAD_POLL: Duration = Duration::from_millis(50);
-
-/// How long [`Launchctl::kickstart`] waits for its answer between two reads of the job. Pacing, never proof of
-/// state: a `kickstart` that has not answered by then is waited for on, unless what `print` shows ends it.
-const KICKSTART_PRINT_PACE: Duration = Duration::from_secs(1);
 
 /// Exit codes `launchctl` uses for "no such job": 3 ("no such process") and 113 ("could not find
 /// specified service").
@@ -807,6 +796,9 @@ enum Until<'a> {
     /// `procinfo` does not name is a stranger's: `print` is stale, and the wait goes on. `held` is
     /// `None` for a process that was gone before it could be held.
     Recorded { pid: u32, held: Option<&'a Process> },
+    /// `print` shows what a start that waits can decide from: [`state::start_step`] has another step than to read
+    /// again.
+    StartDecided { asked: LastRequest, restart: Restart },
 }
 
 impl Until<'_> {
@@ -817,6 +809,9 @@ impl Until<'_> {
             // Not found: not loaded, so no process and no start.
             (_, Printed::Absent) => true,
             (Until::Unloaded, Printed::Present(_)) => false,
+            (Until::StartDecided { asked, restart }, Printed::Present(capture)) => {
+                capture.complete && state::start_step(printed.job(), asked, restart) != StartStep::ReadAgain
+            }
             // A body that is not whole says nothing: the read is made again.
             (Until::ProcessOrNotScheduled, Printed::Present(capture)) => {
                 capture.complete && {
@@ -860,16 +855,11 @@ fn reread(id: &str, kept: &Kept) -> Result<Reservation> {
 /// `launchctl`, reached through a [`Client`]. Every call the verbs make goes through [`Launchctl::run`].
 struct Launchctl {
     client: Box<dyn Client>,
-    /// The program a launch runs until it execs into the job's: [`proc::XPCPROXY`].
-    xpcproxy: PathBuf,
 }
 
 impl Launchctl {
     fn new(client: Box<dyn Client>) -> Launchctl {
-        Launchctl {
-            client,
-            xpcproxy: PathBuf::from(proc::XPCPROXY),
-        }
+        Launchctl { client }
     }
 
     /// `launchctl` with `args`, spawned and waited under `deadline` in `role`.
@@ -957,16 +947,8 @@ impl Launchctl {
     /// pid parsed from a successful `-p` is the confirmation and no follow-up `print` is needed. A
     /// budget that does not wait uses the plain form, which only requests the spawn.
     ///
-    /// `-p` of a job launchd does not start blocks for as long as that lasts, and says nothing of it. So while it
-    /// waits the job is read, every [`KICKSTART_PRINT_PACE`] and at the deadline ([`Self::job_shown`]). A read ends the
-    /// `kickstart` in two cases:
-    ///
-    /// - no launch will come: the job has no process and is held back, or is going away or not loaded
-    ///   ([`KickstartOutcome::Stalled`]);
-    /// - the deadline is spent, and the read shows `evidence` that launchd has the request.
-    ///
-    /// Otherwise it is waited for on, and at the deadline left running: ended before launchd has the request, the
-    /// start is lost. The reads share one call's files, which are taken before anything is sent.
+    /// On an expiry the `kickstart` is left running unless a `print` of the job shows `evidence`: see
+    /// [`Self::end_if_held`].
     fn kickstart(
         &self,
         id: &str,
@@ -974,44 +956,21 @@ impl Launchctl {
         deadline: Deadline,
         evidence: Evidence,
         reservation: &mut Reservation,
-    ) -> Result<Option<KickstartOutcome>> {
-        let kept = reservation
-            .keep(Role::COUNTED_FILES)
-            .map_err(|source| Error::Reservation { id: None, source })?;
+    ) -> Result<Option<Kickstarted>> {
         let target = target(id);
         let args: Vec<&str> = if budget.waits() {
             vec!["kickstart", "-p", &target]
         } else {
             vec!["kickstart", &target]
         };
-        let slice = || {
-            let left = deadline.remaining().unwrap_or(KICKSTART_PRINT_PACE);
-            Budget::Bounded(left.min(KICKSTART_PRINT_PACE)).start()
-        };
         let role = request(reservation)?;
-        let mut finished = self.run(&args, slice(), role, reservation)?;
-        let (status, capture) = loop {
-            let left = match finished {
-                Finished::Exited { status, capture } => break (status, capture),
-                Finished::Left(left) => left,
-                Finished::Expired => unreachable!("a request is left running at a deadline"),
-            };
-            let spent = deadline.expired();
-            if let Some(body) = self.job_shown(id, &kept) {
-                let job = state::printed_job(body.as_deref());
-                if let PrintedJob::HeldBack(_) | PrintedJob::TearingDown | PrintedJob::Absent = job {
-                    left.kill();
-                    return Ok(Some(KickstartOutcome::Stalled(job)));
-                }
-                if spent && body.is_some_and(|body| evidence.shown_by(&body)) {
-                    left.kill();
-                    return Ok(None);
-                }
-            }
-            if spent {
+        let (status, capture) = match self.run(&args, deadline, role, reservation)? {
+            Finished::Exited { status, capture } => (status, capture),
+            Finished::Left(left) => {
+                self.end_if_held(id, left, evidence, reservation);
                 return Ok(None);
             }
-            finished = left.wait(slice()).map_err(|lost| failed(&args, true, lost.into()))?;
+            Finished::Expired => return Ok(None),
         };
         if !status.success() {
             return Err(command_failed(&args, status, &capture.stderr));
@@ -1023,21 +982,26 @@ impl Launchctl {
             .then(|| state::kickstart_pid(&String::from_utf8_lossy(&capture.stdout)))
             .flatten();
         Ok(Some(match pid {
-            Some(pid) => KickstartOutcome::Confirmed(pid),
-            None => KickstartOutcome::NoPid,
+            Some(pid) => Kickstarted::Confirmed(pid),
+            None => Kickstarted::NoPid,
         }))
     }
 
-    /// One `print` of `id` while a `kickstart` waits: its body, or `Some(None)` for a job launchd does not have.
-    /// `None` is doubt, which ends nothing: a `print` that failed, is not whole or outlasts [`HELD_READ_BOUND`].
-    fn job_shown(&self, id: &str, kept: &Kept) -> Option<Option<String>> {
+    /// Ends the `kickstart` that `left` holds if one `launchctl print` shows `evidence`. A `print`
+    /// that failed, is not whole or outlasts [`HELD_READ_BOUND`] is doubt, and doubt leaves it running.
+    fn end_if_held(&self, id: &str, left: Left, evidence: Evidence, reservation: &mut Reservation) {
+        let target = target(id);
+        let args = ["print", target.as_str()];
         let deadline = Budget::Bounded(HELD_READ_BOUND).start();
-        match self.print(id, deadline, Role::Query, &mut reread(id, kept).ok()?) {
-            Ok(Some(Printed::Absent)) => Some(None),
-            Ok(Some(Printed::Present(capture))) => capture
-                .complete
-                .then(|| Some(String::from_utf8_lossy(&capture.stdout).into_owned())),
-            Ok(None) | Err(_) => None,
+        let held = match self.run(&args, deadline, Role::Query, reservation) {
+            Ok(Finished::Exited { status, capture }) => {
+                status.success() && capture.complete && evidence.shown_by(&String::from_utf8_lossy(&capture.stdout))
+            }
+            Ok(Finished::Left(_)) => unreachable!("a query is never left running"),
+            Ok(Finished::Expired) | Err(_) => false,
+        };
+        if held {
+            left.kill();
         }
     }
 
@@ -1332,22 +1296,21 @@ const TASK_ENABLE_REQUESTS: usize = 3;
 const TASK_DISABLE_REQUESTS: usize = 1;
 
 /// Most `launchctl` calls per verb, reads included: each draws its role's temp files from the same
-/// reservation. A service's `install` adds two `is_loaded`s. Reads that are repeated as often as it takes are
-/// one call: a wait ([`Launchctl::wait_print`]), one after each `bootout`, and the reads of a `kickstart`
-/// that waits ([`Launchctl::kickstart`]).
+/// reservation. A service's `install` adds two `is_loaded`s. The `print` after an expired `kickstart` is not
+/// counted: the verb ends there, in place of its last read. A wait ([`Launchctl::wait_print`]) is one call however
+/// many reads it makes: one after each `bootout`, and each of `start`'s.
 const SERVICE_INSTALL_CALLS: usize = SERVICE_INSTALL_REQUESTS + 2 + 1;
 /// A task's longest `install`: the two reads of which labels launchd holds, the timer's `bootout` and
 /// its wait, the read that checks the job is idle, the job's `bootout` and its wait, and both
 /// `bootstrap`s. A `Create` is shorter: the same two reads, and the two `bootout`s with their waits.
 const TASK_INSTALL_CALLS: usize = 2 + (1 + 1) + 1 + (1 + 1) + 2;
 const INSTALL_CALLS: usize = max(SERVICE_INSTALL_CALLS, TASK_INSTALL_CALLS);
-/// The same `start`: the load's read, a read, the launch it shows followed (a `procinfo`) and its end waited for;
-/// the reload (the `bootout` and its wait, the `bootstrap`); a read, and the launch it shows, followed and waited
-/// for; the `kickstart` and its reads, and its launch, followed and waited for.
-const SERVICE_START_CALLS: usize = 1 + 1 + (1 + 1) + 3 + 1 + (1 + 1) + 2 + (1 + 1);
+/// The same `start`: the load's read; a read, and the wait where it does not decide; the reload (the `bootout` and
+/// its wait, the `bootstrap`); a read and a wait again; the `kickstart`, and the wait after it.
+const SERVICE_START_CALLS: usize = 1 + (1 + 1) + 3 + (1 + 1) + (1 + 1);
 /// The first pass of a task's `run`: the load (a kept read and wait, the `bootstrap`, one more read), the
-/// `debug`, the `kickstart -p` and its reads, the `procinfo`, and the `SIGCONT`.
-const RUN_FIRST_PASS_CALLS: usize = 3 + 1 + 2 + 1 + 1;
+/// `debug`, the `kickstart -p`, the `procinfo`, and the `SIGCONT`.
+const RUN_FIRST_PASS_CALLS: usize = 3 + 1 + 1 + 1 + 1;
 const START_CALLS: usize = max(SERVICE_START_CALLS, RUN_FIRST_PASS_CALLS);
 /// A service's `stop`: the `bootout` and its wait.
 const SERVICE_STOP_CALLS: usize = SERVICE_STOP_REQUESTS + 1;
@@ -1387,7 +1350,7 @@ const fn max(a: usize, b: usize) -> usize {
 /// `request_start_after_stop` is `start` under a budget that does not wait: it draws no more than
 /// `start` does, and so is counted as it is. A task's `start` is a `bootstrap` and a `kickstart`, which
 /// the service's longest path covers; a task's `request_start_after_stop` reads `print` first, which
-/// makes its longest path 6 calls (the read, the load's 3, the `kickstart` and its reads) and 2 requests, inside it.
+/// makes its longest path 5 calls (the read, the load's 3, the `kickstart`) and 2 requests, inside it.
 fn needs(step: Step) -> (usize, usize) {
     match step {
         Step::Install => (INSTALL_REQUESTS, INSTALL_CALLS),

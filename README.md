@@ -1896,11 +1896,11 @@ task](#stopping-and-killing-a-task)):
 - A start (`daemon start`, `restart`, `install --start`) that finds the job
   still going away waits, without bound, until it is gone, then loads it. This
   wait counts against `--timeout`.
-- A start that finds the job loaded but held back by launchd, because its
-  program or its account was missing at the last try, boots it out, waits
-  without bound until it is gone, and loads it again. So the next `start` after
-  you fix the cause runs it. A `restart: always` job that is loaded with no
-  process is loaded again in the same way, except under `--timeout 0`.
+- A start that finds the job loaded with no process boots it out, waits without
+  bound until it is gone, and loads it again, so that what launchd records from
+  then on is this start's. Under `--timeout 0` it does so only for a job that
+  launchd holds back because its program or its account was missing at the last
+  try.
 
 These waits normally end within the job's `ExitTimeOut`, after which launchd
 kills it. A wait with no bound can last forever if the job's process never
@@ -2183,15 +2183,15 @@ confirms differs:
   did run, the shim reports running first, so `start` succeeds if it sees that.
   For a `protocol: native` daemon, which speaks to SCM itself, a
   service that stops before it reports running is a failed start.
-- **launchd** confirms the `exec` too: goetia follows the process launchd
-  starts for the job until it runs your program. A program that is missing or
-  not executable, a `#!` script whose interpreter is missing, a `cwd` that is
-  gone, or an account that does not exist is a failed start (exit `1`) under
-  every `restart:` policy. A program that runs and then exits at once is a
-  successful start. If the launch goetia found is over before goetia could see
-  whether it ran, and launchd does not say why, goetia asks for one more launch
-  and follows that. If that one is also over first, the start is unconfirmed
-  (exit `4`).
+- **launchd** confirms the `exec` too, in its record of the launch
+  (`launchctl print`). A program that is missing or not executable, or an
+  account that does not exist, is a failed start (exit `1`) under every
+  `restart:` policy. A program that runs and then exits at once is a successful
+  start, whatever its exit code or signal, except for exit code 78. launchd
+  leaves 78 when it cannot run the program because the interpreter of a `#!`
+  script or the `cwd` is missing, and a program can exit with 78 too. So a start
+  whose launch ends with 78 is unconfirmed (exit `4`), and the error names the
+  code.
 
 ### When a start fails
 
@@ -2250,13 +2250,9 @@ When a unit that a drop-in names in `Requires=` fails, systemd drops the start.
 The daemon may be running all the same, so the error is `systemctl`'s own
 message, with exit code `1` and no log.
 
-On macOS a missing interpreter of a `#!` script, or a missing `cwd`, is found
-only when a launch is seen to fail. Under `restart: on-failure` or `always` the
-first launch can be over before goetia looks. goetia then waits for the next,
-which launchd makes `restart-delay` after the first (about 10 s if it is not
-set). A shorter `--timeout`, or the default, can end first, with exit `4`. The
-same goes for a program that runs and exits within milliseconds: goetia may have
-to see it run a second time.
+On macOS a start whose launch ended with exit code 78 exits `4`, with no log:
+the interpreter of a `#!` script or the `cwd` may be missing (see [What returning
+means](#what-returning-means)).
 
 No log is shown with `--timeout 0`, which does not wait to see the start fail,
 or when [the wait runs out](#when-the-wait-runs-out). On Windows none is shown

@@ -156,10 +156,11 @@ pub enum Error {
     WithLogTail { log: LogTail, failed: Box<Error> },
 
     /// The manager accepted a start, but what it reported afterwards, before the deadline,
-    /// establishes neither that a process runs nor that none does (launchd's `spawn scheduled`, or
-    /// a read that failed). Indeterminate, unlike [`NotStarted`](Error::NotStarted).
-    #[error("`{id}` may not have started: the manager accepted the start, but its state is not established")]
-    StartUnconfirmed { id: String },
+    /// establishes neither that the program ran nor that it did not. `ended` is how the launch ended, where that is
+    /// what leaves it open: launchd's exit code 78, which a launch leaves whose interpreter or `cwd` is missing,
+    /// and which a program can exit with too. Indeterminate, unlike [`NotStarted`](Error::NotStarted).
+    #[error("`{id}` may not have started: {}", start_unconfirmed(.ended.as_ref()))]
+    StartUnconfirmed { id: String, ended: Option<Exit> },
 
     /// A launchd task's `stop` read its job with no process, and in a state that does not say it is idle
     /// (a state goetia does not know, no `state` line), or could not read it whole: that no process
@@ -1886,16 +1887,13 @@ fn put_back_found(found: PutBackFound) -> &'static str {
 pub enum StartAccount {
     /// The manager's own account. goetia adds no claim that no process runs.
     Manager(Box<Error>),
-    /// How launchd's launch of the service ended, or why there is none. The service's program did not run.
+    /// Why launchd did not run the service's program.
     Launch(LaunchEnd),
 }
 
 /// Why launchd did not run a service's program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchEnd {
-    /// The process that launchd starts to run the program ended first, with `status` where it is known. launchd
-    /// ends it with exit code 78 for whatever it cannot do (a missing interpreter, a missing working directory).
-    BeforeExec { status: Option<Exit> },
     /// launchd starts the service once `path` is a file it can execute.
     AwaitsProgram { path: PathBuf },
     /// launchd starts the service once the account `name` exists.
@@ -1905,15 +1903,22 @@ pub enum LaunchEnd {
 impl fmt::Display for LaunchEnd {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LaunchEnd::BeforeExec { status: Some(exit) } => {
-                write!(f, "the launch ended with {exit} before it ran the program")
-            }
-            LaunchEnd::BeforeExec { status: None } => f.write_str("the launch ended before it ran the program"),
             LaunchEnd::AwaitsProgram { path } => {
                 write!(f, "launchd waits for {} to be an executable file", path.display())
             }
             LaunchEnd::AwaitsAccount { name } => write!(f, "launchd waits for the account `{name}` to exist"),
         }
+    }
+}
+
+/// Why [`Error::StartUnconfirmed`] is open.
+fn start_unconfirmed(ended: Option<&Exit>) -> String {
+    match ended {
+        Some(end) => format!(
+            "its launch ended with {end}, which launchd also leaves when it cannot run the program (a missing \
+             interpreter or `cwd`)"
+        ),
+        None => "the manager accepted the start, but its state is not established".to_string(),
     }
 }
 

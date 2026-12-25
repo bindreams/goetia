@@ -398,13 +398,6 @@ fn launch(then: Then, started: u64) -> std::result::Result<Launch, Error> {
     launch_of(started, then, TA, &id(), PID)
 }
 
-/// A launch gone with `status`, however it was last seen, which is nothing to `launch_of`.
-fn gone(status: Option<i32>) -> Vec<Then> {
-    [LastSeen::Never, LastSeen::BeforeExec { status }, LastSeen::AfterExec]
-        .map(|last_seen| Then::Gone { status, last_seen })
-        .into()
-}
-
 /// The error a launch that ends the run carries.
 fn ends(launch: std::result::Result<Launch, Error>) -> Error {
     match launch {
@@ -455,10 +448,10 @@ fn our_launch_that_is_running_is_unfollowed_and_strands_nothing() {
 fn an_older_launch_that_is_gone_starts_another_pass() {
     for started in [1, TA - 1, TA] {
         for status in [None, Some(3 << 8)] {
-            for gone in gone(status) {
-                let what = format!("{gone:?}, started at {started}");
-                assert!(matches!(launch(gone, started), Ok(Launch::Ended)), "{what}");
-            }
+            assert!(
+                matches!(launch(Then::Gone(status), started), Ok(Launch::Ended)),
+                "gone with {status:?}, started at {started}"
+            );
         }
     }
 }
@@ -475,17 +468,15 @@ fn our_launch_that_is_gone_ended_before_goetia_could_follow_it() {
         (Some(3 << 8), " (the process's status: exit code 3)"),
         (Some(9), " (the process's status: signal 9)"),
     ] {
-        for gone in gone(status) {
-            let e = ends(launch(gone, TA + 1));
+        let e = ends(launch(Then::Gone(status), TA + 1));
 
-            assert!(!is_stranded(&e), "{e:?}");
-            let expected = format!("its launch ended before goetia could follow it{said}: ");
-            assert!(
-                matches!(&e, Error::RunUnrecorded { id, reason, .. } if id == "frpc" && reason.starts_with(&expected)),
-                "{e:?}"
-            );
-            assert!(e.is_indeterminate(), "exit 4: {e:?}");
-        }
+        assert!(!is_stranded(&e), "{e:?}");
+        let expected = format!("its launch ended before goetia could follow it{said}: ");
+        assert!(
+            matches!(&e, Error::RunUnrecorded { id, reason, .. } if id == "frpc" && reason.starts_with(&expected)),
+            "{e:?}"
+        );
+        assert!(e.is_indeterminate(), "exit 4: {e:?}");
     }
 }
 
@@ -562,32 +553,44 @@ fn printed_job_reads_each_recorded_body() {
         (
             "a missing interpreter, never",
             recorded!("lt.nointerp.never.l0.early.1.print-after"),
-            PrintedJob::NoProcess { stopped: true },
+            PrintedJob::NoProcess {
+                ended: Some(Exit::Code(78)),
+                stopped: true,
+            },
         ),
         (
             "a missing interpreter, on-failure",
             recorded!("lt.nointerp.onfailure.l1.early.1.print-after"),
-            PrintedJob::NoProcess { stopped: false },
+            PrintedJob::NoProcess {
+                ended: Some(Exit::Code(78)),
+                stopped: false,
+            },
         ),
         (
             "a program that exited 78 itself",
             recorded!("lt.exit78.never.l0.early.1.print-after"),
-            PrintedJob::NoProcess { stopped: true },
+            PrintedJob::NoProcess {
+                ended: Some(Exit::Code(78)),
+                stopped: true,
+            },
         ),
         (
             "loaded again",
             recorded!("ltq.q1a.missing.never.1.print-reload"),
-            PrintedJob::NoProcess { stopped: true },
+            PrintedJob::NoProcess {
+                ended: None,
+                stopped: true,
+            },
         ),
         (
             "a launch before its exec",
             recorded!("ltq.q1a.missing.always.1.print-reload"),
-            PrintedJob::Process(4545),
+            PrintedJob::Launching { ended: None },
         ),
         (
-            "running",
+            "running, after a launch that could not",
             recorded!("ltq.q2.missing.never.1.print-unboxed"),
-            PrintedJob::Process(3210),
+            PrintedJob::Running,
         ),
     ];
     for (what, body, expected) in cases {
@@ -609,7 +612,9 @@ fn printed_job_reads_each_edited_body() {
         (
             "a live launch beside the box, of which a probe kept only the summary",
             edited(boxed, "\truns = 1\n", "\truns = 1\n\tpid = 6300\n"),
-            PrintedJob::Process(6300),
+            PrintedJob::Launching {
+                ended: Some(Exit::Code(78)),
+            },
         ),
         (
             "a box whose trigger goetia does not know",
@@ -648,7 +653,10 @@ fn printed_job_reads_nothing_from_the_commands_arguments() {
     };
     assert_eq!(
         printed_job(Some(&with_argument(recorded!("ltq.q1a.missing.never.1.print-reload")))),
-        PrintedJob::NoProcess { stopped: true }
+        PrintedJob::NoProcess {
+            ended: None,
+            stopped: true
+        }
     );
     assert_eq!(
         printed_job(Some(&with_argument(recorded!("ltq.q1a.missing.never.1.print-boxed")))),
@@ -659,8 +667,6 @@ fn printed_job_reads_nothing_from_the_commands_arguments() {
 // start_step ==========================================================================================================
 
 const RESTARTS: [Restart; 3] = [Restart::Never, Restart::OnFailure, Restart::Always];
-const REQUESTS: [LastRequest; 3] = [LastRequest::Nothing, LastRequest::Load, LastRequest::Kickstart];
-const NOT_RUN: LastSeen = LastSeen::BeforeExec { status: Some(78 << 8) };
 
 fn program() -> PenaltyBox {
     PenaltyBox::Program(PathBuf::from("/bin/x"))
@@ -670,255 +676,133 @@ fn account() -> PenaltyBox {
     PenaltyBox::Account("frp".to_string())
 }
 
-/// Every job a `print` can show.
-fn jobs() -> [PrintedJob; 8] {
-    [
-        PrintedJob::Absent,
-        PrintedJob::TearingDown,
-        PrintedJob::Process(7),
-        PrintedJob::HeldBack(program()),
-        PrintedJob::HeldBack(account()),
-        PrintedJob::HeldBack(PenaltyBox::Unexplained),
-        PrintedJob::NoProcess { stopped: true },
-        PrintedJob::NoProcess { stopped: false },
-    ]
+fn unconfirmed() -> StartStep {
+    StartStep::Done(StartVerdict::Unconfirmed { ended: None })
 }
 
-/// Every read a decision is made from.
-const READS: [PrintRead; 4] = [
-    PrintRead::First,
-    PrintRead::After(LastSeen::Never),
-    PrintRead::After(NOT_RUN),
-    PrintRead::After(LastSeen::AfterExec),
-];
-
-/// The first read of a start.
+/// The steps a start that waits can take, row by row: what `print` shows, and the step before the start has asked for
+/// anything, and once it has loaded the job.
 #[skuld::test]
-fn a_start_decides_from_its_first_read() {
-    use LastRequest::{Load, Nothing};
-    use PrintedJob::{Absent, HeldBack, NoProcess, Process, TearingDown};
-    use Restart::{Always, Never, OnFailure};
-    use StartStep::{Done, Follow, Kick, Reload};
-    let ended = |end| Done(StartVerdict::NotStarted(end));
-    let awaits_program = || LaunchEnd::AwaitsProgram { path: "/bin/x".into() };
-    let awaits_account = || LaunchEnd::AwaitsAccount { name: "frp".into() };
-    let not_running = || NoProcess { stopped: true };
-    let scheduled = || NoProcess { stopped: false };
-    let any = &RESTARTS[..];
+fn a_start_that_waits_decides_from_what_print_shows() {
+    use PrintedJob::{Absent, HeldBack, Launching, NoProcess, Running, TearingDown};
+    use StartStep::{Done, ReadAgain, Reload};
+    let started = || Done(StartVerdict::Started);
+    let not_started = |end| Done(StartVerdict::NotStarted(end));
+    let cannot_run = || {
+        Done(StartVerdict::Unconfirmed {
+            ended: Some(Exit::Code(78)),
+        })
+    };
+    let launching = |ended| Launching { ended };
+    let no_process = |ended, stopped| NoProcess { ended, stopped };
 
-    // The job, what was asked, under which policies, then the step of a start that waits and of one that does not.
     let cases = [
-        (TearingDown, Nothing, any, Reload, Reload),
-        (Absent, Nothing, any, Reload, Reload),
-        (HeldBack(program()), Nothing, any, Reload, Reload),
-        (HeldBack(PenaltyBox::Unexplained), Nothing, any, Reload, Reload),
-        (Process(7), Nothing, any, Follow(7), Done(StartVerdict::Requested)),
-        (
-            not_running(),
-            Nothing,
-            &[Never, OnFailure][..],
-            Kick(Evidence::QueuedOrRunning),
-            Kick(Evidence::QueuedOrRunning),
-        ),
-        (
-            scheduled(),
-            Nothing,
-            &[Never, OnFailure][..],
-            Kick(Evidence::Queued),
-            Kick(Evidence::Queued),
-        ),
-        (
-            not_running(),
-            Nothing,
-            &[Always][..],
-            Reload,
-            Kick(Evidence::QueuedOrRunning),
-        ),
-        (scheduled(), Nothing, &[Always][..], Reload, Kick(Evidence::Queued)),
-        (
-            TearingDown,
-            Load,
-            any,
-            Done(StartVerdict::Unconfirmed),
-            Done(StartVerdict::Unconfirmed),
-        ),
-        (
-            Absent,
-            Load,
-            any,
-            Kick(Evidence::QueuedOrRunning),
-            Kick(Evidence::QueuedOrRunning),
-        ),
+        (Running, started(), started()),
+        (TearingDown, Reload, unconfirmed()),
+        (Absent, Reload, unconfirmed()),
         (
             HeldBack(program()),
-            Load,
-            any,
-            ended(awaits_program()),
-            Done(StartVerdict::Requested),
+            Reload,
+            not_started(LaunchEnd::AwaitsProgram { path: "/bin/x".into() }),
         ),
         (
             HeldBack(account()),
-            Load,
-            any,
-            ended(awaits_account()),
-            Done(StartVerdict::Requested),
+            Reload,
+            not_started(LaunchEnd::AwaitsAccount { name: "frp".into() }),
         ),
-        (
-            HeldBack(PenaltyBox::Unexplained),
-            Load,
-            any,
-            Done(StartVerdict::Unconfirmed),
-            Done(StartVerdict::Requested),
-        ),
-        (Process(7), Load, any, Follow(7), Done(StartVerdict::Requested)),
-        (
-            not_running(),
-            Load,
-            &[Never][..],
-            Kick(Evidence::QueuedOrRunning),
-            Kick(Evidence::QueuedOrRunning),
-        ),
-        (
-            not_running(),
-            Load,
-            &[OnFailure, Always][..],
-            Kick(Evidence::QueuedOrRunning),
-            Done(StartVerdict::Requested),
-        ),
-        (
-            scheduled(),
-            Load,
-            &[OnFailure, Always][..],
-            Kick(Evidence::Queued),
-            Done(StartVerdict::Requested),
-        ),
+        (HeldBack(PenaltyBox::Unexplained), Reload, unconfirmed()),
+        (launching(None), ReadAgain, ReadAgain),
+        (launching(Some(Exit::Code(0))), ReadAgain, started()),
+        (launching(Some(Exit::Code(3))), ReadAgain, started()),
+        (launching(Some(Exit::Signal(9))), ReadAgain, started()),
+        (launching(Some(Exit::Code(78))), ReadAgain, cannot_run()),
+        (no_process(Some(Exit::Code(0)), true), Reload, started()),
+        (no_process(Some(Exit::Code(3)), false), Reload, started()),
+        (no_process(Some(Exit::Signal(9)), true), Reload, started()),
+        // A signal of that number is no exit code.
+        (no_process(Some(Exit::Signal(78)), true), Reload, started()),
+        (no_process(Some(Exit::Code(78)), true), Reload, cannot_run()),
+        (no_process(Some(Exit::Code(78)), false), Reload, cannot_run()),
     ];
-    for (job, asked, restarts, waiting, unwaited) in cases {
-        for &restart in restarts {
-            for (waits, expected) in [(true, &waiting), (false, &unwaited)] {
-                let step = start_step(PrintRead::First, job.clone(), asked, restart, waits);
-                assert_eq!(&step, expected, "{job:?} after {asked:?}, {restart:?}, waits: {waits}");
+    for (job, nothing_asked, loaded) in cases {
+        for restart in RESTARTS {
+            for (asked, expected) in [
+                (LastRequest::Nothing, &nothing_asked),
+                (LastRequest::Load, &loaded),
+                (LastRequest::Kickstart, &loaded),
+            ] {
+                let step = start_step(job.clone(), asked, restart);
+                assert_eq!(&step, expected, "{job:?} after {asked:?}, {restart:?}");
             }
         }
     }
 }
 
-/// The read after a launch that is over, or after a `kickstart` that named none. Only a start that waits has one.
+/// The row of the table that depends on the policy: a job with no launch yet. launchd makes the first launch of the
+/// others itself, and one `kickstart` is enough for `never`.
 #[skuld::test]
-fn a_start_decides_from_the_read_after_a_launch() {
-    use LastRequest::{Kickstart, Load, Nothing};
-    use LastSeen::{AfterExec, Never};
-    use PrintedJob::{Absent, HeldBack, NoProcess, Process, TearingDown};
-    use StartStep::{Done, Kick, Reload};
-    let ended = |end| Done(StartVerdict::NotStarted(end));
-    let not_run = || {
-        ended(LaunchEnd::BeforeExec {
-            status: Some(Exit::Code(78)),
-        })
-    };
-    let awaits_program = || ended(LaunchEnd::AwaitsProgram { path: "/bin/x".into() });
-    let unconfirmed = || Done(StartVerdict::Unconfirmed);
-    let not_running = || NoProcess { stopped: true };
-    let scheduled = || NoProcess { stopped: false };
-    let [never, on_failure, always] = RESTARTS;
-
-    // A program that ran is a start, whatever the job is by now.
-    for job in jobs() {
-        for asked in [Load, Kickstart] {
-            for restart in RESTARTS {
-                let step = start_step(PrintRead::After(AfterExec), job.clone(), asked, restart, true);
-                assert_eq!(
-                    step,
-                    Done(StartVerdict::Started),
-                    "{job:?} after {asked:?}, {restart:?}"
-                );
+fn a_start_kicks_only_a_never_job_that_it_has_just_loaded() {
+    use StartStep::{Kick, ReadAgain, Reload};
+    for (stopped, evidence) in [(true, Evidence::QueuedOrRunning), (false, Evidence::Queued)] {
+        for (restart, loaded) in [
+            (Restart::Never, Kick(evidence)),
+            (Restart::OnFailure, ReadAgain),
+            (Restart::Always, ReadAgain),
+        ] {
+            for (asked, expected) in [
+                (LastRequest::Nothing, &Reload),
+                (LastRequest::Load, &loaded),
+                (LastRequest::Kickstart, &ReadAgain),
+            ] {
+                let step = start_step(PrintedJob::NoProcess { ended: None, stopped }, asked, restart);
+                assert_eq!(&step, expected, "stopped: {stopped}, after {asked:?}, {restart:?}");
             }
         }
     }
+}
+
+/// `--timeout 0`: whatever ended before, launchd is asked once, and the job is loaded again only where a `kickstart`
+/// could start nothing.
+#[skuld::test]
+fn a_start_that_does_not_wait_decides_from_what_print_shows() {
+    use PrintedJob::{Absent, HeldBack, Launching, NoProcess, Running, TearingDown};
+    use StartStep::{Done, Kick, Reload};
+    let requested = || Done(StartVerdict::Requested);
+    let any = &RESTARTS[..];
+    let itself = &[Restart::OnFailure, Restart::Always][..];
+    let ended = Some(Exit::Code(3));
+    let stopped = |stopped| NoProcess { ended, stopped };
 
     let cases = [
-        // What ended before this start asked for anything is no answer to it.
+        (Running, LastRequest::Nothing, any, requested()),
+        (Launching { ended }, LastRequest::Nothing, any, requested()),
+        (TearingDown, LastRequest::Nothing, any, Reload),
+        (Absent, LastRequest::Nothing, any, Reload),
+        (HeldBack(program()), LastRequest::Nothing, any, Reload),
         (
-            AfterExec,
-            not_running(),
-            Nothing,
-            never,
+            stopped(true),
+            LastRequest::Nothing,
+            any,
             Kick(Evidence::QueuedOrRunning),
         ),
-        (NOT_RUN, scheduled(), Nothing, on_failure, Kick(Evidence::Queued)),
-        (NOT_RUN, Process(8), Nothing, on_failure, Kick(Evidence::Queued)),
-        (Never, not_running(), Nothing, always, Reload),
-        (AfterExec, scheduled(), Nothing, always, Reload),
-        (NOT_RUN, HeldBack(program()), Nothing, never, Reload),
-        (Never, TearingDown, Nothing, never, Reload),
-        (Never, Absent, Nothing, never, Reload),
-        // What launchd waits for says more than the exit code.
-        (NOT_RUN, HeldBack(program()), Load, on_failure, awaits_program()),
-        (NOT_RUN, HeldBack(program()), Kickstart, never, awaits_program()),
-        (Never, HeldBack(program()), Kickstart, never, awaits_program()),
+        (stopped(false), LastRequest::Nothing, any, Kick(Evidence::Queued)),
+        (Running, LastRequest::Load, any, requested()),
+        (Launching { ended: None }, LastRequest::Load, any, requested()),
+        (TearingDown, LastRequest::Load, any, unconfirmed()),
+        (Absent, LastRequest::Load, any, Kick(Evidence::QueuedOrRunning)),
+        (HeldBack(program()), LastRequest::Load, any, requested()),
+        (stopped(true), LastRequest::Load, itself, requested()),
         (
-            Never,
-            HeldBack(PenaltyBox::Unexplained),
-            Kickstart,
-            never,
-            unconfirmed(),
+            stopped(true),
+            LastRequest::Load,
+            &[Restart::Never][..],
+            Kick(Evidence::QueuedOrRunning),
         ),
-        (NOT_RUN, not_running(), Kickstart, never, not_run()),
-        (NOT_RUN, scheduled(), Load, on_failure, not_run()),
-        (NOT_RUN, Process(8), Kickstart, on_failure, not_run()),
-        (NOT_RUN, Absent, Kickstart, never, not_run()),
-        (NOT_RUN, TearingDown, Kickstart, never, unconfirmed()),
-        (Never, scheduled(), Load, on_failure, Kick(Evidence::Queued)),
-        (Never, not_running(), Load, always, Kick(Evidence::QueuedOrRunning)),
-        (Never, Process(8), Load, always, Kick(Evidence::Queued)),
-        (Never, not_running(), Kickstart, never, unconfirmed()),
-        (Never, scheduled(), Kickstart, on_failure, unconfirmed()),
-        (Never, Process(8), Kickstart, always, unconfirmed()),
-        (Never, Absent, Kickstart, never, unconfirmed()),
     ];
-    for (seen, job, asked, restart, expected) in cases {
-        let step = start_step(PrintRead::After(seen), job.clone(), asked, restart, true);
-        assert_eq!(step, expected, "{job:?} after {seen:?} and {asked:?}, {restart:?}");
-    }
-}
-
-/// So a start ends: it asks launchd for two things at most, in one order.
-#[skuld::test]
-fn a_start_reloads_and_kicks_at_most_once() {
-    for read in READS {
-        for job in jobs() {
-            for asked in REQUESTS {
-                for restart in RESTARTS {
-                    for waits in [true, false] {
-                        let step = start_step(read, job.clone(), asked, restart, waits);
-                        let what = format!("{read:?}, {job:?}, {asked:?}, {restart:?}, waits: {waits}: {step:?}");
-                        match step {
-                            StartStep::Reload => assert_eq!(asked, LastRequest::Nothing, "{what}"),
-                            StartStep::Kick(_) => assert_ne!(asked, LastRequest::Kickstart, "{what}"),
-                            StartStep::Follow(_) => assert_eq!(read, PrintRead::First, "{what}"),
-                            StartStep::Record { .. } => panic!("only a launch that was followed is recorded: {what}"),
-                            StartStep::Done(_) => {}
-                        }
-                    }
-                }
-            }
+    for (job, asked, restarts, expected) in cases {
+        for &restart in restarts {
+            let step = request_step(job.clone(), asked, restart);
+            assert_eq!(step, expected, "{job:?} after {asked:?}, {restart:?}");
         }
-    }
-}
-
-#[skuld::test]
-fn a_followed_launch_is_started_or_read_once_more() {
-    let gone = |last_seen| Then::Gone {
-        status: None,
-        last_seen,
-    };
-    for stopped in [true, false] {
-        let step = followed(7, Then::Process { stopped });
-        assert_eq!(step, StartStep::Done(StartVerdict::Started));
-    }
-    let record = |last_seen| StartStep::Record { pid: 7, last_seen };
-    assert_eq!(followed(7, Then::Stranger), record(LastSeen::Never));
-    for last_seen in [LastSeen::Never, NOT_RUN, LastSeen::AfterExec] {
-        assert_eq!(followed(7, gone(last_seen)), record(last_seen));
     }
 }

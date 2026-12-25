@@ -1042,33 +1042,6 @@ fn a_left_request_the_caller_kills_dies_of_it_and_is_reaped() {
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
 }
 
-/// A request that a deadline left running can be waited for again, as often as it takes, and its end is then the
-/// one a single wait would have had: the status, and all it wrote.
-#[skuld::test]
-fn a_left_request_can_be_waited_on_again() {
-    let mut cmd = sh("read line; echo 66; exit 7");
-    cmd.stdin(cosca::Stdio::pipe_in()).unwrap();
-    let mut request = spawned(cmd, Role::Request(Reaper::with(cosca::Child::wait, |_| {}).unwrap()));
-    let release = request.child.stdin().expect("stdin is piped");
-
-    let Finished::Left(left) = wait_bounded(request, Budget::Immediate.start()).unwrap() else {
-        panic!("the child waits for its stdin")
-    };
-    let Finished::Left(left) = left.wait(Budget::Immediate.start()).unwrap() else {
-        panic!("the child still waits for its stdin")
-    };
-    drop(release);
-
-    match left.wait(Budget::Unbounded.start()).unwrap() {
-        Finished::Exited { status, capture } => {
-            assert_eq!(status.code(), Some(7));
-            assert_eq!(capture.stdout, b"66\n");
-            assert!(capture.complete);
-        }
-        other => panic!("expected Exited, got {other:?}"),
-    }
-}
-
 /// Spawn `sh -c 'read line; <then>'` as a [`Role::Request`], let it expire at once, and return how
 /// it ended as its reaper reports it. It reads EOF on its stdin, and so runs `then`, only once the
 /// reaper holds it and is waiting — after the expiry.
