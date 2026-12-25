@@ -829,8 +829,12 @@ fn install_refuses_a_changed_spec_while_the_job_is_loaded(#[fixture(launchd_grou
         .install(&spec, false)
         .expect_err("a changed spec over a loaded job must be refused");
     assert!(
-        refused.to_string().contains(&format!("goetia daemon stop {id}")),
-        "the refusal must give the remedy: {refused}"
+        refused
+            .report()
+            .to_string()
+            .contains(&format!("goetia daemon stop {id}")),
+        "the refusal must give the remedy: {}",
+        refused.report()
     );
     assert_eq!(
         std::fs::read_to_string(staging_path(&id)).unwrap(),
