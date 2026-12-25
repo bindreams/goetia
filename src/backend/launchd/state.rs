@@ -349,7 +349,7 @@ pub(crate) enum StartVerdict {
     ExitCode78,
     /// Neither is known, from what `print` shows.
     NoState,
-    /// Neither is known: the job, which was loaded when the start looked, is not loaded any more or is going away.
+    /// Neither is known: the job, which the start found loaded or loaded, is not loaded any more or is going away.
     Unloaded,
 }
 
@@ -376,8 +376,8 @@ const CANNOT_RUN: Exit = Exit::Code(78);
 /// - **New** is of a launch that ended after the start's first read, or after its load, which sets `runs` to 0: `runs`
 ///   dates an end ([`Past`]), and `print` shows one until the next launch has ended. A count that another command's
 ///   load has set back dates nothing.
-/// - **Unloaded.** The job was loaded when the start looked, so one that is gone was unloaded since, and the start does
-///   not undo that.
+/// - **Unloaded.** The start found the job loaded or loaded it, so one that is gone was unloaded since. A start that
+///   sees that does not undo it.
 /// - **A job that is not stopped is left alone.** launchd holds a start of it, so a `bootout` could end the daemon that
 ///   launchd has just launched. A state goetia does not know is taken for that too.
 /// - **A stopped job is loaded again**, which launchd's own launch cannot meet: it plans none.
@@ -406,7 +406,8 @@ pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) 
 }
 
 /// [`start_step`] of a start that does not wait (`--timeout 0`): it is done once launchd has a request, its own or
-/// the one a load makes, and it loads a job again only where a `kickstart` could start nothing.
+/// the one a load makes, and it loads a job again only where launchd holds it back, as a `kickstart` could start nothing
+/// there. The start found the job loaded, so before a request one that is gone is unloaded here too.
 pub(crate) fn request_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, Reload};
     use StartVerdict::{Requested, Unloaded};

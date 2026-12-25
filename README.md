@@ -1892,19 +1892,20 @@ task](#stopping-and-killing-a-task)):
   `--no-timeout`, and for `uninstall`, the wait has no bound.
 - `daemon install` of a new daemon whose label a loaded job already holds boots
   that job out and waits, without bound, until it is gone.
-- A start (`daemon start`, `restart`, `install --start`) that finds the job
-  still going away waits, without bound, until it is gone, then loads it. This
-  wait counts against `--timeout`.
+- A start (`daemon start`, `restart`, `install --start`) that at its first look
+  finds the job still going away waits, without bound, until it is gone, then
+  loads it. This wait counts against `--timeout`.
 - A start that finds the job stopped, or held back because launchd could not run
   its program or find its account at the last try, boots it out, waits without
   bound until it is gone, and loads it again, so that what launchd records from
-  then on is this start's. Under `--timeout 0`, only a job that is held back is loaded again.
+  then on is this start's. Under `--timeout 0`, it does this only for a job that
+  is held back.
 - A `start` of a daemon that is waiting out its `restart-delay` waits for launchd
   to run it, and exits `4` if `--timeout` ends first. `goetia daemon restart` runs
   it at once. Use it in place of the waiting `start`, not beside it: a `start` that
   is still waiting may miss that launch, and wait on or run the daemon once more. If
-  the daemon is stopped while a `start` waits, the `start` exits `4` and does not
-  start it.
+  the daemon is stopped while a `start` waits for launchd to run it, the `start`
+  exits `4` and does not start it.
 - If the missing program or account was put in place just before the `start`,
   launchd may start the daemon by itself at that moment. The `start` then stops
   that run and starts it again.
