@@ -180,31 +180,40 @@ fn timed_out(e: &Error) -> bool {
     matches!(e, Error::WaitTimeout { awaited: "running", .. })
 }
 
-/// A refused `bootstrap` in a reload, too, is a failure only of a job that is not loaded after it.
+/// A refused `bootstrap`, in a reload too, is a failure only of a job that is not shown to be loaded after it. The
+/// refusal is then the error, whatever became of the reads.
 #[skuld::test]
-fn a_refused_load_in_a_reload_goes_on_if_the_job_is_loaded() {
-    let refused = |then| {
+fn a_refused_load_goes_on_only_if_the_job_is_loaded() {
+    let first_load = || shows([NOT_LOADED]);
+    let reload = || {
         calls([
             finds_it_loaded(),
             shows([EXITED_3]),
-            vec![
-                answer("bootout", DONE),
-                answer(GONE.0, GONE.1),
-                answer("bootstrap", REFUSED),
-                answer("print", then),
-            ],
+            vec![answer("bootout", DONE), answer(GONE.0, GONE.1)],
         ])
     };
+    let refusal = || vec![answer("bootstrap", REFUSED)];
     for restart in RESTARTS {
-        let goes_on = calls([refused(NOT_RUNNING), launches(restart), shows([RUNNING])]);
-        let started = start(restart, Budget::Unbounded, goes_on);
-        assert!(started.is_ok(), "{restart:?}: {started:?}");
-
-        assert_ends(
-            start(restart, Budget::Unbounded, refused(NOT_LOADED)),
-            &format!("{restart:?}, not loaded"),
-            |e| matches!(e, Error::Command { command, .. } if command.starts_with("launchctl bootstrap")),
-        );
+        for (load, what) in [(first_load as fn() -> _, "the first load"), (reload, "a reload")] {
+            for reads in [shows([NOT_RUNNING]), shows([UNREADABLE, NOT_RUNNING])] {
+                let what = format!("{restart:?}, {what}, {} reads", reads.len());
+                let goes_on = calls([load(), refusal(), reads, launches(restart), shows([RUNNING])]);
+                let started = start(restart, Budget::Unbounded, goes_on);
+                assert!(started.is_ok(), "{what}: {started:?}");
+            }
+            for (reads, shown) in [
+                (shows([NOT_LOADED]), "not loaded"),
+                (shows([UNREADABLE, NOT_LOADED]), "a failure, then not loaded"),
+                (shows([UNREADABLE, UNREADABLE]), "two failures"),
+            ] {
+                let what = format!("{restart:?}, {what}, {shown}");
+                assert_ends(
+                    start(restart, Budget::Unbounded, calls([load(), refusal(), reads])),
+                    &what,
+                    |e| matches!(e, Error::Command { command, .. } if command.starts_with("launchctl bootstrap")),
+                );
+            }
+        }
     }
 }
 
@@ -518,11 +527,28 @@ fn a_job_that_another_program_loaded_first_is_not_loaded_again() {
     assert_ends(result, "loaded by another program", no_program);
 }
 
-/// A `print` can fail and answer the next time. Each table fails one read of the two the start makes there.
+/// A `print` can fail and answer the next time. No table fails two reads in a row.
 #[skuld::test]
 fn a_read_that_fails_once_is_made_again() {
     for restart in RESTARTS {
         let paths = [
+            (
+                "the first of all",
+                calls([shows([UNREADABLE]), finds_it_loaded(), shows([RUNNING])]),
+            ),
+            (
+                "the first of all, not loaded",
+                calls([shows([UNREADABLE]), loads(), launches(restart), shows([RUNNING])]),
+            ),
+            (
+                "the wait for a job found going away",
+                calls([
+                    shows([SIGTERMED, UNREADABLE, SIGTERMED, UNREADABLE]),
+                    loads(),
+                    launches(restart),
+                    shows([RUNNING]),
+                ]),
+            ),
             (
                 "a job found loaded",
                 calls([finds_it_loaded(), shows([UNREADABLE, RUNNING])]),
@@ -577,8 +603,14 @@ fn a_read_that_fails_in_a_reload_is_made_again_once() {
 fn two_reads_in_a_row_that_fail_end_the_start() {
     for budget in [Budget::Unbounded, Budget::DEFAULT] {
         for restart in RESTARTS {
-            let found = calls([finds_it_loaded(), shows([UNREADABLE, UNREADABLE])]);
-            assert_ends(start(restart, budget, found), "nothing asked", read_of);
+            for (what, found) in [
+                ("the first of all", vec![]),
+                ("found going away", shows([SIGTERMED])),
+                ("found loaded", finds_it_loaded()),
+            ] {
+                let calls = calls([found, shows([UNREADABLE, UNREADABLE])]);
+                assert_ends(start(restart, budget, calls), &format!("{restart:?}, {what}"), read_of);
+            }
 
             for (what, asked) in [
                 ("loaded", loads()),

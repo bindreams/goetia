@@ -2733,19 +2733,27 @@ fn a_print_that_fails_otherwise_is_an_error_not_a_job_that_is_not_loaded(#[fixtu
     assert!(matches!(mgr.install(&spec, false), Ok(Outcome::Create)));
     script.assert_spent("create over a loaded job");
 
-    let (mgr, script) = scripted(&[("print", UNREADABLE)]);
+    let (mgr, script) = scripted(&[("print", UNREADABLE), ("print", UNREADABLE)]);
     let e = mgr
         .start(&spec.common().id, Budget::DEFAULT)
         .expect_err("an unreadable print");
     assert!(names_print(&e), "{e:?}");
     script.assert_spent("start, unreadable first read");
 
-    let (mgr, script) = scripted(&[("print", NOT_LOADED), ("bootstrap", REFUSED), ("print", UNREADABLE)]);
+    let (mgr, script) = scripted(&[
+        ("print", NOT_LOADED),
+        ("bootstrap", REFUSED),
+        ("print", UNREADABLE),
+        ("print", UNREADABLE),
+    ]);
     let e = mgr
         .start(&spec.common().id, Budget::DEFAULT)
-        .expect_err("an unreadable print");
-    assert!(names_print(&e), "{e:?}");
-    script.assert_spent("start, unreadable read after a refused bootstrap");
+        .expect_err("a refused bootstrap");
+    assert!(
+        matches!(&e, Error::Command { command, .. } if command.starts_with("launchctl bootstrap")),
+        "{e:?}"
+    );
+    script.assert_spent("start, unreadable reads after a refused bootstrap");
 
     // `Update`: the refusal check. The plist exists from the rerun above.
     let installed = std::fs::read_to_string(staging_path(&name)).unwrap();

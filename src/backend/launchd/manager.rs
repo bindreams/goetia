@@ -1219,10 +1219,10 @@ impl Launchctl {
     /// a task do first. A job being torn down (after a `stop` that timed out, or another program's
     /// `launchctl bootout`) answers for the label and would pass for a loaded job, so `bootstrap` would
     /// be skipped and the job gone once it exits: it is waited out, then loaded. That wait is part of
-    /// sending the request, so it is under no budget.
+    /// sending the request, so it is under no budget. A read that fails, of either, is made once more.
     ///
     /// Draws a kept call's files (the read and the wait share them), the `bootstrap`, and, where that is
-    /// refused, one more read.
+    /// refused, one more kept call's.
     fn load_job(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<LoadOutcome> {
         // Under a deadline that never expires, so the capture is whole.
         let issuing = Budget::Unbounded.start();
@@ -1230,40 +1230,43 @@ impl Launchctl {
         let kept = reservation
             .keep(Role::COUNTED_FILES)
             .map_err(|source| Error::Reservation { id: None, source })?;
-        // The one read of the label that parses `print`'s body, for the one question its exit code
-        // cannot answer: whether the job is being torn down.
-        let mut held = reread(id, &kept)?;
-        let loaded = match never_expires(self.print(id, issuing, Role::Query, &mut held)?) {
-            Printed::Absent => false,
-            Printed::Present(capture) => {
-                debug_assert!(capture.complete, "a read under an unbounded deadline is whole");
-                if state::tearing_down(&String::from_utf8_lossy(&capture.stdout)) {
-                    never_expires(self.wait_print(id, issuing, &kept, Until::Unloaded, FailedRead::Ends)?);
-                    false
-                } else {
-                    true
-                }
-            }
+        let wait = |until| -> Result<Printed> {
+            Ok(never_expires(self.wait_print(
+                id,
+                issuing,
+                &kept,
+                until,
+                FailedRead::Repeats,
+            )?))
         };
-        if loaded {
-            return Ok(LoadOutcome::AlreadyLoaded);
+        match wait(Until::Answered)?.job() {
+            PrintedJob::Absent => {}
+            PrintedJob::TearingDown => {
+                wait(Until::Unloaded)?;
+            }
+            _ => return Ok(LoadOutcome::AlreadyLoaded),
         }
         self.load(id, path, reservation)?;
         Ok(LoadOutcome::Loaded)
     }
 
     /// Loads the job `id`, which launchd did not have at the last read, from `path`. Under no deadline. Draws the
-    /// `bootstrap` and, where that is refused, one read.
+    /// `bootstrap` and, where that is refused, a kept call's files.
+    ///
+    /// A refused `bootstrap` is the error unless a read after it shows the job loaded: another program may have loaded
+    /// it since the last read. That read is made once more if it fails, and its own failure is not reported.
     fn load(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<()> {
         let issuing = Budget::Unbounded.start();
-        if let Err(e) = self.bootstrap(path, issuing, reservation).map(never_expires) {
-            // A concurrent `start` may have loaded it since the check; propagate the error only
-            // if the job is not loaded now either.
-            if !never_expires(self.is_loaded(id, issuing, reservation)?) {
-                return Err(e);
-            }
+        let Err(refused) = self.bootstrap(path, issuing, reservation).map(never_expires) else {
+            return Ok(());
+        };
+        let Ok(kept) = reservation.keep(Role::COUNTED_FILES) else {
+            return Err(refused);
+        };
+        match self.wait_print(id, issuing, &kept, Until::Answered, FailedRead::Repeats) {
+            Ok(Some(Printed::Present(_))) => Ok(()),
+            Ok(Some(Printed::Absent) | None) | Err(_) => Err(refused),
         }
-        Ok(())
     }
 
     /// Boots the job `id` out, waits until it is gone, so that the `bootstrap` does not meet it, and loads it from
