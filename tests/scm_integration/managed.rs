@@ -549,8 +549,8 @@ fn an_install_over_a_running_service_marked_for_deletion_is_refused_until_it_sto
     assert!(matches!(installed, Outcome::Create), "{installed:?}");
 }
 
-/// A service whose own key denies the reader is not known to be marked, and is read as any other: an install of goetia's
-/// finds it, and one of a stranger's refuses.
+/// A service whose own key denies the reader is not known to be marked, and is classified as any other. One of goetia's
+/// is known as its own, though the denied key also holds its `Environment`, which an install compares.
 #[skuld::test(labels = [SCM_DENIAL], serial)]
 fn an_install_reads_a_service_whose_own_key_denies_the_reader(#[fixture(scm_group)] _group: &Group) {
     let mgr = Scm::new();
@@ -569,7 +569,10 @@ fn an_install_reads_a_service_whose_own_key_denies_the_reader(#[fixture(scm_grou
         matches!(&of_foreign, Ok(Outcome::RefuseForeign { .. })),
         "{of_foreign:?}"
     );
-    assert!(matches!(&of_ours, Ok(Outcome::UpToDate)), "{of_ours:?}");
+    assert!(
+        matches!(&of_ours, Ok(outcome) if !matches!(outcome, Outcome::RefuseForeign { .. })),
+        "{of_ours:?}"
+    );
 }
 
 // Step 4: uninstall reports a service that will not stop, leaves it disabled, and is re-runnable ======================
