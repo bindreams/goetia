@@ -247,6 +247,32 @@ fn a_truncated_file_is_noted_and_read_from_its_start() {
     streaming.ends().unwrap();
 }
 
+/// The output shown last may have left its line open, and a terminal shows both streams: the notice then starts a line
+/// of its own.
+#[skuld::test]
+fn a_notice_after_an_open_line_of_the_log_starts_a_line_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, marker, head) in [("plain.log", None, ""), ("marked.log", Some(marker("ours")), "goetia-run ours\n")] {
+        let path = dir.path().join(name);
+        append(&path, &format!("{head}progress 50%"));
+        let mut streaming = Streaming::start(OutputSource::LogFile {
+            path: path.clone(),
+            offset: 0,
+            marker,
+        });
+        streaming.shows("progress 50%");
+
+        std::fs::write(&path, "c\n").unwrap();
+
+        streaming.says(&format!(
+            "\n[INFO] The log {} was truncated; showing it from its start.\n",
+            path.display()
+        ));
+        streaming.shows("progress 50%c\n");
+        streaming.ends().unwrap();
+    }
+}
+
 #[skuld::test]
 fn an_unreadable_file_ends_the_stream_with_its_error() {
     let dir = tempfile::tempdir().unwrap();
