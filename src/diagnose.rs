@@ -1,0 +1,130 @@
+//! Why a start that the service manager refused did not run: what goetia looks at after the refusal, and what it finds.
+//!
+//! The code the manager gave picks what is looked at, and the look says only what it saw. Where there is no such code,
+//! where the look itself fails (an access refusal, say) and where it sees nothing wrong, there is no [`Finding`], and the
+//! refusal stands as the manager gave it.
+//!
+//! No finding is false: each thing a look can see stops a start on its own. A file that changed after the refusal is
+//! either as it should be now, which finds nothing, or is described as it now is.
+
+// Each platform asks for its own manager's codes; the tests ask for all.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::fs::Metadata;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::error::{AccountKey, Finding};
+use crate::manager::Exit;
+
+#[cfg_attr(windows, path = "diagnose/windows.rs")]
+#[cfg_attr(not(windows), path = "diagnose/unix.rs")]
+mod platform;
+
+/// The code a service manager gave for a start that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartCode {
+    /// How systemd says the main process of the start ended.
+    Systemd(Exit),
+    /// launchd's exit code 78 of a launch.
+    Launchd78,
+    /// The Win32 code that goetia-shim, which runs the command, stopped with.
+    Shim(u32),
+    /// What `StartServiceW` failed with.
+    StartService(i32),
+}
+
+/// One look at what a start needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Check {
+    /// The account exists.
+    Account,
+    /// The working directory exists and is one.
+    Cwd,
+    /// The program exists and, on Unix, can be executed.
+    Program,
+    /// The program, which Windows took for none, exists.
+    ProgramFormat,
+}
+
+impl StartCode {
+    /// What this code can be about, in the order the manager needs it.
+    pub(crate) fn checks(self) -> &'static [Check] {
+        match self {
+            StartCode::Systemd(Exit::Code(200)) => &[Check::Cwd],
+            StartCode::Systemd(Exit::Code(203)) => &[Check::Program],
+            StartCode::Systemd(Exit::Code(217)) => &[Check::Account],
+            StartCode::Systemd(_) => &[],
+            StartCode::Launchd78 => &[Check::Cwd, Check::Program],
+            StartCode::Shim(2 | 3) | StartCode::StartService(2) => &[Check::Program],
+            StartCode::Shim(267) => &[Check::Cwd],
+            StartCode::Shim(216) | StartCode::StartService(216) => &[Check::ProgramFormat],
+            StartCode::StartService(1069) => &[Check::Account],
+            StartCode::Shim(_) | StartCode::StartService(_) => &[],
+        }
+    }
+}
+
+/// What the manager started, as the checks look at it. What is absent is not looked at.
+pub(crate) struct Start<'a> {
+    /// The account it runs as, if that does not exist.
+    pub(crate) missing_account: &'a dyn Fn() -> Option<AccountKey>,
+    pub(crate) cwd: Option<&'a Path>,
+    /// Each file the manager may have taken for the program, in its order.
+    pub(crate) programs: Vec<PathBuf>,
+}
+
+/// The first thing the checks of `code` find wrong with `start`.
+pub(crate) fn diagnose(code: StartCode, start: &Start) -> Option<Finding> {
+    code.checks().iter().find_map(|check| match check {
+        Check::Account => (start.missing_account)().map(|account| Finding::AccountNotFound { account }),
+        Check::Cwd => start.cwd.and_then(directory),
+        Check::Program => platform::program(&start.programs, start.cwd),
+        Check::ProgramFormat => format(&start.programs),
+    })
+}
+
+/// What is wrong with `cwd`.
+fn directory(cwd: &Path) -> Option<Finding> {
+    let path = cwd.to_path_buf();
+    match look(cwd)? {
+        Seen::Nothing => Some(Finding::DirectoryMissing { path }),
+        Seen::Something(found) => (!found.is_dir()).then_some(Finding::NotADirectory { path }),
+    }
+}
+
+/// What is wrong with a program whose format Windows refused: the first of `programs` that is a file is it.
+fn format(programs: &[PathBuf]) -> Option<Finding> {
+    let is_file = |path: &&PathBuf| matches!(look(path), Some(Seen::Something(found)) if found.is_file());
+    match programs.iter().find(is_file) {
+        Some(path) => Some(Finding::NotAProgram { path: path.clone() }),
+        None => missing(programs),
+    }
+}
+
+/// That none of `programs` exists. The first stands for all.
+fn missing(programs: &[PathBuf]) -> Option<Finding> {
+    let first = programs.first()?;
+    let none_exists = programs.iter().all(|path| matches!(look(path), Some(Seen::Nothing)));
+    none_exists.then(|| Finding::ProgramMissing { path: first.clone() })
+}
+
+/// What stands at a path, its links followed.
+enum Seen {
+    Nothing,
+    Something(Metadata),
+}
+
+/// Looks at `path`. `None` if that fails, which says nothing of what is there.
+fn look(path: &Path) -> Option<Seen> {
+    match std::fs::metadata(path) {
+        Ok(found) => Some(Seen::Something(found)),
+        // The second: something on the way to it is a file.
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Some(Seen::Nothing),
+        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "diagnose_tests.rs"]
+mod diagnose_tests;

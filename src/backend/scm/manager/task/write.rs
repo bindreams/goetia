@@ -39,7 +39,7 @@ use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::sid::{Sid, distinct, sid_from_parts, try_sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token};
 use crate::backend::{EnableOutcome, Identity, InstalledService, WriteOutcome};
-use crate::error::{Error, Result};
+use crate::error::{AccountFault, Error, Result};
 use crate::manager::{RunInFlight, State};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
@@ -53,7 +53,7 @@ pub(super) fn well_known_sid(sid: &str) -> Result<Sid> {
     match subauthority {
         Some(subauthority) => Ok(sid_from_parts(5, &[subauthority])),
         None => Err(Error::AccountLookup {
-            detail: format!("`{sid}` is not SYSTEM, LocalService or NetworkService"),
+            what: AccountFault::NotAServiceAccount { sid: sid.to_owned() },
             source: None,
         }),
     }

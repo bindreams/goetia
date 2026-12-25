@@ -19,16 +19,11 @@ fn name_resolves_to_itself_with_no_lookup() {
 }
 
 #[skuld::test]
-fn numeric_uid_is_rejected_with_a_message_naming_the_alternative() {
+fn numeric_uid_is_rejected_with_a_hint_naming_the_alternative() {
     let err = resolve(&User::Id(AccountId::Uid(1000))).expect_err("Windows has no UID account mapping");
-    let message = err.to_string();
-    assert!(
-        message.contains("1000"),
-        "message should name the offending uid: {message}"
-    );
-    assert!(
-        message.contains("user.name") || message.contains("user.id"),
-        "message should name a working alternative: {message}"
+    assert_eq!(
+        err.report().to_string(),
+        "`user.id: 1000` is a numeric uid, which names no Windows account. Use `user.name`, or `user.id` with a SID."
     );
 }
 
@@ -51,17 +46,11 @@ fn sid_resolves_a_well_known_sid_to_an_account_name() {
 fn sid_rejects_a_malformed_sid_string() {
     let err = resolve(&User::Id(AccountId::Sid("not-a-sid".to_string()))).expect_err("not a valid SID string");
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
-    assert_eq!(
-        err.to_string(),
-        "account lookup failed: cannot parse `user.id: not-a-sid` as a SID string"
-    );
-    assert!(
-        err.report()
-            .to_string()
-            .starts_with("account lookup failed: cannot parse `user.id: not-a-sid` as a SID string: "),
-        "{}",
-        err.report()
-    );
+    assert_eq!(err.to_string(), "`user.id: not-a-sid` is not a SID");
+    // Why is the system's to say.
+    let report = err.report().to_string();
+    assert!(report.starts_with("`user.id: not-a-sid` is not a SID: "), "{report}");
+    assert!(report.ends_with("(os error 1337)"), "{report}");
 }
 
 // password ============================================================================================================
@@ -372,10 +361,7 @@ fn ahead_of_an_install_a_users_write_has_its_password_or_fails() {
             match lookup {
                 Lookup::User => Ok(DaemonAccount::User(alice())),
                 Lookup::Service => Ok(DaemonAccount::Service(system())),
-                Lookup::NoUser => Err(Error::AccountLookup {
-                    detail: "no such account".to_owned(),
-                    source: None,
-                }),
+                Lookup::NoUser => Err(Error::no_account(AccountKey::Name("alice".to_owned()))),
                 Lookup::Fails => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
             }
         };
@@ -471,85 +457,56 @@ fn a_nul_in_a_sid_string_is_refused_not_cut_there() {
     // Cut at the NUL, this would resolve `S-1-5-18`.
     let err = account_name_from_sid_string("S-1-5-18\0junk").expect_err("a NUL ends nothing here");
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
-    assert_eq!(
-        err.to_string(),
-        "account lookup failed: cannot parse `user.id: S-1-5-18\0junk` as a SID string"
-    );
+    assert_eq!(err.to_string(), "`user.id: S-1-5-18\0junk` is not a SID");
 }
 
 #[skuld::test]
 fn a_nul_in_an_account_name_is_refused_not_cut_there() {
     let err = sid_for_account_name("SYSTEM\0junk", Some("user.name")).expect_err("a NUL ends nothing here");
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
-    assert_eq!(
-        err.to_string(),
-        "account lookup failed: cannot look up `user.name: SYSTEM\0junk`"
-    );
+    assert_eq!(err.to_string(), "could not look up user `SYSTEM\0junk`");
 }
 
 // A lookup that finds no account ======================================================================================
 
 #[skuld::test]
-fn a_well_formed_sid_no_account_has_is_an_account_lookup_naming_the_field() {
-    let err = account_name_from_sid_string("S-1-5-21-1-2-3-999999").expect_err("no such account");
-    assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
-    assert!(
-        err.to_string()
-            .starts_with("account lookup failed: cannot resolve account name for `user.id: S-1-5-21-1-2-3-999999`"),
-        "{err}"
-    );
-}
-
-#[skuld::test]
-fn a_binary_sid_no_account_has_is_an_account_lookup_naming_no_field() {
+fn a_well_formed_sid_no_account_has_is_not_found() {
     let sid = sid_from_parts(5, &[21, 1, 2, 3, 999999]);
-    let err = account_name_of_sid(&sid).expect_err("no such account");
-    assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
-    assert!(
-        err.to_string()
-            .starts_with("account lookup failed: cannot resolve account name for SID S-1-5-21-1-2-3-999999"),
-        "{err}"
-    );
+    for looked_up in [
+        account_name_from_sid_string("S-1-5-21-1-2-3-999999"),
+        account_name_of_sid(&sid),
+    ] {
+        let err = looked_up.expect_err("no such account");
+        assert_eq!(
+            err.report().to_string(),
+            "no account has the SID `S-1-5-21-1-2-3-999999`. (os error 1332)"
+        );
+    }
 }
 
+/// The name is quoted as it was written: `.\` is not this machine's name, and a backslash then `n` no line feed.
 #[skuld::test]
-fn an_unknown_account_name_is_an_account_lookup_naming_the_field() {
-    let err = sid_for_account_name("goetia-no-such-account-7f3a", Some("user.name")).expect_err("no such account");
-    assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
-    assert!(
-        err.to_string()
-            .starts_with("account lookup failed: cannot look up `user.name: goetia-no-such-account-7f3a`"),
-        "{err}"
-    );
-}
-
-#[skuld::test]
-fn an_account_name_without_a_field_names_the_account() {
-    let err = sid_for_account_name("goetia-no-such-account-7f3a", None).expect_err("no such account");
-    assert!(
-        err.to_string()
-            .starts_with("account lookup failed: cannot look up account goetia-no-such-account-7f3a"),
-        "{err}"
-    );
-}
-
-#[skuld::test]
-fn a_name_is_quoted_as_written_and_its_backslash_is_not_doubled() {
-    // A backslash then `n` must not read as an escaped newline either.
-    let err = sid_for_account_name(r"GOETIA-NO-SUCH-DOMAIN\nobody", Some("user.name")).expect_err("no such domain");
-    assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
-    assert!(
-        err.to_string()
-            .starts_with(r"account lookup failed: cannot look up `user.name: GOETIA-NO-SUCH-DOMAIN\nobody`"),
-        "{err}"
-    );
-    let err = sid_for_account_name(r".\goetia-no-such-account-7f3a", Some("user.name")).expect_err("no such account");
-    assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
-    assert!(
-        err.to_string()
-            .starts_with(r"account lookup failed: cannot look up `user.name: .\goetia-no-such-account-7f3a`"),
-        "{err}"
-    );
+fn an_unknown_account_name_is_not_found_with_the_systems_code_alone() {
+    for (name, said) in [
+        (
+            "goetia-no-such-account-7f3a",
+            "user `goetia-no-such-account-7f3a` was not found on this machine. (os error 1332)",
+        ),
+        (
+            r".\goetia-no-such-account-7f3a",
+            r"user `.\goetia-no-such-account-7f3a` was not found on this machine. (os error 1332)",
+        ),
+        (
+            r"GOETIA-NO-SUCH-DOMAIN\nobody",
+            r"`GOETIA-NO-SUCH-DOMAIN\nobody` was not found. (os error 1332)",
+        ),
+    ] {
+        for field in [Some("user.name"), None] {
+            let err = sid_for_account_name(name, field).expect_err("no such account");
+            assert_eq!(err.report().to_string(), said, "{field:?}");
+            assert_eq!(err.raw_os_error(), Some(1332), "{field:?}");
+        }
+    }
 }
 
 // An account that is not a user =======================================================================================
@@ -571,10 +528,7 @@ fn a_name_that_is_no_user_account_is_refused() {
     ] {
         let err = require_user_account(name, Some(Written::Name(name))).expect_err(name);
         assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");
-        assert!(
-            err.to_string().contains(&format!("`user.name: {name}`")),
-            "`{name}`: {err}"
-        );
+        assert!(err.to_string().contains(&format!("{name}`")), "`{name}`: {err}");
     }
 }
 
@@ -583,7 +537,7 @@ fn a_group_is_refused_saying_it_is_not_a_user() {
     let err = require_user_account("Administrators", Some(Written::Name("Administrators"))).expect_err("a group");
     assert_eq!(
         err.to_string(),
-        "account lookup failed: `user.name: Administrators` is not a user account (it is a local group)"
+        "`user.name: Administrators` is not a user account (it is a local group)"
     );
 }
 
@@ -597,7 +551,7 @@ fn a_sid_that_resolves_to_a_group_is_refused_naming_the_sid_as_written() {
     assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
     assert_eq!(
         err.to_string(),
-        "account lookup failed: `user.id: S-1-1-0` is not a user account (it is a well-known group)"
+        "`user.id: S-1-1-0` is not a user account (it is a well-known group)"
     );
 }
 
@@ -606,7 +560,7 @@ fn a_refused_account_without_a_written_value_is_named_as_it_is() {
     let err = require_user_account("Administrators", None).expect_err("a group");
     assert_eq!(
         err.to_string(),
-        "account lookup failed: account Administrators is not a user account (it is a local group)"
+        "account Administrators is not a user account (it is a local group)"
     );
 }
 
@@ -732,10 +686,7 @@ fn a_name_is_looked_up_as_written_and_a_dot_as_this_machine() {
                 match script.get(nth - 1).map(|(_, answer)| *answer) {
                     Some(User) => Ok((sid(nth as u32), SidTypeUser)),
                     Some(Domain) => Ok((sid(nth as u32), SidTypeDomain)),
-                    Some(Nothing) => Err(Error::AccountLookup {
-                        detail: "no such account".to_owned(),
-                        source: None,
-                    }),
+                    Some(Nothing) => Err(Error::no_account(AccountKey::Name(name.to_owned()))),
                     Some(Fails) => Err(Error::os("resolve SID", std::io::Error::other("no domain controller"))),
                     None => panic!("case {case}: `{name}` was looked up too"),
                 }
@@ -769,6 +720,10 @@ fn this_machines_name_is_read_only_for_a_name_that_needs_it() {
 
 // lookup_growing ======================================================================================================
 
+fn alices_name() -> Subject {
+    Subject::new(Some("user.name"), "alice")
+}
+
 /// A lookup call that plays `steps` in order: each sets the two lengths and answers with a status, `0` for success.
 fn scripted<const N: usize>(
     steps: [(u32, u32, u32); N],
@@ -791,7 +746,7 @@ fn a_lookup_that_needs_more_grows_the_buffers_to_what_it_reported_and_cuts_them_
     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER as MORE;
     let call = scripted([(MORE, 10, 4), (0, 3, 2)]);
 
-    let (first, domain) = lookup_growing(|| "look up".to_string(), call).expect("the second call fits");
+    let (first, domain) = lookup_growing(alices_name, LookupStep::Name, call).expect("the second call fits");
 
     assert_eq!((first.len(), domain.len()), (3, 2));
 }
@@ -800,12 +755,12 @@ fn a_lookup_that_needs_more_grows_the_buffers_to_what_it_reported_and_cuts_them_
 fn a_lookup_that_asks_for_no_more_than_it_has_stops_with_an_os_error() {
     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER as MORE;
     // Asking again with the same lengths would change nothing, whether on the first call or a later one.
-    let first_call = lookup_growing(|| "look up".to_string(), scripted([(MORE, 0, 0)])).expect_err("no progress");
+    let first_call = lookup_growing(alices_name, LookupStep::Name, scripted([(MORE, 0, 0)])).expect_err("no progress");
     let later_call =
-        lookup_growing(|| "look up".to_string(), scripted([(MORE, 5, 3), (MORE, 5, 3)])).expect_err("no progress");
+        lookup_growing(alices_name, LookupStep::Name, scripted([(MORE, 5, 3), (MORE, 5, 3)])).expect_err("no progress");
     for err in [first_call, later_call] {
         assert!(matches!(err, Error::Os { .. }), "{err:?}");
-        assert_eq!(err.to_string(), "failed to look up");
+        assert_eq!(err.to_string(), "failed to look up `user.name: alice`");
     }
 }
 
@@ -820,7 +775,7 @@ fn a_lookup_that_grows_one_buffer_and_not_the_other_keeps_the_larger() {
         seen.push((*first_len, *domain_len));
         answers(first, first_len, domain, domain_len)
     };
-    let (first, domain) = lookup_growing(|| "look up".to_string(), call).expect("it fits at last");
+    let (first, domain) = lookup_growing(alices_name, LookupStep::Name, call).expect("it fits at last");
     assert_eq!((first.len(), domain.len()), (4, 6));
     assert_eq!(seen, [(0, 0), (10, 0), (10, 6)]);
 }
@@ -828,22 +783,24 @@ fn a_lookup_that_grows_one_buffer_and_not_the_other_keeps_the_larger() {
 #[skuld::test]
 fn a_success_that_wrote_nothing_or_reports_more_than_it_was_given_is_an_os_error() {
     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER as MORE;
-    let empty = lookup_growing(|| "look up".to_string(), scripted([(MORE, 4, 2), (0, 0, 0)])).expect_err("empty");
-    let past_first = lookup_growing(|| "look up".to_string(), scripted([(MORE, 4, 2), (0, 5, 0)])).expect_err("past");
-    let past_domain = lookup_growing(|| "look up".to_string(), scripted([(MORE, 4, 2), (0, 4, 3)])).expect_err("past");
+    let empty = lookup_growing(alices_name, LookupStep::Name, scripted([(MORE, 4, 2), (0, 0, 0)])).expect_err("empty");
+    let past_first =
+        lookup_growing(alices_name, LookupStep::Name, scripted([(MORE, 4, 2), (0, 5, 0)])).expect_err("past");
+    let past_domain =
+        lookup_growing(alices_name, LookupStep::Name, scripted([(MORE, 4, 2), (0, 4, 3)])).expect_err("past");
     // Success on the first call, with no buffer: the lengths cannot fit it.
-    let unsized_ = lookup_growing(|| "look up".to_string(), scripted([(0, 1, 0)])).expect_err("past");
+    let unsized_ = lookup_growing(alices_name, LookupStep::Name, scripted([(0, 1, 0)])).expect_err("past");
     for err in [empty, past_first, past_domain, unsized_] {
         assert!(matches!(err, Error::Os { .. }), "{err:?}");
-        assert_eq!(err.to_string(), "failed to look up");
+        assert_eq!(err.to_string(), "failed to look up `user.name: alice`");
     }
 }
 
 #[skuld::test]
 fn a_lookup_that_fails_otherwise_goes_to_account_error() {
-    let none_mapped = lookup_growing(|| "look up".to_string(), scripted([(1332, 0, 0)])).expect_err("no account");
+    let none_mapped = lookup_growing(alices_name, LookupStep::Name, scripted([(1332, 0, 0)])).expect_err("no account");
     assert!(matches!(none_mapped, Error::AccountLookup { .. }), "{none_mapped:?}");
-    let other = lookup_growing(|| "look up".to_string(), scripted([(8, 0, 0)])).expect_err("out of memory");
+    let other = lookup_growing(alices_name, LookupStep::Name, scripted([(8, 0, 0)])).expect_err("out of memory");
     assert!(matches!(other, Error::Os { .. }), "{other:?}");
 }
 
@@ -871,18 +828,25 @@ fn each_right_is_named_as_windows_names_it() {
 
 #[skuld::test]
 fn an_input_code_is_an_account_lookup_and_any_other_code_is_an_os_failure() {
+    use LookupStep::{Name, ParseSid, Sid, VirtualSid};
     use windows_sys::Win32::Foundation::{
         ERROR_INVALID_PARAMETER, ERROR_INVALID_SID, ERROR_NONE_MAPPED, ERROR_NOT_ENOUGH_MEMORY,
     };
-    for code in [ERROR_NONE_MAPPED, ERROR_INVALID_SID, ERROR_INVALID_PARAMETER] {
-        let err = account_error("resolve x".to_string(), std::io::Error::from_raw_os_error(code as i32));
-        assert!(matches!(err, Error::AccountLookup { .. }), "{code}: {err:?}");
+    let failed = |step, code: u32| account_error(alices_name(), step, std::io::Error::from_raw_os_error(code as i32));
+    for step in [Name, Sid, ParseSid, VirtualSid] {
+        for code in [ERROR_NONE_MAPPED, ERROR_INVALID_SID, ERROR_INVALID_PARAMETER] {
+            let err = failed(step, code);
+            let Error::AccountLookup { what, .. } = &err else {
+                panic!("{step:?}, {code}: {err:?}");
+            };
+            // An account is said to be missing only by the code that says so, of a lookup of an account.
+            let missing = code == ERROR_NONE_MAPPED && matches!(step, Name | Sid);
+            assert_eq!(what.missing().is_some(), missing, "{step:?}, {code}");
+            assert_eq!(err.raw_os_error(), Some(code as i32), "{step:?}, {code}");
+        }
+        let err = failed(step, ERROR_NOT_ENOUGH_MEMORY);
+        assert!(matches!(err, Error::Os { .. }), "{step:?}: {err:?}");
     }
-    let err = account_error(
-        "resolve x".to_string(),
-        std::io::Error::from_raw_os_error(ERROR_NOT_ENOUGH_MEMORY as i32),
-    );
-    assert!(matches!(err, Error::Os { .. }), "{err:?}");
 }
 
 // known_account =======================================================================================================
@@ -894,12 +858,6 @@ fn a_failed_lookup_is_no_account_only_when_the_account_does_not_exist() {
     let sid = system();
     assert_eq!(known_account(Ok(sid.clone())).unwrap(), Some(sid));
 
-    let none_mapped = Error::AccountLookup {
-        detail: "cannot look up account gone".to_owned(),
-        source: None,
-    };
-    assert_eq!(known_account::<Sid>(Err(none_mapped)).unwrap(), None);
-
     let transient = Error::os(
         "look up account alice",
         std::io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32),
@@ -909,6 +867,30 @@ fn a_failed_lookup_is_no_account_only_when_the_account_does_not_exist() {
         std::error::Error::source(&failed).is_some(),
         "the lookup's own error is kept: {failed:?}"
     );
+}
+
+#[skuld::test]
+fn known_account_reads_a_missing_account_as_none() {
+    let missing = sid_for_account_name("goetia-no-such-account-7f3a", None);
+    assert_eq!(known_account(missing).expect("a missing account is an answer"), None);
+}
+
+/// The write refuses the account, so nobody is asked for its password first.
+#[skuld::test]
+fn an_install_asks_no_password_for_a_missing_account() {
+    let name = "goetia-no-such-account-7f3a";
+    let prompt = Stated::new(Reply::Typed("typed"));
+    ask_ahead_from(
+        Err(std::env::VarError::NotPresent),
+        Ok(&prompt.remembered()),
+        name,
+        &nightly(),
+        DaemonKind::Task,
+        || require_user_account(name, Some(Written::Name(name))).map(DaemonAccount::User),
+        || Ok(true),
+    )
+    .expect("the install goes on, and its write refuses the account");
+    assert_eq!(prompt.asked(), []);
 }
 
 // service_account_sid =================================================================================================

@@ -75,7 +75,7 @@ use walk::{End, RootsRead, Step, Walk, open_beneath, walk};
 
 use super::account::describe_uid;
 use super::{Settle, Standing};
-use crate::error::{Error, Result};
+use crate::error::{AccountFault, Error, Result};
 use crate::message::{Label, Message, notice};
 
 // The platform's rename that replaces nothing, with the arguments of `renameat2`.
@@ -144,7 +144,7 @@ impl Owner {
         let unchanged = |id: u32| id == u32::MAX;
         if unchanged(uid.as_raw()) || gid.is_some_and(|gid| unchanged(gid.as_raw())) {
             return Err(Error::AccountLookup {
-                detail: format!("id {} names no account: `chown` reads it as \"unchanged\"", u32::MAX),
+                what: AccountFault::IdOfNoAccount { id: u32::MAX },
                 source: None,
             });
         }

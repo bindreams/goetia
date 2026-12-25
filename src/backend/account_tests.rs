@@ -30,26 +30,32 @@ fn a_name_is_the_accounts_uid_and_primary_group() {
 fn a_windows_sid_is_rejected() {
     let sid = User::Id(AccountId::Sid("S-1-5-21-0".to_string()));
     let err = resolve_account(&sid).expect_err("a SID names no Unix account");
-    assert!(
-        matches!(err, Error::AccountLookup { .. }) && err.to_string().contains("SID"),
-        "{err}"
+    assert_eq!(
+        err.report().to_string(),
+        "`user.id: S-1-5-21-0` is a Windows SID, which names no Unix account"
     );
-}
-
-#[skuld::test]
-fn a_name_that_is_no_account_is_an_error() {
-    let err = resolve_account(&User::Name("goetia-no-such-user-xyz".to_string())).expect_err("no such user");
-    assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
-    assert!(err.to_string().contains("goetia-no-such-user-xyz"), "{err}");
 }
 
 /// An account with no passwd entry is an error, a number included: a number given as a name is looked up
 /// as a name.
 #[skuld::test]
-fn a_uid_or_a_number_with_no_entry_is_an_error() {
-    for user in [User::Id(AccountId::Uid(4_242_424)), User::Name("4242424".to_string())] {
+fn an_account_with_no_entry_is_not_found() {
+    let name = |name: &str| User::Name(name.to_string());
+    for (user, said) in [
+        (
+            name("goetia-no-such-user-xyz"),
+            "user `goetia-no-such-user-xyz` was not found on this machine",
+        ),
+        (name("4242424"), "user `4242424` was not found on this machine"),
+        (name("goetia-no-such@corp"), "`goetia-no-such@corp` was not found"),
+        (
+            User::Id(AccountId::Uid(4_242_424)),
+            "no account has uid 4242424 on this machine",
+        ),
+    ] {
         let err = resolve_account(&user).expect_err("no such account");
         assert!(matches!(err, Error::AccountLookup { .. }), "{err:?}");
+        assert_eq!(err.report().to_string(), said);
     }
 }
 

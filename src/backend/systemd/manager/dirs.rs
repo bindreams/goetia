@@ -7,7 +7,7 @@ use nix::unistd::Uid;
 
 use crate::backend::account::{find_uid, resolve_account};
 use crate::backend::created_dirs::{CreatedDirs, Owner, refuse_writable_log_dir};
-use crate::error::{Error, Result};
+use crate::error::{AccountFault, Error, Result};
 use crate::spec::{AccountId, DaemonSpec, User};
 
 /// Make the parent of `logs` and `cwd` where they are missing, refuse a log that root's `append:` open
@@ -88,7 +88,7 @@ pub(super) fn numeric_uid(user: &User) -> Result<Option<u32>> {
     };
     if uid == 0xFFFF || uid == u32::MAX {
         return Err(Error::AccountLookup {
-            detail: format!("systemd will not run a unit as uid {uid}: it is not a valid uid"),
+            what: AccountFault::UidNotForUnit { uid },
             source: None,
         });
     }

@@ -28,7 +28,7 @@ fn mk_as(id: &str, user: &str) -> DaemonSpec {
 
 /// What `Fake::render` fails with for a seeded unresolvable account.
 fn unresolvable(user: &str) -> String {
-    format!("account lookup failed: account `{user}` cannot be resolved (seeded)")
+    format!("user `{user}` was not found on this machine")
 }
 
 // install =============================================================================================================

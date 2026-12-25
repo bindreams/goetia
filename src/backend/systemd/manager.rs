@@ -106,7 +106,7 @@ use crate::backend::{
     ScanEntry, Standing, WriteOutcome,
 };
 use crate::decide::Outcome;
-use crate::error::{Error, Reason, Result};
+use crate::error::{AccountFault, Error, Reason, Result};
 use crate::manager::log_tail::with_log;
 use crate::manager::{Budget, Installed, LogTail, RunInFlight, State, Status, Step, flow};
 use crate::message::{Label, Message, notice};
@@ -573,9 +573,9 @@ fn identity_for(user: &User) -> Result<Identity> {
         User::Root => "0".to_string(),
         User::Name(name) => name.clone(),
         User::Id(AccountId::Uid(uid)) => uid.to_string(),
-        User::Id(AccountId::Sid(_)) => {
+        User::Id(AccountId::Sid(sid)) => {
             return Err(Error::AccountLookup {
-                detail: "a Windows account id (SID) is not a valid user for the systemd backend".to_string(),
+                what: AccountFault::SidOnUnix { sid: sid.clone() },
                 source: None,
             });
         }

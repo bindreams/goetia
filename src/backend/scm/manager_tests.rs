@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::*;
 use crate::backend::scm::parameters::Stray;
 use crate::backend::scm::test_support::{SHIM_HEX, blob_of};
-use crate::error::{PromptAbsence, PromptError};
+use crate::error::{AccountKey, PromptAbsence, PromptError};
 use crate::manager::{RunInFlight, ServiceManager};
 use crate::shim::{CheckPermissions, HostCommand, SweepFailure};
 use crate::spec::{AccountId, DaemonFields, DaemonSpec, Restart, ServiceFields, ServiceSpec, User};
@@ -2293,10 +2293,7 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
     const ALICE: &str = "S-1-5-21-1-2-3-1001";
     const BOB: &str = "S-1-5-21-1-2-3-1002";
     const NOBODY: &str = "S-1-5-21-1-2-3-999999";
-    let missing = || Error::AccountLookup {
-        detail: "no such account".to_owned(),
-        source: None,
-    };
+    let missing = || Error::no_account(AccountKey::Name("gone".to_owned()));
     let unanswered = || Error::os("look up", std::io::Error::other("no domain controller"));
     let by_id = |sid: &str| User::Id(AccountId::Sid(sid.to_owned()));
     // The name of the blob's account.

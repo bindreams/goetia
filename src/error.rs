@@ -9,6 +9,7 @@ mod composite;
 #[cfg(windows)]
 mod debug_privilege;
 mod escape;
+mod finding;
 mod reason;
 mod report;
 mod within;
@@ -23,6 +24,7 @@ pub(crate) use escape::escape;
 pub(crate) use escape::escape_keeping_layout;
 #[cfg(any(feature = "cli", windows))]
 pub(crate) use escape::is_escaped;
+pub use finding::{AccountFault, AccountKey, Finding};
 pub use reason::Reason;
 #[cfg(any(unix, windows))]
 pub(crate) use report::find;
@@ -33,7 +35,7 @@ pub(crate) use within::{kill_unconfirmed, open_kill_failed, target_failed, unrea
 
 use report::Report;
 
-use crate::manager::LogTail;
+use crate::manager::{Exit, LogTail};
 
 /// What a variant's `#[source]` holds when the cause is another library's error.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -149,6 +151,16 @@ pub enum Error {
     /// known. Determinate, unlike [`WaitTimeout`](Error::WaitTimeout).
     #[error("{}", Written(self))]
     NotStarted { id: String, account: StartAccount },
+
+    /// `refusal`, a manager's refusal to start a program, for which goetia then found the reason, `finding`. The message is
+    /// the finding and the code of the refusal, and not its text, which [`report`](Error::report) leaves out too. `code`
+    /// is how the program ended, where `refusal` does not hold it itself. Determinate, as the refusal is.
+    #[error("{}", Written(self))]
+    Diagnosed {
+        finding: Finding,
+        code: Option<Exit>,
+        refusal: Box<Error>,
+    },
 
     /// `failed`, a start that did not start, with `log`: what the daemon's logs gained during it. The message
     /// and the class are those of `failed`; the CLI prints `log` under it ([`log_tail`](Error::log_tail)).
@@ -875,12 +887,11 @@ pub enum Error {
     #[error("no backend for {platform} yet")]
     UnsupportedPlatform { platform: String },
 
-    /// Resolving a [`crate::spec::User`] to a real platform account failed:
-    /// no such user/uid, or the lookup itself errored. `source` is the
-    /// lookup's own error, when it had one.
-    #[error("account lookup failed: {detail}")]
+    /// Resolving a [`crate::spec::User`] to a real platform account failed, as `what` says. `source` is the lookup's
+    /// own error, where the message does not give its code.
+    #[error("{}", Written(self))]
     AccountLookup {
-        detail: String,
+        what: AccountFault,
         #[source]
         source: Option<BoxError>,
     },
@@ -1000,6 +1011,7 @@ impl Error {
             | Error::QuarantineStranded { .. }
             | Error::AmbiguousInstall { .. }
             | Error::NotStarted { .. }
+            | Error::Diagnosed { .. }
             | Error::LoadedJob { .. }
             | Error::PutBackBlocked { .. }
             | Error::InvalidPassword { .. }
@@ -1198,6 +1210,10 @@ impl Error {
                  with: if that is wrong, uninstall the daemon and install it again with the right one, correcting \
                  GOETIA_SERVICE_PASSWORD first if the password came from it.",
             )],
+            Error::AccountLookup {
+                what: AccountFault::UidOnWindows { .. },
+                ..
+            } => vec![Hint::new("Use `user.name`, or `user.id` with a SID.")],
             Error::Kept(kept) => kept.hints(),
             Error::Os { .. }
             | Error::RawOs { .. }
@@ -1210,6 +1226,7 @@ impl Error {
             | Error::QuarantineStranded { .. }
             | Error::AmbiguousInstall { .. }
             | Error::NotStarted { .. }
+            | Error::Diagnosed { .. }
             | Error::WithLogTail { .. }
             | Error::StartUnconfirmed { .. }
             | Error::StopUnconfirmed { .. }
@@ -1346,7 +1363,8 @@ impl Error {
             Error::Kept(kept) => return kept.names_daemon(id),
             Error::Both { first, .. } => return first.names_daemon(id),
             Error::WithLogTail { failed, .. } => return failed.names_daemon(id),
-            Error::Reservation { id: None, .. }
+            Error::Diagnosed { .. }
+            | Error::Reservation { id: None, .. }
             | Error::RawOs { .. }
             | Error::Command { .. }
             | Error::Spawn { .. }
@@ -1430,6 +1448,8 @@ impl Error {
             Error::NotStarted { id, account } => Some(not_started_message(id, account)),
             Error::StartUnconfirmed { id, doubt } => Some(start_unconfirmed_message(id, doubt)),
             Error::WithLogTail { failed, .. } => Some(Pieces::new().cause(&**failed)),
+            Error::Diagnosed { finding, code, refusal } => Some(diagnosed_message(finding, *code, refusal)),
+            Error::AccountLookup { what, .. } => Some(what.pieces()),
             Error::RawOs { os } => Some(raw_os_message(os)),
             Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
             Error::NotEnqueued { request, diagnostic } => Some(not_enqueued_message(request, diagnostic.as_deref())),
@@ -1538,7 +1558,6 @@ impl Error {
             | Error::NoManager { .. }
             | Error::ElevationRequired { .. }
             | Error::UnsupportedPlatform { .. }
-            | Error::AccountLookup { .. }
             | Error::Kept(_) => None,
         }
     }
@@ -1952,6 +1971,12 @@ fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
         StartAccount::Manager(said) => message.cause(&**said),
         StartAccount::Launch(end) => message.text(end.to_string()),
     }
+}
+
+/// [`Error::Diagnosed`]'s message.
+fn diagnosed_message<'a>(finding: &'a Finding, code: Option<Exit>, refusal: &'a Error) -> Pieces<'a> {
+    let code = code.map(|exit| exit.to_string()).or_else(|| finding::os_code(refusal));
+    finding::coded(finding.pieces(), code).hidden(refusal)
 }
 
 /// What a version source reported.

@@ -4,7 +4,7 @@
 use nix::unistd::{Gid, Uid};
 
 use super::created_dirs::Owner;
-use crate::error::{Error, Result};
+use crate::error::{AccountFault, AccountKey, Error, Result};
 use crate::spec::{AccountId, User};
 
 /// An account, resolved.
@@ -47,19 +47,18 @@ pub(crate) fn resolve_account(user: &User) -> Result<Account> {
         User::Id(AccountId::Uid(uid)) => by_uid(*uid),
         User::Name(name) => {
             let found = nix::unistd::User::from_name(name).map_err(|e| Error::AccountLookup {
-                detail: format!("look up user `{name}`"),
+                what: AccountFault::LookupFailed {
+                    account: AccountKey::Name(name.clone()),
+                },
                 source: Some(e.into()),
             })?;
             match found {
                 Some(found) => Ok(found.into()),
-                None => Err(Error::AccountLookup {
-                    detail: format!("no such user `{name}` on this host"),
-                    source: None,
-                }),
+                None => Err(Error::no_account(AccountKey::Name(name.clone()))),
             }
         }
         User::Id(AccountId::Sid(sid)) => Err(Error::AccountLookup {
-            detail: format!("user `{{id: {sid}}}` names a Windows SID, which is not meaningful on Unix"),
+            what: AccountFault::SidOnUnix { sid: sid.clone() },
             source: None,
         }),
     }
@@ -68,17 +67,16 @@ pub(crate) fn resolve_account(user: &User) -> Result<Account> {
 /// The account with passwd entry `uid`, if there is one.
 pub(crate) fn find_uid(uid: u32) -> Result<Option<Account>> {
     let found = nix::unistd::User::from_uid(Uid::from_raw(uid)).map_err(|e| Error::AccountLookup {
-        detail: format!("look up uid {uid}"),
+        what: AccountFault::LookupFailed {
+            account: AccountKey::Uid(uid),
+        },
         source: Some(e.into()),
     })?;
     Ok(found.map(Account::from))
 }
 
 fn by_uid(uid: u32) -> Result<Account> {
-    find_uid(uid)?.ok_or_else(|| Error::AccountLookup {
-        detail: format!("no such uid {uid} on this host"),
-        source: None,
-    })
+    find_uid(uid)?.ok_or_else(|| Error::no_account(AccountKey::Uid(uid)))
 }
 
 /// An account as an error names it: its name where it has a passwd entry, and always its uid.

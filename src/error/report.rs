@@ -221,6 +221,9 @@ pub(crate) enum Piece<'a> {
         error: &'a Dyn,
         cause: bool,
     },
+    /// A cause of the failure that the message states without its text. It is searched ([`find`]) and never written, and
+    /// so its hints are not collected.
+    Hidden(&'a Dyn),
 }
 
 /// A message with errors set inside it: text and errors, in the order they are said. The one thing
@@ -261,16 +264,23 @@ impl<'a> Pieces<'a> {
         self
     }
 
+    /// `error`, a cause of the failure this message states without its text.
+    pub(crate) fn hidden(mut self, error: &'a Dyn) -> Self {
+        self.0.push(Piece::Hidden(error));
+        self
+    }
+
     /// All of `other`, after what is here.
     pub(crate) fn then(mut self, other: Pieces<'a>) -> Self {
         self.0.extend(other.0);
         self
     }
 
-    /// The errors set inside the message, each with whether it is a cause.
+    /// The errors set inside the message, hidden ones too, each with whether it is a cause.
     pub(crate) fn errors(&self) -> impl Iterator<Item = (&'a Dyn, bool)> + '_ {
         self.0.iter().filter_map(|piece| match piece {
             Piece::Error { error, cause } => Some((*error, *cause)),
+            Piece::Hidden(error) => Some((*error, true)),
             Piece::Text(_) | Piece::Quoted(_) | Piece::LineBreak => None,
         })
     }
@@ -283,6 +293,7 @@ impl<'a> Pieces<'a> {
                 Piece::Quoted(text) => out.quote(|out| out.write_str(text))?,
                 Piece::LineBreak => out.write_line_break()?,
                 Piece::Error { error, .. } => write_chain(*error, out, hints)?,
+                Piece::Hidden(_) => {}
             }
         }
         Ok(())
@@ -441,8 +452,8 @@ pub(super) fn write_chain<'a>(e: &'a Dyn, out: &mut Sink, hints: &mut Vec<Hint<'
 // Searching ===========================================================================================================
 
 /// The first thing `found` finds in `e`, searching depth first: the error itself, then its `source()`
-/// chain, then the errors its message sets inside it as causes ([`Piece::Error`]), each searched the same
-/// way. What it sees of each error is [`parts`]', as the printer sees it.
+/// chain, then the errors its message sets inside it as causes ([`Piece::Error`], [`Piece::Hidden`]), each
+/// searched the same way. What it sees of each error is [`parts`]', as the printer sees it.
 ///
 /// A `cosca` error is searched through its `source()`, so only a list's first member is. What is found
 /// borrows from `e`.

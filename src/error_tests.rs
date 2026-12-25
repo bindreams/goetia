@@ -5,11 +5,11 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant, OwnFolderKind, PromptAbsence,
-    PutBackFound, RunReading, SharedError, StartAccount, StartDoubt, VersionReading,
+    AccountFault, AccountKey, BoxError, Error, Finding, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant,
+    OwnFolderKind, PromptAbsence, PutBackFound, RunReading, SharedError, StartAccount, StartDoubt, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
-use crate::manager::LogTail;
+use crate::manager::{Exit, LogTail};
 use crate::spec::DaemonKind;
 
 #[skuld::test]
@@ -155,10 +155,8 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             command: String::new(),
             source: std::io::Error::other("x").into(),
         },
-        Error::AccountLookup {
-            detail: String::new(),
-            source: None,
-        },
+        Error::no_account(AccountKey::Uid(1)),
+        diagnosed(None, not_installed()),
         Error::StartJudgedWithoutBlob {
             id: "x".to_string(),
             judged_as: crate::spec::Protocol::Native,
@@ -840,6 +838,8 @@ fn every_variant_written_from_its_pieces_is_classified_and_renders_as_them() {
             id: "x".to_string(),
             account: StartAccount::Manager(boxed(not_installed())),
         },
+        diagnosed(None, not_installed()),
+        Error::no_account(AccountKey::Uid(1)),
         Error::WithLogTail {
             log: LogTail::default(),
             failed: boxed(not_installed()),
@@ -1816,17 +1816,69 @@ fn report_of_an_unestablished_restart_ends_in_the_refusal() {
 #[skuld::test]
 fn report_of_an_account_lookup_ends_in_its_cause_when_it_has_one() {
     let e = |source: Option<BoxError>| Error::AccountLookup {
-        detail: "look up user `bob`".to_string(),
+        what: AccountFault::LookupFailed {
+            account: AccountKey::Name("bob".to_string()),
+        },
         source,
     };
     assert_eq!(
         e(Some(std::io::Error::other("EPERM").into())).report().to_string(),
-        "account lookup failed: look up user `bob`: EPERM"
+        "could not look up user `bob`: EPERM"
     );
-    assert_eq!(
-        e(None).report().to_string(),
-        "account lookup failed: look up user `bob`"
-    );
+    assert_eq!(e(None).report().to_string(), "could not look up user `bob`");
+}
+
+/// `refusal`, for which goetia found that the program does not exist.
+fn diagnosed(code: Option<Exit>, refusal: Error) -> Error {
+    Error::Diagnosed {
+        finding: Finding::ProgramMissing {
+            path: PathBuf::from("/opt/x"),
+        },
+        code,
+        refusal: Box::new(refusal),
+    }
+}
+
+/// A finding takes the place of the refusal's text, its hints and its stderr, and of nothing else.
+#[skuld::test]
+fn a_finding_keeps_the_refusals_code_and_exit_code() {
+    let command = || Error::Command {
+        command: "systemctl start x".to_string(),
+        status: exit_status(1),
+        stderr: "Job for x.service failed.\n".to_string(),
+    };
+    for (code, refusal, os_error, said) in [
+        (
+            None,
+            Error::RawOs {
+                os: std::io::Error::from_raw_os_error(2),
+            },
+            Some(2),
+            "/opt/x does not exist. (os error 2)",
+        ),
+        (
+            Some(Exit::Code(203)),
+            command(),
+            None,
+            "/opt/x does not exist. (exit code 203)",
+        ),
+        (None, command(), None, "/opt/x does not exist"),
+        (None, undetermined("re-run as root"), None, "/opt/x does not exist"),
+    ] {
+        let e = diagnosed(code, refusal);
+        assert_eq!(e.report().to_string(), said);
+        assert_eq!(e.to_string(), said);
+        assert_eq!(e.raw_os_error(), os_error, "{e:?}");
+        assert!(matches!(e.cause(), Error::Diagnosed { .. }), "{e:?}");
+
+        let failed = Error::NotStarted {
+            id: id(),
+            account: StartAccount::Manager(Box::new(e)),
+        };
+        assert_eq!(failed.report().to_string(), format!("`x` did not start: {said}"));
+        assert_eq!(failed.raw_os_error(), os_error, "{failed:?}");
+        assert!(!failed.is_indeterminate());
+    }
 }
 
 #[skuld::test]
