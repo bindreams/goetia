@@ -61,7 +61,7 @@ use super::backend::{BackendKind, Shaped, ShapedSpec};
 use super::field::Field;
 use super::interpolate::{self, Substitution};
 use super::overrides::Supplied;
-use super::program_hints::with_hints;
+use super::program_hints::{hint_env, with_hints};
 use super::raw::RawSpec;
 use super::stop_action::{
     BaseSignal, RawStopAction, RawTimeout, kill_with_timeout, parse_stop_signal, parse_stop_timeout,
@@ -138,6 +138,8 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
     } else {
         Vars::empty()
     };
+    // For every pass's hints. Made here, before step 5 substitutes `native_merged` in place.
+    let hint_env = hint_env(&native_merged.env, &vars);
 
     // Read once, for every pass: the `H` of a `schedule` is a function of the host.
     let hostname = schedule::this_hostname();
@@ -146,9 +148,8 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
     // on precedence. No `BackendKind` verdict: the base spec is nobody's override.
     let base = raw.without_overrides();
     interpolate::check_spec_grammar(&base)?;
-    let env = base.env.clone();
     resolve_shape(&id, base, base_dir, Substitution::Pending, None, &hostname)
-        .map_err(|refused| with_hints(refused.into(), &env, base_dir))?;
+        .map_err(|refused| with_hints(refused.into(), &hint_env, base_dir))?;
 
     // Step 4: the all-backends sweep, errors only: every backend's merged spec is checked as
     // authored, and `BackendKind::error` judges the fields its override supplied. A non-native
@@ -159,7 +160,6 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
     for backend in BackendKind::ALL {
         let (merged, supplied) = raw.merged_for(backend);
         let has_entry = raw.backend_specific.contains_key(&backend);
-        let env = merged.env.clone();
         let sweep: Result<(), Error> = (|| {
             interpolate::check_spec_grammar(&merged)?;
             let (shaped, _dropped_warnings) =
@@ -174,7 +174,7 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
         sweep.map_err(|e| {
             let e = annotate_sweep_error(e, backend, has_entry);
             if Some(backend) == native {
-                with_hints(e, &env, base_dir)
+                with_hints(e, &hint_env, base_dir)
             } else {
                 e
             }
@@ -205,10 +205,9 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
         .as_ref()
         .and_then(|command| command.first())
         .cloned();
-    let env = native_merged.env.clone();
     let (shaped, mut daemon_warnings) =
         resolve_shape(&id, native_merged, base_dir, Substitution::Done, native, &hostname)
-            .map_err(|refused| with_hints(blame(refused), &env, base_dir))?;
+            .map_err(|refused| with_hints(blame(refused), &hint_env, base_dir))?;
     // `error` reads only `native_supplied` fields (`user`, `stop-action`): it is the backend's verdict on
     // what the override wrote, so it names the backend too, ahead of the `.env` attribution.
     if let Some(b) = native {

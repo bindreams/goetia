@@ -70,7 +70,7 @@ fn write_manifest(dir: &Path, yaml: &str) {
 // PATH hint ===========================================================================================================
 
 /// The refusal of a bare `command[0]` names what the manifest's own `PATH` finds, and without one what this
-/// process's does.
+/// process's does. A `PATH` of the manifest's that does not substitute is not replaced by this process's.
 #[skuld::test]
 fn the_path_hint_searches_the_manifests_path_and_then_this_processs() {
     let dir = tempfile::tempdir().unwrap();
@@ -82,7 +82,12 @@ fn the_path_hint_searches_the_manifests_path_and_then_this_processs() {
     }
     let own = format!("env:\n  PATH: '{}'\n", of_manifest.path().display());
 
-    for (env, found) in [(String::new(), &of_process), (own, &of_manifest)] {
+    let unknown = "env:\n  PATH: '${NOPE}'\n".to_string();
+    for (env, found) in [
+        (String::new(), Some(&of_process)),
+        (own, Some(&of_manifest)),
+        (unknown, None),
+    ] {
         write_manifest(dir.path(), &format!("id: frpc\ncommand: [rclone]\n{env}"));
         let output = Command::new(goetia_bin())
             .args(["daemon", "show", "-f", "."])
@@ -94,9 +99,11 @@ fn the_path_hint_searches_the_manifests_path_and_then_this_processs() {
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
             format!(
-                "[ERROR] Cannot resolve command[0] (`rclone`): PATH lookup is not allowed.\n\
-                 Hint: `rclone` is found on PATH as `{}`; use absolute path to skip lookup.\n",
-                found.path().join(&name).display()
+                "[ERROR] Cannot resolve command[0] (`rclone`): PATH lookup is not allowed.\n{}",
+                found.map_or_else(String::new, |found| format!(
+                    "Hint: `rclone` is found on PATH as `{}`; use absolute path to skip lookup.\n",
+                    found.path().join(&name).display()
+                ))
             )
         );
     }

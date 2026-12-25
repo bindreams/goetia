@@ -66,11 +66,31 @@ impl Project {
     }
 
     fn path_hint(&self) -> String {
-        format!(
-            "Hint: `rclone` is found on PATH as `{}`; use absolute path to skip lookup.\n",
-            self.tools.path().join(program_file("rclone")).display()
-        )
+        path_hint_in(self.tools.path())
     }
+
+    /// A `.env` whose `TOOLS` is the tools directory, followed by `more`.
+    fn env_file(&self, more: &str) {
+        std::fs::write(
+            self.dir.path().join(".env"),
+            format!("TOOLS='{}'\n{more}", self.tools.path().display()),
+        )
+        .expect("write .env");
+    }
+}
+
+/// The hint naming the `rclone` of `dir` as the one on `PATH`.
+fn path_hint_in(dir: &Path) -> String {
+    format!(
+        "Hint: `rclone` is found on PATH as `{}`; use absolute path to skip lookup.\n",
+        dir.join(program_file("rclone")).display()
+    )
+}
+
+/// A `PATH` value of these elements, in this host's spelling.
+fn path_of(elements: [&Path; 2]) -> String {
+    let joined = std::env::join_paths(elements).expect("no element holds the separator");
+    joined.into_string().expect("the elements are UTF-8")
 }
 
 const REFUSED: &str = "[ERROR] Cannot resolve command[0] (`rclone`): PATH lookup is not allowed.\n";
@@ -204,11 +224,7 @@ fn a_bare_command_in_another_hosts_override_is_refused_without_hints() {
 fn a_bare_command_from_env_file_says_so_and_searches_the_substituted_path() {
     let project = Project::new();
     file_at(project.tools.path(), &program_file("rclone"));
-    std::fs::write(
-        project.dir.path().join(".env"),
-        format!("PROG=rclone\nTOOLS='{}'\n", project.tools.path().display()),
-    )
-    .unwrap();
+    project.env_file("PROG=rclone\n");
     project.refused(
         "id: frpc\ncommand: ['${PROG}']\nenv:\n  PATH: '${TOOLS}'\n",
         &format!(
@@ -235,6 +251,141 @@ fn a_bare_command_from_env_file_in_this_hosts_override_names_both() {
              (`rclone`): PATH lookup is not allowed.\n",
             native()
         ),
+    );
+}
+
+// The PATH searched ===================================================================================================
+
+// Whichever pass refuses the name, the `PATH` hint is about the one the daemon would have on this host.
+
+#[skuld::test]
+fn the_first_program_on_the_substituted_path_is_named() {
+    let project = Project::new();
+    let later = tempfile::tempdir().unwrap();
+    file_at(project.tools.path(), &program_file("rclone"));
+    file_at(later.path(), &program_file("rclone"));
+    project.env_file("");
+    project.refused(
+        &format!(
+            "id: frpc\ncommand: [rclone]\nenv:\n  PATH: '{}'\n",
+            path_of([Path::new("${TOOLS}"), later.path()])
+        ),
+        &format!("{REFUSED}{}", project.path_hint()),
+    );
+}
+
+#[skuld::test]
+fn a_path_that_is_one_variable_is_searched() {
+    let project = Project::new();
+    file_at(project.tools.path(), &program_file("rclone"));
+    project.env_file("");
+    project.refused(
+        "id: frpc\ncommand: [rclone]\nenv:\n  PATH: '${TOOLS}'\n",
+        &format!("{REFUSED}{}", project.path_hint()),
+    );
+}
+
+/// On the pass before substitution, and on the one after it, which must not substitute a second time.
+#[skuld::test]
+fn a_dollar_escape_in_path_is_one_dollar() {
+    let project = Project::new();
+    let dir = project.tools.path().join("a$b");
+    std::fs::create_dir(&dir).unwrap();
+    file_at(&dir, &program_file("rclone"));
+    let env = format!("env:\n  PATH: '{}'\n", project.tools.path().join("a$$b").display());
+    project.refused(
+        &format!("id: frpc\ncommand: [rclone]\n{env}"),
+        &format!("{REFUSED}{}", path_hint_in(&dir)),
+    );
+
+    project.env_file("PROG=rclone\n");
+    project.refused(
+        &format!("id: frpc\ncommand: ['${{PROG}}']\n{env}"),
+        &format!(
+            "[ERROR] `frpc`: after substituting from .env: cannot resolve command[0] (`rclone`): PATH lookup is not \
+             allowed.\n{}",
+            path_hint_in(&dir)
+        ),
+    );
+}
+
+#[skuld::test]
+fn a_bare_base_command_searches_the_path_of_this_hosts_block() {
+    let project = Project::new();
+    let of_base = tempfile::tempdir().unwrap();
+    file_at(of_base.path(), &program_file("rclone"));
+    file_at(project.tools.path(), &program_file("rclone"));
+    project.env_file("");
+    project.refused(
+        &format!(
+            "id: frpc\ncommand: [rclone]\nenv:\n  PATH: '{}'\nbackend-specific:\n  {}:\n    env:\n      PATH: '${{TOOLS}}'\n",
+            of_base.path().display(),
+            native()
+        ),
+        &format!("{REFUSED}{}", project.path_hint()),
+    );
+}
+
+#[skuld::test]
+fn a_bare_command_in_this_hosts_block_searches_its_substituted_path() {
+    let project = Project::new();
+    file_at(project.tools.path(), &program_file("rclone"));
+    project.env_file("");
+    project.refused(
+        &format!(
+            "id: frpc\ncommand: ['{}']\nbackend-specific:\n  {}:\n    command: [rclone]\n    env:\n      PATH: '${{TOOLS}}'\n",
+            absolute_program(),
+            native()
+        ),
+        &format!(
+            "[ERROR] `frpc`: backend-specific.{}: cannot resolve command[0] (`rclone`): PATH lookup is not \
+             allowed.\n{}",
+            native(),
+            project.path_hint()
+        ),
+    );
+}
+
+#[skuld::test]
+fn the_path_of_another_hosts_block_is_not_searched() {
+    let project = Project::new();
+    let of_foreign = tempfile::tempdir().unwrap();
+    file_at(of_foreign.path(), &program_file("rclone"));
+    file_at(project.tools.path(), &program_file("rclone"));
+    project.refused(
+        &format!(
+            "id: frpc\ncommand: [rclone]\n{}backend-specific:\n  {}:\n    env:\n      PATH: '{}'\n",
+            project.path_env(),
+            foreign(),
+            of_foreign.path().display()
+        ),
+        &format!("{REFUSED}{}", project.path_hint()),
+    );
+}
+
+/// The rest of such a `PATH` is not searched: the daemon never gets it. A variable missing elsewhere in `env` costs no
+/// hint.
+#[skuld::test]
+fn a_path_that_does_not_substitute_gives_no_path_hint() {
+    let missing = Project::new();
+    file_at(missing.dir.path(), &program_file("rclone"));
+    file_at(missing.tools.path(), &program_file("rclone"));
+    missing.refused(
+        &format!(
+            "id: frpc\ncommand: [rclone]\nenv:\n  PATH: '{}'\n",
+            path_of([Path::new("${NOPE}"), missing.tools.path()])
+        ),
+        &format!("{REFUSED}{}", missing.manifest_dir_hint()),
+    );
+
+    let elsewhere = Project::new();
+    file_at(elsewhere.tools.path(), &program_file("rclone"));
+    elsewhere.refused(
+        &format!(
+            "id: frpc\ncommand: [rclone]\n{}  OTHER: '${{NOPE}}'\n",
+            elsewhere.path_env()
+        ),
+        &format!("{REFUSED}{}", elsewhere.path_hint()),
     );
 }
 

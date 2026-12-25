@@ -6,11 +6,24 @@ use std::path::Path;
 
 use cosca::lookup::{self, ErrorPolicy};
 
+use super::interpolate;
+use super::vars::Vars;
 use crate::error::Error;
 
+/// The `env` whose `PATH` the hints search: the one this host's daemon would have, whichever pass refuses the name.
+/// `authored` is the manifest's as this host's backend merges it, not yet substituted. A value that does not
+/// substitute is empty: nothing is found through it, and this process's `PATH` does not stand in for it.
+pub(super) fn hint_env(authored: &BTreeMap<String, String>, vars: &Vars) -> BTreeMap<String, String> {
+    let substituted = |value| interpolate::scalar(value, "env", vars).map_or_else(|_| String::new(), |it| it.text);
+    authored
+        .iter()
+        .map(|(name, value)| (name.clone(), substituted(value)))
+        .collect()
+}
+
 /// `err` with its hints, if it is the refusal of a bare `command[0]`; any other error comes back as it is. `env` is
-/// the `env` of the spec the name was refused in. Only for an error that is reported, and only where this host would
-/// run the name: another platform's means nothing here.
+/// [`hint_env`]'s. Only for an error that is reported, and only where this host would run the name: another platform's
+/// means nothing here.
 pub(super) fn with_hints(mut err: Error, env: &BTreeMap<String, String>, base_dir: &Path) -> Error {
     if let Error::BareCommand { program, hints, .. } = &mut err {
         *hints = hints_for(program, env, base_dir);

@@ -575,10 +575,15 @@ Hint: `rclone` is found in the manifest directory; write `./rclone` to use a rel
 Hint: `rclone` is found on PATH as `/opt/homebrew/bin/rclone`; use absolute path to skip lookup.
 ```
 
-The `PATH` searched is the one the manifest's `env` sets, and otherwise the one
-goetia runs with, which under `sudo` is usually not yours. A bare name under
-`backend-specific:` is refused on every host, with hints only on the platform
-it is for.
+The `PATH` searched is the one the manifest's `env` sets for this platform, its
+`backend-specific:` block included and `${VAR}` substituted from `.env`, and
+otherwise the one goetia runs with, which under `sudo` is usually not yours. A
+value that cannot be substituted counts as empty. On Windows the system folders
+(`System32`, then the Windows directory) are searched before `PATH`, as Windows
+does, so the hint can name a program in one of them.
+
+A bare name under `backend-specific:` is refused on every host, with hints only
+on the platform it is for.
 
 `install` does not check that the program exists: a start that fails for lack of
 it names it.
