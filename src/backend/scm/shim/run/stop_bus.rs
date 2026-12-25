@@ -433,7 +433,7 @@ impl Supervisor {
     /// that left members and had a next one, and after each pause of the re-ask loop whose deadline has not passed
     /// (another ask follows only if the daemon is still there).
     /// The service reports `STOP_PENDING` with a higher checkpoint in it, which is what keeps Windows from ending a
-    /// service whose stop takes long at a shutdown. Nothing is told while the ask itself is being made: cosca 0.10's
+    /// service whose stop takes long at a shutdown. Nothing is told while the ask itself is being made: cosca's
     /// `terminate_tree` waits for its proxy with no bound.
     ///
     /// **The read** of the process, once, where the stop is seen and before `Began` (a read that fails counts as
@@ -730,7 +730,7 @@ impl Supervisor {
     ///
     /// **To delete when cosca ships it.** That window, when bindreams/cosca#1054 tells the two `Unassessable` answers
     /// apart. The re-ask loop, when bindreams/cosca#1053 answers "no console yet" apart from "never". The ask's own
-    /// bound, when bindreams/cosca#1057 bounds it: `terminate_tree` waits for its proxy with no cap under cosca 0.10.
+    /// bound, when bindreams/cosca#1057 bounds it: `terminate_tree` waits for its proxy with no cap.
     /// This whole composition, when bindreams/cosca#1055 has a graceful stop that does not drain.
     fn ask_and_wait(
         &self,

@@ -42,6 +42,14 @@ fn a_spawn_error_prints_the_cause_of_the_refusal() {
     );
 }
 
+/// `Strongest` would fail the spawn on a host that cannot set up the strongest mechanism.
+#[skuld::test]
+fn a_command_asks_for_best_effort_containment() {
+    let cmd = command("/bin/echo", &["hi"]).unwrap();
+
+    assert_eq!(cmd.get_contain_mode(), Some(cosca::ContainMode::BestEffort));
+}
+
 // wait_bounded, through `command` =====================================================================================
 
 #[skuld::test]

@@ -193,6 +193,22 @@ fn a_refused_spawn_without_a_code_that_is_not_found_is_told_to_scm_as_file_not_f
 
 const ID: &str = "goetia-shim-os-test";
 
+/// A daemon that no Job Object contains is spawned and then refused by `require_job_object`, for a service and a task
+/// alike. `Strongest` would fail the spawn before that.
+#[skuld::test]
+fn build_command_asks_for_best_effort_containment() {
+    let service = ServiceSpec::new(base_fields(ID, vec!["C:/daemon.exe".to_string()]))
+        .map(DaemonSpec::from)
+        .unwrap();
+    for spec in [service, task_running("exit 0", None, BTreeMap::new(), None)] {
+        let fake = FakeGuard::new();
+
+        let cmd = build_command(&spec, StopPlan::of(&spec), &*fake.os(), &fake.log(), ID);
+
+        assert_eq!(cmd.get_contain_mode(), Some(cosca::ContainMode::BestEffort));
+    }
+}
+
 /// What `build_command` sets up, observed from a real daemon spawned through `Real`: the Job Object
 /// `StopBus` kills the tree through, stdout and stderr both in `spec.logs`, `cwd` and `env`. The
 /// daemon prints its working directory and the variable, writes a line to stderr and exits. The

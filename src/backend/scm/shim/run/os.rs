@@ -164,7 +164,7 @@ impl Spawned for cosca::Child {
     }
 
     fn terminate_tree(&self) -> Result<(), cosca::error::Error> {
-        cosca::Child::terminate_tree(self)
+        cosca::Child::terminate_tree(self).map_err(cosca::error::Error::from)
     }
 
     fn wait_tree_timeout(&self, timeout: Duration) -> Result<TreeDrain, cosca::error::Error> {
