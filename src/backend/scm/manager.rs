@@ -1329,7 +1329,7 @@ fn shown_account(
     lookup: impl Fn(&str, Option<identity::Written<'_>>) -> Result<Sid>,
 ) -> Result<Option<String>> {
     let unchecked = |e| Error::Step {
-        what: format!("check the account the service `{id}` is registered for"),
+        what: format!("could not check the account the service `{id}` is registered for"),
         source: Box::new(e),
     };
     let Some(identity) = identity::known_account(resolve(user)).map_err(unchecked)? else {

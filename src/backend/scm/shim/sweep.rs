@@ -402,7 +402,7 @@ mod system {
         let mut hosts = Vec::new();
         let mut failed = Vec::new();
         let step = |name: &str, source: Error| Error::Step {
-            what: format!("read what task `{name}` runs"),
+            what: format!("could not read what task `{name}` runs"),
             source: Box::new(source),
         };
         match tasks.names() {

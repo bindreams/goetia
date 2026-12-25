@@ -29,7 +29,7 @@ pub(crate) use report::find;
 #[cfg(windows)]
 pub(crate) use report::os_error_in;
 pub(crate) use report::{Chain, Line, Pieces, Sink, Voice};
-pub(crate) use within::{kill_unconfirmed, target_failed, unread_after_open_refused, within};
+pub(crate) use within::{kill_unconfirmed, open_kill_failed, target_failed, unread_after_open_refused, within};
 
 use report::Report;
 
@@ -96,7 +96,7 @@ pub enum Error {
     /// A backend that regenerates a spec from what is installed (SCM's service host) could not read
     /// it, which says nothing about the spec: the read's failure is under it, and
     /// `Backend::regenerate` is where one is made.
-    #[error("read `{id}`'s installed host")]
+    #[error("could not read `{id}`'s installed host")]
     InstalledUnreadable {
         id: String,
         #[source]
@@ -466,7 +466,7 @@ pub enum Error {
     /// SCM could not give the `ImagePath` of the service `name`, and its registry key gave none (the
     /// read failed, or said the service is gone, which is not taken as proof), as the chain holds, so
     /// what it references is unknown.
-    #[error("read the image path of the service `{name}`, which SCM could not give and its registry key did not")]
+    #[error("could not read which program the service `{name}` runs, from SCM or from its registry key")]
     ServiceImageUnreadable {
         name: String,
         #[source]

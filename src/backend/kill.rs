@@ -20,7 +20,8 @@ use std::io;
 use std::time::Duration;
 
 use crate::error::{
-    Error, KillProgress, Pieces, kill_unconfirmed, target_failed, terminating_failed, unread_after_open_refused, within,
+    Error, KillProgress, Pieces, kill_unconfirmed, open_kill_failed, target_failed, terminating_failed,
+    unread_after_open_refused, within,
 };
 use crate::manager::budget::{Budget, Deadline};
 use crate::message::{Label, Message, notice};
@@ -58,9 +59,9 @@ pub enum KillOutcome {
 /// step's source, with its class, so a caller matching on `NoManager` or `Command` finds it with
 /// [`Error::cause`], unless the failure is a [`KillUnconfirmed`](Error::KillUnconfirmed), where `cause` stops.
 /// A failed wait of a kill whose outcome is open ([`kill_unconfirmed`]) is an [`Error::KillUnconfirmed`] under
-/// the kill, with no claim that the kill failed. Any other error is an OS failure of the kill.
+/// the daemon's name ([`open_kill_failed`]). Any other error is an OS failure of the kill.
 pub(crate) fn kill_failed(id: &str, e: io::Error) -> Error {
-    target_failed(format!("kill `{id}`"), e)
+    open_kill_failed(id, e).unwrap_or_else(|e| target_failed(format!("kill `{id}`"), e))
 }
 
 /// What a [`KillTarget`] needs of the world, so the order of the steps is testable without one.
