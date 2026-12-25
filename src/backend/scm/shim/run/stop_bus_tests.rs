@@ -1440,12 +1440,21 @@ fn failure_line(text: String) -> [String; 1] {
     [text]
 }
 
+/// An answer that nothing was sent, its error, and what the line that tells it ends with.
+type Unsent = (AskReply, fn() -> cosca::error::Error, &'static str);
+
+/// How a line ends that says a console event was not sent for an `Unsupported`, one cause of which is that the program
+/// has no console.
+const NO_CONSOLE_REMEDY: &str = ". If it is a program with no console, write `send-signal: wm-close` if it shows a window, or `send-signal: kill` if it does not";
+
 /// Nothing was sent, and asking again cannot help: no wait, the teardown at once, with a `timeout` and without.
 #[skuld::test]
 fn an_ask_that_sent_nothing_is_logged_and_the_daemon_is_ended_at_once() {
-    let answers: [(AskReply, fn() -> cosca::error::Error); 2] =
-        [(AskReply::Io, ask_io), (AskReply::NoConsole, ask_no_console)];
-    for ((reply, error), timeout) in answers.into_iter().flat_map(|a| [Some(HOUR), None].map(|t| (a, t))) {
+    let answers: [Unsent; 2] = [
+        (AskReply::Io, ask_io, ""),
+        (AskReply::NoConsole, ask_no_console, NO_CONSOLE_REMEDY),
+    ];
+    for ((reply, error, remedy), timeout) in answers.into_iter().flat_map(|a| [Some(HOUR), None].map(|t| (a, t))) {
         let fake = FakeGuard::new();
         let daemon = asked(reply);
 
@@ -1461,7 +1470,7 @@ fn an_ask_that_sent_nothing_is_logged_and_the_daemon_is_ended_at_once() {
             &fake.take_failures(),
             ID,
             &failure_line(format!(
-                "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked",
+                "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked{remedy}",
                 Chain(&error())
             )),
         );
@@ -1521,13 +1530,20 @@ fn an_ask_that_cosca_could_not_judge_is_asked_again_until_it_is_sent() {
     let _ = fake.take_infos();
 }
 
-/// What a daemon with no window to ask is under `wm-close`: ended at once, and asked once, whatever the error says. A
-/// refused post is an `Unsupported` with a source, which a console event alone is asked again on.
+/// Under `wm-close`, windows that all refused, or a post that failed, are asked once and the daemon is ended at once,
+/// though a refusal is an `Unsupported` with a source, which a console event is asked again on. Only a refusal, which
+/// comes back at every stop, names what to write instead.
 #[skuld::test]
-fn a_close_that_reached_no_window_is_not_asked_again() {
-    let answers: [(AskReply, fn() -> cosca::error::Error); 2] =
-        [(AskReply::NoConsole, ask_no_console), (AskReply::Untold, ask_untold)];
-    for ((reply, error), timeout) in answers.into_iter().flat_map(|a| [Some(HOUR), None].map(|t| (a, t))) {
+fn a_close_that_was_refused_or_failed_is_not_asked_again() {
+    let answers: [Unsent; 2] = [
+        (
+            AskReply::Untold,
+            ask_untold,
+            ". If its windows always refuse, write `send-signal: kill`",
+        ),
+        (AskReply::Io, ask_io, ""),
+    ];
+    for ((reply, error, remedy), timeout) in answers.into_iter().flat_map(|a| [Some(HOUR), None].map(|t| (a, t))) {
         let fake = FakeGuard::new();
         let daemon = asked(reply);
 
@@ -1543,13 +1559,101 @@ fn a_close_that_reached_no_window_is_not_asked_again() {
             &fake.take_failures(),
             ID,
             &failure_line(format!(
-                "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked",
+                "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked{remedy}",
                 Chain(&error())
             )),
         );
         assert_eq!(fake.take_warnings(), Vec::<String>::new(), "{reply:?}");
         let _ = fake.take_infos();
     }
+}
+
+/// The warning of a `wm-close` stop that found no window.
+fn no_window_warning() -> String {
+    format!(
+        "goetia-shim[{ID}]: the daemon shows no window to send WM_CLOSE to: it may not have shown one yet, may have closed it and still be exiting, or may never show one; looking again until it shows one, exits or its timeout is over"
+    )
+}
+
+/// `NoConsole` is what cosca answers for no window too: an `Unsupported` with no source.
+#[skuld::test]
+fn a_close_that_finds_no_window_looks_again_until_there_is_one_and_then_waits() {
+    for timeout in [Some(HOUR), None] {
+        let fake = FakeGuard::new();
+        let daemon = asked(AskReply::NoConsole)
+            .ask(AskReply::NoConsole)
+            .ask(AskReply::SentAndExits(0))
+            .wait_tree(TreeWaitReply::Drained);
+
+        let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait_with(AskWith::CloseWindows, timeout));
+
+        assert!(root_exited(&outcome), "{timeout:?}");
+        let [
+            ProcessCall::Ask,
+            ProcessCall::Ask,
+            ProcessCall::Ask,
+            ProcessCall::WaitTree(_),
+            ProcessCall::SendKillTree,
+        ] = daemon.calls()[..]
+        else {
+            panic!("asked until sent, waited, then ended: {:?}", daemon.calls());
+        };
+        assert_eq!(fake.take_failures(), Vec::<String>::new(), "{timeout:?}");
+        assert_eq!(fake.take_warnings(), [no_window_warning()], "{timeout:?}: told once");
+        assert_eq!(fake.take_infos().last(), Some(&exited_line()), "{timeout:?}");
+    }
+}
+
+/// A program that has closed its window and is still saving has its time to finish, and its exit is its own.
+#[skuld::test]
+fn a_daemon_with_no_window_that_exits_by_itself_is_not_ended() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::NoConsole);
+    let exiting = daemon.clone();
+    let _ = daemon.clone().when(Op::Ask, move || exiting.end(3));
+
+    let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait_with(AskWith::CloseWindows, Some(HOUR)));
+
+    assert!(root_exited(&outcome));
+    assert_eq!(daemon.exit_code(), Some(3));
+    assert_eq!(
+        daemon.ended_at_teardown(),
+        Some(true),
+        "it was ended before its own exit"
+    );
+    assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    assert_eq!(fake.take_warnings(), [no_window_warning()]);
+    assert_eq!(
+        told_asking_within_the_hour(fake.take_infos(), "WM_CLOSE"),
+        [exited_unasked_line()]
+    );
+}
+
+/// The `timeout` is spent, so that the first look is the last. The line has goetia's own words and none of cosca's,
+/// which name calls of its API.
+#[skuld::test]
+fn a_daemon_that_showed_no_window_before_its_timeout_was_over_is_ended_and_the_log_says_what_to_write() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::NoConsole);
+
+    let (outcome, _) = stopped_by(
+        &fake,
+        &daemon,
+        ask_and_wait_with(AskWith::CloseWindows, Some(Duration::ZERO)),
+    );
+
+    assert!(matches!(outcome, WaitOutcome::Stopping(RootExit::NotSeen)));
+    assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
+    assert_failures(
+        &fake.take_failures(),
+        ID,
+        &failure_line(
+            "the daemon was never asked to exit: it showed no window before its timeout was over, so it is ended without being asked. For a console program write `send-signal: ctrl-c`; for one that never shows a window, `send-signal: kill`".to_string(),
+        ),
+    );
+    assert_eq!(fake.take_warnings(), Vec::<String>::new());
+    let _ = fake.take_infos();
 }
 
 /// The event went out and a check after it failed: the error is told, and the daemon has its `timeout`.
@@ -1574,8 +1678,7 @@ fn an_error_beside_a_sent_ask_is_logged_and_the_daemon_is_waited_for() {
     let _ = fake.take_infos();
 }
 
-/// Each ask may take what is left of a `timeout` shorter than the cap, which counts from when the stop was seen: the
-/// second has the pause before it less.
+/// Under the cap, each ask gets what is left of the `timeout`, so the second gets less by the pause before it.
 #[skuld::test]
 fn each_ask_is_bounded_by_what_is_left_of_the_timeout() {
     const TIMEOUT: Duration = Duration::from_secs(19);
@@ -1871,7 +1974,7 @@ fn the_tree_wait_counts_its_timeout_from_when_the_stop_was_seen() {
     let _ = (fake.take_warnings(), fake.take_infos());
 }
 
-/// Every ask starts a proxy, so the pauses between passes grow: the first re-ask is fast, and
+/// The pauses between passes grow: the first re-ask is fast, and
 /// the pauses stop growing at the ceiling.
 #[skuld::test]
 fn the_pauses_between_reasks_grow_and_stop_growing_at_the_ceiling() {
@@ -1970,7 +2073,7 @@ fn an_ask_that_is_not_yet_possible_with_the_timeout_spent_is_not_asked_again() {
         &fake.take_failures(),
         ID,
         &failure_line(format!(
-            "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked",
+            "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked{NO_CONSOLE_REMEDY}",
             Chain(&ask_not_yet())
         )),
     );
@@ -2007,7 +2110,7 @@ fn a_timeout_that_runs_out_while_the_daemon_is_asked_again_is_followed_by_the_te
         &fake.take_failures(),
         ID,
         &failure_line(format!(
-            "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked",
+            "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked{NO_CONSOLE_REMEDY}",
             Chain(&ask_not_yet())
         )),
     );
@@ -2069,26 +2172,18 @@ fn each_signal_but_kill_asks_with_what_it_is_on_windows() {
     assert_eq!(StopPlan::of(&service_stopping_by(Kill, None)), StopPlan::AtOnce);
 }
 
-/// A daemon whose stop asks is spawned with the cooperative stop set to what it is asked with. Only a console event needs
-/// it to have no process group of its own; any other daemon is spawned with cosca's default.
+/// A daemon whose stop asks is spawned with the cooperative stop set to what it is asked with.
 #[skuld::test]
 fn a_daemon_is_spawned_for_what_its_plan_asks_with() {
     let asking = |ask| StopPlan::AskAndWait { ask, timeout: None };
-    for (plan, ask_with, process_group) in [
-        (asking(CTRL_C), Some(CTRL_C), Some(false)),
-        (asking(CTRL_BREAK), Some(CTRL_BREAK), Some(false)),
-        (asking(AskWith::CloseWindows), Some(AskWith::CloseWindows), None),
-        (StopPlan::AtOnce, None, None),
-        (StopPlan::WaitOnly, None, None),
+    for (plan, ask_with) in [
+        (asking(CTRL_C), Some(CTRL_C)),
+        (asking(CTRL_BREAK), Some(CTRL_BREAK)),
+        (asking(AskWith::CloseWindows), Some(AskWith::CloseWindows)),
+        (StopPlan::AtOnce, None),
+        (StopPlan::WaitOnly, None),
     ] {
-        assert_eq!(
-            plan.spawn_setup(),
-            SpawnSetup {
-                ask_with,
-                process_group
-            },
-            "{plan:?}"
-        );
+        assert_eq!(plan.ask_with(), ask_with, "{plan:?}");
     }
 }
 

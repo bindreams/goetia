@@ -120,16 +120,6 @@ impl AskWith {
     }
 }
 
-/// What a spawn sets for a stop, decided by the plan.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct SpawnSetup {
-    /// What the cooperative stop sends: set only where the plan asks.
-    pub(super) ask_with: Option<AskWith>,
-    /// `Some(false)`, for a console event: no process group of its own, which is what lets the event reach the daemon
-    /// (a child that leads a group starts with Ctrl+C ignored, and Ctrl+Break reaches either). `None`: cosca's default.
-    pub(super) process_group: Option<bool>,
-}
-
 impl StopPlan {
     /// The plan a daemon's stop runs.
     pub(super) fn of(spec: &DaemonSpec) -> StopPlan {
@@ -151,17 +141,11 @@ impl StopPlan {
         }
     }
 
-    /// What the daemon is spawned with for this plan: the one place the spawn's stop settings are decided.
-    pub(super) fn spawn_setup(self) -> SpawnSetup {
+    /// What the plan asks the daemon with, if it asks.
+    pub(super) fn ask_with(self) -> Option<AskWith> {
         match self {
-            StopPlan::AskAndWait { ask, .. } => SpawnSetup {
-                ask_with: Some(ask),
-                process_group: match ask {
-                    AskWith::Console(_) => Some(false),
-                    AskWith::CloseWindows => None,
-                },
-            },
-            StopPlan::AtOnce | StopPlan::WaitOnly => SpawnSetup::default(),
+            StopPlan::AskAndWait { ask, .. } => Some(ask),
+            StopPlan::AtOnce | StopPlan::WaitOnly => None,
         }
     }
 
@@ -456,8 +440,8 @@ impl Supervisor {
     /// that left members and had a next one, and after each pause of the re-ask loop whose deadline has not passed
     /// (another ask follows only if the daemon is still there).
     /// The service reports `STOP_PENDING` with a higher checkpoint in it, which is what keeps Windows from ending a
-    /// service whose stop takes long at a shutdown. Nothing is told while an ask itself is being made,
-    /// which is given [`ASK_CAP`] at most.
+    /// service whose stop takes long at a shutdown. Nothing is told while an ask is being made: cosca's
+    /// proxy has 20 s at most to answer ([`ASK_CAP`]), and its start and its end come on top.
     ///
     /// **The read** of the process, once, where the stop is seen and before `Began` (a read that fails counts as
     /// gone if the waiter has reported the exit): a root already gone is
@@ -703,11 +687,11 @@ pub(super) const PROGRESS_PERIOD: Duration = Duration::from_secs(5);
 /// waited for.
 const ASK_CAP: Duration = Duration::from_secs(20);
 
-/// How long the asking pauses after the first answer to ask again ([`Ask::Again`]). Each ask starts a proxy process,
-/// so the pause doubles ([`grown_pace`]) up to [`REASK_PACE_CEILING`]: the first re-ask is fast, which is the case that
-/// matters (a daemon right after its start), and a program with no console that cosca cannot read (a 32-bit GUI
-/// program) is asked about once a second. A pause only spaces the re-asks of a question each answer decides; a
-/// daemon's exit ends it at once.
+/// How long the asking pauses after the first answer to ask again ([`Ask::Again`]). Each console event starts a proxy
+/// process, so the pause doubles ([`grown_pace`]) up to [`REASK_PACE_CEILING`]: the first re-ask is fast, which is the
+/// case that matters (a daemon right after its start), and a program that can never be asked (a 32-bit GUI program
+/// that cosca cannot read, or one that shows no window) is asked about once a second. A pause only spaces the re-asks
+/// of a question each answer decides; a daemon's exit ends it at once.
 const REASK_PACE_FIRST: Duration = Duration::from_millis(25);
 const REASK_PACE_CEILING: Duration = Duration::from_secs(1);
 
@@ -754,13 +738,13 @@ impl Supervisor {
     /// report when that read fails): one that has exited is neither asked (again) nor waited for. The first ask is
     /// told in the log before it is made, so that the line comes before whatever the daemon does in answer.
     ///
-    /// Each ask is bounded by what is left of `timeout`, and by [`ASK_CAP`]. A tree is waited for after any answer that
+    /// The wait for an ask's answer is bounded by what is left of `timeout`, and by [`ASK_CAP`]. A tree is waited for after any answer that
     /// may mean `ask` was sent, whether or not the root has exited since: a launcher that was sent it can leave a worker
     /// shutting down. After an answer that nothing was sent there is no wait.
     ///
-    /// **To delete when cosca ships it.** [`cosca_could_not_tell`], when a `SendOutcome` of its own says so. (Reading
-    /// 32-bit children, bindreams/cosca#1059, only makes that answer rarer.) This whole composition, when a graceful stop
-    /// of cosca's asks again by itself, tells of its progress and does not drain.
+    /// **To delete when cosca ships it.** The two source tests ([`asking_again_can_help`]), when a `SendOutcome` of its
+    /// own says so. This whole composition, when a graceful stop of cosca's asks again by itself, tells of its progress
+    /// and does not drain.
     fn ask_and_wait(
         &self,
         child: &dyn Spawned,
@@ -801,24 +785,24 @@ impl Supervisor {
                     break;
                 }
                 Ask::NothingSent(e) => {
-                    // It may have exited since the read above, which is then why nothing was sent. One in the middle of its
-                    // exit can still read as running, and its kill is then harmless; bindreams/cosca#1065 is where
-                    // cosca tells the two apart.
+                    // It may have exited since the read above, which is then why nothing was sent. A console program in
+                    // the last moments of its exit can still read as running and refuse the ask; its kill is then
+                    // harmless.
                     if let Some(gone) = self.find_gone(child, id, &mut unreadable_told) {
                         self.log.info(id, EXITED_UNASKED);
                         return gone.status;
                     }
-                    self.log.failure(id, &could_not_ask(&e));
+                    self.log.failure(id, &could_not_ask(ask, &e));
                     return None;
                 }
                 Ask::Again(e) => {
                     if timeout.is_some_and(|t| seen.elapsed() >= t) {
-                        self.log.failure(id, &never_asked(&e));
+                        self.log.failure(id, &never_asked(ask, &e));
                         return None;
                     }
                     if !told {
                         told = true;
-                        self.log.warning(id, &not_asked_yet(&e));
+                        self.log.warning(id, &not_asked_yet(ask, &e));
                     }
                     if self.bus.exited_within(left().map_or(pace, |left| left.min(pace))) {
                         // A wait that failed is reported the same way, and told by its own failure line.
@@ -829,7 +813,7 @@ impl Supervisor {
                     }
                     pace = grown_pace(pace);
                     if timeout.is_some_and(|t| seen.elapsed() >= t) {
-                        self.log.failure(id, &never_asked(&e));
+                        self.log.failure(id, &never_asked(ask, &e));
                         return None;
                     }
                     // Asked again after this pause, so the stop is still going on.
@@ -923,15 +907,15 @@ enum Ask {
 
 /// What the answer to an ask with `ask` means.
 fn judge(ask: AskWith, answer: Result<(), AskError>) -> Ask {
-    match ask {
-        AskWith::Console(_) => judge_console_ask(answer),
-        AskWith::CloseWindows => judge_ask(answer),
+    match judge_outcome(answer) {
+        Ask::NothingSent(e) if asking_again_can_help(ask, &e) => Ask::Again(e),
+        judged => judged,
     }
 }
 
-/// The one mapping of an ask's answer, by cosca's `SendOutcome`. An outcome it does not name (the enum is
+/// An ask's answer, mapped by cosca's `SendOutcome`. An outcome it does not name (the enum is
 /// non-exhaustive) is read as "may have been sent": ending a tree that may be shutting down is the worse mistake.
-fn judge_ask(answer: Result<(), AskError>) -> Ask {
+fn judge_outcome(answer: Result<(), AskError>) -> Ask {
     let Err(AskError { error, outcome }) = answer else {
         return Ask::Sent(None);
     };
@@ -943,19 +927,17 @@ fn judge_ask(answer: Result<(), AskError>) -> Ask {
     }
 }
 
-/// [`judge_ask`] for a console event, which is also asked again where cosca could not tell whether that can help.
-fn judge_console_ask(answer: Result<(), AskError>) -> Ask {
-    match judge_ask(answer) {
-        Ask::NothingSent(e) if cosca_could_not_tell(&e) => Ask::Again(e),
-        judged => judged,
+/// Whether the error of an ask that was not sent is one that a later ask can be without, though cosca's outcome does
+/// not say so. It is read from whether the `Unsupported` has a source, which means the opposite for the two asks.
+fn asking_again_can_help(ask: AskWith, e: &cosca::error::Error) -> bool {
+    use cosca::error::Error::Unsupported;
+    match ask {
+        // The source is the failed read of whether the daemon has finished starting. A 32-bit daemon right after its
+        // start answers it, a 64-bit one in the middle of its exit can, and a 32-bit program with no console always does.
+        AskWith::Console(_) => matches!(e, Unsupported { source: Some(_), .. }),
+        // No window to ask. With a source, every window refused.
+        AskWith::CloseWindows => matches!(e, Unsupported { source: None, .. }),
     }
-}
-
-/// Whether an unsent console event's error says that cosca could not read whether the daemon has finished starting:
-/// the one `Unsupported` with a source, the failed read. A 32-bit daemon right after its start answers it, a 64-bit one
-/// in the middle of its exit can, and a 32-bit program with no console always does.
-fn cosca_could_not_tell(e: &cosca::error::Error) -> bool {
-    matches!(e, cosca::error::Error::Unsupported { source: Some(_), .. })
 }
 
 // Waiter panic --------------------------------------------------------------------------------------------------------
@@ -1042,11 +1024,14 @@ fn fallback_kill_failed(e: &cosca::error::Error) -> String {
     )
 }
 
-fn could_not_ask(e: &cosca::error::Error) -> String {
+fn could_not_ask(ask: AskWith, e: &cosca::error::Error) -> String {
     log_line(
         "the stop could not ask the daemon to exit: ",
         e,
-        "; nothing was sent, so what is left of the daemon is ended without being asked",
+        format!(
+            "; nothing was sent, so what is left of the daemon is ended without being asked{}",
+            remedy(ask, e)
+        ),
     )
 }
 
@@ -1073,20 +1058,47 @@ fn exit_unreadable(e: &cosca::error::Error) -> String {
     log_line("could not read whether the daemon has exited: ", e, "")
 }
 
-fn not_asked_yet(e: &cosca::error::Error) -> String {
-    log_line(
-        "the daemon could not be asked to exit, and may still be starting: ",
-        e,
-        "; asking again until it answers otherwise, the daemon exits or the timeout is over",
-    )
+/// What the first answer to ask again on is told as. For a window, goetia's own words: cosca's error names calls of its
+/// API as the remedy.
+fn not_asked_yet(ask: AskWith, e: &cosca::error::Error) -> String {
+    match ask {
+        AskWith::Console(_) => log_line(
+            "the daemon could not be asked to exit, and may still be starting: ",
+            e,
+            "; asking again until it answers otherwise, the daemon exits or the timeout is over",
+        ),
+        AskWith::CloseWindows => "the daemon shows no window to send WM_CLOSE to: it may not have shown one yet, may have closed it and still be exiting, or may never show one; looking again until it shows one, exits or its timeout is over".to_string(),
+    }
 }
 
-fn never_asked(e: &cosca::error::Error) -> String {
-    log_line(
-        "the daemon was never asked to exit: ",
-        e,
-        "; its timeout is over, so it is ended without being asked",
-    )
+/// The end of [`not_asked_yet`] when the `timeout` is over.
+fn never_asked(ask: AskWith, e: &cosca::error::Error) -> String {
+    match ask {
+        AskWith::Console(_) => log_line(
+            "the daemon was never asked to exit: ",
+            e,
+            format!(
+                "; its timeout is over, so it is ended without being asked{}",
+                remedy(ask, e)
+            ),
+        ),
+        AskWith::CloseWindows => "the daemon was never asked to exit: it showed no window before its timeout was over, so it is ended without being asked. For a console program write `send-signal: ctrl-c`; for one that never shows a window, `send-signal: kill`".to_string(),
+    }
+}
+
+/// What to write in the manifest where an ask was not sent, to end the line with; empty for an error that is no
+/// `Unsupported`. A console event's has other causes than a program with no console, and cosca's error does not say by
+/// type which it is.
+fn remedy(ask: AskWith, e: &cosca::error::Error) -> &'static str {
+    match (ask, e) {
+        (AskWith::Console(_), cosca::error::Error::Unsupported { .. }) => {
+            ". If it is a program with no console, write `send-signal: wm-close` if it shows a window, or `send-signal: kill` if it does not"
+        }
+        (AskWith::CloseWindows, cosca::error::Error::Unsupported { .. }) => {
+            ". If its windows always refuse, write `send-signal: kill`"
+        }
+        _ => "",
+    }
 }
 
 /// The line before the first ask. `left` is what is left of the spec's `timeout`, which counts from when the stop was

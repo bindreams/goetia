@@ -194,7 +194,7 @@ pub enum StopSignal {
     CtrlC,
     CtrlBreak,
     /// `WM_CLOSE`, posted to the visible top-level windows of the daemon and what it started that no other window
-    /// owns. With none at the stop, the daemon is ended at once.
+    /// owns. With none, it is looked for again until the daemon shows one, exits or its `timeout` is over.
     WmClose,
     /// A signal as systemd names it.
     Native(NativeSignal),
@@ -336,7 +336,7 @@ fn portable_by_native_name(text: &str) -> Option<StopSignal> {
 
 impl StopSignal {
     /// What a stop asks the daemon with, or `None` for `kill`, which ends it at once. The one classification of the
-    /// signals: the longest wait of a stop and what the Windows shim does both read it.
+    /// signals, for the longest wait of a stop and for the Windows shim.
     pub(crate) fn request(self) -> Option<StopRequest> {
         match self {
             StopSignal::Terminate | StopSignal::Interrupt | StopSignal::CtrlC => Some(StopRequest::CtrlC),
