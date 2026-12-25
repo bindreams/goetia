@@ -36,8 +36,8 @@ impl Held {
     /// What `steps` draw under `budget`, all or none: see [`listeners`].
     ///
     /// A spawn needs a task of its own, the child's, which goetia cannot reserve. A host short by
-    /// exactly that fails the spawn as [`Error::Spawn`], with no child made, which sent nothing. cosca
-    /// 0.10's spawn starts no thread. Its drain pump of a contained child (`cosca-cgrp-pump`) was
+    /// exactly that fails the spawn as [`Error::Spawn`], with no child made, which sent nothing. cosca's
+    /// spawn starts no thread. Its drain pump of a contained child (`cosca-cgrp-pump`) was
     /// measured on cosca 0.7.0, and not since, to start only on a blocking wait for the tree to drain:
     /// `Child::wait_tree`, `Child::wait_tree_timeout`, `Child::graceful_shutdown_tree` and a leaf's
     /// teardown on drop, of which goetia never calls the first three.
@@ -186,6 +186,7 @@ fn unran(purpose: Purpose, args: &[&str], error: ClientError) -> Error {
             request,
             reached,
             note: None,
+            hints: Vec::new(),
             source: source.into(),
         }
     } else {
@@ -324,6 +325,10 @@ const INIT_ROOT: &str = "/proc/1/root";
 const OWN_MOUNTS: &str = "/proc/self/mountinfo";
 const INIT_MOUNTS: &str = "/proc/1/mountinfo";
 
+/// goetia's mount namespace, and PID 1's.
+const OWN_MOUNT_NAMESPACE: &str = "/proc/self/ns/mnt";
+const INIT_MOUNT_NAMESPACE: &str = "/proc/1/ns/mnt";
+
 /// How goetia established that its `/` is a root of its own rather than this system's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Chroot {
@@ -348,6 +353,12 @@ pub(crate) struct Host {
     unbooted: bool,
     /// `/` is established to be a root of goetia's own rather than this system's, and how.
     chroot: Option<Chroot>,
+    /// goetia is established to be in PID 1's mount namespace, so that a path is the same file to both.
+    ///
+    /// Only a caller that may trace PID 1 can tell, so it is `false` for one that is not root. A container with a PID
+    /// namespace of its own that is lent the host's bus is not recognised: PID 1 is the container's there, and not the
+    /// manager that is asked.
+    shares_mounts: bool,
 }
 
 impl Host {
@@ -361,6 +372,7 @@ impl Host {
                     std::fs::read_to_string(INIT_MOUNTS),
                 )
             }),
+            shares_mounts: same_namespace(identity(OWN_MOUNT_NAMESPACE), identity(INIT_MOUNT_NAMESPACE)),
         }
     }
 
@@ -382,6 +394,11 @@ impl Host {
 fn identity(path: &str) -> std::io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// Whether two namespaces are established to be one: each was read, and they are the same file.
+fn same_namespace(own: std::io::Result<(u64, u64)>, init: std::io::Result<(u64, u64)>) -> bool {
+    matches!((own, init), (Ok(own), Ok(init)) if own == init)
 }
 
 /// How `/` is established to be a root of goetia's own, if it is. `root` and `init_root`, both
@@ -486,13 +503,13 @@ impl Systemctl {
     pub(super) fn daemon_reload_or_report(&self, id: &str, held: &mut Held) -> Result<()> {
         self.daemon_reload(held).map_err(|e| match e {
             e @ Error::RequestInDoubt { .. } => {
-                e.in_doubt_context(format!("the unit file for `{id}` is on disk, so systemd may not have picked it up yet"))
+                e.in_doubt_context(format!("the unit file for `{id}` is on disk, so systemd may not have picked it up yet"), Vec::new())
             }
             e => Error::Step {
                 what: format!(
                     "the unit file for `{id}` is on disk but `systemctl daemon-reload` failed, so systemd may not have picked it up yet"
                 ),
-                source: Box::new(e),
+                hints: Vec::new(), source: Box::new(e),
             },
         })
     }
@@ -536,6 +553,7 @@ impl Systemctl {
         if !status.success() {
             return Err(Error::Step {
                 what: format!("goetia cannot tell whether this is systemd {SYSTEMD_FLOOR}+"),
+                hints: Vec::new(),
                 source: Box::new(Error::command("systemctl --version", status, &capture.stderr)),
             });
         }
@@ -547,6 +565,7 @@ impl Systemctl {
         if !status.success() {
             return Err(Error::Step {
                 what: format!("goetia cannot tell whether the running systemd is {SYSTEMD_FLOOR}+"),
+                hints: Vec::new(),
                 source: Box::new(Error::command(command(), status, &manager.stderr)),
             });
         }
@@ -990,18 +1009,31 @@ impl Systemctl {
     /// on any unit name, loaded or not (an empty `UnitFileState=` included), so an answer without one
     /// is no answer, and never the state its absence would default to.
     fn show_properties(&self, unit: &str, props: &[&str]) -> Result<BTreeMap<String, String>> {
-        self.show_with_optional(unit, props, &[])
+        self.show(unit, props, &[], Wait::ToCompletion)
     }
 
-    /// [`Systemctl::show_properties`], except that an answer may leave out any of `optional`: a property systemd
-    /// prints only when it has a value.
-    fn show_with_optional(&self, unit: &str, props: &[&str], optional: &[&str]) -> Result<BTreeMap<String, String>> {
+    /// Whether a path is the same file to goetia and to the manager: see [`Host::shares_mounts`].
+    pub(super) fn shares_mounts(&self) -> bool {
+        (self.host)().shares_mounts
+    }
+
+    /// [`Systemctl::show_properties`], waited on as `wait`, except that an answer may leave out any of `optional`: a
+    /// property systemd prints only when it has a value.
+    pub(super) fn show(
+        &self,
+        unit: &str,
+        props: &[&str],
+        optional: &[&str],
+        wait: Wait,
+    ) -> Result<BTreeMap<String, String>> {
         let joined = props.join(",");
-        let (status, capture) = self.completed(
-            Purpose::Read,
-            &unit_args(&["show", "--property", &joined], unit),
-            &mut Held::default(),
-        )?;
+        let args = unit_args(&["show", "--property", &joined], unit);
+        let Finished::Exited { status, capture } = self.run(Purpose::Read, &args, wait, &mut Held::default())? else {
+            return Err(Error::os(
+                format!("run `systemctl show {unit}`"),
+                io::Error::from(io::ErrorKind::TimedOut),
+            ));
+        };
         if !status.success() {
             return Err(Error::command(
                 format!("systemctl show {unit}"),
@@ -1111,7 +1143,7 @@ impl Systemctl {
             UnitKind::Service => &["Job"],
             UnitKind::Timer => &["Job", "KillSignal", "TimeoutStopUSec", "MainPID"],
         };
-        let props = self.show_with_optional(&unit_name(id, kind), &UnitRun::PROPERTIES, optional)?;
+        let props = self.show(&unit_name(id, kind), &UnitRun::PROPERTIES, optional, Wait::ToCompletion)?;
         let active = props["ActiveState"].as_str();
         // No `Job` line is no job pending, as an empty `Job=` is.
         let job_pending = props.get("Job").is_some_and(|job| !job.is_empty());

@@ -16,9 +16,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::blob::Blob;
-use crate::decide::ExternalConfig;
+use crate::decide::{ExternalConfig, Recovery};
 use crate::error::{Error, Result};
 use crate::manager::{Budget, Exit, Installed, RunInFlight, Sequence, ServiceManager, State, Status, Step, flow};
+use crate::message::Message;
 use crate::spec::{DaemonKind, DaemonSpec, Id, StopAction};
 
 /// A marked artifact's metadata as `read` decoded it, or the failure kept in its place. Shared, so
@@ -249,17 +250,9 @@ pub(crate) trait Backend {
     /// ended. Draws on a reservation made for [`Step::Start`]. Anything that must be read about the
     /// output's position (the size of a log file) is read before the request is sent.
     ///
-    /// `notes` is where the backend says what it did that the run's output does not: the same writer
-    /// `run`'s output goes to, written before the run's lines.
-    ///
     /// [`Error::RunNotStarted`] where the manager ended the start before a run began. A failure after
     /// the request was sent is never that: the run may have happened.
-    fn begin_run(
-        &self,
-        snapshot: Self::Snapshot,
-        reservation: &mut Self::Reservation,
-        notes: &mut dyn Write,
-    ) -> Result<Self::Run>;
+    fn begin_run(&self, snapshot: Self::Snapshot, reservation: &mut Self::Reservation) -> Result<Self::Run>;
 }
 
 /// A run of a task that [`Backend::begin_run`] began.
@@ -354,7 +347,7 @@ pub(crate) enum ReadOutcome<S> {
     /// without an artifact of its own. `recovery` is the backend's own remedy where it has one;
     /// `None` means [`crate::decide::foreign_recovery`]. `status` and the ownership gate use it;
     /// `install` always uses `foreign_recovery`.
-    Foreign { recovery: Option<String> },
+    Foreign { recovery: Option<Recovery> },
     /// Goetia's marker is here, whether or not its metadata decodes.
     Marked(S),
 }
@@ -432,9 +425,9 @@ impl<S> ScanEntry<S> {
 pub(crate) struct InstalledDefinition<D> {
     pub definition: D,
     pub external: ExternalConfig,
-    /// A line for the person about what the read could not check. The caller says it, not the backend: an install reads
+    /// What the read could not check, for the person. The caller says it, not the backend: an install reads
     /// more than once and chooses which reads to report.
-    pub warning: Option<String>,
+    pub warning: Option<Message>,
 }
 
 /// How a [`Backend::write`] went.
@@ -478,6 +471,7 @@ pub(crate) fn leave_not_built(id: &Id, what: &str) -> Error {
     Error::Invalid {
         daemon: id.to_string(),
         message: format!("`--no-stop` is not built for {what} yet, so nothing was changed: uninstall without it"),
+        hints: Vec::new(),
         source: None,
     }
 }

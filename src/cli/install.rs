@@ -11,16 +11,18 @@ use clap::Args as ClapArgs;
 
 use super::ExitCode;
 use super::interactive::InteractiveArgs;
+use super::messages::{About, Verb, print_error, print_labeled};
 use super::refusal::{Lines, Mood, NotRefused};
-use super::support::{load_and_warn, print_error, print_line, require_elevation};
+use super::support::{load_and_warn, print_line, require_elevation};
 use super::wait::{NOT_FOR_A_TASK, WaitArgs};
 use crate::backend::Identity;
 use crate::decide::Outcome;
 use crate::error::{EscapedStream, Result};
 use crate::manager::flow::NOTHING_TO_ARM;
 use crate::manager::{Budget, ServiceManager, Step};
+use crate::message::Label;
 use crate::shim::HostCommand;
-use crate::spec::{AccountId, DaemonSpec, Id, User};
+use crate::spec::{AccountId, DaemonSpec, Id, Normalization, User};
 
 #[derive(ClapArgs, Debug)]
 pub struct Args {
@@ -58,13 +60,20 @@ pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut EscapedStream<'_>,
 ) -> ExitCode {
-    let spec = match load_and_warn(&args.file, err) {
-        Ok(spec) => spec,
+    let manifest = match load_and_warn(&args.file, err) {
+        Ok(manifest) => manifest,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
+    // Said by `install` alone, of every run that resolves the path, one that changes nothing included.
+    if let Some(Normalization { written, resolved }) = &manifest.normalization {
+        print_labeled(err, Label::Info, None, |sink| {
+            write!(sink, "normalized command[0] from \"{written}\" to \"{resolved}\"")
+        });
+    }
+    let spec = manifest.spec;
 
     if args.dry_run {
         let _ = writeln!(out, "# {}", spec.common().id);
@@ -74,25 +83,25 @@ pub(crate) fn run(
                 ExitCode::Success
             }
             Err(e) => {
-                print_error(err, None, "", &e);
+                print_error(err, None, &e);
                 ExitCode::Error
             }
         };
     }
 
-    if let Err(code) = require_elevation("daemon install", is_elevated, err) {
+    if let Err(code) = require_elevation(Verb::Install, is_elevated, err) {
         return code;
     }
     // Refused before anything is sent: what a task's `start` and `enable` cannot do is known from the
     // spec alone.
     if let Err(e) = refuse_for_a_task(&spec, args) {
-        print_error(err, Some(spec.common().id.as_str()), "", &e);
+        print_error(err, Some(About::new(spec.common().id.as_str(), Verb::Install)), &e);
         return ExitCode::Error;
     }
     let mgr = match get_manager() {
         Ok(mgr) => mgr,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
@@ -108,7 +117,7 @@ pub(crate) fn run(
     let mut sequence = match mgr.prepare(steps, budget) {
         Ok(sequence) => sequence,
         Err(e) => {
-            print_error(err, Some(spec.common().id.as_str()), "", &e);
+            print_error(err, Some(About::new(spec.common().id.as_str(), Verb::Install)), &e);
             return ExitCode::of(&e);
         }
     };
@@ -126,7 +135,11 @@ pub(crate) fn run(
             if args.enable
                 && let Err(e) = sequence.enable(&spec.common().id)
             {
-                print_error(err, Some(spec.common().id.as_str()), "enable: ", &e);
+                print_error(
+                    err,
+                    Some(About::step(spec.common().id.as_str(), Verb::Enable, "--enable")),
+                    &e,
+                );
                 codes.push(ExitCode::of(&e));
                 // Ctrl+C at the password prompt stops the command: `--start` is not tried.
                 if e.interrupted() {
@@ -136,12 +149,16 @@ pub(crate) fn run(
             if args.start
                 && let Err(e) = sequence.start(&spec.common().id, args.wait.budget())
             {
-                print_error(err, Some(spec.common().id.as_str()), "start: ", &e);
+                print_error(
+                    err,
+                    Some(About::step(spec.common().id.as_str(), Verb::Start, "--start")),
+                    &e,
+                );
                 codes.push(ExitCode::of(&e));
             }
         }
         Err(e) => {
-            print_error(err, Some(spec.common().id.as_str()), "", &e);
+            print_error(err, Some(About::new(spec.common().id.as_str(), Verb::Install)), &e);
             codes.push(ExitCode::of(&e));
         }
     }

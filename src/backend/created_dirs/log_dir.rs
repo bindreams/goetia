@@ -32,7 +32,7 @@ use nix::unistd::{Gid, Group};
 mod acl;
 
 use super::walk::{End, Entry, Step, entry};
-use super::{CreatedDirs, Plan, roots_text};
+use super::{CreatedDirs, Plan, refused, roots_text};
 use crate::backend::account::describe_uid;
 use crate::error::{Error, Result};
 
@@ -67,44 +67,46 @@ pub(crate) fn refuse_writable_log_dir(logs: &Path, plan: &Plan, app: &str, creat
         let advice = match logs.file_name() {
             Some(file) if leaf && ancestor_passes && roots.holds => {
                 format!(
-                    "use a directory of its own, such as {}, or one that only root can change",
+                    "Use a directory of its own, such as {}, or one that only root can change",
                     dir.join(app).join(file).display()
                 )
             }
             _ => format!(
-                "use a log directory that only root can change, under directories only root can change (a missing \
+                "Use a log directory that only root can change, under directories only root can change (a missing \
                  one is made under {}), or {WITHOUT_THE_LOG}",
                 roots_text(&roots)
             ),
         };
-        return Err(Error::DirectoryRefused {
-            path: dir.to_path_buf(),
-            why: format!(
-                "the {kind} {} can be changed by {who}, who could make root's open of the log ({ROOT_OPENS}) write any file; {advice}",
+        return Err(refused(
+            dir,
+            format!(
+                "the {kind} {} can be changed by {who}, who could make root's open of the log write any file",
                 step.at.display()
             ),
-        });
+            Some(&advice),
+        ));
     }
     // A directory only root can change can still hold an account-owned entry, or a link the open follows.
     if let (End::Whole { dir: held, .. }, Some(name)) = (&plan.found.end, logs.file_name()) {
-        let why = match entry(held.as_fd(), name).map_err(|e| Error::os_at("stat", logs, e))? {
-            Some(Entry::Link(..)) => format!(
-                "{} is a symlink, and root's open of the log ({ROOT_OPENS}) \
-                follows it to wherever it leads; remove it, or use a log that is not a link",
-                logs.display()
+        let (why, hint) = match entry(held.as_fd(), name).map_err(|e| Error::os_at("stat", logs, e))? {
+            Some(Entry::Link(..)) => (
+                format!(
+                    "{} is a symlink, and root's open of the log follows it to wherever it leads",
+                    logs.display()
+                ),
+                "Remove it, or use a log that is not a link",
             ),
-            Some(found) if found.uid() != 0 => format!(
-                "{} is owned by {}, not root, and root's open of the log ({ROOT_OPENS}) \
-                would append to it; use a log file that root owns",
-                logs.display(),
-                describe_uid(found.uid())
+            Some(found) if found.uid() != 0 => (
+                format!(
+                    "{} is owned by {}, not root, and root's open of the log would append to it",
+                    logs.display(),
+                    describe_uid(found.uid())
+                ),
+                "Use a log file that root owns",
             ),
             _ => return Ok(()),
         };
-        return Err(Error::DirectoryRefused {
-            path: dir.to_path_buf(),
-            why,
-        });
+        return Err(refused(dir, why, Some(hint)));
     }
     Ok(())
 }
@@ -115,27 +117,21 @@ fn refuse_acl(step: &Step, dir: &Path) -> Result<()> {
         None => return Ok(()),
         Some(held) => match acl::has_acl(held.as_fd()) {
             Ok(false) => return Ok(()),
-            Ok(true) => format!(
-                "{} carries an ACL, which goetia does not evaluate; a log root opens must have none on its path",
-                step.at.display()
-            ),
+            Ok(true) => format!("{} carries an ACL, which goetia does not evaluate", step.at.display()),
             Err(e) => format!(
-                "whether {} carries an ACL, which goetia does not evaluate, is not known as it could not be read ({e})",
+                "whether {} carries an ACL, which goetia does not evaluate, could not be read ({e})",
                 step.at.display()
             ),
         },
     };
-    Err(Error::DirectoryRefused {
-        path: dir.to_path_buf(),
-        why: format!("{why}; use a log directory with no ACL on its path, or {WITHOUT_THE_LOG}"),
-    })
+    Err(refused(
+        dir,
+        why,
+        Some(&format!(
+            "Use a log directory with no ACL on its path, or {WITHOUT_THE_LOG}"
+        )),
+    ))
 }
-
-/// Who opens the log as root, in the words of a refusal.
-#[cfg(target_os = "linux")]
-const ROOT_OPENS: &str = "systemd opens it before it drops privileges, and follows a symlink";
-#[cfg(target_os = "macos")]
-const ROOT_OPENS: &str = "launchd opens it as the job's user, root, and follows a symlink";
 
 /// What a daemon can do instead of a refused log.
 #[cfg(target_os = "linux")]

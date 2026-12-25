@@ -1,5 +1,6 @@
 use super::*;
 use crate::backend::Identity;
+use crate::error::Hint;
 use crate::spec::test_support::program;
 use crate::spec::{DaemonFields, DaemonSpec, Protocol, Restart, ServiceFields, ServiceSpec};
 use crate::testing::{base_fields, service_fields};
@@ -65,10 +66,13 @@ fn a_stranded_hold_names_the_hold_and_the_ways_out_and_keeps_the_cause() {
     let determinate = stranded_hold(&frpc(), Error::blob("a plain failure"));
     assert_eq!(
         determinate.to_string(),
-        "`launchctl debug` held the next launch of `frpc` and the run was not started: a launch that took \
-         the hold waits stopped until `goetia daemon stop frpc` ends it, and a hold no launch has taken is \
-         consumed by the next `goetia daemon run frpc`"
+        "`launchctl debug` held the next launch of `frpc`, and the run was not started"
     );
+    let ways_out = [Hint::new(
+        "Run `goetia daemon stop frpc` to end a launch that took the hold. If none did, the next `goetia daemon run \
+         frpc` uses it",
+    )];
+    assert_eq!(determinate.hints(), ways_out);
     assert!(!determinate.is_indeterminate());
 
     let doubtful = stranded_hold(
@@ -77,17 +81,17 @@ fn a_stranded_hold_names_the_hold_and_the_ways_out_and_keeps_the_cause() {
             request: "launchctl kickstart -p system/frpc".to_string(),
             reached: false,
             note: None,
+            hints: Vec::new(),
             source: std::io::Error::other("lost").into(),
         },
     );
     assert!(doubtful.is_indeterminate());
     assert_eq!(
         doubtful.to_string(),
-        "`launchctl debug` held the next launch of `frpc` and the run may have started: a launch that took \
-         the hold waits stopped until `goetia daemon stop frpc` ends it, and a hold no launch has taken is \
-         consumed by the next `goetia daemon run frpc`",
+        "`launchctl debug` held the next launch of `frpc`, and the run may have started",
         "a request lost in doubt may have started the run"
     );
+    assert_eq!(doubtful.hints(), ways_out);
 }
 
 #[skuld::test]
@@ -124,7 +128,7 @@ fn a_launch_that_ended_before_it_could_be_followed_is_unrecorded_with_the_proces
     let reason = |status: &str| {
         format!(
             "its launch ended before goetia could follow it{status}: its program may have failed to start or \
-             exited at once, or a `goetia daemon stop` or `kill` ended it"
+             exited at once, or a `goetia daemon stop frpc` or `kill` ended it"
         )
     };
     for (gone, status) in [
@@ -283,24 +287,27 @@ fn a_spec_change_the_rendering_does_not_show_does_not() {
 
 #[skuld::test]
 fn the_refusal_names_the_daemon_and_the_remedy() {
-    let message = loaded_refusal(&Id::try_from("frpc").unwrap(), DaemonKind::Service).to_string();
-    assert!(message.contains("`frpc`"), "{message}");
-    assert!(message.contains("goetia daemon stop frpc"), "{message}");
-    assert!(message.contains("not installed"), "{message}");
-    assert!(
-        message.contains("plist"),
-        "it speaks of the plist, not only the spec: {message}"
-    );
-}
-
-#[skuld::test]
-fn the_refusal_of_a_task_names_its_run_in_flight() {
-    let message = loaded_refusal(&Id::try_from("frpc").unwrap(), DaemonKind::Task).to_string();
-    assert!(message.contains("`frpc` has a run in flight"), "{message}");
-    assert!(message.contains("goetia daemon stop frpc"), "{message}");
+    let id = Id::try_from("frpc").unwrap();
+    for (kind, said) in [
+        (
+            DaemonKind::Service,
+            "`frpc` is loaded in launchd, which cannot update a loaded job. The installed plist is unchanged. Run \
+             `goetia daemon stop frpc`, also if it is not running, then install again and start it",
+        ),
+        (
+            DaemonKind::Task,
+            "`frpc` has a run in flight, and launchd cannot replace its plist under one. The installed plists are \
+             unchanged. Run `goetia daemon stop frpc`, then install again",
+        ),
+    ] {
+        assert_eq!(loaded_refusal(&id, kind).report().to_string(), said);
+    }
 }
 
 // loaded_after_write ==================================================================================================
+
+const STOP_INSTALL_START: &str =
+    "If `frpc` is installed, run `goetia daemon stop frpc` first. Then install again and start it";
 
 fn restore_failure() -> Error {
     Error::os_at(
@@ -326,11 +333,9 @@ fn failed_print() -> Error {
 fn a_job_loaded_after_the_write_is_in_doubt_and_names_the_remedy() {
     let e = loaded_after_write(&Id::try_from("frpc").unwrap(), Ok(()));
     assert!(matches!(e, Error::LoadedJobInDoubt { .. }), "{e:?}");
-    let message = e.to_string();
+    let message = e.report().to_string();
     assert!(message.contains("`frpc`"), "{message}");
-    assert!(message.contains("goetia daemon stop frpc"), "{message}");
-    assert!(message.contains("goetia daemon start frpc"), "{message}");
-    assert!(message.contains("re-run install"), "{message}");
+    assert!(message.contains(STOP_INSTALL_START), "{message}");
     assert!(message.contains("plist is back as it was"), "{message}");
 }
 
@@ -343,8 +348,10 @@ fn a_job_in_doubt_whose_plist_could_not_be_restored_carries_the_failure() {
     let message = e.report().to_string();
     assert!(message.contains("could not be put back"), "{message}");
     assert!(message.contains("/Library/LaunchDaemons/frpc.plist"), "{message}");
-    assert!(message.contains("goetia daemon stop frpc"), "{message}");
-    assert!(message.contains("goetia daemon start frpc"), "{message}");
+    assert!(
+        message.contains("Check what is on disk first. If `frpc` is installed, run `goetia daemon stop frpc`"),
+        "{message}"
+    );
     assert!(!message.contains("plist is back as it was"), "{message}");
 }
 
@@ -359,10 +366,8 @@ fn an_unreadable_recheck_is_in_doubt_and_names_the_remedy_and_the_failure() {
     assert!(matches!(e, Error::LoadedStateInDoubt { .. }), "{e:?}");
     let message = e.report().to_string();
     assert!(message.contains("`frpc`"), "{message}");
-    assert!(message.contains("goetia daemon stop frpc"), "{message}");
-    assert!(message.contains("goetia daemon start frpc"), "{message}");
+    assert!(message.contains(STOP_INSTALL_START), "{message}");
     assert!(message.contains("Input/output error"), "{message}");
-    assert!(message.contains("re-run install"), "{message}");
     assert!(message.contains("plist is back as it was"), "{message}");
 }
 
@@ -386,12 +391,12 @@ fn a_plist_taken_after_the_bootout_says_what_was_done_and_what_is_there() {
     let path = std::path::Path::new("/Library/Application Support/Goetia/daemons/frpc.plist");
     let e = slot_taken_after_bootout(&Id::try_from("frpc").unwrap(), path, Occupant::Directory);
     assert!(matches!(e, Error::StaleJobBootedOut { .. }), "{e:?}");
-    let message = e.to_string();
+    let message = e.report().to_string();
     assert!(message.contains("`frpc`"), "{message}");
     assert!(message.contains("booted out"), "{message}");
     assert!(message.contains("a directory"), "{message}");
     assert!(message.contains(&path.display().to_string()), "{message}");
-    assert!(message.contains("re-run install"), "{message}");
+    assert!(message.ends_with(". Install again"), "{message}");
     assert!(!message.contains("nothing was"), "{message}");
 }
 
@@ -423,10 +428,10 @@ fn a_plist_changed_during_install_is_a_plain_failure_that_says_to_rerun() {
     let path = std::path::Path::new("/Library/Application Support/Goetia/daemons/frpc.plist");
     let e = changed_during_install(&Id::try_from("frpc").unwrap(), path);
     assert!(matches!(e, Error::ConcurrentChange { .. }), "{e:?}");
-    let message = e.to_string();
+    let message = e.report().to_string();
     assert!(message.contains("`frpc`"), "{message}");
     assert!(message.contains(&path.display().to_string()), "{message}");
-    assert!(message.contains("re-run"), "{message}");
+    assert!(message.ends_with(". Run the command again"), "{message}");
 }
 
 // kept_alive ==========================================================================================================
@@ -474,11 +479,12 @@ fn a_key_that_cannot_be_read_is_a_step_over_the_reads_own_error() {
     let path = std::path::Path::new("/p/frpc.plist");
 
     let e = refuse_kept_alive(&id, Ok((path, "this is not a plist")), RunReading::InFlight).expect_err("not a plist");
-    let Error::Step { what, source } = &e else {
+    let Error::Step { what, source, .. } = &e else {
         panic!("expected a step, got {e:?}")
     };
-    assert!(what.contains("`frpc`") && what.contains("KeepAlive"), "{what}");
-    assert!(what.contains("nothing was changed"), "{what}");
+    let undecided = "`--no-stop` was refused and nothing was changed: goetia could not read from the plist of `frpc` \
+                     whether launchd keeps it alive";
+    assert_eq!(what, undecided);
     assert!(
         matches!(&**source, Error::Os { path: Some(p), .. } if p == path),
         "{source:?}"
@@ -491,8 +497,8 @@ fn a_key_that_cannot_be_read_is_a_step_over_the_reads_own_error() {
     )
     .expect_err("no plist");
     assert!(
-        matches!(&e, Error::Step { what, source }
-            if what.contains("KeepAlive") && matches!(**source, Error::Blob { .. })),
+        matches!(&e, Error::Step { what, source, .. }
+            if what == undecided && matches!(**source, Error::Blob { .. })),
         "{e:?}"
     );
 }

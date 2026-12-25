@@ -3,9 +3,8 @@
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError};
 
-use crate::backend::standby::Standby;
+use crate::backend::standby::within;
 use crate::error::Error;
 use crate::manager::budget::{Budget, Deadline};
 use crate::manager::log_tail::{LINE_BYTES, TAIL_LINES};
@@ -22,35 +21,8 @@ pub(crate) struct LogFile<Id> {
 /// Opens the log at a path to read it; `None` where there is no file.
 pub(crate) type OpenLog<Id> = fn(&Path) -> io::Result<Option<LogFile<Id>>>;
 
-/// `read`'s answer, or `TimedOut` once `deadline` has passed. An open takes no time limit, so it runs on a thread, which
-/// is left to end by itself when Windows gives up.
-fn within<T: Send + 'static>(
-    deadline: Deadline,
-    read: impl FnOnce() -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
-    let ran_out = || io::Error::new(io::ErrorKind::TimedOut, "the wait ran out before the file was read");
-    let Some(remaining) = deadline.remaining() else {
-        return read();
-    };
-    if remaining.is_zero() {
-        return Err(ran_out());
-    }
-    let (answer, answered) = mpsc::channel();
-    let reader = Standby::new("goetia log read", move |()| {
-        // Nobody listens once the deadline has passed.
-        _ = answer.send(read());
-    })?;
-    // A thread that is gone has dropped `answer`, which the wait sees.
-    _ = reader.hand(());
-    answered.recv_timeout(remaining).unwrap_or_else(|e| {
-        Err(match e {
-            RecvTimeoutError::Timeout => ran_out(),
-            RecvTimeoutError::Disconnected => {
-                io::Error::other("the thread that reads the file ended without an answer")
-            }
-        })
-    })
-}
+/// What is waited for, as an error says it.
+const WHAT: &str = "the file was read";
 
 /// Where a log file ended before a start.
 pub(crate) struct FileMark<Id> {
@@ -75,7 +47,7 @@ impl<Id: PartialEq + Send + 'static> FileMark<Id> {
     /// [`FileMark::measure`], or a mark that says that `deadline` passed first.
     pub(crate) fn measure_within(deadline: Deadline, path: PathBuf, open: OpenLog<Id>) -> FileMark<Id> {
         let measured = path.clone();
-        let end = within(deadline, move || {
+        let end = within(deadline, WHAT, move || {
             open(&measured)?
                 .map(|LogFile { file, id }| {
                     let length = file.metadata()?.len();
@@ -96,7 +68,7 @@ impl<Id: PartialEq + Send + 'static> FileMark<Id> {
         let FileMark { path, open, end } = self;
         let gained = end.and_then(|marked| {
             let path = path.clone();
-            within(deadline, move || gained_since(marked, open(&path)?))
+            within(deadline, WHAT, move || gained_since(marked, open(&path)?))
         });
         match gained {
             Ok((lines, emptied)) => Excerpt::File { path, lines, emptied },

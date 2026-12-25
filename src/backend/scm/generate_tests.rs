@@ -943,9 +943,12 @@ fn registration_refuses_restart_always() {
             matches!(&err, Error::Invalid { daemon, .. } if daemon.as_str() == "frpc"),
             "{err:?}"
         );
-        let text = err.to_string();
-        assert!(text.contains("restart: always"), "{text}");
-        assert!(text.contains("backend-specific: scm"), "the remedy is missing: {text}");
+        assert_eq!(
+            err.report().to_string(),
+            "`frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a \
+             clean exit. To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`"
+        );
+        assert_eq!(err.hints().len(), 1, "{err:?}");
     }
 }
 

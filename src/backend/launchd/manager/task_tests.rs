@@ -156,7 +156,7 @@ pub(in crate::backend::launchd::manager) fn marked(outcome: Result<ReadOutcome<P
     }
 }
 
-fn foreign(outcome: Result<ReadOutcome<Plist>>) -> Option<String> {
+fn foreign(outcome: Result<ReadOutcome<Plist>>) -> Option<Recovery> {
     match outcome {
         Ok(ReadOutcome::Foreign { recovery }) => recovery,
         Ok(ReadOutcome::Absent) => panic!("absent, not foreign"),
@@ -195,14 +195,19 @@ fn read_matches_the_table() {
     tree.put(false, ID, &task.job);
     tree.put(false, &timer_stem(), stranger);
     let recovery = foreign(tree.read()).expect("the timer's recovery");
-    assert!(
-        recovery.contains(
-            &*tree
-                .dir(false)
-                .join(format!("{}.plist", timer_stem()))
-                .to_string_lossy()
-        ),
-        "{recovery}"
+    let timer_file = tree.dir(false).join(format!("{}.plist", timer_stem()));
+    assert_eq!(
+        recovery,
+        Recovery {
+            note: Some(format!(
+                "`{}` is not goetia's, and a task needs that name for its schedule",
+                timer_file.display()
+            )),
+            hint: Hint::new(format!(
+                "Remove or rename `{}`, then run the command again",
+                timer_file.display()
+            )),
+        }
     );
 
     // absent, a timer that is not goetia's: the same
@@ -210,8 +215,11 @@ fn read_matches_the_table() {
     tree.put(true, &timer_stem(), stranger);
     let recovery = foreign(tree.read()).expect("the timer's recovery");
     assert!(
-        recovery.contains(&*tree.dir(true).join(format!("{}.plist", timer_stem())).to_string_lossy()),
-        "{recovery}"
+        recovery
+            .hint
+            .text()
+            .contains(&*tree.dir(true).join(format!("{}.plist", timer_stem())).to_string_lossy()),
+        "{recovery:?}"
     );
 
     // a service, a timer that is not goetia's: marked, the timer ignored
@@ -323,7 +331,7 @@ fn a_binary_plist_at_the_timer_path_is_foreign() {
     tree.put(true, &timer_stem(), b"bplist00\x00\x01\x02");
 
     let recovery = foreign(tree.read()).expect("the timer's recovery");
-    assert!(recovery.contains(&timer_stem()), "{recovery}");
+    assert!(recovery.hint.text().contains(&timer_stem()), "{recovery:?}");
 
     // `read` and the verbs say it is foreign; `list` must not lose a task goetia installed, so the
     // scan reports it as goetia's and unusable, naming the timer's file.

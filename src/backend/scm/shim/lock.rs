@@ -9,7 +9,7 @@
 //! any install does. The refusal above is all the defence there is: a global name specific enough
 //! to avoid an accidental collision needs none against a deliberate one, as with an environment
 //! variable.
-use std::io::{self, Write};
+use std::io;
 use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::Path;
@@ -25,6 +25,7 @@ use windows_sys::core::w;
 use super::acl::{Descriptor, account_name, is_trusted, kernel_object_owner};
 use crate::elevation::token_has_administrators;
 use crate::error::{Error, Result};
+use crate::message::{Label, Message, notice};
 
 /// The mutex's name, which is also what its errors call it.
 const NAME: &str = r"Global\goetia-shim";
@@ -77,12 +78,14 @@ impl InstallLock {
 /// Says on stderr that the command waits for the lock; the library has no other channel for a notice. It
 /// claims no holder: any program that embeds the library, or another thread, can hold the lock.
 fn waiting_for_lock() {
-    say_waiting(&mut io::stderr());
+    notice(&waiting_notice());
 }
 
-/// Writes the notice to `out`, ignoring a failed write: a closed stderr must not fail a wait that succeeds.
-fn say_waiting(out: &mut impl Write) {
-    let _ = writeln!(out, "waiting for the install lock `{NAME}` to be released");
+fn waiting_notice() -> Message {
+    Message::said(
+        Label::Info,
+        format!("waiting for the install lock `{NAME}` to be released"),
+    )
 }
 
 /// Takes `mutex`: at once if nobody holds it (or its holder died, `WAIT_ABANDONED`), else after calling

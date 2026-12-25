@@ -65,8 +65,10 @@ use super::{Systemd, UnitKind, unit_name};
 use crate::backend::bounded::Reservation;
 use crate::backend::standby::Standby;
 use crate::backend::{InstalledService as _, Marker, OutputSource, RUN_MARKER, RunHandle};
-use crate::error::{Error, Result};
-use crate::manager::{Budget, Exit, output};
+use crate::error::{Error, Pieces, Result};
+use crate::manager::output::{self, RunOutput};
+use crate::manager::{Budget, Exit};
+use crate::message::{Label, Message};
 use crate::spec::Id;
 
 // begin_run ===========================================================================================================
@@ -344,6 +346,7 @@ fn find_start(journal: &dyn Journal, id: &Id, unit: &str, job: Job, ending: JobE
                 request: format!("systemctl start {unit}"),
                 reached: true,
                 note: Some(NO_RECORD.to_string()),
+                hints: Vec::new(),
                 source: Box::new(lacks("an entry of the run: the start job ended with none")),
             })
         }
@@ -371,6 +374,7 @@ fn after_the_request(unit: &str, e: Error) -> Error {
             request: format!("systemctl start {unit}"),
             reached: true,
             note: Some("its run could not be followed in the journal".to_string()),
+            hints: Vec::new(),
             source: Box::new(e),
         },
     }
@@ -513,6 +517,7 @@ impl Run {
         Error::RunUnrecorded {
             id: self.id.to_string(),
             reason,
+            hints: Vec::new(),
             source: source.map(Box::new),
         }
     }
@@ -533,13 +538,30 @@ fn exit_query(unit: &str, invocation: &str) -> Vec<Match> {
 
 // Output ==============================================================================================================
 
-/// What `stream` writes when the run's marker never reached the journal: the run's lines cannot be
+/// What `stream` says when the run's marker never reached the journal: the run's lines cannot be
 /// told from another run's, so none is shown.
-const NO_MARKER: &str = "note: the marker line of this run is not in the journal, so its output is not shown. \
-     On systemd 255.0 `journalctl` can skip it: update to 255.1 or newer. On any version journald drops a \
-     unit's lines above its rate limit (`RateLimitBurst` per `RateLimitIntervalSec`, per unit): to lift the \
-     limit for the whole host, set `RateLimitBurst=0` under `[Journal]` in a journald.conf.d drop-in and \
-     restart systemd-journald\n";
+fn no_marker_notice() -> Message {
+    Message::said(
+        Label::Info,
+        "the output of this run is not shown: its marker line is not in the journal",
+    )
+    .hint("On systemd 255.0, `journalctl` can skip that line: update to 255.1 or newer")
+    .hint(
+        "journald drops a unit's lines above its rate limit: to lift it for the whole host, set `RateLimitBurst=0` \
+         under `[Journal]` in a journald.conf.d drop-in and restart systemd-journald",
+    )
+}
+
+/// What `stream` says when the live read failed with `e`.
+fn live_read_failed_notice(e: &Error) -> Message {
+    Message::of(
+        Label::Info,
+        &Pieces::new()
+            .text("the output can no longer be shown as it is written (")
+            .cause(e)
+            .text("). The rest is shown when the run ends, as far as the journal has it"),
+    )
+}
 
 /// Where a run's output is in the journal: the lines of the stream its marker line is in, which is
 /// found among the unit's stdout lines after where the journal ended before the run was requested.
@@ -555,19 +577,25 @@ pub(crate) struct JournalOutput {
 }
 
 impl JournalOutput {
-    /// Copies the run's output to `out` until the run has ended, which is when `ended` is closed:
+    /// Copies the run's output to `out`, and nothing else, until the run has ended, which is when `ended` is closed:
     /// each line of the stream as it is written, then, once the follower is stopped and the journal
     /// synced, the stream's lines it had not yet delivered, as they are read. The marker line is not shown.
     ///
-    /// A live read that fails is no failure of the stream: a note says so at once, and what the journal
+    /// A live read that fails is no failure of the stream: a note on `err` says so at once, and what the journal
     /// still holds of the rest is shown when the run has ended. An answer the follower cannot read counts as
     /// a failed live read, and the read at the end decides; only a marker line with no stream ends the output
     /// at once.
     ///
     /// A marker that neither read finds is no failure either (journald's rate limit dropped it, or systemd
-    /// 255.0 skipped it): a note is shown instead of lines ([`NO_MARKER`]). Any other failure ends the stream and is
+    /// 255.0 skipped it): a note says so ([`no_marker_notice`]). Any other failure ends the stream and is
     /// returned: of the read at the end, or of a write to `out`.
-    pub(crate) fn stream(self, out: &mut dyn Write, ended: &Receiver<()>, exit_recorded: &AtomicBool) -> Result<()> {
+    pub(crate) fn stream(
+        self,
+        out: &mut RunOutput<'_>,
+        err: &mut dyn Write,
+        ended: &Receiver<()>,
+        exit_recorded: &AtomicBool,
+    ) -> Result<()> {
         let JournalOutput {
             unit,
             invocation,
@@ -587,26 +615,17 @@ impl JournalOutput {
             &mut draws,
         );
         if let LiveOutcome::ReadFailed(e) = live(&mut selection, follower, watcher, out, ended)? {
-            let note = format!(
-                "{}note: the run's output can no longer be shown as it is written ({}); what the journal still \
-                 holds of the rest is shown when the run ends\n",
-                if selection.mid_line { "\n" } else { "" },
-                e.report()
-            );
-            output::show(out, note.as_bytes())?;
+            output::note(out, err, live_read_failed_notice(&e));
         }
         // Closed, never sent on. Already closed where the live read ended with the run.
         while ended.recv().is_ok() {}
-        rest(
-            journal.as_ref(),
-            &query,
-            cursor.as_ref(),
-            selection,
-            &mut draws,
-            out,
-            // Stored before `ended` is closed.
-            exit_recorded.load(Ordering::SeqCst),
-        )
+        let marker_met = rest(journal.as_ref(), &query, cursor.as_ref(), selection, &mut draws, out)?;
+        // A wait that found no exit is reported as its own error, not with a note beside it. `exit_recorded` is
+        // stored before `ended` is closed.
+        if !marker_met && exit_recorded.load(Ordering::SeqCst) {
+            output::note(out, err, no_marker_notice());
+        }
+        Ok(())
     }
 }
 
@@ -623,8 +642,6 @@ struct Selection {
     marker: Vec<u8>,
     /// Once the marker is found: its stream, and the cursor of the last entry of that stream seen.
     found: Option<(String, Cursor)>,
-    /// What was shown last did not end with a newline.
-    mid_line: bool,
 }
 
 impl Selection {
@@ -632,7 +649,6 @@ impl Selection {
         Selection {
             marker: run_marker(invocation).line.into_bytes(),
             found: None,
-            mid_line: false,
         }
     }
 
@@ -653,7 +669,6 @@ impl Selection {
                 let line = line_of(entry);
                 if !line.is_empty() {
                     output::show(out, &line)?;
-                    self.mid_line = !line.ends_with(b"\n");
                 }
             }
             _ => {}
@@ -726,7 +741,7 @@ fn show_followed(selection: &mut Selection, follower: &mut dyn Follower, out: &m
 
 /// Writes what the run wrote that the follower had not delivered, after the journal is synced: `query`'s
 /// lines after the stream's last line shown or, when the follower never met the marker, after `from`,
-/// searched for the marker once more. Where neither read met the marker, the note ([`NO_MARKER`]).
+/// searched for the marker once more. The answer is whether either read met the marker.
 fn rest(
     journal: &dyn Journal,
     query: &[Match],
@@ -734,19 +749,14 @@ fn rest(
     mut selection: Selection,
     draws: &mut Reservation,
     out: &mut dyn Write,
-    exit_recorded: bool,
-) -> Result<()> {
+) -> Result<bool> {
     journal.sync()?;
     let after = selection.found.as_ref().map_or(from, |(_, last)| Some(last));
     let mut entries = journal.read_after(Scope::Output, query, after, Budget::Unbounded.start(), draws)?;
     while let Some(entry) = entries.next()? {
         selection.show(&entry, out)?;
     }
-    // A wait that found no exit is reported as its own error, not with a note beside it.
-    if selection.found.is_none() && exit_recorded {
-        output::show(out, NO_MARKER.as_bytes())?;
-    }
-    Ok(())
+    Ok(selection.found.is_some())
 }
 
 /// `entry`'s line, as the bytes the journal holds, if it has one, ended as the program ended it: an

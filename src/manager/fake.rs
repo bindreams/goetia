@@ -16,13 +16,14 @@ use crate::backend::{
     RunHandle, Scan, ScanEntry, Standing, Unnamed, WriteOutcome,
 };
 use crate::blob::{self, Blob};
-use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{Error, Reason, Result, StartAccount};
+use crate::decide::{ExternalConfig, Outcome, Recovery};
+use crate::error::{AccountKey, Error, Reason, Result, StartAccount};
 use crate::manager::budget;
 use crate::manager::flow;
 use crate::manager::{
     Budget, DaemonStatus, Exit, Installed, LogTail, RunInFlight, ServiceManager, State, Status, Step, TaskStatus,
 };
+use crate::message::{Label, Message};
 use crate::spec::{DaemonFields, DaemonKind, DaemonSpec, Id, ServiceFields, ServiceSpec, User};
 
 /// The fake's own artifact marker, deliberately not any real backend's
@@ -125,8 +126,6 @@ struct RunScript {
     writes: Option<(PathBuf, String)>,
     /// The marker prefix and line the run's log carries, as a systemd task's does.
     marker: Option<(&'static str, String)>,
-    /// What `begin_run` writes to its notes writer.
-    note: Option<String>,
     begin_fails: Option<Failure>,
     wait_fails: Option<Failure>,
 }
@@ -151,7 +150,7 @@ struct Store {
     /// Ids with no artifact of their own but some goetia-attributable trace
     /// the platform still applies, each with the backend's own remedy if it
     /// has one — see [`Fake::seed_residual_artifact`].
-    residual: BTreeMap<String, Option<String>>,
+    residual: BTreeMap<String, Option<Recovery>>,
     /// Ids whose artifact this process cannot read at all — see
     /// [`Fake::seed_opaque`]. Consulted before `entries`, because the read
     /// that would have found an entry is the one that failed.
@@ -208,7 +207,7 @@ struct Store {
     /// What each of those asks was told.
     read_ahead: Vec<bool>,
     /// What `installed` warns of at an id, if seeded: see [`Fake::seed_installed_warning`].
-    installed_warnings: BTreeMap<String, String>,
+    installed_warnings: BTreeMap<String, Message>,
     prepared: Vec<(Vec<Step>, Budget)>,
     /// The log that the next waited start of an id fails with: see [`Fake::seed_start_not_started`].
     not_started: BTreeMap<String, LogTail>,
@@ -232,10 +231,7 @@ impl Store {
         if let User::Name(user) = &spec.common().user
             && self.unresolvable.contains(user)
         {
-            return Err(Error::AccountLookup {
-                detail: format!("account `{user}` cannot be resolved (seeded)"),
-                source: None,
-            });
+            return Err(Error::no_account(AccountKey::Name(user.clone())));
         }
         Ok(())
     }
@@ -277,9 +273,10 @@ impl Store {
         Error::Undetermined {
             id: id.as_str().to_string(),
             reason: Box::new(opaque_reason()),
-            recovery: "re-run with enough privilege to read the artifact; if it is unreadable at \
-                       any privilege level, repair or remove it out of band"
-                .to_string(),
+            recovery:
+                "Run the command with enough privilege to read the artifact. If it is unreadable at any privilege \
+                       level, repair or remove it out of band"
+                    .into(),
         }
     }
 }
@@ -424,10 +421,10 @@ impl Fake {
     /// [`Fake::seed_residual_artifact`] for a backend that has its own remedy for the residue
     /// (systemd's names the leftover paths): `status` and the ownership gate carry `recovery`
     /// instead of [`crate::decide::foreign_recovery`].
-    pub fn seed_residual_recovery(&self, id: &str, recovery: &str) {
+    pub fn seed_residual_recovery(&self, id: &str, recovery: Recovery) {
         self.seed_residual_artifact(id);
         let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.residual.insert(id.to_string(), Some(recovery.to_string()));
+        state.residual.insert(id.to_string(), Some(recovery));
     }
 
     /// Test-only seeding: make `id`'s artifact unreadable to this process —
@@ -557,11 +554,13 @@ impl Fake {
         state.installed_fails.insert(id.to_string(), Failure(Arc::new(error)));
     }
 
-    /// Test-only seeding: reading back what is installed at `id` warns with `line`, as a Windows task's does when
+    /// Test-only seeding: reading back what is installed at `id` warns with `text`, as a Windows task's does when
     /// the account it is registered for cannot be looked up.
-    pub fn seed_installed_warning(&self, id: &str, line: &str) {
+    pub fn seed_installed_warning(&self, id: &str, text: &str) {
         let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.installed_warnings.insert(id.to_string(), line.to_string());
+        state
+            .installed_warnings
+            .insert(id.to_string(), Message::said(Label::Warning, text));
     }
 
     /// Test-only seeding: `begin_install` asks whether the install writes, as SCM's does to ask for a password
@@ -677,11 +676,6 @@ impl Fake {
     /// space, and a marker glued to a line ends with 32 hex digits.
     pub fn seed_run_marker(&self, id: &str, prefix: &'static str, line: &str) {
         self.script_run(id, |script| script.marker = Some((prefix, line.to_string())));
-    }
-
-    /// Test-only seeding: a request to run the task `id` writes `text` to its notes writer.
-    pub fn seed_run_note(&self, id: &str, text: &str) {
-        self.script_run(id, |script| script.note = Some(text.to_string()));
     }
 
     /// Test-only seeding: the request to run the task `id` fails with what `error` makes.
@@ -869,6 +863,7 @@ fn lost(ids: &BTreeSet<String>, verb: &str, id: &Id) -> Result<()> {
             request: format!("fake {verb} {id}"),
             reached: false,
             note: None,
+            hints: Vec::new(),
             source: std::io::Error::other("lost (seeded)").into(),
         });
     }
@@ -1054,6 +1049,7 @@ impl crate::backend::Backend for Fake {
                 return Err(Error::Invalid {
                     daemon: spec.common().id.to_string(),
                     message: "unfit for install (seeded)".to_string(),
+                    hints: Vec::new(),
                     source: None,
                 });
             }
@@ -1286,7 +1282,9 @@ impl crate::backend::Backend for Fake {
                 log,
                 failed: Box::new(Error::NotStarted {
                     id: id.to_string(),
-                    account: StartAccount::NoProcess { keep_alive: false },
+                    account: StartAccount::Manager(Box::new(Error::RawOs {
+                        os: std::io::Error::other("it exited at once"),
+                    })),
                 }),
             });
         }
@@ -1369,7 +1367,7 @@ impl crate::backend::Backend for Fake {
 
     /// Recorded as `begin_run`, once the gate has passed. Leaves the task's state alone: a run of the
     /// Fake is its script ([`Fake::seed_run_exit`]), not a process.
-    fn begin_run(&self, snapshot: Artifact, _reservation: &mut (), notes: &mut dyn std::io::Write) -> Result<FakeRun> {
+    fn begin_run(&self, snapshot: Artifact, _reservation: &mut ()) -> Result<FakeRun> {
         let id = snapshot.id();
         let mut state = self.state.lock().expect("Fake mutex poisoned");
         state.calls.push(("begin_run", id.as_str().to_string()));
@@ -1377,9 +1375,6 @@ impl crate::backend::Backend for Fake {
         let script = state.run_scripts.get(id.as_str()).cloned().unwrap_or_default();
         if let Some(failure) = &script.begin_fails {
             return Err(failure.0());
-        }
-        if let Some(note) = &script.note {
-            crate::manager::output::show(notes, note.as_bytes())?;
         }
         let log = script.writes.map(|(path, text)| {
             // What the run appends is after the length measured here, which is before it was requested.

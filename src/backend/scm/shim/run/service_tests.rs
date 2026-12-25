@@ -32,7 +32,7 @@ use crate::backend::scm::shim::run::os::fake::{
     AskReply, ChannelCall, FAKE_LOGS, FakeGuard, FakeProcess, KillReply, NO_THREAD, OPEN_LOG_FAILED, Op, ProcessCall,
     TreeWaitReply, WaitReply, WaiterEnd, tree_kill_refused, wait_failed, wait_failed_with_code,
 };
-use crate::backend::scm::shim::run::stop_bus::{PROGRESS_PERIOD, StopEvent, WaitEnd};
+use crate::backend::scm::shim::run::stop_bus::{AskWith, PROGRESS_PERIOD, StopEvent, WaitEnd};
 use crate::backend::scm::shim::run::test_support::{
     assert_failures, assert_one_failure, began, chained, fallback_refused_failure, not_found, supervisor,
     tree_refused_failure,
@@ -846,7 +846,7 @@ fn stopped_pass(plan: StopPlan, process: FakeProcess) -> (PassOutcome, Vec<WaitE
 #[skuld::test]
 fn a_stop_over_a_daemon_that_exited_by_itself_carries_its_exit_code_and_is_clean() {
     let ask = StopPlan::AskAndWait {
-        event: cosca::CtrlEvent::CtrlC,
+        ask: AskWith::Console(cosca::CtrlEvent::CtrlC),
         timeout: Some(Duration::from_secs(30)),
     };
     // Gone when the stop is seen, whichever plan.
@@ -1180,11 +1180,11 @@ fn a_run_reports_the_hint_of_its_stop_action_for_what_ended_it() {
 
 // The host that can ask -----------------------------------------------------------------------------------------------
 
-/// A stop that asks goes through a copy of the host (cosca's proxy), which runs the host's `main`: a host
+/// A console event goes through a copy of the host (cosca's proxy), which runs the host's `main`: a host
 /// that did not call `init_helpers` first is refused, with the error naming the call, and not restarted.
 #[skuld::test]
-fn a_host_that_did_not_initialise_is_refused_when_the_stop_asks() {
-    let stop = refuse_unready_host(&spec(), false).expect_err("a stop that asks needs the proxy");
+fn a_host_that_did_not_initialise_is_refused_when_the_stop_sends_a_console_event() {
+    let stop = refuse_unready_host(&spec(), false).expect_err("a console event needs the proxy");
 
     assert_eq!(stop.reported, Reported::Refused);
     assert!(
@@ -1199,9 +1199,9 @@ fn a_host_that_initialised_is_not_refused() {
     refuse_unready_host(&spec(), true).expect("a host that called `init_helpers`");
 }
 
-/// A stop that asks nothing needs no proxy: `kill` and `wm-close` are not refused, and neither is a task.
+/// A stop that sends no console event needs no proxy: `kill` and `wm-close` are not refused, and neither is a task.
 #[skuld::test]
-fn a_host_that_did_not_initialise_is_not_refused_when_the_stop_asks_nothing() {
+fn a_host_that_did_not_initialise_is_not_refused_when_the_stop_sends_no_console_event() {
     refuse_unready_host(&kill_spec(), false).expect("`send-signal: kill` asks nothing");
     refuse_unready_host(
         &stopping_by(StopAction {
@@ -1210,7 +1210,7 @@ fn a_host_that_did_not_initialise_is_not_refused_when_the_stop_asks_nothing() {
         }),
         false,
     )
-    .expect("`send-signal: wm-close` asks nothing yet");
+    .expect("`send-signal: wm-close` goes through no proxy");
     refuse_unready_host(
         &crate::testing::task(ID, vec!["C:/daemon.exe".to_string()], None),
         false,
@@ -1684,7 +1684,7 @@ fn undetermined(source: Error) -> Error {
     Error::Undetermined {
         id: ID.to_string(),
         reason: Box::new(source),
-        recovery: "resolve that failure and re-run".to_string(),
+        recovery: "resolve that failure and re-run".into(),
     }
 }
 
@@ -1701,10 +1701,12 @@ fn a_gone_service_a_missing_marker_and_an_undecodable_spec_are_refused() {
         Err(Error::Invalid {
             daemon: ID.to_string(),
             message: "id is not valid".to_string(),
+            hints: Vec::new(),
             source: None,
         }),
         Err(Error::Step {
             what: "read the spec".to_string(),
+            hints: Vec::new(),
             source: Box::new(Error::NotInstalled { id: ID.to_string() }),
         }),
         Err(Error::Kept(std::sync::Arc::new(Error::NotInstalled {
@@ -1765,6 +1767,7 @@ fn a_read_that_did_not_complete_is_a_restartable_failure_naming_the_read() {
     let io = std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32);
     let read = Err(Error::Step {
         what: "read the spec".to_string(),
+        hints: Vec::new(),
         source: Box::new(undetermined(Error::Os {
             what: r"enumerate HKLM\SYSTEM\CurrentControlSet\Services\x\Parameters".to_string(),
             path: None,
@@ -1794,6 +1797,7 @@ fn a_read_that_did_not_complete_is_a_restartable_failure_naming_the_read() {
 fn a_definite_os_error_is_a_restartable_failure_carrying_it() {
     let read = Err(Error::Step {
         what: "read the spec".to_string(),
+        hints: Vec::new(),
         source: Box::new(Error::Os {
             what: r"read HKLM\SYSTEM\CurrentControlSet\Services\x\Parameters".to_string(),
             path: None,

@@ -12,8 +12,9 @@ use crate::backend::scm::parameters::Parameters;
 use crate::backend::scm::test_support::{blob_of, registered_task, task_host, task_spec, task_spec_as};
 use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
-use crate::error::Error;
+use crate::error::{AccountKey, Error};
 use crate::manager::{Exit, Installed, State, Status};
+use crate::message::Styling;
 use crate::spec::{AccountId, DaemonSpec, Protocol, User};
 use windows::Win32::System::TaskScheduler::{TASK_STATE_READY, TASK_STATE_RUNNING};
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
@@ -184,16 +185,13 @@ fn knowing(known: &'static [(&'static str, &'static str)]) -> impl Fn(&str, Opti
             .iter()
             .find(|(known, _)| *known == name)
             .map(|(_, sid)| sid_text(sid))
-            .ok_or_else(|| Error::AccountLookup {
-                detail: format!("cannot resolve SID for account `{name}`"),
-                source: None,
-            })
+            .ok_or_else(|| Error::no_account(AccountKey::Name(name.to_owned())))
     }
 }
 
 fn denied(name: &str) -> Error {
     Error::os(
-        format!("resolve SID for account `{name}`"),
+        format!("look up account {name}"),
         io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32),
     )
 }
@@ -439,10 +437,10 @@ fn a_read_whose_account_could_not_be_checked_warns_naming_the_task_and_the_failu
         .unwrap();
 
     assert_eq!(
-        unchecked.warning,
+        unchecked.warning.map(|warning| warning.compose(Styling::Plain)),
         Some(format!(
-            "warning: the account the task `nightly` is registered for could not be checked, so it is taken to be \
-             the one its user names: {}",
+            "[WARNING] The account the task `nightly` is registered for could not be checked, so goetia takes it to \
+             be the one its user names: {}\n",
             denied(OLD_SID).report()
         ))
     );

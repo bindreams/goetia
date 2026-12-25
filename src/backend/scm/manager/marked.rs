@@ -6,7 +6,6 @@
 //! for the lock or a password. A service that another program deletes after the last look is not waited for: the create
 //! then fails with Windows' 1072.
 
-use std::io::{self, Write};
 use std::thread;
 use std::time::Duration;
 
@@ -16,6 +15,7 @@ use super::{held_service, open_to_classify, registry, service_undetermined};
 use crate::error::{Error, RecordHolder, Result};
 use crate::manager::Budget;
 use crate::manager::budget::Deadline;
+use crate::message::{Label, Message, notice};
 use crate::spec::Id;
 
 /// What SCM has at an id, to an install.
@@ -84,7 +84,7 @@ pub(super) fn gate<W: FnOnce() -> Result<bool>>(id: &Id, writes: W) -> Result<Wr
         id.as_str(),
         || look(id),
         writes,
-        || say_waiting(id.as_str(), &mut io::stderr()),
+        || notice(&waiting_notice(id.as_str())),
         || pause(*limit.get_or_insert_with(|| Budget::DEFAULT.start())),
     )
 }
@@ -123,9 +123,11 @@ fn gate_over<S, W: FnOnce() -> Result<bool>>(
     Ok(Writes::Asked(answer))
 }
 
-/// Writes the notice to `out`, ignoring a failed write: a closed stderr must not fail a wait that succeeds.
-fn say_waiting(id: &str, out: &mut impl Write) {
-    let _ = writeln!(out, "waiting for Windows to finish removing the old service `{id}`");
+fn waiting_notice(id: &str) -> Message {
+    Message::said(
+        Label::Info,
+        format!("waiting for Windows to finish removing the old service `{id}`"),
+    )
 }
 
 /// The pace of [`gate`]'s looks. Each look decides; the pace only keeps the loop from spinning.

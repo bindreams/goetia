@@ -91,7 +91,7 @@ fn status_all(mgr: &dyn ServiceManager, json: bool, out: &mut dyn Write, err: &m
 
     match &index {
         Some(index) => {
-            // An unusable entry is a `warning:` here, not an `error:` line.
+            // An unusable entry is a warning here, not an error.
             print_unusable_warnings(&index.unusable, err);
             print_undetermined_warnings(&index.undetermined, err);
             print_daemons(&report, out);

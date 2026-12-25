@@ -3,7 +3,7 @@
 //! by the shim integration tests.
 
 use super::*;
-use crate::backend::scm::shim::run::os::fake::{ChannelCall, FakeGuard, HOLD_FAILED};
+use crate::backend::scm::shim::run::os::fake::{ChannelCall, FakeGuard, HOLD_FAILED, HOLD_HINT};
 use crate::backend::scm::shim::run::test_support::chained;
 use crate::error::Error;
 
@@ -42,6 +42,15 @@ fn log_over(fake: &FakeGuard) -> Log {
 #[skuld::test]
 fn failure_line_is_the_id_in_brackets_then_the_message() {
     assert_eq!(failure_line("svc", "boom"), "goetia-shim[svc]: boom");
+}
+
+/// A text from elsewhere cannot start a line of its own, or command the terminal the log is read on.
+#[skuld::test]
+fn failure_line_escapes_esc_and_lf() {
+    assert_eq!(
+        failure_line("svc", "a\ngoetia-shim[other]: b\u{1b}[2J"),
+        r"goetia-shim[svc]: a\u{a}goetia-shim[other]: b\u{1b}[2J"
+    );
 }
 
 #[skuld::test]
@@ -212,8 +221,8 @@ fn a_default_log_that_cannot_be_held_is_reported_to_the_event_log_once_and_lines
     );
 }
 
-/// What the shim says of a default log it could not hold is the hold's own, and promises nothing of what the
-/// opens that follow will meet.
+/// What the shim says of a default log it could not hold is the hold's own and ends in what to do about it, and
+/// promises nothing of what the opens that follow will meet.
 #[skuld::test]
 fn the_hold_of_the_default_log_says_what_it_met_and_nothing_of_what_follows() {
     let fake = FakeGuard::new();
@@ -226,7 +235,7 @@ fn the_hold_of_the_default_log_says_what_it_met_and_nothing_of_what_follows() {
     assert_eq!(
         fake.take_failures(),
         vec![format!(
-            "goetia-shim[svc]: hold the default log {}: {HOLD_FAILED}",
+            "goetia-shim[svc]: hold the default log {}: {HOLD_FAILED}. {HOLD_HINT}",
             default.display()
         )]
     );

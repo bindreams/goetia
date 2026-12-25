@@ -10,8 +10,9 @@ use std::sync::Arc;
 use super::*;
 use crate::backend::scm::parameters::Stray;
 use crate::backend::scm::test_support::{SHIM_HEX, blob_of};
-use crate::error::{PromptAbsence, PromptError};
+use crate::error::{AccountKey, PromptAbsence, PromptError};
 use crate::manager::{RunInFlight, ServiceManager};
+use crate::message::{Label, Message, Styling};
 use crate::shim::{CheckPermissions, HostCommand, SweepFailure};
 use crate::spec::{AccountId, DaemonFields, DaemonSpec, Restart, ServiceFields, ServiceSpec, User};
 use crate::testing::groups::{Group, scm_group};
@@ -171,15 +172,15 @@ fn the_scm_undetermined_recovery_names_both_causes_and_not_uninstall() {
         assert_eq!(id, "x");
         let reason = reason.report().to_string();
         assert!(reason.contains("open service `x`"), "{raw}: {reason}");
-        assert!(recovery.contains("re-run"), "{raw}: {recovery}");
         assert_eq!(
-            recovery.contains("re-run as Administrator"),
-            wants_elevation,
-            "{raw}: {recovery}"
-        );
-        assert!(
-            !recovery.contains("uninstall"),
-            "{raw}: uninstall certifies ownership this read never established: {recovery}"
+            recovery,
+            if wants_elevation {
+                "Run the command as Administrator"
+            } else {
+                "Resolve that failure and run the command again"
+            }
+            .into(),
+            "{raw}"
         );
     }
 }
@@ -298,11 +299,7 @@ fn an_aggregate_undetermined_entry_has_a_null_name_and_names_its_count() {
                 name, None,
                 "one entry stands for 3 ids, so there is no single id to name"
             );
-            assert_eq!(
-                reason.to_string(),
-                unreadable_notice(3),
-                "the entry carries the notice verbatim"
-            );
+            assert_eq!(reason, unreadable_notice(3), "the entry carries the notice verbatim");
         }
         other => panic!("services goetia could not classify establish neither presence nor absence: {other:?}"),
     }
@@ -320,7 +317,7 @@ fn an_aggregate_standing_for_one_service_names_it() {
             assert_eq!(name.as_deref(), Some("MsSecFlt"));
             assert_eq!(
                 reason,
-                named_unreadable_notice(one.detail, one.recovery.as_deref()),
+                named_unreadable_notice(one.detail, one.recovery),
                 "the entry carries the notice verbatim"
             );
         }
@@ -345,7 +342,7 @@ fn a_named_entry_carries_the_remedy_the_errno_earned_not_elevation() {
     };
     let reason = reason.to_string();
     assert!(
-        reason.contains("resolve that failure and re-run"),
+        reason.contains("Resolve that failure and run the command again"),
         "a failure that was not a denial gets the remedy `undetermined` chose for it: {reason}"
     );
     assert!(
@@ -373,7 +370,7 @@ fn a_named_entry_offers_the_same_remedy_status_renders() {
         };
         let reason = reason.to_string();
         assert!(
-            reason.contains(&recovery),
+            reason.contains(recovery.text()),
             "`list` and `status` answer one condition once (access_denied={access_denied}): {reason}"
         );
     }
@@ -429,8 +426,10 @@ fn a_named_entry_does_not_carry_the_aggregate_claim() {
     );
     // What it does still have to say: ownership is unknown, not refused, and how to clear it — the
     // denied case's remedy here, since that is the failure `denied` builds.
-    assert!(reason.contains("unknown"), "{reason}");
-    assert!(reason.contains("re-run as Administrator"), "{reason}");
+    assert_eq!(
+        reason,
+        r"failed to open HKLM\...\MsSecFlt\Parameters: denied, so whether this service is one of goetia's is unknown. Run the command as Administrator"
+    );
 }
 
 /// The `Undetermined` `read_parameters` actually builds is split into the cause and the remedy it
@@ -455,7 +454,9 @@ fn a_failed_parameters_read_keeps_its_rendered_cause() {
         r"failed to open HKLM\SYSTEM\CurrentControlSet\Services\MsSecFlt\Parameters: denied"
     );
     assert!(
-        carried.recovery.is_some_and(|r| r.contains("re-run as Administrator")),
+        carried
+            .recovery
+            .is_some_and(|r| r == "Run the command as Administrator".into()),
         "the remedy the errno earned travels with the cause"
     );
 }
@@ -466,6 +467,7 @@ fn a_failed_parameters_read_keeps_its_rendered_cause() {
 fn a_wrapped_parameters_read_failure_keeps_the_inner_cause_and_remedy() {
     let wrapped = Error::Step {
         what: "read the parameters".to_string(),
+        hints: Vec::new(),
         source: Box::new(undetermined(
             "MsSecFlt",
             Error::os("read the key", std::io::Error::other("unreadable")),
@@ -480,7 +482,9 @@ fn a_wrapped_parameters_read_failure_keeps_the_inner_cause_and_remedy() {
         "read the parameters: failed to read the key: unreadable"
     );
     assert!(
-        parts.recovery.is_some_and(|r| r.contains("re-run as Administrator")),
+        parts
+            .recovery
+            .is_some_and(|r| r == "Run the command as Administrator".into()),
         "the remedy of the inner `Undetermined` travels"
     );
 }
@@ -493,46 +497,24 @@ fn no_aggregate_entry_is_emitted_when_nothing_was_unreadable() {
     assert!(unreadable_aggregate(Vec::new()).is_none());
 }
 
+/// The count covers every read that failed, so it names no cause, and offers elevation only to a command
+/// that did not run as Administrator. A named entry has one cause, and the remedy [`undetermined`] chose for it. Both are one sentence and a hint.
 #[skuld::test]
-fn unreadable_notice_is_one_line_and_says_what_it_stands_for() {
-    // The wording carries the honest part of this diagnostic — that ownership
-    // is *unknown*, not that the services are foreign — so pin it rather than
-    // let a later reword quietly turn it into a reassuring lie.
+fn an_unreadable_notice_says_what_it_stands_for_and_its_remedy_is_a_hint() {
     let denied = denied("MsSecFlt");
-    let one = named_unreadable_notice(denied.detail, denied.recovery.as_deref()).to_string();
-    assert!(
-        !one.contains("could not be inspected"),
-        "a named entry is about its own service, not about a count of them: {one}"
+    let printed = |reason: Reason| Message::new(Label::Warning, |sink| reason.write_to(sink)).compose(Styling::Plain);
+    assert_eq!(
+        printed(named_unreadable_notice(denied.detail, denied.recovery)),
+        "[WARNING] Failed to open HKLM\\...\\MsSecFlt\\Parameters: denied, so whether this service is one of \
+         goetia's is unknown.\n\
+         Hint: Run the command as Administrator.\n"
     );
-
-    let many = unreadable_notice(3);
-    assert!(many.contains("3 services "), "plural noun: {many}");
-    assert!(many.contains("unknown for them"), "plural pronoun: {many}");
-    assert!(
-        many.contains("may be missing"),
-        "an entry that names nobody cannot say the list is complete: {many}"
+    assert_eq!(
+        printed(unreadable_notice(3)),
+        "[WARNING] 3 services could not be inspected: their registry `Parameters` could not be read. Whether they are \
+         goetia's is unknown, so a goetia daemon may be missing from this list.\n\
+         Hint: If the command did not run as Administrator, run it as Administrator.\n"
     );
-
-    // Each offers a remedy, but not the same one, and the difference is the point: the count has no
-    // errno to condition on and hedges, while the named entry has exactly one and uses it.
-    assert!(
-        many.contains("re-running elevated"),
-        "a count can still offer the usual remedy: {many}"
-    );
-    assert!(
-        one.contains("re-run as Administrator"),
-        "one denied read earns the remedy `undetermined` chose for it: {one}"
-    );
-
-    for text in [&one, &many] {
-        assert!(!text.contains('\n'), "must stay one line: {text}");
-        // `list` counts every non-`NotFound` failure, so naming denial as *the* cause would assert
-        // something this never established — see `unreadable_notice`'s own doc comment.
-        assert!(
-            !text.contains("access denied"),
-            "the count covers failures that were not denials: {text}"
-        );
-    }
 }
 
 /// SCM has the service open, so a registry that finds its key gone disagrees with SCM: the read
@@ -629,7 +611,7 @@ fn a_failed_start_names_the_blob_read_error_that_made_it_strict() {
     let e = || {
         Error::os(
             "start `frpc`",
-            std::io::Error::other("service stopped before reaching Running"),
+            std::io::Error::other("the service stopped with exit code 2"),
         )
     };
 
@@ -644,7 +626,7 @@ fn a_failed_start_names_the_blob_read_error_that_made_it_strict() {
     )
     .report()
     .to_string();
-    assert!(strict.contains("service stopped before reaching Running"), "{strict}");
+    assert!(strict.contains("the service stopped with exit code 2"), "{strict}");
     assert!(strict.contains("could not be read"), "{strict}");
     assert!(strict.contains("invalid blob JSON: EOF"), "{strict}");
 }
@@ -659,10 +641,10 @@ fn a_failed_start_judged_without_its_blob_says_so_and_the_blob_is_searched() {
     let start_failed = || {
         Error::os(
             "start `frpc`",
-            std::io::Error::other("service stopped before reaching Running"),
+            std::io::Error::other("the service stopped with exit code 2"),
         )
     };
-    let tail = ": failed to start `frpc`: service stopped before reaching Running";
+    let tail = ": failed to start `frpc`: the service stopped with exit code 2";
 
     for (kind, words) in [
         (
@@ -684,7 +666,7 @@ fn a_failed_start_judged_without_its_blob_says_so_and_the_blob_is_searched() {
         .to_string();
         assert_eq!(
             said,
-            format!("{words} (blob: invalid blob JSON: EOF){tail}"),
+            format!("{words} (goetia's metadata cannot be used: invalid blob JSON: EOF){tail}"),
             "{kind:?}"
         );
 
@@ -942,6 +924,37 @@ fn a_refusal_forgets_the_answer_of_its_account_or_every_answer_when_it_names_non
     assert_eq!(*prompt.asked.lock().unwrap(), ["alice", "bob", "alice", "alice", "bob"]);
 }
 
+/// The account's server may not answer. That is a lookup that failed: the account is not known to be gone, and every
+/// answer is forgotten. The test ends the lookup.
+#[skuld::test]
+fn a_refused_accounts_lookup_that_does_not_answer_has_failed() {
+    let host = command(r"C:\app\app.exe");
+    let (provider, _) = FakeProvider::new(host.clone(), host);
+    let prompt = identity::Stated::answering(vec![Ok("first".to_owned()), Ok("second".to_owned())]);
+    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());
+    let id = Id::try_from("frpc").unwrap();
+    let password = || {
+        let sid = crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, 1001]);
+        mgr.password(&id, DaemonKind::Service, "alice", || Ok(sid)).unwrap()
+    };
+    assert_eq!(password(), Answer::Asked);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let caller = std::thread::current().id();
+    let soon = Budget::Bounded(Duration::from_millis(50)).start();
+
+    let missing = mgr.logon_refused_over(soon, move || {
+        // A lookup on the caller's own thread could only be waited for.
+        if std::thread::current().id() != caller {
+            _ = held.recv();
+        }
+        Err(Error::no_account(AccountKey::Name("alice".to_owned())))
+    });
+
+    assert_eq!(missing, None);
+    assert_eq!(password(), Answer::Asked);
+    drop(release);
+}
+
 /// With a prompt there to ask, an install of a daemon whose account needs no password reads nothing ahead and asks
 /// nobody: LocalSystem, a built-in or a virtual account, as a `protocol: native` or a `protocol: plain` service, and a
 /// task of a built-in.
@@ -1131,8 +1144,11 @@ fn a_failed_cleanup_of_a_standalone_host_promises_no_retry() {
         .report()
         .to_string();
 
-    assert!(said.contains("were not cleaned up"), "{said}");
-    assert!(!said.contains("Re-run"), "{said}");
+    assert_eq!(
+        said,
+        "`frpc` was deleted, but the shim files it used were not cleaned up. Nothing is retried, since no shim provider \
+         of this program sweeps a folder: failed to list the running processes: failed"
+    );
 }
 
 /// A provider that cannot `preview` (its shim is not embedded) still has a folder, which an uninstall
@@ -1172,6 +1188,7 @@ fn an_unnamed_provider_folder_is_no_failed_cleanup_and_is_context_for_one() {
     let unknown = || {
         Some(Error::Step {
             what: "the folder of this program's shim provider could not be determined".to_string(),
+            hints: Vec::new(),
             source: Box::new(Error::ShimPathRelative {
                 path: PathBuf::from("host.exe"),
             }),
@@ -1222,7 +1239,7 @@ fn a_provider_whose_folder_and_sweep_fail_alike_is_reported_once_with_no_retry()
         .report()
         .to_string();
 
-    assert!(!said.contains("Re-run"), "{said}");
+    assert!(!said.contains("again to retry"), "{said}");
     assert_eq!(said.matches("which is not an absolute path").count(), 1, "{said}");
     assert!(!said.contains("could not be determined"), "{said}");
 }
@@ -1241,7 +1258,7 @@ fn a_stop_error_says_when_the_process_could_not_be_waited_for() {
         said.contains("`frpc`'s process") && said.contains("access denied"),
         "{said}"
     );
-    assert!(said.contains("goetia stopped waiting"), "{said}");
+    assert!(said.contains("`frpc` did not report stopped within 1s"), "{said}");
 }
 
 /// The words of a `stop` whose process could not be held, and the failure to hold it, which is a
@@ -1393,7 +1410,7 @@ fn a_failed_hold_keeps_the_class_of_the_goetia_error_the_read_carried() {
     let read = Error::Undetermined {
         id: "frpc".to_string(),
         reason: Box::new(Error::os("read", std::io::Error::other("SCM did not answer"))),
-        recovery: "re-run".to_string(),
+        recovery: "re-run".into(),
     };
 
     let error = hold_failed(&Id::try_from("frpc").unwrap(), std::io::Error::other(read));
@@ -1412,88 +1429,162 @@ fn an_unconfirmed_stop_names_the_process_scm_still_named_and_is_a_wait_timeout()
 
     assert_eq!(
         error.report().to_string(),
-        "goetia could not hold `frpc`'s process before the time ran out (SCM still named process 4242, which was \
-         gone), so it cannot confirm that the service's process exited, whether or not SCM reports the service \
-         stopped: `frpc` did not report stopped within 5s: goetia stopped waiting. The \
-         request was not cancelled, so `frpc` may still reach stopped; `goetia daemon status frpc` shows the \
-         manager's current view. Allow longer with `--timeout <duration>`, or wait indefinitely with `--no-timeout`."
+        "SCM still named process 4242, which was gone, when the time ran out, so goetia cannot confirm that the process \
+         of `frpc` exited: `frpc` did not report stopped within 5s. The request was not cancelled, so it may still get there. \
+         Run `goetia daemon status frpc` to see its state. Wait longer with `--timeout <duration>` or `--no-timeout`"
     );
     assert!(error.is_indeterminate());
 }
 
 // uninstall's failures ================================================================================================
 
-fn uninstall_failure(state: &UninstallFailure) -> String {
-    uninstall_failed(
-        &Id::try_from("frpc").unwrap(),
-        state,
-        Error::os("stop `frpc`", std::io::Error::other("does not accept STOP")),
-    )
-    .report()
-    .to_string()
-}
-
+/// What each state of a failed uninstall says it left, and the hints, over a cause that is the same in all: a state
+/// claims only what holds in it.
+/// - An untouched service is not said to be stopped or disabled, and a failed `ChangeServiceConfig` is not documented to
+///   change nothing.
+/// - A retry reads the `disabled` an earlier `uninstall` left, which is not the original type.
+/// - `goetia daemon kill` is named only where the service may not have stopped, and never for a failed hold, which is
+///   goetia's own failure.
+/// - `sc.exe stop` of a service already stopping is refused.
+/// - Another `uninstall` is not advised over a daemon that may still run: it fails the same way.
 #[skuld::test]
-fn a_stop_failure_leaves_the_service_disabled_and_names_the_previous_start_type_and_its_command() {
-    for (previous, wants) in [
+fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
+    use ServiceStartType::{AutoStart, BootStart, Disabled, OnDemand, SystemStart};
+
+    let again = "Run `goetia daemon uninstall frpc` again";
+    let kill = "If the service does not accept STOP, run `goetia daemon kill frpc`";
+    let disabled = "`frpc` was not deleted and is now disabled, so `goetia daemon start frpc` fails";
+    let marked = |goes: &str| {
+        format!(
+            "`frpc` was already marked for deletion by someone else, so `uninstall` did not disable or delete it. It is \
+             removed once {goes}"
+        )
+    };
+    let no_hold = "The service's process could not be held to wait for its exit";
+    let keep = |command: &str| format!("To keep the service, run `{command}` to set its start type again");
+    let enable = keep("goetia daemon enable frpc");
+    let hold = |marked, stop, previous| UninstallFailure::HoldFailed { marked, stop, previous };
+
+    let mut rows = vec![
         (
-            ServiceStartType::AutoStart,
-            ("automatic", "`goetia daemon enable frpc`"),
+            UninstallFailure::Untouched,
+            "`frpc` was not deleted and nothing about it was changed".to_string(),
+            vec![again.to_string()],
         ),
-        (ServiceStartType::OnDemand, ("manual", "`goetia daemon disable frpc`")),
+        (
+            UninstallFailure::DisableFailed,
+            "`frpc` was not deleted, and its start type may have changed".to_string(),
+            vec![again.to_string()],
+        ),
+        (
+            UninstallFailure::Stop { previous: None },
+            disabled.to_string(),
+            vec![again.to_string(), format!("{kill} first")],
+        ),
+        (
+            UninstallFailure::Delete {
+                previous: Some(AutoStart),
+            },
+            "`frpc` is stopped and disabled, but was not deleted. Its start type was automatic".to_string(),
+            vec![again.to_string(), enable.clone()],
+        ),
+        (
+            UninstallFailure::Delete { previous: None },
+            "`frpc` is stopped and disabled, but was not deleted".to_string(),
+            vec![again.to_string()],
+        ),
+        (
+            UninstallFailure::AlreadyMarked,
+            marked("it stops and its last handle closes"),
+            vec![kill.to_string()],
+        ),
+        (
+            hold(false, StopSent::None, Some(AutoStart)),
+            format!("{disabled}. Its start type was automatic. No STOP was sent. {no_hold}"),
+            vec![
+                format!("{again}. If it fails the same way, run `sc.exe stop frpc` first"),
+                enable.clone(),
+            ],
+        ),
+        (
+            hold(false, StopSent::UnderWay, None),
+            format!("{disabled}. The service was already stopping, so no STOP was sent. {no_hold}"),
+            vec!["Wait until the service has stopped, then run `goetia daemon uninstall frpc` again".to_string()],
+        ),
+        (
+            hold(true, StopSent::Maybe, None),
+            format!(
+                "{}. A STOP was sent and refused, and may have been delivered. None was sent after it. {no_hold}",
+                marked("it stops and its last handle closes")
+            ),
+            vec![format!(
+                "{again}. If it fails the same way, run `sc.exe stop frpc` first"
+            )],
+        ),
+        (
+            UninstallFailure::DaemonMayRun {
+                previous: Some(AutoStart),
+                marked: false,
+            },
+            format!(
+                "{disabled}. Its start type was automatic. `uninstall` fails the same way while SCM holds the record of \
+                 this stop"
+            ),
+            vec![
+                "If you know that the daemon's processes are gone, run `sc.exe delete frpc`".to_string(),
+                enable.clone(),
+            ],
+        ),
+        (
+            UninstallFailure::DaemonMayRun {
+                previous: None,
+                marked: true,
+            },
+            marked("its last handle closes"),
+            Vec::new(),
+        ),
+    ];
+    for (previous, was, restore) in [
+        (AutoStart, "Its start type was automatic", enable.clone()),
+        (
+            OnDemand,
+            "Its start type was manual",
+            keep("goetia daemon disable frpc"),
+        ),
+        (
+            SystemStart,
+            "Its start type was system",
+            keep("sc.exe config frpc start= system"),
+        ),
+        (
+            BootStart,
+            "Its start type was boot",
+            keep("sc.exe config frpc start= boot"),
+        ),
+        (
+            Disabled,
+            "Its original start type is unknown, because an earlier `uninstall` probably disabled it",
+            "To keep the service, run `goetia daemon enable frpc` or `goetia daemon disable frpc` to set a start type"
+                .to_string(),
+        ),
     ] {
-        let text = uninstall_failure(&UninstallFailure::Stop {
-            previous: Some(previous),
-        });
-        assert!(text.contains("does not accept STOP"), "{previous:?}: {text}");
-        assert!(text.contains("NOT deleted"), "{previous:?}: {text}");
-        assert!(text.contains("disabled"), "{previous:?}: {text}");
-        assert!(
-            text.contains(&format!("start type was {}", wants.0)),
-            "{previous:?}: {text}"
+        rows.push((
+            UninstallFailure::Stop {
+                previous: Some(previous),
+            },
+            format!("{disabled}. {was}"),
+            vec![again.to_string(), format!("{kill} first"), restore],
+        ));
+    }
+
+    for (state, text, hints) in rows {
+        let cause = Error::os("stop `frpc`", std::io::Error::other("no answer"));
+        let error = uninstall_failed(&Id::try_from("frpc").unwrap(), &state, cause);
+        let hints: String = hints.iter().map(|hint| format!(". {hint}")).collect();
+        assert_eq!(
+            error.report().to_string(),
+            format!("{text}: failed to stop `frpc`: no answer{hints}")
         );
-        assert!(text.contains(wants.1), "{previous:?}: {text}");
-        assert!(text.contains("goetia daemon uninstall frpc"), "{previous:?}: {text}");
-        assert!(text.contains("goetia daemon kill frpc"), "{previous:?}: {text}");
-        assert!(!text.contains("as it was"), "nothing is restored: {previous:?}: {text}");
-    }
-}
-
-#[skuld::test]
-fn a_stop_failure_with_an_unknown_previous_start_type_omits_it() {
-    let text = uninstall_failure(&UninstallFailure::Stop { previous: None });
-    assert!(text.contains("does not accept STOP"), "{text}");
-    assert!(text.contains("NOT deleted"), "{text}");
-    assert!(text.contains("disabled"), "{text}");
-    assert!(text.contains("goetia daemon uninstall frpc"), "{text}");
-    assert!(text.contains("goetia daemon kill frpc"), "{text}");
-    for absent in ["start type was", "goetia daemon enable", "sets it again"] {
-        assert!(!text.contains(absent), "`{absent}` has nothing to name: {text}");
-    }
-}
-
-/// A retry reads the `disabled` an earlier `uninstall` left, which is not the original type.
-#[skuld::test]
-fn a_previous_start_type_of_disabled_is_not_presented_as_the_original() {
-    for text in [
-        uninstall_failure(&UninstallFailure::Stop {
-            previous: Some(ServiceStartType::Disabled),
-        }),
-        uninstall_failure(&UninstallFailure::Delete {
-            previous: Some(ServiceStartType::Disabled),
-        }),
-    ] {
-        assert!(text.contains("NOT deleted"), "{text}");
-        assert!(text.contains("original start type is unknown"), "{text}");
-        assert!(text.contains("earlier `uninstall`"), "{text}");
-        assert!(text.contains("`goetia daemon enable frpc`"), "{text}");
-        assert!(text.contains("`goetia daemon disable frpc`"), "{text}");
-        for absent in ["start type was", "sets it again", "sc.exe"] {
-            assert!(
-                !text.contains(absent),
-                "`{absent}` misleads for a disabled service: {text}"
-            );
-        }
     }
 }
 
@@ -1501,66 +1592,6 @@ fn a_previous_start_type_of_disabled_is_not_presented_as_the_original() {
 fn is_not_found_io_matches_the_actor_open_error_for_a_gone_service() {
     assert!(is_not_found_io(&std::io::Error::from_raw_os_error(1060)));
     assert!(!is_not_found_io(&std::io::Error::from_raw_os_error(5)));
-}
-
-#[skuld::test]
-fn a_delete_failure_says_stopped_disabled_not_deleted_and_names_the_previous_start_type() {
-    let text = uninstall_failure(&UninstallFailure::Delete {
-        previous: Some(ServiceStartType::AutoStart),
-    });
-    assert!(text.contains("does not accept STOP"), "the cause leads: {text}");
-    assert!(text.contains("stopped and disabled"), "{text}");
-    assert!(text.contains("NOT deleted"), "{text}");
-    assert!(text.contains("goetia daemon uninstall frpc"), "{text}");
-    assert!(text.contains("start type was automatic"), "{text}");
-    assert!(text.contains("`goetia daemon enable frpc`"), "{text}");
-    assert!(!text.contains("goetia daemon kill"), "the service is stopped: {text}");
-
-    let unknown = uninstall_failure(&UninstallFailure::Delete { previous: None });
-    assert!(unknown.contains("NOT deleted"), "{unknown}");
-    assert!(!unknown.contains("start type was"), "{unknown}");
-}
-
-#[skuld::test]
-fn a_failure_before_anything_was_touched_claims_no_change_to_the_service() {
-    let text = uninstall_failure(&UninstallFailure::Untouched);
-    assert!(
-        text.contains("`frpc` was NOT deleted and nothing about it was changed"),
-        "{text}"
-    );
-    assert!(
-        text.contains("Re-run `goetia daemon uninstall frpc` to retry"),
-        "{text}"
-    );
-    assert!(text.contains("does not accept STOP"), "{text}");
-    for stale in ["disabled", "stopped", "goetia daemon enable", "goetia daemon start"] {
-        assert!(
-            !text.contains(stale),
-            "`{stale}` is false when nothing was touched: {text}"
-        );
-    }
-}
-
-#[skuld::test]
-fn a_failed_disable_claims_only_that_the_service_was_not_deleted() {
-    let text = uninstall_failure(&UninstallFailure::DisableFailed);
-    assert!(text.contains("`frpc` was NOT deleted"), "{text}");
-    assert!(
-        text.contains("Re-run `goetia daemon uninstall frpc` to retry"),
-        "{text}"
-    );
-    assert!(text.contains("does not accept STOP"), "{text}");
-    for unproven in [
-        "nothing about it was changed",
-        "unchanged",
-        "is now disabled",
-        "stopped",
-    ] {
-        assert!(
-            !text.contains(unproven),
-            "a failed ChangeServiceConfig is not documented as all-or-nothing: {text}"
-        );
-    }
 }
 
 #[skuld::test]
@@ -1579,90 +1610,6 @@ fn a_denied_service_manager_open_is_named_as_the_managers() {
         "{report}"
     );
     assert!(!report.contains("to service"), "{report}");
-}
-
-/// A marked service whose stop failed claims no disable and names `kill`.
-#[skuld::test]
-fn a_stop_failure_on_a_marked_service_names_who_marked_it_and_claims_no_disable() {
-    let text = uninstall_failure(&UninstallFailure::AlreadyMarked);
-    assert!(text.contains("does not accept STOP"), "{text}");
-    assert!(
-        text.contains("`frpc` could not be stopped. It was already marked for deletion by someone else"),
-        "{text}"
-    );
-    assert!(text.contains("`uninstall` did not delete it"), "{text}");
-    assert!(
-        text.contains("removed once it stops and its last handle closes"),
-        "{text}"
-    );
-    assert!(text.contains("goetia daemon kill frpc"), "{text}");
-    assert!(!text.contains("changed nothing"), "a STOP may have been sent: {text}");
-    for stale in ["NOT deleted", "disabled", "goetia daemon enable", "goetia daemon start"] {
-        assert!(!text.contains(stale), "`{stale}` is false for a marked service: {text}");
-    }
-}
-
-/// A failed hold is goetia's own failure, never the service's refusal of STOP or whoever marked it, so
-/// none of the stop-failure texts or `kill` appears, whatever goetia knows of a STOP, marked or not.
-#[skuld::test]
-fn a_failed_hold_blames_neither_the_service_nor_whoever_marked_it_and_names_no_kill() {
-    for stop in [StopSent::None, StopSent::Maybe, StopSent::UnderWay] {
-        for (marked, previous) in [(false, Some(ServiceStartType::AutoStart)), (false, None), (true, None)] {
-            let text = uninstall_failure(&UninstallFailure::HoldFailed { marked, stop, previous });
-            // A marked service is said to be marked by someone else, which is a fact, not a blame.
-            let by_someone = if marked {
-                "by someone else, so `uninstall`"
-            } else {
-                "by someone else"
-            };
-            for stale in ["could not be stopped", by_someone, "goetia daemon kill"] {
-                assert!(
-                    !text.contains(stale),
-                    "`{stale}` is false for a hold failure: {stop:?}, {marked}: {text}"
-                );
-            }
-            assert_eq!(
-                text.contains("sc.exe stop"),
-                stop != StopSent::UnderWay,
-                "`sc.exe stop` of a service already stopping is refused: {stop:?}: {text}"
-            );
-        }
-    }
-}
-
-/// The service is stopped and the shim could not end the daemon's tree: `kill` does nothing to a stopped
-/// service, a re-run fails the same, and the message says how to go on if the tree is known gone.
-#[skuld::test]
-fn an_uninstall_over_an_incomplete_stop_says_it_left_the_service_stopped_disabled_and_not_deleted() {
-    let text = uninstall_failure(&UninstallFailure::DaemonMayRun {
-        previous: Some(ServiceStartType::AutoStart),
-        marked: false,
-    });
-    assert!(text.contains("could not end the daemon's process tree"), "{text}");
-    assert!(text.contains("may still be running"), "{text}");
-    assert!(text.contains("NOT deleted and is now disabled"), "{text}");
-    assert!(text.contains("goetia daemon enable frpc"), "{text}");
-    assert!(text.contains("fails the same"), "{text}");
-    assert!(text.contains("sc.exe delete frpc"), "{text}");
-    for stale in ["goetia daemon kill", "could not be stopped", "to retry"] {
-        assert!(
-            !text.contains(stale),
-            "`{stale}` is false or useless for a stopped service: {text}"
-        );
-    }
-}
-
-#[skuld::test]
-fn an_uninstall_over_an_incomplete_stop_of_a_marked_service_does_not_claim_a_disable() {
-    let text = uninstall_failure(&UninstallFailure::DaemonMayRun {
-        previous: None,
-        marked: true,
-    });
-    assert!(text.contains("may still be running"), "{text}");
-    assert!(text.contains("already marked for deletion"), "{text}");
-    for stale in ["NOT deleted", "disabled", "goetia daemon kill", "sc.exe delete"] {
-        assert!(!text.contains(stale), "`{stale}` is false for a marked service: {text}");
-    }
 }
 
 // What an uninstall decides before the stop and after the delete ------------------------------------------------------
@@ -2135,10 +2082,7 @@ fn an_account_that_is_no_user_is_refused_before_the_password() {
             assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");
             if name.contains("no-such-account") {
                 let text = err.to_string();
-                assert!(
-                    text.contains("user.name") && text.contains(name),
-                    "quotes the manifest's field: {text}"
-                );
+                assert!(text.contains(&format!("user `{name}` was not found")), "{text}");
             }
         }
     }
@@ -2275,12 +2219,7 @@ fn begin_run_of_a_service_is_not_a_task() {
         (Parameters::default(), None),
     );
 
-    match crate::backend::Backend::begin_run(
-        &Scm::new(),
-        WindowsSnapshot::Service(snapshot),
-        &mut (),
-        &mut Vec::new(),
-    ) {
+    match crate::backend::Backend::begin_run(&Scm::new(), WindowsSnapshot::Service(snapshot), &mut ()) {
         Err(Error::NotATask { id }) => assert_eq!(id, "frpc"),
         Err(other) => panic!("{other:?}"),
         Ok(_) => panic!("a service began a run"),
@@ -2298,10 +2237,7 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
     const ALICE: &str = "S-1-5-21-1-2-3-1001";
     const BOB: &str = "S-1-5-21-1-2-3-1002";
     const NOBODY: &str = "S-1-5-21-1-2-3-999999";
-    let missing = || Error::AccountLookup {
-        detail: "no such account".to_owned(),
-        source: None,
-    };
+    let missing = || Error::no_account(AccountKey::Name("gone".to_owned()));
     let unanswered = || Error::os("look up", std::io::Error::other("no domain controller"));
     let by_id = |sid: &str| User::Id(AccountId::Sid(sid.to_owned()));
     // The name of the blob's account.
@@ -2366,7 +2302,7 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
             .report()
             .to_string();
         assert!(
-            refused.contains("check the account the service `frpc` is registered for")
+            refused.contains("could not check the account the service `frpc` is registered for")
                 && refused.contains("no domain controller"),
             "{live} for {user:?}: {refused}"
         );
@@ -2398,4 +2334,15 @@ fn the_registered_account_is_kept_only_for_a_hosted_service_whose_account_change
         accounts_kept_before_change(true, &new, unanswered).is_err(),
         "not known to be the same"
     );
+}
+
+/// The error for the service `frpc` whose registered account cannot be checked.
+#[cfg(feature = "cli")]
+pub(crate) fn unchecked_account() -> Error {
+    let id = Id::try_from("frpc").unwrap();
+    let unreachable = |_: &User| Err(Error::os("reach a domain controller", std::io::Error::other("denied")));
+    shown_account(&id, Some(r".\bob".to_string()), &User::Root, unreachable, |_, _| {
+        panic!("no account was looked up")
+    })
+    .expect_err("an account that could not be checked is an error")
 }

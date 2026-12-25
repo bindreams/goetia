@@ -310,7 +310,7 @@ mod windows {
             io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32),
         ));
 
-        let Error::Step { what, source } = &refused else {
+        let Error::Step { what, source, .. } = &refused else {
             panic!("expected a refusal, got {refused:?}");
         };
         assert!(what.contains(r"C:\Goetia") && what.contains("appeared"), "{what}");

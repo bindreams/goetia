@@ -29,7 +29,7 @@ use crate::backend::scm::test_support::{
 use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
 use crate::elevation::test_support::process_user_sid;
-use crate::error::{OwnFolderKind, PromptAbsence, PromptError};
+use crate::error::{AccountKey, Hint, OwnFolderKind, PromptAbsence, PromptError};
 use crate::manager::{ServiceManager, State};
 use crate::spec::{AccountId, DaemonKind, User};
 use crate::testing::groups::{Group, scm_group};
@@ -40,6 +40,10 @@ fn id() -> Id {
 
 const PATH: &str = r"\Goetia\nightly";
 const ID: &str = "nightly";
+
+/// What is said of an account change that failed after it deleted the old task.
+const NOT_RECREATED: &str =
+    "`nightly` is not installed: its old task was removed, and installing it as another account failed";
 
 fn blob(spec: &DaemonSpec) -> Blob {
     Blob {
@@ -494,7 +498,7 @@ fn linked_records() -> (TempDir, Runs) {
 fn records_link(runs: &Runs) -> (Error, String) {
     let path = runs.dir().to_path_buf();
     let message = format!(
-        "{} is a link, which goetia did not make; uninstalling the task removes it",
+        "the records folder {} is a link, which goetia did not make",
         path.display()
     );
     (Error::RecordsDirLink { path }, message)
@@ -528,8 +532,7 @@ fn linked_runs() -> (TempDir, Runs) {
 fn runs_link(runs: &Runs) -> (Error, String) {
     let path = runs.dir().parent().unwrap().to_path_buf();
     let message = format!(
-        "refusing to make a folder in {}: it is a link, which goetia did not make; delete the link and reinstall \
-         every task",
+        "refusing to make a folder in {}: it is a link, which goetia did not make",
         path.display()
     );
     let expected = Error::OwnFolderLink {
@@ -559,8 +562,7 @@ fn just_made_by_create() -> Refused {
     std::fs::create_dir(&target).unwrap();
     junction(&made, &target);
     let message = format!(
-        "refusing to make a folder in {}: it is a link, which goetia did not make; delete the link (goetia makes the \
-         folder again) and run the command again",
+        "refusing to make a folder in {}: it is a link, which goetia did not make",
         made.display()
     );
     let result = open_to_everyone().create_in_made(&made.join("next"));
@@ -581,8 +583,7 @@ fn judged_parent_by_create() -> Refused {
     make_mount_point(&parent, &target);
     let shown = display_path(&judged);
     let message = format!(
-        "refusing to make a folder in {}: it is not the folder goetia checked, {}; it, or a link on the way to it, \
-         changed since. Install again to check it as it is now",
+        "refusing to make a folder in {}: it, or a link on the way to it, changed since goetia checked it ({})",
         parent.display(),
         shown.display()
     );
@@ -600,10 +601,7 @@ fn host_by_refusal() -> Refused {
     let target = root.path().join("target");
     std::fs::create_dir(&target).unwrap();
     junction(&host, &target);
-    let message = format!(
-        "refusing the service host {}: it is a link; register the file it leads to",
-        host.display()
-    );
+    let message = format!("refusing the service host {}: it is a link", host.display());
     let result = refuse_host_link(&host);
     (root, result, Error::ShimHostLink { path: host }, message)
 }
@@ -1004,10 +1002,7 @@ fn a_task_whose_user_was_created_again_is_deleted_and_created_for_the_new_accoun
     let lookup = |name: &str, _: Option<Written<'_>>| match name {
         "alice" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1002])),
         "S-1-5-21-1-2-3-1001" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1001])),
-        _ => Err(Error::AccountLookup {
-            detail: format!("cannot resolve SID for account `{name}`"),
-            source: None,
-        }),
+        _ => Err(Error::no_account(AccountKey::Name(name.to_owned()))),
     };
     let decided = decide::decide(
         &Ownership::Ours {
@@ -1333,16 +1328,18 @@ fn a_failure_after_the_delete_says_what_it_left() {
             )
             .unwrap_err();
 
-        let Error::Step { what, source } = &failed else {
+        let Error::Step { what, source, .. } = &failed else {
             panic!("armed={armed}: a failure after the delete is told as what it left: {failed:?}")
         };
-        assert!(what.contains("old task") && what.contains("already removed"), "{what}");
-        assert!(what.contains("nothing is installed"), "{what}");
-        assert!(what.contains("re-run install"), "{what}");
+        assert_eq!(what, NOT_RECREATED);
         assert_eq!(
-            what.contains("goetia daemon enable nightly"),
-            armed,
-            "armed={armed}: only a task that was armed is told to be enabled: {what}"
+            failed.hints(),
+            [Hint::new(if armed {
+                "Install again, then run `goetia daemon enable nightly`: the old task was armed"
+            } else {
+                "Install again"
+            })],
+            "armed={armed}: only a task that was armed is told to be enabled"
         );
         assert!(matches!(**source, Error::Os { .. }), "{source:?}");
         assert!(failed.report().to_string().contains("denied"), "{}", failed.report());
@@ -1374,10 +1371,7 @@ fn a_failure_after_the_delete_says_what_it_left() {
     let Error::Step { what, .. } = &failed else {
         panic!("a failure after the delete is told as what it left: {failed:?}")
     };
-    assert!(
-        what.contains("already removed") && what.contains("re-run install"),
-        "{what}"
-    );
+    assert_eq!(what, NOT_RECREATED);
     assert!(
         failed.report().to_string().contains("run records"),
         "{}",
@@ -1422,14 +1416,16 @@ fn a_failure_after_the_delete_names_enable_only_where_there_is_a_schedule_to_arm
             )
             .unwrap_err();
 
-        let Error::Step { what, .. } = &failed else {
-            panic!("a failure after the delete is told as what it left: {failed:?}")
-        };
         assert_eq!(
-            what.contains("goetia daemon enable"),
-            names_enable,
-            "a schedule to arm: {names_enable}: {what}"
+            failed.to_string(),
+            "`nightly` is not installed: its old task was removed, and installing it as another account failed"
         );
+        let hint = if names_enable {
+            "Install again, then run `goetia daemon enable nightly`: the old task was armed"
+        } else {
+            "Install again"
+        };
+        assert_eq!(failed.hints(), [Hint::new(hint)], "a schedule to arm: {names_enable}");
         fake.finish();
     }
 }
@@ -1975,7 +1971,7 @@ fn a_running_task_with_its_pin_held_is_refused_as_running() {
         .unwrap_err();
 
     assert!(matches!(refused, Error::AccountChangeRunning { .. }), "{refused:?}");
-    assert!(refused.to_string().contains("goetia daemon stop"), "{refused}");
+    assert!(refused.report().to_string().contains("goetia daemon stop"), "{refused}");
     assert_eq!(
         fake.calls(),
         [
@@ -2041,12 +2037,12 @@ fn what_the_records_will_refuse_is_refused_before_the_delete() {
     let cases: [(&str, &str, Is); 5] = [
         (
             "a link at the records directory",
-            "is a link, which goetia did not make; uninstalling the task removes it",
+            "is a link, which goetia did not make. Uninstall the task, which removes the link",
             |e, dir| matches!(e, Error::RecordsDirLink { path } if *path == records_dir(dir)),
         ),
         (
             "a link at runs",
-            "is a link, which goetia did not make; delete the link and reinstall every task",
+            "is a link, which goetia did not make. Delete the link and install every task again",
             |e, dir| {
                 matches!(e, Error::OwnFolderLink { path, kind: OwnFolderKind::Runs }
                     if path == records_dir(dir).parent().unwrap())
@@ -2059,12 +2055,12 @@ fn what_the_records_will_refuse_is_refused_before_the_delete() {
         ),
         (
             "a link at the log",
-            "is a link, which goetia did not make; delete it and install the daemon again",
+            "is a link, which goetia did not make. Delete it, then install the daemon again",
             |e, _| matches!(e, Error::Os { .. }),
         ),
         (
             "a delete pending at the log",
-            "is being deleted while something still has it open",
+            "is being deleted while a run of the daemon, or a program reading the log, still has it open",
             |e, _| matches!(e, Error::Os { .. }),
         ),
     ];
@@ -2826,7 +2822,7 @@ fn a_raced_create_and_a_raced_update_are_raced() {
 
 /// What a write says when Task Scheduler answers an update of a task it still shows, unchanged, that there is none.
 const LISTED_BUT_MISSING: &str = "Task Scheduler shows the task `\\Goetia\\nightly`, but says it does not exist when asked \
-                                  to update it: re-run the command";
+                                  to update it. Run the command again";
 
 /// Task Scheduler refuses a registration because a task is there to a create, or gone to an update. The next read
 /// is to show that change: if it shows what goetia read before, the write fails, for another turn would get the same
@@ -2846,7 +2842,7 @@ fn a_refused_registration_is_raced_only_if_the_next_read_differs() {
     .clone();
     assert_ne!(changed, read, "the change is made");
     let missing_but_there = "Task Scheduler says there is no task `\\Goetia\\nightly`, but says there is one when asked \
-                             to create it: re-run the command";
+                             to create it. Run the command again";
     // (case, the snapshot written over, what the next read finds, the error; `None` for `Raced`)
     let cases = [
         ("a create, still no task", None, None, Some(missing_but_there)),
@@ -3446,8 +3442,14 @@ fn arming_is_refused_naming(snapshot: &TaskSnapshot, armed: bool, registered: &s
 
     let text = refused.report().to_string();
     assert!(
-        text.contains(registered) && text.contains("install --force"),
-        "names the registered account and the remedy: {text}"
+        text.ends_with(&format!(
+            "`{}` is registered for `{registered}`, which is not the account its user names now. Run `goetia daemon \
+             install --force` with the manifest of `{}` to register the task for the account its `user:` names. If that account does not exist, \
+             change `user:` first",
+            id(),
+            id()
+        )),
+        "{text}"
     );
     assert_eq!(fake.calls(), [], "nothing was sent to Task Scheduler");
 }
@@ -3739,7 +3741,7 @@ fn arming_fails_when_the_account_cannot_be_looked_up() {
         let (_dir, runs) = records();
         let unanswered = |name: &str, _: Option<Written<'_>>| -> Result<Sid> {
             Err(Error::os(
-                format!("resolve SID for account `{name}`"),
+                format!("look up account {name}"),
                 std::io::Error::other("the domain controller did not answer"),
             ))
         };
@@ -3795,8 +3797,8 @@ fn enable_of_a_task_still_shown_that_task_scheduler_calls_missing_fails() {
     fake.finish();
 }
 
-/// Under the marker ([`unfinished_change`]) `enable` and `disable` refuse before the password is asked for, send
-/// nothing to Task Scheduler and leave the marker.
+/// Under the marker (`UNFINISHED_CHANGE`) `enable` and `disable` refuse before the password is asked for, send nothing to
+/// Task Scheduler and leave the marker.
 fn arming_is_refused_while_the_marker_stands(armed: bool) {
     let spec = task_spec(Some("30 3 * * *"));
     let (_dir, runs) = made_records();
@@ -3811,8 +3813,10 @@ fn arming_is_refused_while_the_marker_stands(armed: bool) {
 
     let text = refused.report().to_string();
     assert!(
-        text.contains("`nightly` is being, or did not finish being, installed or uninstalled")
-            && text.contains("goetia daemon uninstall nightly"),
+        text.ends_with(
+            "`nightly`: an install or uninstall of it is under way or did not finish. If nothing is doing that now, \
+             run `goetia daemon install --force` with the manifest of `nightly` or `goetia daemon uninstall nightly`"
+        ),
         "{text}"
     );
     assert_eq!(fake.calls(), [], "nothing was sent to Task Scheduler");
@@ -3890,13 +3894,11 @@ fn a_running_daemon_is_not_retyped_and_a_stopped_one_is() {
     for (old, text) in [
         (
             DaemonKind::Service,
-            "`nightly` is running as a service, and changing it to a task removes it first: run `goetia daemon stop \
-             nightly`, then re-run install",
+            "`nightly` is running as a service, and changing it to a task removes it first",
         ),
         (
             DaemonKind::Task,
-            "`nightly` is running as a task, and changing it to a service removes it first: run `goetia daemon stop \
-             nightly`, then re-run install",
+            "`nightly` is running as a task, and changing it to a service removes it first",
         ),
     ] {
         let refused = refuse_running(&id, old, State::Running).unwrap_err();

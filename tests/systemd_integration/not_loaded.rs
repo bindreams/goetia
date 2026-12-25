@@ -48,13 +48,14 @@ fn a_unit_systemd_has_not_loaded_is_never_reported_stopped(#[fixture(systemd_gro
     mgr.uninstall(&Id::try_from(guard.id()).unwrap(), RunInFlight::Stop)
         .expect("uninstall from the host");
 
+    let unusable = format!("[WARNING] `{}` is installed but unusable: ", guard.id());
     for (args, says) in [
         (
             &["daemon", "status", guard.id()][..],
-            format!("error: {}: ", guard.id()),
+            format!("[ERROR] Failed to read the status of `{}`: ", guard.id()),
         ),
-        (&["daemon", "status"], format!("warning: {}", guard.id())),
-        (&["daemon", "list"], format!("warning: {}", guard.id())),
+        (&["daemon", "status"], unusable.clone()),
+        (&["daemon", "list"], unusable),
     ] {
         let output = goetia_seeing(&unit, args);
         let (stdout, stderr) = (

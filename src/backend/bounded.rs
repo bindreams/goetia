@@ -27,8 +27,9 @@ pub(crate) use spares::test_hook;
 pub(crate) use spares::{Reaper, Reservation};
 
 use crate::backend::unreaped::release_unreaped;
-use crate::error::{Chain, within};
+use crate::error::{Chain, Pieces, within};
 use crate::manager::budget::{Budget, Deadline};
+use crate::message::{Label, Message, notice};
 use cosca::identity::Liveness;
 
 // command =============================================================================================================
@@ -157,9 +158,9 @@ pub(crate) enum Role {
     /// temp files, read once it has exited, taken from the verb's reservation.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Query,
-    /// A read no verb counted — launchd's `status` and `list`. As [`Role::Query`], but its files are
-    /// made on the spot, never drawn from a reservation; failing to make one sends nothing.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A read no verb counted: launchd's `status` and `list`, and systemd's look for the cause of a failed start. As
+    /// [`Role::Query`], but its files are made on the spot, never drawn from a reservation; failing to make one sends
+    /// nothing.
     UncountedQuery,
     /// A request that says on stderr when the manager has it: `issued` holds once it has. Until
     /// then the wait is unbounded; only after it does the deadline apply, and killing the child
@@ -234,8 +235,8 @@ impl Ready {
             Role::AnnouncedRequest(_) => {
                 Ready::Listener(reservation.listener().map_err(not_run("thread to read its output"))?)
             }
-            _ if role.files() > 0 => Ready::File(reservation.file().map_err(not_run("temp file for its output"))?),
-            _ => Ready::File(spares::make_file().map_err(not_run("temp file for its output"))?),
+            _ if role.files() > 0 => Ready::File(reservation.file().map_err(not_run("temporary file for its output"))?),
+            _ => Ready::File(spares::make_file().map_err(not_run("temporary file for its output"))?),
         })
     }
 
@@ -409,7 +410,7 @@ fn waited_out(
                 if fate == Fate::Kill
                     && let Some(warning) = end_left(&child, refused_for)
                 {
-                    eprintln!("{warning}");
+                    notice(&warning);
                 }
                 reaper.reap(child);
             })));
@@ -481,31 +482,30 @@ fn end(child: &cosca::Child, bound: Duration) -> Ended {
 /// [`end`] for the child of a [`Left`]: what to say on stderr if either kill failed. It says which
 /// failed and what became of the other, not what became of the child: the tree kill may have ended the
 /// root, and the child is released to its reaper either way.
-fn end_left(child: &cosca::Child, bound: Duration) -> Option<String> {
+fn end_left(child: &cosca::Child, bound: Duration) -> Option<Message> {
     let Ended { root, tree } = end(child, bound);
     let refused = match root {
         Ok(_) => {
             let tree = tree.err()?;
-            return Some(format!(
-                "warning: the root of a request left running was killed or had exited, but the kill of its tree failed: {}",
-                Chain(&tree)
+            return Some(Message::of(
+                Label::Warning,
+                &Pieces::new()
+                    .text("the root of a request left running was killed or had exited, but the kill of its tree failed: ")
+                    .cause(&tree),
             ));
         }
         Err(refused) => refused,
     };
-    let said = match tree {
-        Ok(()) => format!(
-            "warning: the kill of a request left running failed, and its tree was sent the kill: {}",
-            Chain(&refused)
-        ),
-        Err(tree) => format!(
-            "warning: the kill of a request left running failed, and the kill of its tree failed too: {}; \
-             the tree: {}",
-            Chain(&refused),
-            Chain(&tree)
-        ),
+    let said = Pieces::new().text("the kill of a request left running failed, and ");
+    let said = match &tree {
+        Ok(()) => said.text("its tree was sent the kill: ").cause(&refused),
+        Err(tree) => said
+            .text("the kill of its tree failed too: ")
+            .cause(&refused)
+            .text("; the tree: ")
+            .cause(tree),
     };
-    Some(said)
+    Some(Message::of(Label::Warning, &said))
 }
 
 /// How [`kill_root`] ended the root.

@@ -93,7 +93,7 @@ impl Real {
     }
 
     /// Spawn, then read both streams to their end on the calling thread: goetia makes no thread and
-    /// no temp file, and cosca 0.10's spawn makes no thread. The child's own `TasksMax` slot is what
+    /// no temp file, and cosca's spawn makes no thread. The child's own `TasksMax` slot is what
     /// nothing here can reserve: see `systemd::manager::systemctl::Held::of`.
     fn to_completion(&self, args: &[&str]) -> Result<Finished, ClientError> {
         let mut cmd = cosca::run(self.argv(args));

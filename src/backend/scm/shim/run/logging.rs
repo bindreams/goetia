@@ -34,7 +34,7 @@ use super::os::{Channels, LogKind, Real, Severity};
 use super::service::TABLE_NAME;
 use crate::backend::scm::default_log;
 use crate::backend::scm::folder::{logs_folder, program_data};
-use crate::error::{Chain, Result};
+use crate::error::{Result, escape, log_line};
 
 /// The shim's failure log: composes the two channels for one service run. One shim serves one
 /// service, so one daemon log path.
@@ -95,10 +95,7 @@ impl Log {
                 };
                 log.failure(
                     TABLE_NAME,
-                    &format!(
-                        "no log file: the machine's %ProgramData% could not be located: {}",
-                        e.report()
-                    ),
+                    &log_line("no log file: the machine's %ProgramData% could not be located: ", e, ""),
                 );
                 log
             }
@@ -124,7 +121,10 @@ impl Log {
         {
             self.event_log_only(
                 Severity::Error,
-                &failure_line(id, &format!("hold the default log {}: {}", path.display(), Chain(&e))),
+                &failure_line(
+                    id,
+                    &log_line(format!("hold the default log {}: ", path.display()), &e, ""),
+                ),
             );
         }
         self.default_open.store(true, Ordering::Release);
@@ -227,13 +227,18 @@ impl Log {
     }
 }
 
+/// One line of the log and of the Event Log: a line feed in `message` starts no line of its own.
 fn failure_line(id: &str, message: &str) -> String {
-    format!("goetia-shim[{id}]: {message}")
+    format!("goetia-shim[{id}]: {}", escape(message))
 }
 
 /// An open of the log file `path` that failed with `e`, and what `consequence` says it costs.
 fn log_open_failed(path: &Path, e: &std::io::Error, consequence: &str) -> String {
-    format!("open log file {}: {} ({consequence})", path.display(), Chain(e))
+    log_line(
+        format!("open log file {}: ", path.display()),
+        e,
+        format!(" ({consequence})"),
+    )
 }
 
 /// The files to try for a line, in order, with the kind of each: the daemon's own log when its spec sets

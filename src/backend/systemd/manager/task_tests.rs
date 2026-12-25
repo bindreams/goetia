@@ -8,6 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::super::UNIT_DIR;
 use super::super::busctl::Busctl;
+use super::super::getent::Getent;
 use super::super::journal::fake::Fake as JournalFake;
 use super::super::journal::{DEACTIVATED, Entry as JournalEntry, MAIN_PROCESS_EXITED, STARTING};
 use super::super::manager_tests::QuarantineSweep;
@@ -18,6 +19,7 @@ use super::*;
 use crate::backend::client::fake::{Entry, Fake, RoleKind, exited, reply};
 use crate::backend::{Backend, Identity, ReadOutcome, ScanEntry};
 use crate::decide::Outcome;
+use crate::error::Hint;
 use crate::manager::conformance::fresh_id;
 use crate::manager::{Exit, State, Step, flow};
 use crate::spec::{Id, ServiceSpec, TaskSpec};
@@ -481,12 +483,13 @@ pub(in crate::backend::systemd::manager) fn enqueued(verb: &str, n: u32) -> Entr
     )
 }
 
-/// A manager over stated `systemctl`, `busctl` and journal.
+/// A manager over stated `systemctl`, `busctl` and journal, that must not reach `getent`.
 pub(in crate::backend::systemd::manager) fn manager(systemctl: &Fake, busctl: Fake, journal: JournalFake) -> Systemd {
     Systemd::with_seams(
         Systemctl::new(Box::new(systemctl.clone()), booted),
         Busctl::new(Box::new(busctl), booted),
         Arc::new(journal),
+        Getent::new(Box::new(Fake::new([]))),
     )
 }
 
@@ -1697,6 +1700,14 @@ fn a_reload_that_fails_arms_the_timer_again_and_is_the_failure(#[fixture(systemd
     armed_again(&id, &without_gate(&fake));
 }
 
+/// The hints of a task that may not be armed.
+fn look_and_arm(id: &str) -> [Hint<'static>; 2] {
+    [
+        Hint::new(format!("Run `goetia daemon status {id}` to see its state")),
+        Hint::new(format!("Run `goetia daemon enable {id}` to arm it")),
+    ]
+}
+
 /// An arming that fails as well leaves the task possibly unarmed: the error says so, how to look and
 /// how to arm it, and why the update failed.
 #[skuld::test]
@@ -1723,8 +1734,7 @@ fn a_failure_after_the_disarming_whose_arming_fails_too_names_the_recovery_and_t
 
     let report = failed.report().to_string();
     assert!(report.contains("may not be armed"), "{report}");
-    assert!(report.contains(&format!("goetia daemon status {id}")), "{report}");
-    assert!(report.contains(&format!("goetia daemon enable {id}")), "{report}");
+    assert_eq!(failed.hints(), look_and_arm(&id));
     assert!(report.contains("reload refused"), "{report}");
     assert!(report.contains("enable refused"), "{report}");
 }
@@ -1737,7 +1747,8 @@ fn an_update_in_doubt_whose_arming_fails_definitively_is_a_definite_failure() {
         id: "x".to_string(),
         awaited: "running",
         waited: Duration::ZERO,
-        recovery: String::new(),
+        note: String::new(),
+        hints: Vec::new(),
     };
     let refused = || Error::os_at("enable", "x.timer", std::io::Error::other("enable refused"));
 
@@ -1769,8 +1780,7 @@ fn a_race_whose_arming_fails_names_the_recovery(#[fixture(systemd_group)] _group
 
     let report = failed.report().to_string();
     assert!(report.contains("may not be armed"), "{report}");
-    assert!(report.contains(&format!("goetia daemon status {id}")), "{report}");
-    assert!(report.contains(&format!("goetia daemon enable {id}")), "{report}");
+    assert_eq!(failed.hints(), look_and_arm(&id));
     assert!(report.contains("enable refused"), "{report}");
 }
 
@@ -1831,8 +1841,7 @@ fn a_disarming_whose_arming_fails_too_names_the_recovery_and_both_causes(#[fixtu
 
     let report = failed.report().to_string();
     assert!(report.contains("may not be armed"), "{report}");
-    assert!(report.contains(&format!("goetia daemon status {id}")), "{report}");
-    assert!(report.contains(&format!("goetia daemon enable {id}")), "{report}");
+    assert_eq!(failed.hints(), look_and_arm(&id));
     assert!(report.contains("disable refused"), "{report}");
     assert!(report.contains("enable refused"), "{report}");
 }
@@ -1941,9 +1950,15 @@ fn a_service_retyped_to_a_task_beside_a_foreign_timer_is_refused_with_nothing_ch
         panic!("{outcome:?}");
     };
     assert!(
-        recovery.contains(&unit_path(&id, UnitKind::Timer).display().to_string())
-            && recovery.contains(&format!("systemctl disable --now {id}.timer")),
-        "the recovery must name the timer, which is what is in the way: {recovery}"
+        recovery
+            .note
+            .as_ref()
+            .is_some_and(|note| note.contains(&unit_path(&id, UnitKind::Timer).display().to_string()))
+            && recovery
+                .hint
+                .text()
+                .contains(&format!("systemctl disable --now {id}.timer")),
+        "the recovery must name the timer, which is what is in the way: {recovery:?}"
     );
     assert_eq!(text_of(&id, UnitKind::Service), Some(job), "the job is unchanged");
     assert_eq!(
@@ -2391,9 +2406,8 @@ fn no_timer_is_not_enabled_and_has_no_next_run() {
     assert_eq!(systemctl.calls().len(), 1, "{:?}", systemctl.calls());
 }
 
-/// A journal that cannot be read is the error: a status that said "never run" would be made up.
-#[skuld::test]
-fn a_task_status_with_an_unreadable_journal_is_the_error() {
+/// The error of a `status` of the task `x` whose journal cannot be read.
+pub(crate) fn unreadable_last_run() -> Error {
     let spec = task_spec("x", "/bin/a", None);
     let mgr = manager(
         &Fake::new([show("inactive", 0)]),
@@ -2401,16 +2415,37 @@ fn a_task_status_with_an_unreadable_journal_is_the_error() {
         JournalFake::unreadable(),
     );
 
-    let e = mgr
-        .status_of(&job_alone(&spec))
-        .expect_err("the journal cannot be read");
+    mgr.status_of(&job_alone(&spec))
+        .expect_err("the journal cannot be read")
+}
+
+/// A journal that cannot be read is the error: a status that said "never run" would be made up.
+#[skuld::test]
+fn a_task_status_with_an_unreadable_journal_is_the_error() {
+    let e = unreadable_last_run();
 
     let report = e.report().to_string();
     assert!(report.contains("no journal"), "{e}");
     assert!(
-        report.contains("run as root or a member of `systemd-journal`"),
+        report.starts_with("could not read the last run of `x` from the system journal: "),
         "{report}"
     );
+}
+
+/// Root can read the journal, so advice to run as root would be wrong there.
+#[skuld::test]
+fn an_unreadable_journal_advises_an_account_only_where_the_account_can_be_the_cause() {
+    for (elevated, hints) in [
+        (
+            false,
+            vec![Hint::new("Run the command as root or as a member of `systemd-journal`")],
+        ),
+        (true, Vec::new()),
+    ] {
+        let e = last_run_unread("x", elevated, Error::blob(String::new()));
+
+        assert_eq!(e.hints(), hints, "elevated: {elevated}");
+    }
 }
 
 /// The state `run` checks before it requests a run is the job's alone: an unreadable journal, which

@@ -1,0 +1,58 @@
+system/goetia.probe.lt.nointerp.onfailure.l1.early.1 = {
+	active count = 0
+	path = /Library/LaunchDaemons/goetia.probe.lt.nointerp.onfailure.l1.early.1.plist
+	type = LaunchDaemon
+	state = spawn scheduled
+
+	program = /private/tmp/ltp/goetia.probe.lt.nointerp.onfailure.l1.early.1/nointerp-program
+	arguments = {
+		/private/tmp/ltp/goetia.probe.lt.nointerp.onfailure.l1.early.1/nointerp-program
+	}
+
+	stdout path = /private/tmp/ltp/goetia.probe.lt.nointerp.onfailure.l1.early.1/out.log
+	stderr path = /private/tmp/ltp/goetia.probe.lt.nointerp.onfailure.l1.early.1/out.log
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => goetia.probe.lt.nointerp.onfailure.l1.early.1
+	}
+
+	domain = system
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 2
+	last exit code = 78: EX_CONFIG
+
+	semaphores = {
+		successful exit => 0
+	}
+
+	resource coalition = {
+		ID = 1491
+		type = resource
+		state = active
+		active count = 1
+		name = goetia.probe.lt.nointerp.onfailure.l1.early.1
+	}
+
+	jetsam coalition = {
+		ID = 1492
+		type = jetsam
+		state = active
+		active count = 1
+		name = goetia.probe.lt.nointerp.onfailure.l1.early.1
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = runatload | inferred program | system service | tle system
+}

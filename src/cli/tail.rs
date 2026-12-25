@@ -1,60 +1,67 @@
 //! The block under a start that did not start: what the daemon's logs gained during it.
 
-use std::io::Write as _;
 use std::path::Path;
 
-use crate::error::{EscapedStream, escape};
+use crate::error::escape;
 use crate::manager::{Excerpt, Line, LogPlace, LogTail, NoLog};
+use crate::message::Message;
 
-/// Prints `log` to `err`, a place after another: a header and its lines, indented, or one line where there are none
-/// to show. The lines are the daemon's text, so nothing of the block is styled.
-pub(crate) fn print_log_tail(err: &mut EscapedStream<'_>, log: &LogTail) {
+/// Puts `log` under `message`, a place after another: a header and its lines, indented under it, or one line where
+/// there are none to show.
+pub(crate) fn push_log_tail(message: &mut Message, log: &LogTail) {
     for excerpt in &log.0 {
-        let _ = err.write_all(block(excerpt).as_bytes());
+        let (header, lines) = block(excerpt);
+        message.push_line(1, &header);
+        for line in lines {
+            message.push_line(2, &shown(line));
+        }
     }
 }
 
-/// `excerpt`'s part of the block. The names in it are escaped here: `err` keeps the layout of what it is given, and a
-/// line feed in a path is no layout.
-fn block(excerpt: &Excerpt) -> String {
+/// `excerpt`'s header, and the lines under it. The names in the header are escaped here: the message keeps the layout
+/// of what it is given, and a line feed in a path is no layout.
+fn block(excerpt: &Excerpt) -> (String, &[Line]) {
     match excerpt {
         Excerpt::File {
             path,
             lines,
             emptied: true,
         } => {
-            let file = file(path);
-            if lines.is_empty() {
-                format!("{file} was emptied or removed during the start\n")
+            let header = if lines.is_empty() {
+                format!("{} was emptied or removed during the start", the_log(path))
             } else {
-                format!(
-                    "last lines of {file}, which was emptied or replaced during the start:\n{}",
-                    indented(lines)
-                )
-            }
+                let file = file(path);
+                format!("Last lines of {file}, which was emptied or replaced during the start:")
+            };
+            (header, lines)
         }
         Excerpt::File {
             path,
             lines,
             emptied: false,
-        } => gained(&file(path), lines),
-        Excerpt::Journal { unit, lines } => gained(&journal(unit), lines),
-        Excerpt::NoLog(NoLog::NativeService { id }) => format!("goetia keeps no log of `{}`\n", escape(id)),
+        } => (gained(&file(path), &the_log(path), lines), lines),
+        Excerpt::Journal { unit, lines } => (gained(&journal(unit), &the_journal(unit), lines), lines),
+        Excerpt::NoLog(NoLog::NativeService { id }) => (format!("Goetia keeps no log of `{}`", escape(id)), &[]),
+        Excerpt::NoLog(NoLog::BeforeProgram) => (
+            "Launchd keeps no output of a launch whose program did not run".to_string(),
+            &[],
+        ),
         Excerpt::Unread { place, error } => {
             let place = match place {
-                LogPlace::File(path) => file(path),
-                LogPlace::Journal { unit } => journal(unit),
+                LogPlace::File(path) => the_log(path),
+                LogPlace::Journal { unit } => the_journal(unit),
             };
-            format!("{place} could not be read: {}\n", error.report())
+            (format!("{place} could not be read: {}", error.report()), &[])
         }
     }
 }
 
-fn gained(place: &str, lines: &[Line]) -> String {
+/// The header of `lines`. `named` is the log's name mid-sentence, `leading` the same name starting a sentence.
+fn gained(named: &str, leading: &str, lines: &[Line]) -> String {
     if lines.is_empty() {
-        format!("{place} gained no lines during the start\n")
+        format!("{leading} gained no lines during the start")
     } else {
-        format!("last lines of {place} since the start:\n{}", indented(lines))
+        format!("Last lines of {named} since the start:")
     }
 }
 
@@ -63,18 +70,22 @@ fn file(path: &Path) -> String {
 }
 
 fn journal(unit: &str) -> String {
-    format!("the journal for {}", escape(unit))
+    format!("the journal for `{}`", escape(unit))
 }
 
-fn indented(lines: &[Line]) -> String {
-    lines.iter().map(indented_line).collect()
+fn the_log(path: &Path) -> String {
+    format!("The log {}", file(path))
 }
 
-fn indented_line(line: &Line) -> String {
+fn the_journal(unit: &str) -> String {
+    format!("The journal for `{}`", escape(unit))
+}
+
+fn shown(line: &Line) -> String {
     let text = String::from_utf8_lossy(&line.bytes);
     match line.cut {
-        Some(left_out) => format!("    {text}... ({left_out} more bytes)\n"),
-        None => format!("    {text}\n"),
+        Some(left_out) => format!("{text}... ({left_out} more bytes)"),
+        None => text.into_owned(),
     }
 }
 

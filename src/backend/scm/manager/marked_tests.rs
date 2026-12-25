@@ -1,6 +1,7 @@
 //! Pure: nothing here asks SCM.
 
 use super::*;
+use crate::message::Styling;
 
 const ALL_STATES: [ServiceState; 7] = [
     ServiceState::Stopped,
@@ -225,15 +226,9 @@ fn the_wait_looks_again_until_its_limit_is_over() {
 }
 
 #[skuld::test]
-fn the_wait_names_the_old_service_and_ignores_a_closed_stderr() {
-    let mut out = Vec::new();
-
-    say_waiting("x", &mut out);
-    // No room: every write fails.
-    say_waiting("x", &mut [0u8; 0].as_mut_slice());
-
+fn the_wait_names_the_old_service() {
     assert_eq!(
-        String::from_utf8(out).expect("text"),
-        "waiting for Windows to finish removing the old service `x`\n"
+        waiting_notice("x").compose(Styling::Plain),
+        "[INFO] Waiting for Windows to finish removing the old service `x`.\n"
     );
 }

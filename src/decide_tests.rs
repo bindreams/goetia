@@ -17,7 +17,10 @@ fn clearable() -> ExternalConfig {
 /// External configuration with a part the backend's own write will not remove.
 fn unclearable() -> ExternalConfig {
     ExternalConfig::Unclearable {
-        recovery: "remove /usr/lib/systemd/system/frpc.service.d by hand".to_string(),
+        recovery: Recovery {
+            note: Some("systemd applies /usr/lib/systemd/system/frpc.service.d".to_string()),
+            hint: "Remove it by hand".into(),
+        },
     }
 }
 
@@ -151,6 +154,11 @@ fn hand_edit_conflicts() {
                 artifact_diff.contains("+MemoryMax=8G"),
                 "conflict diff should show the hand-edit as an addition: {artifact_diff}"
             );
+            // The heading names the sides the lines are from.
+            assert!(
+                artifact_diff.starts_with("--- generated\n+++ installed\n"),
+                "{artifact_diff}"
+            );
         }
         other => panic!("expected Conflict, got {other:?}"),
     }
@@ -252,7 +260,10 @@ fn foreign_refuses_even_with_force() {
 
         match outcome {
             Outcome::RefuseForeign { recovery } => {
-                assert!(!recovery.is_empty(), "recovery must be non-empty (force={force})");
+                assert!(
+                    !recovery.hint.text().is_empty(),
+                    "recovery must be non-empty (force={force})"
+                );
             }
             other => panic!("expected RefuseForeign regardless of force={force}, got {other:?}"),
         }
@@ -317,7 +328,10 @@ fn unusable_refuses_with_recovery() {
             Outcome::RefuseUnusable { reason, recovery } => {
                 assert_eq!(reason.to_string(), "schema 2 is not understood by this build");
                 let recovery = recovery.expect("a decode failure carries a recovery");
-                assert!(!recovery.is_empty(), "recovery must be non-empty (force={force})");
+                assert!(
+                    !recovery.text().is_empty(),
+                    "recovery must be non-empty (force={force})"
+                );
             }
             other => panic!("expected RefuseUnusable regardless of force={force}, got {other:?}"),
         }
@@ -330,7 +344,7 @@ fn unusable_refuses_with_recovery() {
 fn unusable_carries_its_recovery_through() {
     let spec = spec_fixture();
 
-    for recovery in [Some("run the exact remedy".to_owned()), None] {
+    for recovery in [Some(Hint::new("run the exact remedy")), None] {
         let found = Ownership::OursUnusable {
             reason: Reason::said("a drop-in could not be read"),
             recovery: recovery.clone(),
@@ -361,7 +375,7 @@ fn unusable_recovery_names_the_uninstall() {
     let recovery = unusable_recovery("frpc");
 
     assert!(
-        recovery.contains("goetia daemon uninstall frpc"),
+        recovery.text().contains("goetia daemon uninstall frpc"),
         "the recovery must name the exact command: {recovery}"
     );
 }
@@ -607,12 +621,17 @@ fn every_refusal_names_a_recovery_command_except_a_recoveryless_unusable() {
 
     for outcome in refusals {
         match outcome {
-            Outcome::RefuseForeign { recovery }
+            Outcome::RefuseForeign {
+                recovery: Recovery { hint: recovery, .. },
+            }
             | Outcome::RefuseUnusable {
                 recovery: Some(recovery),
                 ..
             } => {
-                assert!(!recovery.is_empty(), "every refusal must name a recovery command");
+                assert!(
+                    !recovery.text().is_empty(),
+                    "every refusal must name a recovery command"
+                );
             }
             Outcome::RefuseUnusable { recovery: None, .. } => {}
             other => panic!("expected a refusing variant, got {other:?}"),

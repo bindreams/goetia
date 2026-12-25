@@ -595,7 +595,7 @@ fn a_failed_registration_for_a_process_found_gone_is_open_and_claims_no_terminat
     assert!(failed.is_indeterminate(), "{failed:?}");
     assert_eq!(
         failed.report().to_string(),
-        "kill `frpc`: process 100 had already exited, but goetia could not confirm that the manager recorded it: notifier could not be opened"
+        "`frpc`: process 100 had already exited, but goetia could not confirm that the manager recorded it: notifier could not be opened"
     );
 }
 

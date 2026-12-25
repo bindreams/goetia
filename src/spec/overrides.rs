@@ -35,7 +35,7 @@ use serde::{Deserialize, Deserializer};
 
 use super::BackendKind;
 use super::field::Field;
-use super::raw::{EnvVisitor, RawSpec};
+use super::raw::{EnvVisitor, RawSpec, same_env_name};
 use super::stop_action::{RawStopAction, deserialize_stop_action};
 use super::user::{RawUser, deserialize_user};
 
@@ -177,7 +177,8 @@ impl RawSpec {
     /// plus which fields that override supplied.
     ///
     /// A scalar/vector field wholesale-replaces when the override sets it;
-    /// `env` unions instead, the override winning per key. On a backend
+    /// `env` unions instead, the override winning per key (per name in any
+    /// case for `Scm`). On a backend
     /// with no override entry this is exactly `self.without_overrides()`,
     /// paired with `Supplied::NONE`. A per-backend rejection may only be
     /// applied to a field the returned `Supplied` marks `true`.
@@ -188,6 +189,10 @@ impl RawSpec {
 
         let mut env = self.env.clone();
         if let Some(ovr_env) = &ovr.env {
+            if backend == BackendKind::Scm {
+                // Windows holds one variable for names that differ only in case.
+                env.retain(|name, _| !ovr_env.keys().any(|written| same_env_name(name, written)));
+            }
             env.extend(ovr_env.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
 

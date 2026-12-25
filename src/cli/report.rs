@@ -33,7 +33,7 @@
 //! with or without `--json`: both build a [`Report`] first and then pick a
 //! renderer, so the exit code cannot depend on the output format.
 
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::io::Write;
 use std::time::SystemTime;
 
@@ -41,9 +41,11 @@ use jiff::tz::{OffsetRound, TimeZone};
 use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 
 use super::ExitCode;
-use super::support::{InstalledIndex, Label, print_labeled, state_str};
-use crate::error::{Chain, Error, EscapedStream, Reason, Sink};
+use super::messages::{About, Verb, print_error, print_labeled};
+use super::support::{InstalledIndex, print_unusable, state_str};
+use crate::error::{Error, EscapedStream, Pieces, Reason};
 use crate::manager::{Exit, Status};
+use crate::message::Label;
 use crate::spec::DaemonKind;
 
 // Wire format =========================================================================================================
@@ -108,8 +110,8 @@ enum Origin {
     Words,
     /// The error failed on, which [`Error::report`] writes.
     Error(Error),
-    /// A [`Reason`], which `Display` writes as the report does.
-    Reason(Reason),
+    /// Why goetia cannot use the installed daemon `name`.
+    Unusable { name: String, reason: Reason },
 }
 
 impl ErrorReport {
@@ -131,15 +133,6 @@ impl ErrorReport {
             kind,
             message,
             origin: Origin::Error(e),
-        }
-    }
-
-    /// Writes `message` for a person, as the report writes it (see [`Error::report`]).
-    fn write_shown(&self, out: &mut Sink) -> fmt::Result {
-        match &self.origin {
-            Origin::Words => out.write_str(&self.message),
-            Origin::Error(e) => e.write_report(out),
-            Origin::Reason(reason) => reason.write_to(out),
         }
     }
 }
@@ -259,15 +252,14 @@ pub(crate) fn from_index(index: &InstalledIndex, zone: &TimeZone) -> Report {
         errors: index
             .unusable
             .iter()
-            .map(|(name, reason)| {
-                let reason = reason.installed_but_unusable();
-                let message = reason.unescaped().to_string();
-                ErrorReport {
-                    id: Some(name.clone()),
-                    kind: Kind::Unusable,
-                    message,
-                    origin: Origin::Reason(reason),
-                }
+            .map(|(name, reason)| ErrorReport {
+                id: Some(name.clone()),
+                kind: Kind::Unusable,
+                message: format!("installed but unusable: {}", reason.unescaped()),
+                origin: Origin::Unusable {
+                    name: name.clone(),
+                    reason: reason.clone(),
+                },
             })
             .collect(),
         // Already ordered: `partition_installed` sorts as it builds, so the
@@ -365,7 +357,7 @@ pub(crate) fn status_error(id: &str, e: Error) -> ErrorReport {
 /// was given, even though that id never became an [`crate::spec::Id`].
 ///
 /// Carries [`Error::Invalid`]'s `message` field rather than its `Display`,
-/// which prefixes ``daemon `X`: ``: the `id` field and the text renderer both
+/// which prefixes `` `X`: ``: the `id` field and the text renderer both
 /// carry the id already.
 pub(crate) fn invalid_id(id: &str, e: Error) -> ErrorReport {
     let id = Some(id.to_string());
@@ -396,7 +388,8 @@ pub(crate) fn unsupported(subcommand: &str) -> Report {
             None,
             Kind::Unsupported,
             format!(
-                "`daemon {subcommand}` does not support --json: drop --json, or use `daemon list` or `daemon status`"
+                "`daemon {subcommand}` does not support `--json`. Use `goetia daemon list` or `goetia daemon status`, or \
+                 drop `--json`"
             ),
         )],
         undetermined: Vec::new(),
@@ -405,10 +398,16 @@ pub(crate) fn unsupported(subcommand: &str) -> Report {
 
 // Rendering ===========================================================================================================
 
-/// Writes the entries of `report.errors` as `error:` lines, each under its id when it has one.
+/// Writes each entry of `report.errors` as an `[ERROR]` message that names its id, if it has one. An `Error` is led as
+/// `status` leads it ([`print_error`]).
 pub(crate) fn print_errors(report: &Report, err: &mut EscapedStream<'_>) {
     for error in &report.errors {
-        print_labeled(err, Label::Error, error.id.as_deref(), |sink| error.write_shown(sink));
+        let id = error.id.as_deref();
+        match &error.origin {
+            Origin::Error(e) => print_error(err, id.map(|id| About::new(id, Verb::Status)), e),
+            Origin::Words => print_labeled(err, Label::Error, id, |sink| sink.write_str(&error.message)),
+            Origin::Unusable { name, reason } => print_unusable(err, Label::Error, name, reason),
+        }
     }
 }
 
@@ -440,7 +439,10 @@ pub(crate) fn emit(report: &Report, out: &mut dyn Write, err: &mut EscapedStream
         Ok(()) => exit_code(report),
         Err(e) => {
             print_labeled(err, Label::Error, None, |sink| {
-                write!(sink, "failed to write the --json document to stdout: {}", Chain(&e))
+                Pieces::new()
+                    .text("failed to write the --json document to stdout: ")
+                    .cause(&e)
+                    .write_to(sink)
             });
             ExitCode::Error
         }

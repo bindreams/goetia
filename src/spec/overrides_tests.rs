@@ -562,6 +562,37 @@ backend-specific:
     assert_eq!(merged.command.as_deref(), Some(&["/bin/frpc-scm".to_string()][..]));
 }
 
+/// Windows holds one variable for `Path` and `PATH`, so the block's is the only one left there. Elsewhere they are two.
+#[skuld::test]
+fn an_override_replaces_an_env_name_in_another_case_on_windows_alone() {
+    let yaml = "
+id: frpc
+command: [/bin/frpc]
+env:
+  KEPT: base
+  Path: base
+backend-specific:
+  scm:
+    env:
+      PATH: block
+  systemd:
+    env:
+      PATH: block
+";
+    let spec = parse(yaml).expect("valid manifest should parse");
+    let env = |backend| {
+        let (merged, _) = spec.merged_for(backend);
+        merged
+            .env
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(env(BackendKind::Scm), ["KEPT=base", "PATH=block"]);
+    assert_eq!(env(BackendKind::Systemd), ["KEPT=base", "PATH=block", "Path=base"]);
+}
+
 #[skuld::test]
 fn merge_unions_env_with_the_override_winning() {
     let yaml = "

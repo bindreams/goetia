@@ -13,12 +13,13 @@ use std::time::Duration;
 
 use cosca::Containment;
 use cosca::containment::TreeDrain;
+use cosca::stop::{SendOutcome, StopError};
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
 pub(crate) use crate::backend::scm::default_log::LogKind;
 use crate::backend::scm::default_log::{self, AppendOutcome};
 use crate::backend::unreaped::release_unreaped;
-use crate::error::os_error_in;
+use crate::error::{advised, os_error_in};
 
 mod eventlog;
 
@@ -59,12 +60,31 @@ pub(crate) trait Spawned: Send + Sync {
 
     /// Ask the daemon's whole tree to exit, with the stop the command was built with
     /// (`Command::graceful_stop`), and return once the ask is made: it waits for nothing the daemon
-    /// does. Answers as `cosca::Child::terminate_tree` does.
-    fn terminate_tree(&self) -> Result<(), cosca::error::Error>;
+    /// does. `timeout` bounds the wait for cosca's proxy, with the limits of
+    /// `cosca::Child::terminate_tree_timeout`.
+    fn terminate_tree(&self, timeout: Duration) -> Result<(), AskError>;
 
     /// Wait up to `timeout` for every member of the daemon's Job Object to exit. `Duration::MAX` is
     /// no bound.
     fn wait_tree_timeout(&self, timeout: Duration) -> Result<TreeDrain, cosca::error::Error>;
+}
+
+/// A failed ask ([`Spawned::terminate_tree`]): cosca's `StopError`, which only cosca can make, as a value a test can
+/// state too.
+#[derive(Debug)]
+pub(crate) struct AskError {
+    pub(crate) error: cosca::error::Error,
+    /// Whether the request was sent. The error's variant does not say.
+    pub(crate) outcome: SendOutcome,
+}
+
+impl From<StopError> for AskError {
+    fn from(e: StopError) -> AskError {
+        AskError {
+            outcome: e.outcome(),
+            error: e.into(),
+        }
+    }
 }
 
 /// How a line is reported to the Event Log.
@@ -163,8 +183,8 @@ impl Spawned for cosca::Child {
         cosca::Child::send_kill_tree(self)
     }
 
-    fn terminate_tree(&self) -> Result<(), cosca::error::Error> {
-        cosca::Child::terminate_tree(self)
+    fn terminate_tree(&self, timeout: Duration) -> Result<(), AskError> {
+        Ok(self.terminate_tree_timeout(timeout)?)
     }
 
     fn wait_tree_timeout(&self, timeout: Duration) -> Result<TreeDrain, cosca::error::Error> {
@@ -207,10 +227,11 @@ pub(crate) fn spawn_error_code(e: &cosca::error::Error) -> Option<i32> {
 fn open_own(path: &Path) -> io::Result<File> {
     match default_log::open_appending(path, true)? {
         AppendOutcome::Opened(file) => Ok(file),
-        AppendOutcome::Link => Err(io::Error::other(format!(
-            "{} is a link, which the daemon's log does not follow; remove it and start the daemon again",
-            path.display()
-        ))),
+        AppendOutcome::Link => Err(advised(
+            io::ErrorKind::Other,
+            format!("{} is a link, which the daemon's log does not follow", path.display()),
+            "Remove it, then start the daemon again",
+        )),
     }
 }
 

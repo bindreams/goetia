@@ -26,6 +26,9 @@ use goetia::testing::service_fields;
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "cli_dispatch/command_names.rs"]
+mod command_names;
+
 use support::dispatch::{dispatch_get_manager, no_host};
 
 fn main() {
@@ -34,14 +37,16 @@ fn main() {
 
 // Fixtures ============================================================================================================
 
+/// A program path that is absolute on this host, which a manifest keeps as written.
+fn absolute_program() -> String {
+    std::env::temp_dir().join("daemon").to_string_lossy().into_owned()
+}
+
 fn mk(id: &str) -> DaemonSpec {
     ServiceSpec::new(ServiceFields {
         restart: Restart::OnFailure,
         protocol: Protocol::Plain,
-        ..support::base_fields(
-            id,
-            vec![std::env::temp_dir().join("daemon").to_string_lossy().into_owned()],
-        )
+        ..support::base_fields(id, vec![absolute_program()])
     })
     .map(DaemonSpec::from)
     .unwrap()
@@ -59,7 +64,7 @@ fn write_manifest(dir: &Path, yaml: &str) -> PathBuf {
 /// `id` absent from the store: `diff` reports `Outcome::Create`.
 fn absent_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\n"));
     (fake, manifest)
 }
 
@@ -72,7 +77,7 @@ fn update_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     old.restart = Restart::Never;
     let old = ServiceSpec::new(old).map(DaemonSpec::from).unwrap();
     fake.install(&old, false).unwrap();
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\nrestart: on-failure\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\nrestart: on-failure\n"));
     (fake, manifest)
 }
 
@@ -81,7 +86,7 @@ fn update_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
 fn hand_edited_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
     fake.install_then_hand_edit(&mk(id), "# hand-added directive\n");
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\n"));
     (fake, manifest)
 }
 
@@ -89,7 +94,7 @@ fn hand_edited_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
 fn foreign_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
     fake.seed_foreign(id, "not a goetia artifact at all\n");
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\n"));
     (fake, manifest)
 }
 
@@ -98,7 +103,7 @@ fn foreign_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
 fn unusable_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
     fake.seed_unusable(id);
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\n"));
     (fake, manifest)
 }
 
@@ -108,8 +113,8 @@ fn unusable_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
 /// against the manifest's directory.
 fn up_to_date_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [{id}]\nrestart: on-failure\n"));
-    let (spec, _warnings) = goetia::spec::load(&manifest).expect("load fixture manifest");
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./{id}]\nrestart: on-failure\n"));
+    let spec = goetia::spec::load(&manifest).expect("load fixture manifest").spec;
     fake.install(&spec, false).expect("seed install");
     (fake, manifest)
 }
@@ -272,7 +277,7 @@ fn injected_indeterminacy(id: &Id) -> goetia::Error {
             path: None,
             source: std::io::Error::other("injected test failure").into(),
         }),
-        recovery: "re-run with enough privilege to read the artifact".to_string(),
+        recovery: "re-run with enough privilege to read the artifact".into(),
     }
 }
 
@@ -284,7 +289,10 @@ const UNDETERMINED_IN_LIST_REASON: &str = "could not be enumerated at this privi
 fn unclearable_conflict(recovery: &str) -> goetia::decide::Outcome {
     goetia::decide::Outcome::Conflict {
         artifact_diff: "- desired\n+ on disk\n".to_string(),
-        unclearable_recovery: Some(recovery.to_string()),
+        unclearable_recovery: Some(goetia::decide::Recovery {
+            note: Some("systemd applies configuration goetia did not write".to_string()),
+            hint: recovery.to_string().into(),
+        }),
     }
 }
 
@@ -312,6 +320,7 @@ impl FlakyManager {
         if self.step_over_undetermined_start_for.as_deref() == Some(id.as_str()) {
             return Err(goetia::Error::Step {
                 what: "start".to_string(),
+                hints: Vec::new(),
                 source: Box::new(injected_indeterminacy(id)),
             });
         }
@@ -376,6 +385,7 @@ impl ServiceManager for FlakyManager {
         if self.step_over_not_installed_uninstall_for.as_deref() == Some(id.as_str()) {
             return Err(goetia::Error::Step {
                 what: "uninstall".to_string(),
+                hints: Vec::new(),
                 source: Box::new(goetia::Error::NotInstalled {
                     id: id.as_str().to_string(),
                 }),
@@ -393,6 +403,7 @@ impl ServiceManager for FlakyManager {
         if self.interrupted_enable_for.as_deref() == Some(id.as_str()) {
             return Err(goetia::Error::Step {
                 what: "enable".to_string(),
+                hints: Vec::new(),
                 source: Box::new(goetia::Error::PromptInterrupted {
                     account: "alice".to_string(),
                     kind: goetia::spec::DaemonKind::Task,
@@ -510,7 +521,7 @@ fn installed_ids(fake: &Fake) -> Vec<String> {
 #[skuld::test]
 fn install_of_an_old_format_manifest_installs_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "daemons:\n  frpc:\n    command: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "daemons:\n  frpc:\n    command: [./frpc]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -572,7 +583,7 @@ fn show_from_file_refuses_an_id() {
 #[skuld::test]
 fn install_offers_force_only_for_a_conflict_force_can_resolve() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), &format!("id: frpc\ncommand: ['{}']\n", absolute_program()));
     let args = ["goetia", "daemon", "install", "-f", manifest.to_str().unwrap()];
 
     let fake = Fake::new();
@@ -580,9 +591,13 @@ fn install_offers_force_only_for_a_conflict_force_can_resolve() {
     let (code, out, err) = dispatch_with(&args, &fake, &|| true);
     assert_eq!(code, 5, "stdout:\n{out}");
     assert!(out.contains("conflict (re-run with --force to overwrite)"), "{out}");
-    assert!(err.contains("conflict (re-run with --force to overwrite)"), "{err}");
+    assert_eq!(
+        err,
+        "[ERROR] `frpc` was changed outside goetia, so the install changed nothing.\n\
+         Hint: `goetia daemon install --force` with the manifest of `frpc` overwrites it.\n"
+    );
 
-    let recovery = "remove /usr/lib/systemd/system/frpc.service.d by hand and re-run";
+    let recovery = "Remove /usr/lib/systemd/system/frpc.service.d by hand, then run the command again";
     let mgr = FlakyManager {
         unclearable_conflict: Some(recovery.to_string()),
         ..Default::default()
@@ -593,7 +608,12 @@ fn install_offers_force_only_for_a_conflict_force_can_resolve() {
         "still a conflict, and still force-resolvable-looking to a script:\n{out}"
     );
     assert!(out.contains(recovery), "{out}");
-    assert!(err.contains(recovery), "{err}");
+    assert_eq!(
+        err,
+        "[ERROR] `frpc` was changed outside goetia, so the install changed nothing. systemd applies configuration \
+         goetia did not write.\n\
+         Hint: Remove /usr/lib/systemd/system/frpc.service.d by hand, then run the command again.\n"
+    );
     assert!(
         !out.contains("re-run with --force to overwrite"),
         "`--force` rewrites the artifact and leaves the cause, so offering it wedges the operator:\n{out}"
@@ -605,7 +625,7 @@ fn install_offers_force_only_for_a_conflict_force_can_resolve() {
 #[skuld::test]
 fn an_unusable_refusal_without_a_recovery_ends_at_the_reason() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), &format!("id: frpc\ncommand: ['{}']\n", absolute_program()));
     let mgr = FlakyManager {
         recoveryless_unusable: Some("a drop-in could not be read".to_string()),
         ..Default::default()
@@ -615,13 +635,13 @@ fn an_unusable_refusal_without_a_recovery_ends_at_the_reason() {
     let (code, out, err) = dispatch_with(&args, &mgr, &|| true);
     assert_eq!(code, 1, "stdout:\n{out}");
     assert_eq!(out, "frpc: refused: a drop-in could not be read\n");
-    assert_eq!(err, "error: frpc: refused: a drop-in could not be read\n");
+    assert_eq!(err, "[ERROR] `frpc` was refused: a drop-in could not be read.\n");
 
     let args = ["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()];
     let (code, out, err) = dispatch_with(&args, &mgr, &never_elevated);
     assert_eq!(code, 4, "stdout:\n{out}");
     assert_eq!(out, "frpc: would be refused: a drop-in could not be read\n");
-    assert_eq!(err, "error: frpc: would be refused: a drop-in could not be read\n");
+    assert_eq!(err, "[ERROR] `frpc` would be refused: a drop-in could not be read.\n");
 }
 
 /// `diff` renders the same two flavours in the subjunctive, and must not offer what `install` will
@@ -629,16 +649,21 @@ fn an_unusable_refusal_without_a_recovery_ends_at_the_reason() {
 #[skuld::test]
 fn diff_offers_force_only_for_a_conflict_force_can_resolve() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let args = ["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()];
 
     let fake = Fake::new();
     fake.install_then_hand_edit(&mk("frpc"), "# hand-added directive\n");
-    let (code, out, _err) = dispatch_read_only(&args, &fake);
+    let (code, out, err) = dispatch_read_only(&args, &fake);
     assert_eq!(code, 5, "stdout:\n{out}");
     assert!(out.contains("`install --force` would overwrite it"), "{out}");
+    assert_eq!(
+        err,
+        "[ERROR] `frpc` was changed outside goetia, so an install would refuse.\n\
+         Hint: `goetia daemon install --force` with the manifest of `frpc` overwrites it.\n"
+    );
 
-    let recovery = "remove /etc/systemd/system.control/frpc.service.d by hand and re-run";
+    let recovery = "Remove /etc/systemd/system.control/frpc.service.d by hand, then run the command again";
     let mgr = FlakyManager {
         unclearable_conflict: Some(recovery.to_string()),
         ..Default::default()
@@ -646,7 +671,12 @@ fn diff_offers_force_only_for_a_conflict_force_can_resolve() {
     let (code, out, err) = dispatch_with(&args, &mgr, &never_elevated);
     assert_eq!(code, 5, "stdout:\n{out}");
     assert!(out.contains(recovery), "{out}");
-    assert!(err.contains(recovery), "{err}");
+    assert_eq!(
+        err,
+        "[ERROR] `frpc` was changed outside goetia, so an install would refuse. systemd applies configuration goetia did \
+         not write.\n\
+         Hint: Remove /etc/systemd/system.control/frpc.service.d by hand, then run the command again.\n"
+    );
     assert!(
         !out.contains("would overwrite it"),
         "diff must not promise an overwrite that resolves nothing:\n{out}"
@@ -659,7 +689,7 @@ fn conflict_exits_five() {
     fake.install_then_hand_edit(&mk("frpc"), "# hand-added directive\n");
 
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
 
     let (code, out, _err) = dispatch_elevated(
         &["goetia", "daemon", "install", "-f", manifest.to_str().unwrap()],
@@ -673,7 +703,7 @@ fn conflict_exits_five() {
 #[skuld::test]
 fn install_start_and_enable_flags_reach_the_manager() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -705,7 +735,7 @@ fn install_start_and_enable_flags_reach_the_manager() {
 #[skuld::test]
 fn install_dry_run_does_not_check_elevation_or_touch_the_manager() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let cli = Cli::try_parse_from([
         "goetia",
         "daemon",
@@ -737,7 +767,7 @@ fn install_dry_run_does_not_check_elevation_or_touch_the_manager() {
 #[skuld::test]
 fn install_without_flags_does_not_start_or_enable() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let fake = Fake::new();
 
     let (code, _out, _err) = dispatch_elevated(
@@ -761,7 +791,7 @@ fn show_from_file_and_from_installed_agree() {
     let dir = tempfile::tempdir().unwrap();
     write_manifest(
         dir.path(),
-        "id: frpc\ncommand: [frpc, -c, frpc.toml]\nrestart: on-failure\n",
+        "id: frpc\ncommand: [./frpc, -c, frpc.toml]\nrestart: on-failure\n",
     );
     let fake = Fake::new();
     let (install_code, _, install_err) = dispatch_elevated(
@@ -797,7 +827,7 @@ fn show_from_file_renders_a_scheduled_task() {
     write_manifest(
         dir.path(),
         "id: nightly
-command: [backup]
+command: [./backup]
 type: task
 schedule: H 3 * * *
 ",
@@ -873,10 +903,7 @@ fn show_exits_four_for_an_installed_but_unusable_daemon() {
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "show", "corrupt"], &fake);
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(out, "", "nothing to render for an id with no decodable spec: {out}");
-    assert!(
-        err.contains("error: daemon `corrupt` is installed but unusable"),
-        "{err}"
-    );
+    assert!(err.contains("[ERROR] `corrupt` is installed but unusable.\n"), "{err}");
 
     // No-ids form: still escalates from `index.unusable`, and still
     // renders the one daemon it *can* read.
@@ -945,7 +972,7 @@ fn install_applies_the_native_backend_override() {
     let manifest = write_manifest(
         dir.path(),
         &format!(
-            "id: frpc\ncommand: [frpc]\nrestart: never\nbackend-specific:\n  {native}:\n    \
+            "id: frpc\ncommand: [./frpc]\nrestart: never\nbackend-specific:\n  {native}:\n    \
              restart: on-failure\n"
         ),
     );
@@ -980,16 +1007,16 @@ fn always_survives_install_and_show_on_hosts_that_can_honour_it() {
     let manifests = [
         (
             "literal",
-            format!("id: frpc\ncommand: [frpc]\nrestart: always\nbackend-specific:\n{scm}"),
+            format!("id: frpc\ncommand: [./frpc]\nrestart: always\nbackend-specific:\n{scm}"),
         ),
         (
             "templated",
-            format!("id: frpc\ncommand: [frpc]\nrestart: ${{R}}\nbackend-specific:\n{scm}"),
+            format!("id: frpc\ncommand: [./frpc]\nrestart: ${{R}}\nbackend-specific:\n{scm}"),
         ),
         (
             "native override",
             format!(
-                "id: frpc\ncommand: [frpc]\nrestart: never\nbackend-specific:\n  \
+                "id: frpc\ncommand: [./frpc]\nrestart: never\nbackend-specific:\n  \
                  systemd:\n    restart: always\n  launchd:\n    restart: always\n{scm}"
             ),
         ),
@@ -1035,7 +1062,7 @@ fn changing_only_a_non_native_override_leaves_the_install_up_to_date() {
     let fake = Fake::new();
     let manifest_text = |non_native_delay: &str| {
         format!(
-            "id: frpc\ncommand: [frpc]\nbackend-specific:\n  {native}:\n    restart: on-failure\n  \
+            "id: frpc\ncommand: [./frpc]\nbackend-specific:\n  {native}:\n    restart: on-failure\n  \
              {non_native}:\n    restart-delay: {non_native_delay}\n"
         )
     };
@@ -1069,8 +1096,9 @@ fn changing_the_native_override_is_an_update() {
     let dir = tempfile::tempdir().unwrap();
     let native = goetia::spec::BackendKind::native().expect("native() is Some on every CI platform");
     let fake = Fake::new();
-    let manifest_text =
-        |restart: &str| format!("id: frpc\ncommand: [frpc]\nbackend-specific:\n  {native}:\n    restart: {restart}\n");
+    let manifest_text = |restart: &str| {
+        format!("id: frpc\ncommand: [./frpc]\nbackend-specific:\n  {native}:\n    restart: {restart}\n")
+    };
     let manifest = write_manifest(dir.path(), &manifest_text("on-failure"));
 
     let (first_code, first_out, first_err) = dispatch_elevated(
@@ -1470,7 +1498,7 @@ fn kill_needs_elevation_and_asks_nothing_of_the_manager_without_it() {
     let (code, _out, err) = dispatch_with(&["goetia", "daemon", "kill", "frpc"], &fake, &|| false);
 
     assert_eq!(code, 1);
-    assert!(err.contains("requires elevation"), "{err}");
+    assert_eq!(err, "[ERROR] `daemon kill` needs root or Administrator rights.\n");
     assert_eq!(fake.status(&spec.common().id).unwrap().common().state, State::Running);
 }
 
@@ -1649,7 +1677,7 @@ fn a_service_installed_with_restart_always_stays_operable() {
 
     // `diff -f` with the migrated manifest still shows the installed `always`.
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\nrestart: on-failure\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\nrestart: on-failure\n");
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], &fake);
     assert_eq!(code, 3, "diff: stdout:\n{out}\nstderr:\n{err}");
     assert!(
@@ -1696,7 +1724,7 @@ fn install_exits_one_for_a_foreign_id() {
     fake.seed_foreign("stranger", "not a goetia artifact at all\n");
 
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: stranger\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: stranger\ncommand: [./daemon]\n");
 
     let (code, out, _err) = dispatch_elevated(
         &["goetia", "daemon", "install", "-f", manifest.to_str().unwrap()],
@@ -1713,12 +1741,16 @@ fn install_exits_one_for_a_foreign_id() {
 fn other_daemon_fixture(dir: &Path) -> (Fake, PathBuf) {
     let fake = Fake::new();
     fake.seed_installed_as("FRPC", &mk("frpc"));
-    let manifest = write_manifest(dir, "id: FRPC\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir, &format!("id: FRPC\ncommand: ['{}']\n", absolute_program()));
     (fake, manifest)
 }
 
 const OTHER_DAEMON_REFUSAL: &str = "the service manager finds the installed daemon `frpc` at this id, and installing \
-     would replace it. Give this daemon a different id, or uninstall `frpc` first.";
+     would replace it. Give this daemon a different id, or uninstall `frpc` first";
+/// What stderr says of it, after ``[ERROR] `FRPC` was refused: ``.
+const OTHER_DAEMON_REFUSED: &str = "the service manager finds the installed daemon `frpc` at this id, and installing \
+                                    would replace it.\n\
+                                    Hint: Give this daemon a different id, or uninstall `frpc` first.\n";
 
 /// Refused for every backend and under `--force`, like a foreign id: exit `1`, not `5`.
 #[skuld::test]
@@ -1736,7 +1768,11 @@ fn install_exits_one_for_a_service_installed_under_another_id() {
         let line = format!("FRPC: refused: {OTHER_DAEMON_REFUSAL}");
         assert_eq!(code, 1, "force={force}: stdout:\n{out}\nstderr:\n{err}");
         assert_eq!(out, format!("{line}\n"), "force={force}");
-        assert_eq!(err, format!("error: {line}\n"), "force={force}");
+        assert_eq!(
+            err,
+            format!("[ERROR] `FRPC` was refused: {OTHER_DAEMON_REFUSED}"),
+            "force={force}"
+        );
     }
     assert_eq!(fake.writes(), 0);
 }
@@ -1751,7 +1787,7 @@ fn diff_exits_one_for_a_service_installed_under_another_id() {
     let line = format!("FRPC: would be refused: {OTHER_DAEMON_REFUSAL}");
     assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(out, format!("{line}\n"));
-    assert_eq!(err, format!("error: {line}\n"));
+    assert_eq!(err, format!("[ERROR] `FRPC` would be refused: {OTHER_DAEMON_REFUSED}"));
 }
 
 /// Manifest fields that trip the native backend's advisory: launchd's ThrottleInterval rounding, or SCM's clamp of a
@@ -1771,7 +1807,7 @@ fn install_dry_run_prints_generator_warnings() {
     let dir = tempfile::tempdir().unwrap();
     write_manifest(
         dir.path(),
-        &format!("id: frpc\ncommand: [frpc]\n{NATIVE_ADVISORY_FIELDS}"),
+        &format!("id: frpc\ncommand: [./frpc]\n{NATIVE_ADVISORY_FIELDS}"),
     );
     let cli = Cli::try_parse_from([
         "goetia",
@@ -1798,7 +1834,7 @@ fn install_dry_run_prints_generator_warnings() {
 
     assert_eq!(code, 0);
     let err = String::from_utf8_lossy(&err);
-    assert!(err.contains("warning:"), "stderr:\n{err}");
+    assert!(err.contains("[WARNING] "), "stderr:\n{err}");
 }
 
 /// A daemon the generator refuses is reported on stderr. Only the SCM generator refuses today
@@ -1806,7 +1842,7 @@ fn install_dry_run_prints_generator_warnings() {
 #[skuld::test]
 fn dry_run_reports_a_refused_daemon() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\nrestart: always\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\nrestart: always\n");
     let cli = Cli::try_parse_from([
         "goetia",
         "daemon",
@@ -1835,13 +1871,17 @@ fn dry_run_reports_a_refused_daemon() {
     if cfg!(windows) {
         assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
         assert!(
-            err.contains("error: daemon `frpc`: `restart: always` cannot be honoured by the scm backend"),
+            err.contains(
+                "[ERROR] `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never \
+                 fire after a clean exit.\n\
+                 Hint: To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`.\n"
+            ),
             "stderr:\n{err}"
         );
     } else {
         assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
         assert!(out.contains("# frpc\n"), "stdout:\n{out}");
-        assert!(!err.contains("error:"), "stderr:\n{err}");
+        assert!(!err.contains("[ERROR]"), "stderr:\n{err}");
     }
 }
 
@@ -1849,7 +1889,7 @@ fn dry_run_reports_a_refused_daemon() {
 #[skuld::test]
 fn dry_run_of_managed_never_calls_host() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\nprotocol: native\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\nprotocol: native\n");
 
     let (code, out, err) = dispatch_get_manager(
         &[
@@ -1875,7 +1915,7 @@ fn dry_run_of_managed_never_calls_host() {
 #[skuld::test]
 fn dry_run_shows_the_host_preview() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let host = || -> goetia::Result<HostCommand> {
         Ok(HostCommand {
             exe: PathBuf::from(r"C:\hosts\the-host-under-test.exe"),
@@ -1908,7 +1948,7 @@ fn dry_run_shows_the_host_preview() {
 #[skuld::test]
 fn dry_run_reports_a_host_error() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let host = || -> goetia::Result<HostCommand> { Err(goetia::Error::NoShimProvider) };
 
     let (code, out, err) = dispatch_get_manager(
@@ -1926,7 +1966,7 @@ fn dry_run_reports_a_host_error() {
     );
 
     assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
-    assert!(err.contains("no shim provider configured"), "stderr:\n{err}");
+    assert!(err.contains("No shim provider configured"), "stderr:\n{err}");
 }
 
 /// The `list`/`status`/`show`/`diff` partitioning helper must warn about an
@@ -1985,7 +2025,7 @@ fn diff_exits_four_when_the_installed_artifact_cannot_be_read() {
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], &fake);
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
-    assert!(err.contains("unusable"), "{err}");
+    assert!(err.contains("goetia's metadata cannot be used"), "{err}");
     assert!(!out.contains("would be created"), "stdout:\n{out}");
 }
 
@@ -2017,7 +2057,7 @@ fn diff_reports_not_installed_for_an_id_absent_from_the_manager() {
 #[skuld::test]
 fn install_reports_enable_and_start_failures_and_exits_nonzero() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let mgr = FlakyManager {
         fail_enable_for: Some("frpc".to_string()),
         fail_start_for: Some("frpc".to_string()),
@@ -2093,7 +2133,7 @@ fn an_install_interrupted_at_its_enable_does_not_start() {
     let manifest = write_manifest(
         dir.path(),
         "id: frpc
-command: [frpc]
+command: [./frpc]
 ",
     );
     let mgr = FlakyManager {
@@ -2124,7 +2164,10 @@ stderr:
 {err}"
     );
     assert!(err.contains("enable: ") && err.contains("interrupted"), "{err}");
-    assert!(!err.contains("start: "), "the start was not tried: {err}");
+    assert!(
+        !err.contains("Failed to start") && !err.contains("`--start`"),
+        "the start was not tried: {err}"
+    );
 }
 
 /// `install` combines its own steps by the greatest `ExitCode`, not by the integers: a hard failure
@@ -2132,7 +2175,7 @@ stderr:
 #[skuld::test]
 fn install_combines_its_steps_by_precedence() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let frpc = Some("frpc".to_string());
 
     for mgr in [
@@ -2220,7 +2263,7 @@ fn diff_exits_one_for_a_foreign_id() {
     fake.seed_foreign("frpc", "not a goetia artifact at all\n");
 
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
 
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], &fake);
 
@@ -2240,7 +2283,7 @@ fn diff_exits_one_when_the_manager_cannot_answer() {
     };
 
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
 
     let (code, out, err) = dispatch_with(
         &["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()],
@@ -2255,7 +2298,7 @@ fn diff_exits_one_when_the_manager_cannot_answer() {
 /// `diff` over a one-daemon manifest for `frpc`, against `mgr`.
 fn diff_frpc(mgr: &FlakyManager) -> (i32, String, String) {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     dispatch_with(
         &["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()],
         mgr,
@@ -2404,7 +2447,7 @@ fn diff_exits_zero_iff_install_would_report_up_to_date() {
     let check = |fake: &Fake, manifest: &Path, label: &str| -> i32 {
         let (code, out, err) =
             dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], fake);
-        let (spec, _warnings) = goetia::spec::load(manifest).expect("reload fixture manifest");
+        let spec = goetia::spec::load(manifest).expect("reload fixture manifest").spec;
         let install_outcome = fake
             .install(&spec, false)
             .expect("install must not error for a diff fixture");
@@ -2432,7 +2475,7 @@ fn diff_exits_zero_iff_install_would_report_up_to_date() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::new();
     fake.seed_stale(&mk("frpc"), "0.0.0-stale");
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let code = check(&fake, &manifest, "Stale");
     // Pinned exactly, not just `!= 0`: `Stale` is drift like `Create`/
     // `Update`, so it must be 3, not (say) a `Conflict`'s 5 — nothing else
@@ -2873,7 +2916,10 @@ fn list_text_of_a_task_whose_status_is_unreadable_prints_the_warning_and_no_row(
 
     assert_eq!(code, 4, "{err}");
     assert_eq!(out, "");
-    assert!(err.starts_with("warning: nightly: "), "{err}");
+    assert!(
+        err.starts_with("[WARNING] `nightly` is installed but unusable: "),
+        "{err}"
+    );
 }
 
 /// The two subcommands must describe one machine identically, or a consumer
@@ -2902,7 +2948,7 @@ fn status_json_with_no_ids_equals_list_json() {
 }
 
 /// Three states with opposite remedies, which text mode renders as one
-/// undifferentiated `error:` line each. The `unusable` here comes from a
+/// undifferentiated `[ERROR]` line each. The `unusable` here comes from a
 /// blob that fails to decode at all (`Error::Blob`); the
 /// `Error::Invalid`-producing case is
 /// `status_json_reports_invalid_blob_content_as_unusable_not_invalid_id`.
@@ -3034,9 +3080,9 @@ fn json_on_an_unsupported_subcommand_is_refused_as_json() {
     assert!(daemons(&doc).is_empty(), "{doc}");
     assert_eq!(error_kinds(&doc), ["unsupported"]);
     assert_eq!(errors(&doc)[0]["id"], serde_json::Value::Null);
-    assert!(
-        errors(&doc)[0]["message"].as_str().unwrap().contains("install"),
-        "the refusal must name the subcommand: {doc}"
+    assert_eq!(
+        errors(&doc)[0]["message"],
+        "`daemon install` does not support `--json`. Use `goetia daemon list` or `goetia daemon status`, or drop `--json`"
     );
     assert!(err.is_empty(), "stderr:\n{err}");
 }
@@ -3108,7 +3154,7 @@ fn status_json_repeats_an_id_given_twice() {
 }
 
 /// The channel rule holds for `status` too, on a fixture whose text mode
-/// writes both a `warning:` (the unusable entry) and an `error:` line.
+/// writes both a `[WARNING]` (the unusable entry) and an `[ERROR]` line.
 #[skuld::test]
 fn status_json_is_the_only_thing_on_stdout_and_stderr_stays_empty() {
     let fake = Fake::new();
@@ -3136,7 +3182,7 @@ fn status_json_is_the_only_thing_on_stdout_and_stderr_stays_empty() {
     }
 }
 
-/// `Error::Invalid`'s own `Display` prefixes ``daemon `X`: ``, and the text
+/// `Error::Invalid`'s own `Display` prefixes `` `X`: ``, and the text
 /// renderer prefixes the id as well, so carrying `Display` into `message`
 /// would name the same id three times on one line.
 #[skuld::test]
@@ -3183,7 +3229,7 @@ fn uninstall_does_not_report_success_over_a_residual_artifact() {
 #[skuld::test]
 fn install_and_uninstall_agree_about_an_id_with_only_a_residual_artifact() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: leftover\ncommand: [leftover]\n");
+    let manifest = write_manifest(dir.path(), "id: leftover\ncommand: [./leftover]\n");
     let fake = Fake::new();
     fake.seed_residual_artifact("leftover");
 
@@ -3241,7 +3287,7 @@ fn list_reports_a_daemon_it_cannot_enumerate_as_undetermined() {
 
     assert_eq!(text_code, 4, "{text_err}");
     assert!(
-        text_err.contains("ghost") && text_err.contains("could not be determined"),
+        text_err.contains("[WARNING] Cannot tell whether `ghost` is installed: "),
         "text mode warns about it too: {text_err}"
     );
 }
@@ -3371,7 +3417,7 @@ fn list_exit_code_is_the_same_with_and_without_json_for_an_undetermined_entry() 
 }
 
 /// The aggregate's *text* rendering. An entry with no name has no name to prefix it with, so its
-/// reason — a complete sentence, unlike a named entry's fragment — stands alone after `warning: `.
+/// reason — a complete sentence, unlike a named entry's fragment — stands alone after `[WARNING] `.
 /// The two existing aggregate tests read `--json` or discard stderr, which left this arm of
 /// `cli::support::print_undetermined_warnings` wired into `list` and never once rendered.
 #[skuld::test]
@@ -3384,11 +3430,11 @@ fn list_text_renders_an_aggregate_entry_with_no_name_to_prefix() {
 
     assert_eq!(code, 4, "{err}");
     assert!(
-        err.contains(&format!("warning: {reason}\n")),
-        "the reason stands alone, with nothing between it and `warning: `: {err}"
+        err.contains(&format!("[WARNING] {reason}.\n")),
+        "the reason stands alone, with nothing between it and the label: {err}"
     );
     assert!(
-        !err.contains("installation state could not be determined"),
+        !err.contains("Cannot tell whether"),
         "that phrasing is the *named* arm's, and prefixing a name that does not exist is what \
          this arm exists to avoid: {err}"
     );
@@ -3539,7 +3585,7 @@ fn restart_exits_four_for_an_undetermined_id() {
 
     assert_eq!(code, 4, "{err}");
     assert!(
-        err.contains("stopped but failed to restart"),
+        err.contains("the stop succeeded, but the start is not confirmed"),
         "the context the wrap exists for survives it: {err}"
     );
 }
@@ -3559,7 +3605,7 @@ fn start_exits_four_for_a_step_over_an_undetermined_error() {
 
     assert_eq!(code, 4, "{err}");
     assert!(
-        err.contains("start: cannot determine whether daemon `frpc` is installed"),
+        err.contains("[ERROR] Start: cannot tell whether `frpc` is installed"),
         "the step and its cause are one line: {err}"
     );
 }
@@ -3572,6 +3618,7 @@ fn status_reports_a_step_over_not_installed_as_not_installed() {
     fake.install(&mk("frpc"), false).unwrap();
     fake.seed_live_status_fails("frpc", || goetia::Error::Step {
         what: "query the live state".to_string(),
+        hints: Vec::new(),
         source: Box::new(goetia::Error::NotInstalled { id: "frpc".to_string() }),
     });
 
@@ -3589,6 +3636,7 @@ fn list_skips_a_step_over_not_installed() {
     fake.install(&mk("frpc"), false).unwrap();
     fake.seed_live_status_fails("frpc", || goetia::Error::Step {
         what: "query the live state".to_string(),
+        hints: Vec::new(),
         source: Box::new(goetia::Error::NotInstalled { id: "frpc".to_string() }),
     });
 
@@ -3639,7 +3687,7 @@ fn an_id_verb_reports_error_over_indeterminate() {
 #[skuld::test]
 fn install_exits_four_for_an_undetermined_id() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: opaque\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: opaque\ncommand: [./daemon]\n");
     let fake = Fake::new();
     fake.seed_opaque("opaque");
 
@@ -3658,7 +3706,7 @@ fn install_exits_four_for_an_undetermined_id() {
 #[skuld::test]
 fn install_exits_four_when_the_enable_leg_cannot_be_determined() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let mgr = FlakyManager {
         undetermined_enable_for: Some("frpc".to_string()),
         ..Default::default()
@@ -3686,7 +3734,7 @@ fn install_exits_four_when_the_enable_leg_cannot_be_determined() {
 #[skuld::test]
 fn install_exits_four_when_the_start_leg_cannot_be_determined() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let mgr = FlakyManager {
         undetermined_start_for: Some("frpc".to_string()),
         ..Default::default()
@@ -3714,7 +3762,7 @@ fn install_exits_four_when_the_start_leg_cannot_be_determined() {
 #[skuld::test]
 fn install_exits_four_when_the_start_leg_timed_out() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let mgr = FlakyManager {
         wait_timeout_start_for: Some("frpc".to_string()),
         ..Default::default()
@@ -3800,10 +3848,6 @@ fn start_that_times_out_exits_4_and_says_what_was_established() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(err.contains("did not report running"), "{err}");
-    assert!(
-        err.contains("stopped waiting"),
-        "goetia stopped waiting, it did not cancel: {err}"
-    );
     assert!(err.contains("not cancelled"), "{err}");
     assert!(
         err.contains("goetia daemon status"),
@@ -3884,7 +3928,7 @@ fn restart_whose_start_leg_times_out_exits_4_not_1() {
         "the context the wrap exists for survives it: {err}"
     );
     assert!(
-        err.contains("did not report running within 5s:"),
+        err.contains("did not report running within 5s."),
         "the budget reported is the `--timeout` given, not what the leg had left: {err}"
     );
     assert!(!out.contains("restarted"), "{out}");
@@ -3926,7 +3970,7 @@ fn restart_does_not_start_after_a_stop_that_timed_out() {
     assert!(err.contains("no start was issued"), "{err}");
     assert!(err.contains("may be left stopped"), "{err}");
     assert!(
-        err.contains("did not report stopped within 1s:"),
+        err.contains("did not report stopped within 1s."),
         "the budget reported is the `--timeout` given, as plain `stop` reports it, not what the \
          leg had left: {err}"
     );
@@ -3997,7 +4041,7 @@ fn restart_with_no_budget_reports_a_start_refused_over_a_service_still_up() {
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(out, "", "nothing may claim the daemon was restarted: {out}");
     assert!(
-        err.contains("was not restarted, and where it ended up is not established"),
+        err.contains("was not restarted, and whether it still runs is not known"),
         "{err}"
     );
     assert_eq!(
@@ -4028,7 +4072,7 @@ fn restart_with_no_budget_keeps_an_undetermined_start_undetermined() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("error: frpc: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] Cannot tell whether `frpc` is installed"),
         "the start leg's variant must survive the non-waiting path, not be nested inside another \
          error that denies the doubt: {err}"
     );
@@ -4060,11 +4104,11 @@ fn restart_with_no_budget_keeps_a_step_over_an_undetermined_start_undetermined()
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("error: frpc: start: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] Start: cannot tell whether `frpc` is installed"),
         "{err}"
     );
     assert!(
-        !err.contains("where it ended up is not established"),
+        !err.contains("whether it still runs is not known"),
         "an `Unestablished` denies the doubt about what is installed: {err}"
     );
     assert!(
@@ -4075,7 +4119,7 @@ fn restart_with_no_budget_keeps_a_step_over_an_undetermined_start_undetermined()
 }
 
 /// The same step over an `Undetermined` read, under a budget that waits: still the read, with the
-/// stop leg's clause inside the step, not a "failed to restart" wrapped around the whole.
+/// stop leg's clause inside the step, not a "the stop succeeded, but" wrapped around the whole.
 #[skuld::test]
 fn a_waited_restart_keeps_a_step_over_an_undetermined_start_undetermined() {
     let inner = Fake::new();
@@ -4090,11 +4134,11 @@ fn a_waited_restart_keeps_a_step_over_an_undetermined_start_undetermined() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("error: frpc: start: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] Start: cannot tell whether `frpc` is installed"),
         "{err}"
     );
     assert!(
-        err.contains("stopped but failed to restart"),
+        err.contains("the stop succeeded, but the start is not confirmed"),
         "what the stop leg established is still disclosed: {err}"
     );
     assert_eq!(out, "", "nothing may claim the daemon was restarted: {out}");
@@ -4119,7 +4163,7 @@ fn restart_with_no_budget_is_one_request_where_the_manager_has_one() {
 }
 
 /// A restart the manager refused is one it never started: nothing was stopped, so the refusal is
-/// the whole answer — exit `1`, not the two-step path's "where it ended up is not established".
+/// the whole answer — exit `1`, not the two-step path's "whether it still runs is not known".
 #[skuld::test]
 fn a_refused_request_only_restart_is_a_failure_that_changed_nothing() {
     let fake = Fake::new();
@@ -4158,7 +4202,7 @@ fn a_restart_that_waits_never_takes_the_request_only_restart() {
 #[skuld::test]
 fn a_start_in_doubt_exits_4_through_every_verb_that_starts() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let manifest = manifest.to_str().unwrap();
     for (args, disclosed) in [
         (&["goetia", "daemon", "start", "frpc"][..], ""),
@@ -4184,7 +4228,7 @@ fn a_start_in_doubt_exits_4_through_every_verb_that_starts() {
             "{args:?}: {err}"
         );
         assert!(err.contains(disclosed), "{args:?}: {err}");
-        for claim in ["failed to restart", "refused", "not established"] {
+        for claim in ["the start failed", "refused", "whether it still runs is not known"] {
             assert!(!err.contains(claim), "{args:?}: {err}");
         }
     }
@@ -4247,7 +4291,7 @@ fn restart_that_cannot_prepare_sends_nothing() {
 #[skuld::test]
 fn install_start_that_cannot_prepare_installs_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
     // The one `[Install, Start]` reservation fails, because it includes `Start`: an install that
     // reserved for itself first would succeed, and send, before the start's reservation failed.
@@ -4279,7 +4323,7 @@ fn install_start_that_cannot_prepare_installs_nothing() {
 #[skuld::test]
 fn install_without_start_prepares_the_install_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -4339,7 +4383,7 @@ fn restart_prepares_both_legs_under_its_budget() {
 #[skuld::test]
 fn install_start_prepares_one_sequence_for_the_install_and_the_start() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -4375,20 +4419,20 @@ fn install_start_prepares_one_sequence_for_the_install_and_the_start() {
 #[skuld::test]
 fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), &format!("id: frpc\ncommand: ['{}']\n", absolute_program()));
     let manifest = manifest.to_str().unwrap();
     for (args, lead) in [
         (
             &["goetia", "daemon", "start", "frpc"][..],
-            "error: frpc: `frpc` did not start: ",
+            "[ERROR] `frpc` did not start: ",
         ),
         (
             &["goetia", "daemon", "restart", "frpc"],
-            "error: frpc: stopped but failed to restart: `frpc` did not start: ",
+            "[ERROR] The stop succeeded, but the start failed: `frpc` did not start: ",
         ),
         (
             &["goetia", "daemon", "install", "--force", "--file", manifest, "--start"],
-            "error: frpc: start: `frpc` did not start: ",
+            "[ERROR] `--start`: `frpc` did not start: ",
         ),
     ] {
         let fake = Fake::new();
@@ -4401,7 +4445,7 @@ fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
         let (error, block) = err.split_once('\n').expect("two lines or more");
         assert!(error.starts_with(lead), "{args:?}: {err}");
         assert_eq!(
-            block, "last lines of the journal for frpc.service since the start:\n    why\n",
+            block, "    Last lines of the journal for `frpc.service` since the start:\n        why\n",
             "{args:?}"
         );
     }
@@ -4429,13 +4473,13 @@ fn only_the_id_that_did_not_start_has_its_log_printed() {
 
     assert_eq!(code, 1, "{err}");
     assert_eq!(out, "frps: started\n");
-    assert_eq!(err.matches("last lines of").count(), 1, "{err}");
+    assert_eq!(err.matches("Last lines of").count(), 1, "{err}");
 }
 
 #[skuld::test]
 fn install_start_that_times_out_exits_4() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
     fake.seed_start_stalls("frpc");
 
@@ -4462,7 +4506,7 @@ fn install_start_that_times_out_exits_4() {
 #[skuld::test]
 fn install_refuses_a_timeout_without_start() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -4491,8 +4535,11 @@ fn install_refuses_a_timeout_without_start() {
     );
 
     assert_eq!(code, 2, "stdout:\n{out}\nstderr:\n{err}");
-    assert!(err.contains("--start"), "the missing flag is named: {err}");
-    assert_eq!(no_timeout_code, 2, "{no_timeout_err}");
+    assert_eq!(
+        err,
+        "[ERROR] `--timeout` and `--no-timeout` need `--start`: `daemon install` alone starts nothing.\n"
+    );
+    assert_eq!((no_timeout_code, no_timeout_err), (2, err));
     assert!(
         installed_ids(&fake).is_empty(),
         "a refused command line installs nothing"
@@ -4504,7 +4551,7 @@ fn install_refuses_a_timeout_without_start() {
 #[skuld::test]
 fn install_dry_run_ignores_the_wait_flags() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (plain_code, plain_out, _) = dispatch_elevated(
@@ -4547,7 +4594,7 @@ fn install_dry_run_ignores_the_wait_flags() {
 #[skuld::test]
 fn install_dry_run_ignores_a_timeout_without_start() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -4678,7 +4725,7 @@ fn json_returns_its_own_code_when_stdout_accepts_the_document() {
 #[skuld::test]
 fn where_no_manager_can_be_asked_every_verb_that_reaches_it_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let manifest = manifest.to_str().unwrap();
     let fake = || {
         let fake = Fake::new();
@@ -4704,7 +4751,8 @@ fn where_no_manager_can_be_asked_every_verb_that_reaches_it_is_refused() {
     ] {
         let (code, out, err) = dispatch_elevated(args, &fake());
         assert_eq!(code, 1, "{args:?}\nstdout:\n{out}\nstderr:\n{err}");
-        assert!(err.contains(refusal), "{args:?}: {err}");
+        // The first letter of a message may be a capital.
+        assert!(err.contains(&refusal[1..]), "{args:?}: {err}");
     }
 
     for (args, id) in [
@@ -4783,9 +4831,9 @@ fn status_by_id_where_no_manager_can_be_asked_answers_every_other_id() {
 
     let (code, _, err) = dispatch_read_only(&["goetia", "daemon", "status", "opaque", "frpc"], &fake);
     assert_eq!(code, 1, "{err}");
-    assert!(err.contains("error: opaque: cannot determine"), "{err}");
+    assert!(err.contains("[ERROR] Cannot tell whether `opaque`"), "{err}");
     assert!(
-        err.contains("error: frpc: goetia does not manage systemd here (seeded)"),
+        err.contains("[ERROR] Failed to read the status of `frpc`: goetia does not manage systemd here (seeded)"),
         "{err}"
     );
 }
@@ -4799,7 +4847,7 @@ const HOSTILE: &str = "a\u{2028}b\u{1b}[31m\u{202e}c";
 #[skuld::test]
 fn human_output_is_escaped_as_a_stream_and_keeps_its_layout() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon, \"a\\u2028b\\u202ec\"]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon, \"a\\u2028b\\u202ec\"]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "show", "-f", manifest.to_str().unwrap()], &fake);
@@ -4834,12 +4882,12 @@ fn json_output_is_not_wrapped() {
 /// Why a refusal and a conflict are escaped whole as well: the stream keeps a line feed, so a
 /// `recovery` or a `reason` with one would start a line of its own on both streams.
 #[skuld::test]
-fn a_refusal_and_a_conflict_with_a_line_feed_in_what_they_quote_stay_one_line() {
+fn a_refusal_and_a_conflict_with_a_line_feed_in_what_they_quote_start_no_line() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let manifest = manifest.to_str().unwrap();
-    let text = "move it\nerror: forged";
-    let escaped = r"move it\u{a}error: forged";
+    let text = "move it\n[ERROR] forged";
+    let escaped = r" it\u{a}[ERROR] forged";
 
     let conflicted = FlakyManager {
         unclearable_conflict: Some(text.to_string()),
@@ -4853,12 +4901,12 @@ fn a_refusal_and_a_conflict_with_a_line_feed_in_what_they_quote_stay_one_line() 
     for mgr in [&conflicted, &unusable] {
         let (_, out, err) = dispatch_with(&["goetia", "daemon", "install", "-f", manifest], mgr, &|| true);
         assert!(err.contains(escaped), "{err}");
-        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(!err.lines().any(|line| line.starts_with("[ERROR] forged")), "{err}");
         assert!(out.lines().next().unwrap().contains(escaped), "{out}");
 
         let (_, out, err) = dispatch_with(&["goetia", "daemon", "diff", "-f", manifest], mgr, &never_elevated);
         assert!(err.contains(escaped), "{err}");
-        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(!err.lines().any(|line| line.starts_with("[ERROR] forged")), "{err}");
         assert!(out.lines().next().unwrap().contains(escaped), "{out}");
     }
 }
@@ -4868,25 +4916,23 @@ fn a_refusal_and_a_conflict_with_a_line_feed_in_what_they_quote_stay_one_line() 
 #[skuld::test]
 fn show_escapes_the_reason_and_the_id_it_quotes() {
     let fake = Fake::new();
-    fake.seed_aggregate_undetermined("scan stopped\nerror: forged");
+    fake.seed_aggregate_undetermined("scan stopped\n[ERROR] forged");
 
     let (code, _out, err) = dispatch_read_only(&["goetia", "daemon", "show", "a\nb"], &fake);
 
     assert_eq!(code, 4, "{err}");
     assert!(
-        err.contains(
-            r"error: daemon `a\u{a}b`: installation state could not be determined: scan stopped\u{a}error: forged"
-        ),
+        err.contains(r"[ERROR] Cannot tell whether `a\u{a}b` is installed: scan stopped\u{a}[ERROR] forged"),
         "{err}"
     );
-    assert!(!err.lines().any(|line| line.starts_with("error: forged")), "{err}");
+    assert!(!err.lines().any(|line| line.starts_with("[ERROR] forged")), "{err}");
 
     let (code, _out, err) = dispatch_read_only(&["goetia", "daemon", "show", "a\nb"], &Fake::new());
     assert_eq!(code, 1, "{err}");
-    assert_eq!(err, "error: daemon `a\\u{a}b` is not installed\n");
+    assert_eq!(err, "[ERROR] `a\\u{a}b` is not installed.\n");
 }
 
-/// A tool's stderr reaches the terminal escaped but laid out as the tool wrote it. Under `--json`
+/// A tool's stderr reaches the terminal escaped and in the lines the tool wrote, indented. Under `--json`
 /// it is the document's, exact, and nothing else is written to stderr.
 #[skuld::test]
 fn a_command_stderr_is_escaped_for_a_person_and_exact_in_the_document() {
@@ -4903,7 +4949,7 @@ fn a_command_stderr_is_escaped_for_a_person_and_exact_in_the_document() {
         "the command and its status: {err:?}"
     );
     assert!(
-        err.contains("first\n\tsecond\\u{1b}[31m\\u{202e}\\u{2028}end"),
+        err.contains("first\n    \tsecond\\u{1b}[31m\\u{202e}\\u{2028}end"),
         "layout kept, the rest escaped: {err:?}"
     );
     assert!(!err.contains(['\u{1b}', '\u{202e}', '\u{2028}']), "{err:?}");
@@ -4943,7 +4989,7 @@ fn a_path_warning_is_escaped() {
 
     assert_eq!(code, 0, "{err}");
     assert!(
-        err.contains("`C:bin\\u{202e}\\u{2028}x`, a drive-relative path"),
+        err.contains("`C:bin\\u{202e}\\u{2028}x`, a drive-relative path: "),
         "{err}"
     );
     assert!(!err.contains(['\u{202e}', '\u{2028}']), "{err:?}");
@@ -5004,10 +5050,10 @@ fn a_command_line_that_parses_is_returned_and_writes_nothing() {
 fn a_stale_artifacts_version_is_escaped_in_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::new();
-    fake.seed_stale(&mk("frpc"), "1.0\nerror: forged\u{202e}");
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    fake.seed_stale(&mk("frpc"), "1.0\n[ERROR] forged\u{202e}");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let manifest = manifest.to_str().unwrap();
-    let escaped = r"(built by goetia 1.0\u{a}error: forged\u{202e})";
+    let escaped = r"(built by goetia 1.0\u{a}[ERROR] forged\u{202e})";
 
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest], &fake);
     assert_eq!(code, 3, "{err}");
@@ -5017,7 +5063,7 @@ fn a_stale_artifacts_version_is_escaped_in_one_line() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "frpc: regenerated (was built by goetia 1.0\\u{a}error: forged\\u{202e})\n"
+        "frpc: regenerated (was built by goetia 1.0\\u{a}[ERROR] forged\\u{202e})\n"
     );
 }
 
@@ -5027,7 +5073,7 @@ fn a_failed_json_write_is_reported_as_one_escaped_line() {
     struct Refusing;
     impl std::io::Write for Refusing {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::other("disk\nerror: forged\u{202e}"))
+            Err(std::io::Error::other("disk\n[ERROR] forged\u{202e}"))
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
@@ -5049,7 +5095,7 @@ fn a_failed_json_write_is_reported_as_one_escaped_line() {
     assert_eq!(code, 1);
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "error: failed to write the --json document to stdout: disk\\u{a}error: forged\\u{202e}\n"
+        "[ERROR] Failed to write the --json document to stdout: disk\\u{a}[ERROR] forged\\u{202e}\n"
     );
 }
 
@@ -5072,7 +5118,7 @@ fn a_failed_json_write_prints_the_cause_of_the_error_escaped() {
     impl std::io::Write for Refusing {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
             Err(std::io::Error::other(Context(std::io::Error::other(
-                "cause\nerror: forged\u{202e}",
+                "cause\n[ERROR] forged\u{202e}",
             ))))
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -5095,7 +5141,7 @@ fn a_failed_json_write_prints_the_cause_of_the_error_escaped() {
     assert_eq!(code, 1);
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "error: failed to write the --json document to stdout: the pipe: cause\\u{a}error: forged\\u{202e}\n"
+        "[ERROR] Failed to write the --json document to stdout: the pipe: cause\\u{a}[ERROR] forged\\u{202e}\n"
     );
 }
 
@@ -5105,7 +5151,7 @@ fn a_conflict_with_a_hostile_artifact_diff_is_escaped_on_stdout_with_its_lines()
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::new();
     fake.install_then_hand_edit(&mk("frpc"), "# edited\u{1b}[31m\u{202e}\u{2028}x\n# second line\n");
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
 
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], &fake);
 
@@ -5203,10 +5249,7 @@ fn run_of_a_service_says_not_a_task_exit_1() {
     let (code, out, err) = dispatch_elevated(&["goetia", "daemon", "run", "frpc"], &fake);
 
     assert_eq!(code, 1, "{out}{err}");
-    assert_eq!(
-        err,
-        "error: frpc: `frpc` is a service, not a task: `run` applies only to a task\n"
-    );
+    assert_eq!(err, "[ERROR] `frpc` is a service, and `run` applies only to a task.\n");
     assert!(!began_a_run(&fake));
 }
 
@@ -5347,7 +5390,7 @@ fn install_start_timeout_on_a_task_is_refused_before_writing() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(
         dir.path(),
-        "id: nightly\ncommand: [backup]\ntype: task\nschedule: 0 3 * * *\n",
+        "id: nightly\ncommand: [./backup]\ntype: task\nschedule: 0 3 * * *\n",
     );
     let fake = Fake::new();
 
@@ -5376,7 +5419,7 @@ fn install_start_of_a_task_without_a_flag_installs_and_requests_the_run() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(
         dir.path(),
-        "id: nightly\ncommand: [backup]\ntype: task\nschedule: 0 3 * * *\n",
+        "id: nightly\ncommand: [./backup]\ntype: task\nschedule: 0 3 * * *\n",
     );
     let fake = Fake::new();
 
@@ -5399,7 +5442,7 @@ fn install_start_of_a_task_without_a_flag_installs_and_requests_the_run() {
 #[skuld::test]
 fn install_enable_on_a_scheduleless_task_is_refused_before_writing() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: nightly\ncommand: [backup]\ntype: task\n");
+    let manifest = write_manifest(dir.path(), "id: nightly\ncommand: [./backup]\ntype: task\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -5423,7 +5466,7 @@ fn install_enable_on_a_scheduleless_task_is_refused_before_writing() {
 #[skuld::test]
 fn install_of_a_scheduleless_task_without_enable_is_installed() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: nightly\ncommand: [backup]\ntype: task\n");
+    let manifest = write_manifest(dir.path(), "id: nightly\ncommand: [./backup]\ntype: task\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -5522,7 +5565,7 @@ fn the_stop_leg_of_a_restart_waits_the_stop_timeout_plus_ten_seconds() {
 stderr:
 {err}"
     );
-    assert!(err.contains("did not report stopped within 40s:"), "{err}");
+    assert!(err.contains("did not report stopped within 40s."), "{err}");
 }
 
 #[skuld::test]
@@ -5539,7 +5582,7 @@ fn the_start_leg_of_a_restart_waits_ten_seconds_whatever_the_stop_action_gave_th
 stderr:
 {err}"
     );
-    assert!(err.contains("did not report running within 10s:"), "{err}");
+    assert!(err.contains("did not report running within 10s."), "{err}");
 }
 
 #[skuld::test]
@@ -5559,10 +5602,13 @@ fn a_wait_flag_overrides_the_stop_actions_wait() {
 /// What a refused flagless stop of a definition that will not decode tells the user: the stop was refused and
 /// nothing was sent, both flags that name the wait, and the decode failure it stands on.
 fn assert_names_the_flags_that_name_the_wait(err: &str) {
-    assert!(err.contains("the stop was refused and nothing was sent"), "{err}");
+    assert!(err.contains("nothing was sent"), "{err}");
     assert!(err.contains("--timeout <duration>"), "{err}");
     assert!(err.contains("--no-timeout"), "{err}");
-    assert!(err.contains("blob"), "the decode failure: {err}");
+    assert!(
+        err.contains("goetia's metadata cannot be used"),
+        "the decode failure: {err}"
+    );
 }
 
 /// The daemon's own wait is read from its stop action, and a definition that will not decode has none: the
@@ -5638,10 +5684,11 @@ fn the_default_wait_reports_a_confirmed_stop() {
 
 // Colour ==============================================================================================================
 
-/// clap's own styles for a header and for `error:`, and goetia's for `warning:`.
+/// clap's own style for a header, its `error:` in goetia's, and goetia's labels.
 const HEADER: &str = "\x1b[1m\x1b[4m";
-const ERROR: &str = "\x1b[1m\x1b[31merror:\x1b[0m ";
-const WARNING: &str = "\x1b[1m\x1b[33mwarning:\x1b[0m ";
+const USAGE_ERROR: &str = "\x1b[1m\x1b[31merror:\x1b[0m ";
+const ERROR: &str = "\x1b[1m\x1b[31m[ERROR]\x1b[0m ";
+const WARNING: &str = "\x1b[1m\x1b[33m[WARNING]\x1b[0m ";
 
 /// What `parse` writes to stdout and to stderr for `args`, each stream written as `styling` says.
 fn parse_styled(args: &[&str], [out_styling, err_styling]: [Styling; 2]) -> (String, String) {
@@ -5673,7 +5720,7 @@ fn help_and_usage_errors_are_styled_as_their_own_stream_is() {
     assert!(!plain.contains('\x1b'), "{plain:?}");
 
     let (_, usage) = parse_styled(&["goetia", "daemon", "bogus"], [Plain, Styled]);
-    assert!(usage.starts_with(ERROR), "{usage:?}");
+    assert!(usage.starts_with(USAGE_ERROR), "{usage:?}");
     let (_, plain) = parse_styled(&["goetia", "daemon", "bogus"], [Styled, Plain]);
     assert_eq!(unstyled(&usage), plain);
     assert!(!plain.contains('\x1b'), "{plain:?}");
@@ -5706,12 +5753,12 @@ fn an_error_and_a_warning_are_coloured_on_a_styled_stderr() {
     for (args, line) in [
         (
             &["goetia", "daemon", "list"][..],
-            format!("{WARNING}broken: installed but unusable: "),
+            format!("{WARNING}`broken` is installed but unusable: "),
         ),
-        (&["goetia", "daemon", "stop", "absent"], format!("{ERROR}absent: ")),
+        (&["goetia", "daemon", "stop", "absent"], format!("{ERROR}`absent` ")),
         (
             &["goetia", "daemon", "install", "--timeout", "1s"],
-            format!("{ERROR}`--timeout`"),
+            format!("{ERROR}`--timeout` and `--no-timeout` need `--start`: "),
         ),
     ] {
         let cli = Cli::try_parse_from(args).unwrap();

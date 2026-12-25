@@ -11,7 +11,9 @@ fn a_line_of_the_longest_length_is_whole() {
 fn not_started() -> Error {
     Error::NotStarted {
         id: "x".to_string(),
-        account: StartAccount::NoProcess { keep_alive: false },
+        account: StartAccount::Manager(Box::new(Error::RawOs {
+            os: std::io::Error::other("it exited at once"),
+        })),
     }
 }
 
@@ -20,6 +22,7 @@ fn not_started() -> Error {
 fn a_start_that_did_not_start_carries_the_log() {
     let in_other_words = Error::Step {
         what: "start".to_string(),
+        hints: Vec::new(),
         source: Box::new(not_started()),
     };
     for failed in [not_started(), in_other_words] {

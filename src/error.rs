@@ -9,32 +9,38 @@ mod composite;
 #[cfg(windows)]
 mod debug_privilege;
 mod escape;
+mod finding;
 mod reason;
 mod report;
 mod within;
 
-pub(crate) use composite::{Composite, carried_composite, carry};
+pub(crate) use composite::{Composite, advised, carried_composite, carry};
 #[cfg(windows)]
 pub(crate) use debug_privilege::debug_privilege_also_failed;
 #[cfg(feature = "cli")]
 pub(crate) use escape::EscapedStream;
-#[cfg(any(feature = "cli", unix))]
 pub(crate) use escape::escape;
+#[cfg(feature = "cli")]
+pub(crate) use escape::escape_keeping_layout;
 #[cfg(any(feature = "cli", windows))]
 pub(crate) use escape::is_escaped;
+#[cfg(windows)]
+pub(crate) use finding::written;
+pub use finding::{AccountFault, AccountKey, Finding, RefusalCode};
 pub use reason::Reason;
-#[cfg(feature = "cli")]
-pub(crate) use report::Sink;
 #[cfg(any(unix, windows))]
 pub(crate) use report::find;
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use report::log_line;
 #[cfg(windows)]
 pub(crate) use report::os_error_in;
-pub(crate) use report::{Chain, Pieces};
-pub(crate) use within::{kill_unconfirmed, target_failed, unread_after_open_refused, within};
+pub(crate) use report::{Chain, Line, Pieces, Sink, Voice};
+pub(crate) use within::{kill_unconfirmed, open_kill_failed, target_failed, unread_after_open_refused, within};
 
 use report::Report;
 
-use crate::manager::LogTail;
+use crate::decide::{Recovery, note_after};
+use crate::manager::{Exit, LogTail};
 
 /// What a variant's `#[source]` holds when the cause is another library's error.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -90,6 +96,7 @@ pub enum Error {
     #[error("{what}")]
     Step {
         what: String,
+        hints: Vec<Hint<'static>>,
         #[source]
         source: Box<Error>,
     },
@@ -97,7 +104,7 @@ pub enum Error {
     /// A backend that regenerates a spec from what is installed (SCM's service host) could not read
     /// it, which says nothing about the spec: the read's failure is under it, and
     /// `Backend::regenerate` is where one is made.
-    #[error("read `{id}`'s installed host")]
+    #[error("could not read `{id}`'s installed host")]
     InstalledUnreadable {
         id: String,
         #[source]
@@ -105,7 +112,7 @@ pub enum Error {
     },
 
     /// An error a snapshot kept (its blob's failure), handed out again as it was: its text, source,
-    /// remedy and indeterminacy are the kept error's. Neither [`cause`](Error::cause) nor
+    /// hints and indeterminacy are the kept error's. Neither [`cause`](Error::cause) nor
     /// [`map_cause`](Error::map_cause) goes into it.
     #[error(transparent)]
     Kept(Arc<Error>),
@@ -117,18 +124,17 @@ pub enum Error {
     #[error("{}", Written(self))]
     Both { first: Box<Error>, then: Box<Error> },
 
-    /// What goetia read at `id` changed before it acted on it, so it did nothing further: re-run.
+    /// What goetia read at `id` changed before it acted on it, so it did nothing further.
     #[error(
-        "`{id}` changed after goetia read it{}, so goetia did nothing further: re-run the command",
+        "`{id}` changed after goetia read it{}, so goetia did nothing further",
         read_at(path)
     )]
     ConcurrentChange { id: String, path: Option<PathBuf> },
 
     /// goetia's quarantined original of `id` could not go back, because another file holds the
-    /// unit path. Resolve by hand.
+    /// unit path.
     #[error(
-        "the original fragment of `{id}` is quarantined at {quarantine}, but a different file occupies {occupied}, so \
-         it cannot go back: resolve manually",
+        "the original unit file of `{id}` is at {quarantine} and cannot go back: another file is at {occupied}",
         quarantine = quarantine.display(),
         occupied = occupied.display()
     )]
@@ -139,11 +145,7 @@ pub enum Error {
     },
 
     /// A daemon's definition exists in two places at once, which no goetia operation produces.
-    #[error(
-        "daemon `{id}` has a plist in both {} and {}; remove one by hand (they should never both exist) before retrying",
-        paths[0].display(),
-        paths[1].display()
-    )]
+    #[error("`{id}` has a plist in both {} and {}", paths[0].display(), paths[1].display())]
     AmbiguousInstall { id: String, paths: [PathBuf; 2] },
 
     /// The manager tried a start, and the service did not start, before the deadline: `account` says how that is
@@ -151,16 +153,26 @@ pub enum Error {
     #[error("{}", Written(self))]
     NotStarted { id: String, account: StartAccount },
 
+    /// `refusal`, a manager's refusal to start a program, for which goetia then found the reason, `finding`. The message is
+    /// the finding and `code`, the refusal's, and not its text, which [`report`](Error::report) leaves out too.
+    /// Determinate, as the refusal is.
+    #[error("{}", Written(self))]
+    Diagnosed {
+        finding: Finding,
+        code: RefusalCode,
+        refusal: Box<Error>,
+    },
+
     /// `failed`, a start that did not start, with `log`: what the daemon's logs gained during it. The message
     /// and the class are those of `failed`; the CLI prints `log` under it ([`log_tail`](Error::log_tail)).
     #[error("{}", Written(self))]
     WithLogTail { log: LogTail, failed: Box<Error> },
 
-    /// The manager accepted a start, but what it reported afterwards, before the deadline,
-    /// establishes neither that a process runs nor that none does (launchd's `spawn scheduled`, or
-    /// a read that failed). Indeterminate, unlike [`NotStarted`](Error::NotStarted).
-    #[error("`{id}` may not have started: the manager accepted the start, but its state is not established")]
-    StartUnconfirmed { id: String },
+    /// What the manager reported during a start, before the deadline, establishes neither that the program ran nor that
+    /// it did not, for the reason in `doubt`. On launchd the start may have sent no request, where it waited for a
+    /// launch that launchd held already. Indeterminate, unlike [`NotStarted`](Error::NotStarted).
+    #[error("{}", Written(self))]
+    StartUnconfirmed { id: String, doubt: StartDoubt },
 
     /// A launchd task's `stop` read its job with no process, and in a state that does not say it is idle
     /// (a state goetia does not know, no `state` line), or could not read it whole: that no process
@@ -172,7 +184,11 @@ pub enum Error {
     /// Indeterminate, like [`StartUnconfirmed`](Error::StartUnconfirmed). `shown` is what the manager showed,
     /// as the rest of the sentence.
     #[error("`{id}` may not have stopped: {shown}")]
-    StopUnconfirmed { id: String, shown: String },
+    StopUnconfirmed {
+        id: String,
+        shown: String,
+        hints: Vec<Hint<'static>>,
+    },
 
     /// A `kill` of the service's process `pid` came to no established end: a wait failed, and `progress` is
     /// how far the kill had got. For [`Signalled`](KillProgress::Signalled) the wait for the process's exit
@@ -197,7 +213,7 @@ pub enum Error {
 
     /// `install`'s put-back of a plist found `found` at `path` instead of the plist `install` wrote,
     /// so it left the path alone. launchd only; it is the `restore_failed` of the in-doubt variants.
-    #[error("{} {}", path.display(), put_back_found(*found))]
+    #[error("the plist {} {}", path.display(), put_back_found(*found))]
     PutBackBlocked { path: PathBuf, found: PutBackFound },
 
     /// An environment variable holds a value goetia cannot read as text, and no OS call failed. The
@@ -208,10 +224,7 @@ pub enum Error {
     /// A real account needs a password that was not given: to install, and for a task, to `enable` and
     /// `disable` it too, which register it again. `kind` is what the account runs; `absence` is why nobody
     /// was asked for it.
-    #[error(
-        "{kind} account `{account}` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again{}",
-        how_to_be_asked(*absence)
-    )]
+    #[error("{kind} account `{account}` needs a password")]
     PasswordRequired {
         account: String,
         kind: crate::spec::DaemonKind,
@@ -250,10 +263,7 @@ pub enum Error {
     },
 
     /// The manager's client exited `0` but announced no job, so the manager did nothing.
-    #[error(
-        "`{request}` exited 0 without enqueuing a job, so the manager did not act on it{}",
-        why(diagnostic)
-    )]
+    #[error("{}", Written(self))]
     NotEnqueued {
         request: String,
         diagnostic: Option<String>,
@@ -270,11 +280,9 @@ pub enum Error {
     )]
     UnitNotLoaded { unit: String },
 
-    /// A thread or temp file a request needs could not be made, so nothing was sent.
-    #[error(
-        "{}no thread or temp file could be made for a request, so none was sent",
-        id_prefix(id)
-    )]
+    /// A thread or temporary file a request about `id` needs could not be made, so nothing was sent. The message
+    /// leaves `id` out: the CLI's lead names it.
+    #[error("no thread or temporary file could be made for a request, so none was sent")]
     Reservation {
         id: Option<String>,
         #[source]
@@ -282,10 +290,7 @@ pub enum Error {
     },
 
     /// A path goetia needs as a directory exists and is not one. No OS call failed.
-    #[error(
-        "{} already exists and is not a directory; goetia cannot use it as a daemon's cwd or as its log directory",
-        path.display()
-    )]
+    #[error("the path {} is not a directory, so it cannot be a daemon's cwd or log directory", path.display())]
     NotADirectory { path: PathBuf },
 
     /// Task Scheduler refused to register `task` because the user name or password of its account is wrong
@@ -299,7 +304,8 @@ pub enum Error {
 
     /// SCM refused to start `service` because its account could not log on (`ERROR_SERVICE_LOGON_FAILED`): a wrong
     /// password, which SCM takes at the install without checking it, or an account that lacks the right to log on as a
-    /// service or is disabled, locked out or expired.
+    /// service or is disabled, locked out or expired. Where the account was not found, `source` is an
+    /// [`Error::Diagnosed`] that says so.
     #[error("failed to start the service `{service}`")]
     ServiceLogonFailed {
         service: String,
@@ -324,15 +330,20 @@ pub enum Error {
     TaskContradiction { task: String, update: bool },
 
     /// A directory that is a daemon's `cwd`, the directory of its log, or one of their ancestors is
-    /// refused: `why` says what is wrong with it and what to do. No OS call failed.
+    /// refused: `why` says what is wrong with it. No OS call failed.
     #[error("refusing {} for a daemon's cwd or log directory: {why}", path.display())]
-    DirectoryRefused { path: PathBuf, why: String },
+    DirectoryRefused {
+        path: PathBuf,
+        why: String,
+        /// What to do about it, each a hint of its own.
+        hints: Vec<Hint<'static>>,
+    },
 
     /// A folder goetia keeps what runs as `LocalSystem` or what it reads back in (the shim's folder, a
     /// task's run records), one of its ancestors, or the shim host file itself, or the folder a daemon's own
     /// `logs:` path is in, one of its ancestors, or the log itself, can be modified by an account goetia does
     /// not trust, so that account could replace what is in it. No OS call failed.
-    #[error("refusing to use {}: {account} can {right} it, {role}", path.display())]
+    #[error("refusing to use {}: {account} can {right} it, so it could {role}", path.display())]
     FolderUnsafe {
         path: PathBuf,
         account: String,
@@ -344,19 +355,13 @@ pub enum Error {
     /// A folder goetia makes for itself exists and is not as goetia makes it (its owner, whether its
     /// permissions are inherited, and its entries). It is refused, never repaired: goetia cannot tell
     /// who made it or what is in it. No OS call failed.
-    #[error(
-        "refusing {}: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for \
-         it; delete the folder (goetia makes it again; it holds the records of finished runs and the daemons' \
-         default logs, so keep any you want first) and run the command again",
-        path.display()
-    )]
+    #[error("refusing {}: its owner or permissions are not those goetia gives the folder", path.display())]
     FolderNotAsMade { path: PathBuf },
 
     /// The folder goetia was to make a folder in is not the one the permission check judged, at `judged`: it, or a
     /// link on the way to it, changed after the check. Nothing was made. No OS call failed.
     #[error(
-        "refusing to make a folder in {}: it is not the folder goetia checked, {}; it, or a link on the way to it, \
-         changed since. Install again to check it as it is now",
+        "refusing to make a folder in {}: it, or a link on the way to it, changed since goetia checked it ({})",
         path.display(),
         judged.display()
     )]
@@ -364,38 +369,24 @@ pub enum Error {
 
     /// A folder goetia made, and was to make a folder in, is a link. `kind` says which folder, and so what deleting
     /// the link takes with it. Nothing was made. No OS call failed.
-    #[error(
-        "refusing to make a folder in {}: it is a link, which goetia did not make; {kind}",
-        path.display()
-    )]
+    #[error("refusing to make a folder in {}: it is a link, which goetia did not make", path.display())]
     OwnFolderLink { path: PathBuf, kind: OwnFolderKind },
 
     /// A task's records directory is a link, which the task's account can make. Nothing was written where it leads.
     /// No OS call failed.
-    #[error(
-        "{} is a link, which goetia did not make; uninstalling the task removes it",
-        path.display()
-    )]
+    #[error("the records folder {} is a link, which goetia did not make", path.display())]
     RecordsDirLink { path: PathBuf },
 
     /// A file that is to be the shim host has no goetia version marker: it is not a service host
     /// built from this library. No OS call failed.
-    #[error(
-        "{} is not a goetia service host: it carries no version marker, so it was not built with \
-         `goetia::shim::main()`",
-        path.display()
-    )]
+    #[error("the program {} is not a goetia service host: it carries no version marker", path.display())]
     ShimMarkerMissing { path: PathBuf },
 
     /// A file that is to be the shim host carries the marker of another goetia version. Hosts and
     /// the program that installs them are built from one checkout, so this is a stale file. `found`
     /// is the file's own bytes, exactly (the output sink escapes them), and at most `expected`'s
     /// length plus one. No OS call failed.
-    #[error(
-        "{} is a goetia service host of version {found}, and this goetia is version {expected}: rebuild the host \
-         with this version",
-        path.display()
-    )]
+    #[error("the service host {} is of version {found}, and this goetia is version {expected}", path.display())]
     ShimMarkerVersion {
         path: PathBuf,
         found: String,
@@ -415,11 +406,7 @@ pub enum Error {
     /// again does not fix): nothing here tells them apart. Nothing was registered, and the file
     /// provided stays for the provider's next sweep. No OS call failed.
     #[error(
-        "the service host this install rendered is {} {:?}, but the provider placed {} {:?}. Nothing was registered. \
-         Either the service host changed while this install waited for the install lock, and running the install \
-         again picks up the new one, or the provider's `preview` and `provide` disagree, which running the install \
-         again does not fix. The file just provided stays; the provider's next sweep may remove it if nothing \
-         references it",
+        "the service host this install rendered is {} {:?}, but the provider placed {} {:?}. Nothing was registered",
         rendered.exe.display(),
         rendered.args,
         provided.exe.display(),
@@ -439,10 +426,7 @@ pub enum Error {
 
     /// The service host a shim provider placed is a link to a file. Goetia registers the file itself, not a name
     /// that leads to it. No OS call failed.
-    #[error(
-        "refusing the service host {}: it is a link; register the file it leads to",
-        path.display()
-    )]
+    #[error("refusing the service host {}: it is a link", path.display())]
     ShimHostLink { path: PathBuf },
 
     /// A shim provider named a service host at `path`, in a folder that holds no such name: Windows answered
@@ -456,21 +440,14 @@ pub enum Error {
     ShimNotEmbedded,
 
     /// The stock shim `goetia.exe` reads from beside itself is not there. No OS call failed.
-    #[error(
-        "the stock shim {} is missing: goetia looks for goetia-shim.exe beside goetia.exe",
-        path.display()
-    )]
+    #[error("the stock shim {} is missing", path.display())]
     SiblingShimMissing { path: PathBuf },
 
     /// The machine-wide install lock exists and belongs to an account that is not SYSTEM,
     /// Administrators or TrustedInstaller, so what holds it cannot be trusted to serialise installs.
     /// `account` is its name, or its SID when it has none. The lock lives while any process has a
     /// handle to it, not only the one that holds it.
-    #[error(
-        "the install lock `Global\\goetia-shim` is owned by {account}, which is not an account goetia trusts (SYSTEM, \
-         Administrators, TrustedInstaller), so it cannot be trusted to serialise installs: close every handle to it, by \
-         ending that account's processes that have it open"
-    )]
+    #[error("the install lock `Global\\goetia-shim` is owned by {account}, which goetia does not trust")]
     ShimLockForeign { account: String },
 
     /// Access to the machine-wide install lock was denied to a token with Administrators enabled.
@@ -483,9 +460,8 @@ pub enum Error {
 
     /// SCM could not give the `ImagePath` of the service `name`, and its registry key gave none (the
     /// read failed, or said the service is gone, which is not taken as proof), as the chain holds, so
-    /// what it references is unknown. A remedy, which follows the chain: see
-    /// [`remedy`](Error::remedy).
-    #[error("read the image path of the service `{name}`, which SCM could not give and its registry key did not")]
+    /// what it references is unknown.
+    #[error("could not read which program the service `{name}` runs, from SCM or from its registry key")]
     ServiceImageUnreadable {
         name: String,
         #[source]
@@ -494,13 +470,13 @@ pub enum Error {
 
     /// The `stop` of `id` named no wait, so it takes the daemon's stop action for one, and the installed
     /// definition that holds it will not decode; `source` is the decode failure. Nothing was sent. A stop
-    /// that names its wait does not read the definition, so the remedy, which [`report`](Error::report)
+    /// that names its wait does not read the definition, so the hint, which [`report`](Error::report)
     /// prints last, is the flags that name one. `source` is always [`Kept`](Error::Kept), which ends every
     /// walk of the chain, so this is no wrapper of `wrapper!`; it is as indeterminate as `source` is. The
     /// message leaves `id` out: the CLI prefixes it.
     #[error(
-        "the stop was refused and nothing was sent: with no `--timeout` or `--no-timeout` the wait comes from \
-         the daemon's stop action, which could not be taken from its installed definition"
+        "nothing was sent: how long to wait comes from the daemon's `stop-action`, which could not be read from its \
+         installed definition"
     )]
     StopActionUnreadable {
         id: String,
@@ -510,7 +486,7 @@ pub enum Error {
 
     /// A `.env` file beside the manifest could not be parsed. Distinct from
     /// [`Os`](Error::Os), which means the file could not be read at all.
-    #[error("{path}:{line}: {message}", path = path.display())]
+    #[error("{}", Written(self))]
     EnvFile {
         path: PathBuf,
         line: usize,
@@ -519,7 +495,7 @@ pub enum Error {
 
     /// A `${VAR}` reference in the manifest could not be resolved, or a `$`
     /// appeared where the interpolation grammar forbids one.
-    #[error("{path}: {message}")]
+    #[error("{}", Written(self))]
     Interpolate { path: String, message: String },
 
     /// The document is not valid YAML, or fails a shape-level constraint
@@ -538,17 +514,30 @@ pub enum Error {
     ///
     /// `source` is the parser's own error when one failed (`humantime`, an
     /// absolute-path resolution), printed by [`report`](Error::report).
-    #[error("daemon `{daemon}`: {message}")]
+    #[error("`{daemon}`: {message}")]
     Invalid {
         daemon: String,
         message: String,
+        hints: Vec<Hint<'static>>,
         #[source]
         source: Option<SharedError>,
     },
 
+    /// A manifest's `command[0]` is a bare name, which a spawn looks up in `PATH`. goetia does not look it up, and does
+    /// not join it to the manifest's directory.
+    #[error("{}", bare_command_message(daemon, program, lead))]
+    BareCommand {
+        daemon: String,
+        program: String,
+        /// What leads the message: the block and `.env` the name came from. Empty for the base's own text.
+        lead: String,
+        /// Where a program of that name is.
+        hints: Vec<Hint<'static>>,
+    },
+
     /// A Windows daemon's own `logs:` path is in a folder that does not exist, and the shim does not make it.
     /// Boxed, so that the error stays small: see `clippy::result_large_err`.
-    #[error("{}", Written(self))]
+    #[error("{}", log_folder_missing(.0))]
     LogFolderMissing(Box<MissingLogFolder>),
 
     /// A metadata blob (`blob::decode`) is not usable: malformed base64,
@@ -557,7 +546,7 @@ pub enum Error {
     /// still trigger once its envelope decodes cleanly.
     ///
     /// `source` is the decoder's own error when one failed.
-    #[error("blob: {message}")]
+    #[error("goetia's metadata cannot be used: {message}")]
     Blob {
         message: String,
         #[source]
@@ -579,25 +568,24 @@ pub enum Error {
     /// [`Foreign`](Error::Foreign).
     ///
     /// [`ServiceManager`]: crate::manager::ServiceManager
-    #[error("daemon `{id}` is not installed")]
+    #[error("`{id}` is not installed")]
     NotInstalled { id: String },
 
     /// Something exists at `id`, but it carries no Goetia marker at all,
     /// unlike [`NotInstalled`](Error::NotInstalled), where nothing is there.
     /// Every [`ServiceManager`] verb other than `install` refuses a foreign id
-    /// with this, never `NotInstalled`, which would send the user looking for
-    /// a missing service instead of to the remedy in `recovery` (the wording
-    /// of `decide::Outcome::RefuseForeign`'s, via
-    /// [`crate::decide::foreign_recovery`]).
+    /// with this, never `NotInstalled`, which would send the user looking for a missing
+    /// service instead of to `recovery`: its note ends the message and its hint is in [`hints`](Error::hints). The
+    /// wording is [`crate::decide::foreign_recovery`]'s.
     ///
     /// [`ServiceManager`]: crate::manager::ServiceManager
-    #[error("daemon `{id}` exists but is not managed by goetia: {recovery}")]
-    Foreign { id: String, recovery: String },
+    #[error("`{id}` exists but is not managed by goetia{}", note_after(Some(recovery)))]
+    Foreign { id: String, recovery: Recovery },
 
     /// A read that would have said whether anything is installed at `id`
     /// failed, so goetia does not know. `reason` is the failed read, which
     /// the chain ends in; `recovery` says what would make that read succeed,
-    /// and [`report`](Error::report) prints it last, as [`remedy`](Error::remedy).
+    /// and [`report`](Error::report) prints it last, as one of its [`hints`](Error::hints).
     ///
     /// What this variant does **not** claim is its point.
     /// [`NotInstalled`](Error::NotInstalled) proves nothing goetia-attributable
@@ -610,12 +598,12 @@ pub enum Error {
     /// Choose by what was established.
     ///
     /// Exit `4` (indeterminate), like `Unusable`: the question was not answered.
-    #[error("cannot determine whether daemon `{id}` is installed")]
+    #[error("cannot tell whether `{id}` is installed")]
     Undetermined {
         id: String,
         #[source]
         reason: Box<Error>,
-        recovery: String,
+        recovery: Hint<'static>,
     },
 
     /// A wait for `id` to reach `awaited` ran out of budget. Produced only
@@ -633,13 +621,15 @@ pub enum Error {
     /// report an expiry as `Ok(())`, nor as `Undetermined`.
     ///
     /// Exit `4` (indeterminate), like `Undetermined`.
-    #[error("`{id}` did not report {awaited} within {waited}: {recovery}", waited = humantime::format_duration(*waited))]
+    #[error("`{id}` did not report {awaited} within {waited}. {note}", waited = humantime::format_duration(*waited))]
     WaitTimeout {
         id: String,
         /// `"running"` or `"stopped"`, and nothing else.
         awaited: &'static str,
         waited: std::time::Duration,
-        recovery: String,
+        /// What is known of the request, as sentences without the last period.
+        note: String,
+        hints: Vec<Hint<'static>>,
     },
 
     /// A `stop` of `id` ran out of budget waiting on the service's process, not on SCM's answer.
@@ -654,7 +644,7 @@ pub enum Error {
     /// `terminate_failed` is not the source: the timeout is not an OS failure, and a source would
     /// have [`raw_os_error`](Error::raw_os_error) answer with the terminate's code. The `Display`
     /// sets it inside its message (see `Error::pieces`), where it is only mentioned, and ends with
-    /// `recovery`.
+    /// `note`.
     #[error("{}", Written(self))]
     ProcessWaitTimeout {
         id: String,
@@ -662,21 +652,23 @@ pub enum Error {
         waited: std::time::Duration,
         /// Why goetia's attempt to end the process failed, if it did.
         terminate_failed: Option<Arc<std::io::Error>>,
-        recovery: String,
+        /// What follows from it, as sentences without the last period.
+        note: String,
+        hints: Vec<Hint<'static>>,
     },
 
     /// `kill` found no process of `id`'s to end: the service is stopped, or between runs. Nothing
     /// was signalled.
-    #[error("daemon `{id}` is not running: there is no process to kill")]
+    #[error("`{id}` is not running: there is no process to kill")]
     NotRunning { id: String },
 
     /// `run` was given a service: only a task has runs.
-    #[error("`{id}` is a service, not a task: `run` applies only to a task")]
+    #[error("`{id}` is a service, and `run` applies only to a task")]
     NotATask { id: String },
 
     /// `run` found the task running: it starts only an idle one, so as not to join or restart a run
     /// someone else began.
-    #[error("`{id}` is already running: `run` needs an idle task (`goetia daemon stop {id}` ends the run in flight)")]
+    #[error("`{id}` is already running, and `run` needs an idle task")]
     AlreadyRunning { id: String },
 
     /// A start requested right after a stop nobody waited for (`restart --timeout 0` of a launchd or
@@ -684,16 +676,12 @@ pub enum Error {
     /// manager starts no new run of a task while one is in flight (launchd starts nothing and answers
     /// success; Task Scheduler under `IgnoreNew` accepts the start and begins nothing). Determinate:
     /// nothing was sent.
-    #[error(
-        "`{id}` still has the run that was asked to stop (pid {pid}), and the service manager starts no new run \
-         of a task while one is in flight, so no start was issued; `goetia daemon start {id}` starts one once \
-         it has exited, and `goetia daemon restart {id}` without `--timeout 0` waits for the exit"
-    )]
+    #[error("`{id}` still has the run that was asked to stop (process {pid}), so no start was issued")]
     StillRunning { id: String, pid: u32 },
 
     /// An install that changes a daemon between a service and a task removes the old one first, and
     /// refuses while it runs. `old` is what is installed. Determinate: nothing was changed.
-    #[error("{}", retype_running(id, *old))]
+    #[error("`{id}` is running as a {old}, and changing it to a {} removes it first", old.other())]
     RetypeRunning { id: String, old: crate::spec::DaemonKind },
 
     /// `install`, or its preview, of an id whose Windows service was deleted and whose record Windows still keeps:
@@ -707,36 +695,46 @@ pub enum Error {
     /// refuses while a run of the task is alive (whether or not its records are held too). Determinate: the old
     /// task stays, its flag on again (one that cannot be put back is reported with this error); a scheduled run
     /// that fell between the disable and the refusal was skipped.
-    #[error("{}", account_change_running(id))]
+    #[error("`{id}` is running, and installing it as another account removes the running task first")]
     AccountChangeRunning { id: String },
 
     /// An account change ([`Error::AccountChangeRunning`]) that finds no run alive but the task's run records
     /// held: `pin` is what holds them (a run that is starting, a `run` or `stop` of the task, or another
     /// program). Determinate; leaves the same traces as [`Error::AccountChangeRunning`].
-    #[error("{}", account_change_held(id, pin))]
+    #[error(
+        "`{id}` cannot change its account now: its run records (`{}`) are held by {RECORD_HOLDERS}",
+        pin.display()
+    )]
     AccountChangeHeld { id: String, pin: PathBuf },
 
     /// `install` of an id whose earlier task was uninstalled with `--no-stop` while a run of it went on, or whose
     /// run records another program holds: `pin` is what holds them. Installing would narrow the records to the new
     /// account and take the removal's marker away under that holder. Determinate: nothing was registered and the records
     /// and the marker are as they were; the same classifications as [`Error::AccountChangeHeld`].
-    #[error("{}", run_records_held(id, pin))]
+    #[error(
+        "`{id}` cannot be installed now: the run records of the task uninstalled at that id (`{}`) are held by a run \
+         of it that is still going, or by another program",
+        pin.display()
+    )]
     RunRecordsHeld { id: String, pin: PathBuf },
 
     /// An `uninstall` was waiting for the run records a left run holds, and an install cleared the removal's marker
     /// (`Runs::ensure`), whether or not it finished. The uninstall ended at once and removed nothing of the install's.
     /// Determinate, like [`Error::RunRecordsHeld`].
     #[error(
-        "an install of `{id}` took over its run records while this uninstall waited for them; the uninstall stopped \
-         there and removed nothing of the install's"
+        "an install of `{id}` took over its run records while this uninstall waited for them. The uninstall ended \
+         there and left what the install made"
     )]
     RunRecordsTakenOver { id: String },
 
     /// `uninstall --no-stop` on systemd found a file that is not goetia's at the path of the unit that
     /// keeps a left run alive, and refused: raised whether or not a run is in flight, since the next run
     /// may be, and only for an id whose job goetia removes (a timer alone gets no such unit). Determinate:
-    /// nothing was changed. No source, so the advice is in the message.
-    #[error("{}", standin_blocked(id, path))]
+    /// nothing was changed.
+    #[error(
+        "`{id}` cannot be uninstalled with `--no-stop`: `{}` is not goetia's, and a run that is left needs that path",
+        path.display()
+    )]
     StandinBlocked { id: String, path: PathBuf },
 
     /// `uninstall --no-stop` on launchd met a job launchd keeps alive (its plist's `KeepAlive`) with a run in
@@ -763,10 +761,12 @@ pub enum Error {
     ///
     /// `reason` says why. `source` is the failure that left the exit unrecorded, when there was one:
     /// the failed read of what the manager recorded, which follows `reason` in the report.
-    #[error("the run of `{id}` ended without recording its exit status: {reason}")]
+    #[error("the exit status of the run of `{id}` is not known: {reason}")]
     RunUnrecorded {
         id: String,
         reason: String,
+        /// What to do about it, each a hint of its own.
+        hints: Vec<Hint<'static>>,
         #[source]
         source: Option<Box<Error>>,
     },
@@ -794,9 +794,8 @@ pub enum Error {
     ///
     /// `refused` is the start's refusal, which the chain ends in.
     #[error(
-        "`{id}` was not restarted, and where it ended up is not established: the stop was issued without waiting \
-         for it, and the start that followed was refused (`goetia daemon status {id}` shows the manager's current \
-         view)"
+        "`{id}` was not restarted, and whether it still runs is not known: the stop was issued without waiting for \
+         it, and the start that followed was refused"
     )]
     Unestablished {
         id: String,
@@ -826,6 +825,7 @@ pub enum Error {
         request: String,
         reached: bool,
         note: Option<String>,
+        hints: Vec<Hint<'static>>,
         #[source]
         source: BoxError,
     },
@@ -889,7 +889,7 @@ pub enum Error {
     /// could not be created or opened for want of it. `what` is the noun phrase that needs it, as the
     /// message starts with it: the subcommand in backticks, or the action as a gerund. Never
     /// returned for `list`, `status`, `show`, `diff`, or `install --dry-run`.
-    #[error("{what} requires elevation (root/Administrator): re-run as root or Administrator")]
+    #[error("{what} needs root or Administrator rights")]
     ElevationRequired { what: String },
 
     /// [`crate::manager::native`] has no [`ServiceManager`] implementation
@@ -900,15 +900,9 @@ pub enum Error {
     #[error("no backend for {platform} yet")]
     UnsupportedPlatform { platform: String },
 
-    /// Resolving a [`crate::spec::User`] to a real platform account failed:
-    /// no such user/uid, or the lookup itself errored. `source` is the
-    /// lookup's own error, when it had one.
-    #[error("account lookup failed: {detail}")]
-    AccountLookup {
-        detail: String,
-        #[source]
-        source: Option<BoxError>,
-    },
+    /// Resolving a [`crate::spec::User`] to a real platform account failed, as `what` says.
+    #[error(transparent)]
+    AccountLookup { what: AccountFault },
 
     /// A `start` of `id` was judged as a service of protocol `judged_as`, without its spec blob, which
     /// could not be read, and then failed. `blob` is the unreadable blob's error, printed in the message;
@@ -970,7 +964,7 @@ pub enum Error {
     /// A backend tried to create or move an artifact to `path`, but
     /// something already occupies it — a state none of that backend's own
     /// operations should produce.
-    #[error("{path} already exists (this should never happen)", path = path.display())]
+    #[error("the file {} already exists (this should never happen)", path.display())]
     AlreadyExists { path: PathBuf },
 }
 
@@ -1025,6 +1019,7 @@ impl Error {
             | Error::QuarantineStranded { .. }
             | Error::AmbiguousInstall { .. }
             | Error::NotStarted { .. }
+            | Error::Diagnosed { .. }
             | Error::LoadedJob { .. }
             | Error::PutBackBlocked { .. }
             | Error::InvalidPassword { .. }
@@ -1063,6 +1058,7 @@ impl Error {
             | Error::Interpolate { .. }
             | Error::Yaml(_)
             | Error::Invalid { .. }
+            | Error::BareCommand { .. }
             | Error::LogFolderMissing(_)
             | Error::Blob { .. }
             | Error::NotInstalled { .. }
@@ -1172,7 +1168,7 @@ impl Error {
     /// [`Undetermined`](Error::Undetermined); any other error comes back as it is. The wrappers
     /// stay around the read. Only the launchd and SCM `list` scans take an `Undetermined` apart.
     #[cfg(any(target_os = "macos", windows, test))]
-    pub(crate) fn into_undetermined(self) -> std::result::Result<(Box<Error>, String), Error> {
+    pub(crate) fn into_undetermined(self) -> std::result::Result<(Box<Error>, Hint<'static>), Error> {
         let Error::Undetermined { recovery, .. } = self.cause() else {
             return Err(self);
         };
@@ -1194,44 +1190,329 @@ impl Error {
         })
     }
 
-    /// What would clear this failure, when it is written to follow the failure's cause: a remedy
-    /// says "that read", so it cannot lead. [`report`](Error::report) prints it after the whole
-    /// chain, and this variant's [`Display`](fmt::Display) leaves it out.
+    /// What clears this failure, each a sentence of its own, in the order to try them. The errors this one carries have
+    /// their own. [`report`](Error::report) prints all of them after the chain, and the CLI each on its own line; an
+    /// error's [`Display`](fmt::Display) leaves its own out.
     ///
-    /// A variant with no source keeps its remedy in its `Display`, where nothing follows it.
-    pub fn remedy(&self) -> Option<&str> {
+    /// Exhaustive on purpose, like [`is_indeterminate`](Error::is_indeterminate).
+    pub fn hints(&self) -> Vec<Hint<'_>> {
         match self {
-            Error::Undetermined { recovery, .. } => Some(recovery),
-            Error::ServiceImageUnreadable { .. } => Some(
+            Error::Undetermined { recovery, .. } => vec![recovery.clone()],
+            Error::Foreign { recovery, .. } => vec![recovery.hint.clone()],
+            Error::StopUnconfirmed { hints, .. }
+            | Error::WaitTimeout { hints, .. }
+            | Error::ProcessWaitTimeout { hints, .. }
+            | Error::RequestInDoubt { hints, .. }
+            | Error::Step { hints, .. }
+            | Error::DirectoryRefused { hints, .. }
+            | Error::RunUnrecorded { hints, .. }
+            | Error::Invalid { hints, .. }
+            | Error::BareCommand { hints, .. } => hints.clone(),
+            Error::ConcurrentChange { .. } | Error::TaskContradiction { .. } => {
+                vec![Hint::new("Run the command again")]
+            }
+            Error::QuarantineStranded { occupied, .. } => vec![Hint::new(format!(
+                "Compare the two files, leave the right one at {} and delete the other",
+                occupied.display()
+            ))],
+            Error::AmbiguousInstall { .. } => vec![Hint::new("Remove one of them, then run the command again")],
+            Error::NotStarted {
+                id,
+                account: StartAccount::Launch(LaunchEnd::CannotExecute { .. }),
+            } => vec![Hint::new(format!(
+                "Check that the file is there, is executable and is built for this Mac, then run `goetia daemon start {id}` \
+                 again: launchd does not try again by itself"
+            ))],
+            Error::LoadedJob { id, kind } => vec![Hint::new(match kind {
+                crate::spec::DaemonKind::Service => {
+                    format!("Run `goetia daemon stop {id}`, also if it is not running, then install again and start it")
+                }
+                crate::spec::DaemonKind::Task => stop_then_install(id),
+            })],
+            Error::RetypeRunning { id, .. } | Error::AccountChangeRunning { id } => {
+                vec![Hint::new(stop_then_install(id))]
+            }
+            Error::MarkedForDeletion { id, kept_by } => vec![match kept_by {
+                RecordHolder::Service => Hint::new(stop_then_install(id)),
+                RecordHolder::Handle => {
+                    Hint::new("Close the Services console or any other tool that watches services, then install again")
+                }
+            }],
+            Error::AccountChangeHeld { .. } | Error::RunRecordsHeld { .. } => {
+                vec![Hint::new("Wait for that to end, then install again")]
+            }
+            Error::PasswordRequired { absence, .. } => vec![Hint::new(format!(
+                "Set GOETIA_SERVICE_PASSWORD and run the command again{}",
+                how_to_be_asked(*absence)
+            ))],
+            Error::FolderUnsafe { path, role, .. } => role.hints(path),
+            Error::FolderNotAsMade { .. } => vec![Hint::new(
+                "Delete the folder and run the command again. It holds the records of finished runs and the daemons' \
+                 default logs: keep any you want first",
+            )],
+            Error::FolderNotAsJudged { .. } => vec![Hint::new("Install again to check it as it is now")],
+            Error::OwnFolderLink { kind, .. } => vec![Hint::new(match kind {
+                OwnFolderKind::Runs => "Delete the link and install every task again",
+                OwnFolderKind::JustMade => "Delete the link and run the command again",
+            })],
+            Error::RecordsDirLink { .. } => vec![Hint::new("Uninstall the task, which removes the link")],
+            Error::ShimMarkerMissing { .. } => vec![Hint::new("Build it with `goetia::shim::main()`")],
+            Error::ShimMarkerVersion { .. } => vec![Hint::new("Build the host again with this version")],
+            Error::ShimHostMismatch { .. } => vec![
+                Hint::new("Run the install again: the host may have changed while this one waited for the lock"),
+                Hint::new("If it happens again, the provider's `preview` and `provide` disagree"),
+            ],
+            Error::ShimHostLink { .. } => vec![Hint::new("Register the file it leads to")],
+            Error::SiblingShimMissing { .. } => vec![Hint::new("Put goetia-shim.exe beside goetia.exe")],
+            Error::ShimLockForeign { .. } => {
+                vec![Hint::new("End that account's processes that have the lock open")]
+            }
+            Error::ShimLockDenied { .. } => vec![Hint::new(
+                "If the lock is someone else's, end the processes that have it open",
+            )],
+            Error::LogFolderMissing(missing) => vec![
+                Hint::with_commands(
+                    format!(
+                        "Make it so that only administrators and {} can change it. Run these lines in an elevated \
+                         Windows PowerShell, then install again:",
+                        missing.account
+                    ),
+                    &missing.statements,
+                ),
+                Hint::new(OWN_LOG),
+            ],
+            Error::AlreadyRunning { id } => {
+                vec![Hint::new(format!("Run `goetia daemon stop {id}` to end that run"))]
+            }
+            Error::StillRunning { id, .. } => vec![
+                Hint::new(format!("Run `goetia daemon start {id}` once it has exited")),
+                Hint::new(format!(
+                    "Or run `goetia daemon restart {id}` without `--timeout 0`, which waits for the exit"
+                )),
+            ],
+            Error::StandinBlocked { .. } => {
+                vec![Hint::new("Remove the file, or uninstall without `--no-stop`")]
+            }
+            Error::Unestablished { id, .. } => vec![status_hint(id)],
+            Error::LoadedJobInDoubt { id, restore_failed } | Error::LoadedStateInDoubt { id, restore_failed, .. } => {
+                vec![Hint::new(if restore_failed.is_some() {
+                    format!(
+                        "Check what is on disk first. If `{id}` is installed, run `goetia daemon stop {id}`. Then \
+                         install again and start it"
+                    )
+                } else {
+                    format!(
+                        "If `{id}` is installed, run `goetia daemon stop {id}` first. Then install again and start it"
+                    )
+                })]
+            }
+            Error::StaleJobBootedOut { .. } => vec![Hint::new("Install again")],
+            Error::ServiceImageUnreadable { .. } => vec![Hint::new(
                 "An administrator must make each named service's registry key readable, or let SCM query it \
                  (`SERVICE_QUERY_CONFIG`)",
-            ),
-            Error::StopActionUnreadable { .. } => {
-                Some("Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself.")
-            }
-            Error::KeptAlive { .. } => Some(
-                "Uninstall it without `--no-stop`, from a process that is not part of the job: that stops the job, and \
-                 its main process is ended with it.",
-            ),
-            Error::PromptFailed { .. } => Some("Set GOETIA_SERVICE_PASSWORD and run the command again."),
-            Error::TaskPasswordRejected { .. } => Some(
+            )],
+            Error::StopActionUnreadable { .. } => vec![Hint::new(
+                "Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself",
+            )],
+            Error::KeptAlive { .. } => vec![Hint::new(
+                "Uninstall it without `--no-stop`, from a process outside the job",
+            )],
+            Error::PromptFailed { .. } => vec![Hint::new("Set GOETIA_SERVICE_PASSWORD and run the command again")],
+            Error::TaskPasswordRejected { .. } => vec![Hint::new(
                 "The account rejected the password. If the password came from GOETIA_SERVICE_PASSWORD, set the \
-                 variable to the account's password. Run the command again to retry this task.",
-            ),
-            Error::ServiceLogonFailed { .. } => Some(
+                 variable to the account's password. Run the command again to retry this task",
+            )],
+            Error::ServiceLogonFailed { source, .. } if has_no_account(&**source) => vec![Hint::new(
+                "If the account was deleted, create it, then uninstall the daemon and install it again. Or give the \
+                 daemon another `user:` and install it",
+            )],
+            Error::ServiceLogonFailed { .. } => vec![Hint::new(
                 "The account could not log on: the password may be wrong, or the account may lack the right to log \
                  on as a service or be disabled, locked out or expired. A service keeps the password it was installed \
                  with: if that is wrong, uninstall the daemon and install it again with the right one, correcting \
-                 GOETIA_SERVICE_PASSWORD first if the password came from it.",
-            ),
-            Error::Kept(kept) => kept.remedy(),
-            _ => None,
+                 GOETIA_SERVICE_PASSWORD first if the password came from it",
+            )],
+            Error::AccountLookup {
+                what: AccountFault::UidOnWindows { .. },
+            } => vec![Hint::new("Use `user.name`, or `user.id` with a SID")],
+            Error::StartUnconfirmed { id, doubt } => match doubt {
+                StartDoubt::HeldBack => vec![Hint::new(format!(
+                    "Run `launchctl print system/{id}` to see what launchd says of it"
+                ))],
+                StartDoubt::ExitCode78 { .. }
+                | StartDoubt::Unreadable(_)
+                | StartDoubt::OtherEnd(_)
+                | StartDoubt::NoState
+                | StartDoubt::Unloaded => Vec::new(),
+            },
+            Error::Kept(kept) => kept.hints(),
+            Error::Os { .. }
+            | Error::RawOs { .. }
+            | Error::Command { .. }
+            | Error::Spawn { .. }
+            | Error::InstalledUnreadable { .. }
+            | Error::Both { .. }
+            | Error::NotStarted { .. }
+            | Error::Diagnosed { .. }
+            | Error::WithLogTail { .. }
+            | Error::KillUnconfirmed { .. }
+            | Error::PutBackBlocked { .. }
+            | Error::InvalidPassword { .. }
+            | Error::PromptCancelled { .. }
+            | Error::PromptInterrupted { .. }
+            | Error::UnsupportedManager { .. }
+            | Error::NotEnqueued { .. }
+            | Error::IncompleteAnswer { .. }
+            | Error::UnitNotLoaded { .. }
+            | Error::Reservation { .. }
+            | Error::NotADirectory { .. }
+            | Error::TaskFolderKept { .. }
+            | Error::NoShimProvider
+            | Error::ShimPathRelative { .. }
+            | Error::ShimHostMissing { .. }
+            | Error::ShimNotEmbedded
+            | Error::EnvFile { .. }
+            | Error::Interpolate { .. }
+            | Error::Yaml(_)
+            | Error::Blob { .. }
+            | Error::NotInstalled { .. }
+            | Error::NotRunning { .. }
+            | Error::NotATask { .. }
+            | Error::RunRecordsTakenOver { .. }
+            | Error::RunStateUnknown { .. }
+            | Error::RunNotStarted { .. }
+            | Error::NoManager { .. }
+            | Error::ElevationRequired { .. }
+            | Error::UnsupportedPlatform { .. }
+            | Error::AccountLookup { .. }
+            | Error::StartJudgedWithoutBlob { .. }
+            | Error::ProcessExitUnconfirmed { .. }
+            | Error::ProcessNotHeld { .. }
+            | Error::ManagerUnreadAfterOpenRefused { .. }
+            | Error::OutputAlsoFailed { .. }
+            | Error::AlreadyExists { .. } => Vec::new(),
         }
     }
 
+    /// Whether what [`report`](Error::report) writes up to its first `; then: ` names the daemon `id` as goetia names
+    /// one, so that a line which says so too would name it twice. A variant that quotes something else (an account, a
+    /// unit, a command) does not name a daemon, whatever that is called: only the free text of [`Os`](Error::Os) and
+    /// [`Step`](Error::Step), of the note of a [`RequestInDoubt`](Error::RequestInDoubt), and of a context an OS
+    /// failure is told in, is searched for the id. What a child, the OS or a log says, and the
+    /// [`hints`](Error::hints), never count.
+    ///
+    /// Exhaustive on purpose, like [`is_indeterminate`](Error::is_indeterminate).
+    #[cfg(feature = "cli")]
+    pub(crate) fn names_daemon(&self, id: &str) -> bool {
+        let own = match self {
+            Error::InstalledUnreadable { id: named, .. }
+            | Error::ConcurrentChange { id: named, .. }
+            | Error::QuarantineStranded { id: named, .. }
+            | Error::AmbiguousInstall { id: named, .. }
+            | Error::NotStarted { id: named, .. }
+            | Error::StartUnconfirmed { id: named, .. }
+            | Error::StopUnconfirmed { id: named, .. }
+            | Error::LoadedJob { id: named, .. }
+            | Error::NotInstalled { id: named, .. }
+            | Error::Foreign { id: named, .. }
+            | Error::Undetermined { id: named, .. }
+            | Error::WaitTimeout { id: named, .. }
+            | Error::ProcessWaitTimeout { id: named, .. }
+            | Error::NotRunning { id: named, .. }
+            | Error::NotATask { id: named, .. }
+            | Error::AlreadyRunning { id: named, .. }
+            | Error::StillRunning { id: named, .. }
+            | Error::RetypeRunning { id: named, .. }
+            | Error::MarkedForDeletion { id: named, .. }
+            | Error::AccountChangeRunning { id: named, .. }
+            | Error::AccountChangeHeld { id: named, .. }
+            | Error::RunRecordsHeld { id: named, .. }
+            | Error::RunRecordsTakenOver { id: named, .. }
+            | Error::StandinBlocked { id: named, .. }
+            | Error::KeptAlive { id: named, .. }
+            | Error::RunStateUnknown { id: named, .. }
+            | Error::RunNotStarted { id: named, .. }
+            | Error::RunUnrecorded { id: named, .. }
+            | Error::Unestablished { id: named, .. }
+            | Error::LoadedJobInDoubt { id: named, .. }
+            | Error::LoadedStateInDoubt { id: named, .. }
+            | Error::StaleJobBootedOut { id: named, .. }
+            | Error::ProcessExitUnconfirmed { id: named, .. }
+            | Error::ProcessNotHeld { id: named, .. }
+            | Error::OutputAlsoFailed { id: named, .. }
+            | Error::ServiceLogonFailed { service: named, .. }
+            | Error::ServiceImageUnreadable { name: named, .. }
+            | Error::Invalid { daemon: named, .. } => named == id,
+            Error::LogFolderMissing(missing) => missing.daemon == id,
+            // Its text is led by the daemon only where it names a block or `.env`.
+            Error::BareCommand { daemon, lead, .. } => daemon == id && !lead.is_empty(),
+            Error::StartJudgedWithoutBlob {
+                id: named, judged_as, ..
+            } => match judged_as {
+                crate::spec::Protocol::Plain => named == id,
+                // Its text says "its spec blob".
+                crate::spec::Protocol::Native => false,
+            },
+            Error::Os { what, .. } | Error::Step { what, .. } => report::quotes(what, id),
+            Error::RequestInDoubt { note, .. } => note.as_deref().is_some_and(|note| report::quotes(note, id)),
+            Error::Kept(kept) => return kept.names_daemon(id),
+            Error::Both { first, .. } => return first.names_daemon(id),
+            Error::WithLogTail { failed, .. } => return failed.names_daemon(id),
+            Error::Diagnosed { .. }
+            | Error::Reservation { .. }
+            | Error::RawOs { .. }
+            | Error::Command { .. }
+            | Error::Spawn { .. }
+            | Error::KillUnconfirmed { .. }
+            | Error::PutBackBlocked { .. }
+            | Error::InvalidPassword { .. }
+            | Error::PasswordRequired { .. }
+            | Error::PromptCancelled { .. }
+            | Error::PromptInterrupted { .. }
+            | Error::PromptFailed { .. }
+            | Error::UnsupportedManager { .. }
+            | Error::NotEnqueued { .. }
+            | Error::IncompleteAnswer { .. }
+            | Error::UnitNotLoaded { .. }
+            | Error::NotADirectory { .. }
+            | Error::TaskPasswordRejected { .. }
+            | Error::TaskFolderKept { .. }
+            | Error::TaskContradiction { .. }
+            | Error::DirectoryRefused { .. }
+            | Error::FolderUnsafe { .. }
+            | Error::FolderNotAsMade { .. }
+            | Error::FolderNotAsJudged { .. }
+            | Error::OwnFolderLink { .. }
+            | Error::RecordsDirLink { .. }
+            | Error::ShimMarkerMissing { .. }
+            | Error::ShimMarkerVersion { .. }
+            | Error::NoShimProvider
+            | Error::ShimHostMismatch { .. }
+            | Error::ShimPathRelative { .. }
+            | Error::ShimHostLink { .. }
+            | Error::ShimHostMissing { .. }
+            | Error::ShimNotEmbedded
+            | Error::SiblingShimMissing { .. }
+            | Error::ShimLockForeign { .. }
+            | Error::ShimLockDenied { .. }
+            | Error::StopActionUnreadable { .. }
+            | Error::EnvFile { .. }
+            | Error::Interpolate { .. }
+            | Error::Yaml(_)
+            | Error::Blob { .. }
+            | Error::NoManager { .. }
+            | Error::ElevationRequired { .. }
+            | Error::UnsupportedPlatform { .. }
+            | Error::AccountLookup { .. }
+            | Error::ManagerUnreadAfterOpenRefused { .. }
+            | Error::AlreadyExists { .. } => false,
+        };
+        own || std::error::Error::source(self).is_some_and(|source| report::names_daemon(source, id))
+    }
+
     /// The message `Display` writes with errors set inside it, which `report` writes as it writes any
-    /// error, so as to collect their remedies; `None` for an error whose `Display` is its own text. Where
-    /// it is `Some`, none of the errors in it is the `source`. A [`Kept`](Error::Kept) error has none of
+    /// error, so as to collect their hints, or with words that are not goetia's at its start or end;
+    /// `None` for an error whose `Display` is its own text. Where it is `Some`, none of the errors in it is the `source`. A [`Kept`](Error::Kept) error has none of
     /// its own: [`parts`](report::parts) reads the error it holds.
     ///
     /// The one place the shape of such a variant is stated: its `#[error]` is `"{}", Written(self)`, so
@@ -1259,21 +1540,31 @@ impl Error {
             }
             Error::OutputAlsoFailed { id, shown, .. } => Some(output_also_failed_message(id, shown)),
             Error::NotStarted { id, account } => Some(not_started_message(id, account)),
+            Error::StartUnconfirmed { id, doubt } => Some(start_unconfirmed_message(id, doubt)),
             Error::WithLogTail { failed, .. } => Some(Pieces::new().cause(&**failed)),
+            Error::Diagnosed { finding, code, refusal } => Some(diagnosed_message(finding, *code, refusal)),
+            Error::AccountLookup { what } => Some(what.pieces()),
             Error::RawOs { os } => Some(raw_os_message(os)),
-            Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
+            Error::NotEnqueued { request, diagnostic } => Some(not_enqueued_message(request, diagnostic.as_deref())),
+            Error::EnvFile { path, line, message } => Some(path_message(path).text(format!(":{line}: {message}"))),
+            Error::Interpolate { path, message } => {
+                Some(Pieces::new().quoted(path.as_str()).text(format!(": {message}")))
+            }
+            // The library's words. Its `Display` stays transparent, which gives it the library's `source()` too.
+            Error::Yaml(e) => Some(Pieces::new().text("the manifest is not valid: ").quoted(e.to_string())),
             Error::ProcessWaitTimeout {
                 id,
                 pid,
                 waited,
                 terminate_failed,
-                recovery,
+                note,
+                ..
             } => Some(process_wait_timeout_message(
                 id,
                 *pid,
                 *waited,
                 terminate_failed.as_deref(),
-                recovery,
+                note,
             )),
             Error::Os { .. }
             | Error::Command { .. }
@@ -1285,7 +1576,6 @@ impl Error {
             | Error::ConcurrentChange { .. }
             | Error::QuarantineStranded { .. }
             | Error::AmbiguousInstall { .. }
-            | Error::StartUnconfirmed { .. }
             | Error::StopUnconfirmed { .. }
             | Error::KillUnconfirmed { .. }
             | Error::LoadedJob { .. }
@@ -1296,7 +1586,6 @@ impl Error {
             | Error::PromptInterrupted { .. }
             | Error::PromptFailed { .. }
             | Error::UnsupportedManager { .. }
-            | Error::NotEnqueued { .. }
             | Error::IncompleteAnswer { .. }
             | Error::UnitNotLoaded { .. }
             | Error::Reservation { .. }
@@ -1322,10 +1611,8 @@ impl Error {
             | Error::SiblingShimMissing { .. }
             | Error::ShimLockForeign { .. }
             | Error::ShimLockDenied { .. }
-            | Error::EnvFile { .. }
-            | Error::Interpolate { .. }
-            | Error::Yaml(_)
             | Error::Invalid { .. }
+            | Error::BareCommand { .. }
             | Error::Blob { .. }
             | Error::NotInstalled { .. }
             | Error::Foreign { .. }
@@ -1352,14 +1639,14 @@ impl Error {
             | Error::NoManager { .. }
             | Error::ElevationRequired { .. }
             | Error::UnsupportedPlatform { .. }
-            | Error::AccountLookup { .. }
+            | Error::LogFolderMissing(_)
             | Error::AlreadyExists { .. }
             | Error::Kept(_) => None,
         }
     }
 
-    /// The error and its causes, joined as `context: cause: cause`, then each [`remedy`](Error::remedy)
-    /// found along the chain, outermost first, each as `. remedy`, or ` remedy` after words that end in
+    /// The error and its causes, joined as `context: cause: cause`, then the [`hints`](Error::hints)
+    /// found along the chain, outermost first, each as `. hint`, or ` hint` after words that end in
     /// `.`, `!` or `?`; a [`Both`](Error::Both) prints as `first; then: then`. What the CLI prints: [`Display`](fmt::Display) alone is the outermost
     /// context. The control and direction characters of what an error quotes are written as
     /// `\u{XXXX}`, as the CLI's other human sinks write them; a child's stderr keeps its line feeds
@@ -1381,7 +1668,7 @@ impl Error {
     }
 
     /// Writes [`report`](Error::report) into `out`, which decides how it is escaped.
-    #[cfg(feature = "cli")]
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))]
     pub(crate) fn write_report(&self, out: &mut Sink) -> fmt::Result {
         report::write_report(self, out)
     }
@@ -1411,15 +1698,16 @@ impl Error {
     }
 
     /// A [`RequestInDoubt`](Error::RequestInDoubt) with `context` said ahead of any note it
-    /// already has: what the caller that holds it knows of the request. Any other error is returned
-    /// as it is.
+    /// already has, and `more` after its hints: what the caller that holds it knows of the request, and what to do. Any
+    /// other error is returned as it is.
     #[cfg(any(feature = "cli", target_os = "linux", test))]
-    pub(crate) fn in_doubt_context(self, context: String) -> Self {
+    pub(crate) fn in_doubt_context(self, context: String, more: Vec<Hint<'static>>) -> Self {
         match self {
             Error::RequestInDoubt {
                 request,
                 reached,
                 note,
+                mut hints,
                 source,
             } => Error::RequestInDoubt {
                 request,
@@ -1428,6 +1716,10 @@ impl Error {
                     Some(note) => format!("{context}: {note}"),
                     None => context,
                 }),
+                hints: {
+                    hints.extend(more);
+                    hints
+                },
                 source,
             },
             e => e,
@@ -1489,9 +1781,96 @@ impl Error {
     }
 }
 
+/// One thing to do about an [`Error`], and the commands it names, if it says to run some: sentences without the last
+/// one's period, which is added where the hint is printed as a line of its own or followed by another. `Display` writes
+/// the text as held, and each command on a line of its own, indented.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint<'a> {
+    text: Cow<'a, str>,
+    commands: Cow<'a, [String]>,
+}
+
+impl<'a> Hint<'a> {
+    /// The hint that says `text`, whose closing period is dropped.
+    pub fn new(text: impl Into<Cow<'a, str>>) -> Self {
+        let mut text = text.into();
+        if text.ends_with('.') {
+            match &mut text {
+                Cow::Borrowed(text) => *text = &text[..text.len() - 1],
+                Cow::Owned(text) => drop(text.pop()),
+            }
+        }
+        Hint {
+            text,
+            commands: Cow::Borrowed(&[]),
+        }
+    }
+
+    /// The hint that says `text`, which ends with a colon, and then `commands`.
+    fn with_commands(text: impl Into<Cow<'a, str>>, commands: &'a [String]) -> Self {
+        Hint {
+            commands: commands.into(),
+            ..Hint::new(text)
+        }
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn commands(&self) -> &[String] {
+        &self.commands
+    }
+
+    /// The hint with nothing borrowed.
+    pub(crate) fn owned(&self) -> Hint<'static> {
+        Hint {
+            text: Cow::Owned(self.text.to_string()),
+            commands: Cow::Owned(self.commands.to_vec()),
+        }
+    }
+}
+
+impl<'a> From<&'a str> for Hint<'a> {
+    fn from(text: &'a str) -> Self {
+        Hint::new(text)
+    }
+}
+
+impl From<String> for Hint<'_> {
+    fn from(text: String) -> Self {
+        Hint::new(text)
+    }
+}
+
+impl fmt::Display for Hint<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)?;
+        statement_lines(&self.commands).fmt(f)
+    }
+}
+
+/// The command that installs `id` over what is there, in the middle of a sentence. It names the manifest, since `install`
+/// takes the one in the current directory where it is told none, and that can be another daemon's.
+#[cfg(any(feature = "cli", windows))]
+pub(crate) fn force_install(id: &str) -> String {
+    format!("`goetia daemon install --force` with the manifest of `{id}`")
+}
+
+/// How to see what became of `id`.
+pub(crate) fn status_hint(id: &str) -> Hint<'static> {
+    Hint::new(format!("Run `goetia daemon status {id}` to see its state"))
+}
+
+fn stop_then_install(id: &str) -> String {
+    format!("Run `goetia daemon stop {id}`, then install again")
+}
+
+pub(crate) const OWN_LOG: &str = "Or remove `logs:` to use goetia's own log";
+
 /// What [`Error::LogFolderMissing`] knows: `missing` is the first folder of `log`'s that does not exist, and
 /// `statements` make it and each missing folder below it so that only administrators and `account` can change them.
-/// The report prints each statement on a line of its own, indented.
+/// The hint that says to run the statements prints each on a line of its own, indented.
 #[derive(Debug)]
 pub struct MissingLogFolder {
     pub daemon: String,
@@ -1501,8 +1880,8 @@ pub struct MissingLogFolder {
     pub statements: Vec<String>,
 }
 
-/// What an object that [`Error::FolderUnsafe`] refuses is for, which decides what the refusal says follows from
-/// it and what to do.
+/// What an object that [`Error::FolderUnsafe`] refuses is for, which decides what to do. Its `Display` is what the
+/// account could do, after "so it could".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderRole {
     /// What the shim, which runs as `LocalSystem`, is read from, or what goetia reads back.
@@ -1516,7 +1895,7 @@ pub enum FolderRole {
     },
 }
 
-/// Which folder goetia made [`Error::OwnFolderLink`] found to be a link. Its `Display` is the way out.
+/// Which folder goetia made [`Error::OwnFolderLink`] found to be a link, which decides what to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnFolderKind {
     /// `runs`, which holds every task's records directory: deleting the link leaves each task without one until it is
@@ -1527,15 +1906,6 @@ pub enum OwnFolderKind {
     /// alone (`Descriptor::for_folder`, `Descriptor::for_logs`), so the permission check of the run again passes the
     /// folders it made before; a daemon's `logs:` folders are made otherwise.
     JustMade,
-}
-
-impl fmt::Display for OwnFolderKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            OwnFolderKind::Runs => "delete the link and reinstall every task",
-            OwnFolderKind::JustMade => "delete the link (goetia makes the folder again) and run the command again",
-        })
-    }
 }
 
 /// What of a daemon's own `logs:` path [`Error::FolderUnsafe`] refused, which decides what to do instead.
@@ -1552,23 +1922,32 @@ pub enum LogRefusal {
 impl fmt::Display for FolderRole {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FolderRole::Shim => f.write_str("so it could replace what goetia keeps in it; fix its permissions"),
-            FolderRole::DaemonLog { daemon, refused } => {
-                write!(
-                    f,
-                    "so it could point the log of the daemon, which runs as {daemon}, at any file {daemon} can write; "
-                )?;
-                // No command for what is there: one right for every existing folder would need a model of Windows'
-                // access check. A folder made by the commands for a missing one passes.
-                f.write_str(match refused {
+            FolderRole::Shim => f.write_str("replace what goetia keeps in it"),
+            FolderRole::DaemonLog { daemon, .. } => write!(
+                f,
+                "point the log of the daemon, which runs as {daemon}, at any file {daemon} can write"
+            ),
+        }
+    }
+}
+
+impl FolderRole {
+    /// What to do about the refused object at `path`.
+    fn hints(&self, path: &Path) -> Vec<Hint<'static>> {
+        match self {
+            FolderRole::Shim => vec![Hint::new(format!("Fix the permissions of {}", path.display()))],
+            // No command for what is there: one right for every existing folder would need a model of Windows'
+            // access check. A folder made by the commands for a missing one passes.
+            FolderRole::DaemonLog { refused, .. } => vec![
+                Hint::new(match refused {
                     LogRefusal::Permissions => {
-                        "name a `logs:` path in a folder of its own that does not exist yet (install prints the \
-                         commands that make it), in folders that account cannot change; or"
+                        "Name a `logs:` path in a folder of its own that does not exist yet (install prints the \
+                         commands that make it), in folders that account cannot change"
                     }
-                    LogRefusal::Volume => "put `logs:` on a volume that keeps permissions (NTFS), or",
-                })?;
-                f.write_str(" remove `logs:` to use goetia's own log")
-            }
+                    LogRefusal::Volume => "Put `logs:` on an NTFS volume, which keeps permissions",
+                }),
+                Hint::new(OWN_LOG),
+            ],
         }
     }
 }
@@ -1607,7 +1986,7 @@ pub enum PromptAbsence {
     DeclinedWithoutConsole,
 }
 
-/// [`Error::PasswordRequired`]'s second remedy, for `absence`, or nothing.
+/// How [`Error::PasswordRequired`]'s hint ends for `absence`: the other way to give the password, or nothing.
 fn how_to_be_asked(absence: PromptAbsence) -> &'static str {
     match absence {
         PromptAbsence::NoPrompt | PromptAbsence::DeclinedWithoutConsole => "",
@@ -1683,9 +2062,75 @@ fn put_back_found(found: PutBackFound) -> &'static str {
 pub enum StartAccount {
     /// The manager's own account. goetia adds no claim that no process runs.
     Manager(Box<Error>),
-    /// goetia read that no process runs. `keep_alive` is whether the daemon is `restart: always`, for which a missing
-    /// process is abnormal.
-    NoProcess { keep_alive: bool },
+    /// Why launchd did not run the service's program.
+    Launch(LaunchEnd),
+}
+
+/// Why launchd did not run a service's program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchEnd {
+    /// There is no file at `path`, or it is not one that launchd can execute: it has no execute permission, or it is no
+    /// program for this Mac's processor. launchd's record does not say which.
+    CannotExecute { path: PathBuf },
+    /// The service's account `name` does not exist.
+    NoAccount { name: String },
+}
+
+impl fmt::Display for LaunchEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LaunchEnd::CannotExecute { path } => {
+                write!(
+                    f,
+                    "launchd cannot run {}: it is missing, not executable, or not a program this Mac can run",
+                    path.display()
+                )
+            }
+            LaunchEnd::NoAccount { name } => write!(f, "the account `{name}` does not exist"),
+        }
+    }
+}
+
+/// Why [`Error::StartUnconfirmed`] is open.
+#[derive(Debug)]
+pub enum StartDoubt {
+    /// The launch ended with exit code 78: launchd's code for a missing interpreter or `cwd`, which a program can also
+    /// exit with. `finding` is what goetia then found wrong.
+    ExitCode78 { finding: Option<Finding> },
+    /// The manager's record of the launch cannot be read, for this reason.
+    Unreadable(Box<Error>),
+    /// The launch ended with this, in launchd's words, which do not say whether the program ran.
+    OtherEnd(String),
+    /// launchd holds the daemon back, for a reason goetia does not know.
+    HeldBack,
+    /// The state the manager shows does not say whether the program ran.
+    NoState,
+    /// The daemon was unloaded from launchd during the start, by a `goetia daemon stop` for example. The start did not
+    /// load it again.
+    Unloaded,
+}
+
+/// [`Error::StartUnconfirmed`]'s message.
+fn start_unconfirmed_message<'a>(id: &str, doubt: &'a StartDoubt) -> Pieces<'a> {
+    let message = Pieces::new().text(format!("`{id}` may not have started: "));
+    match doubt {
+        StartDoubt::ExitCode78 { finding: Some(finding) } => {
+            message.then(finding::coded(finding.pieces(), RefusalCode::Exit(Exit::Code(78))))
+        }
+        StartDoubt::ExitCode78 { finding: None } => message.text(
+            "its launch ended with exit code 78, which launchd also leaves when it cannot run the program (a missing \
+             interpreter or `cwd`)",
+        ),
+        StartDoubt::Unreadable(read_failed) => message.text("its state cannot be read: ").cause(&**read_failed),
+        StartDoubt::OtherEnd(words) => message.text(format!(
+            "launchd says its launch ended with `{words}`, which does not tell whether the program ran"
+        )),
+        StartDoubt::HeldBack => message.text("launchd holds it back, for a reason goetia does not know"),
+        StartDoubt::NoState => message.text("its state is not established"),
+        StartDoubt::Unloaded => message.text(format!(
+            "it was unloaded from launchd during the start, by a `goetia daemon stop {id}` for example"
+        )),
+    }
 }
 
 /// [`Error::NotStarted`]'s message.
@@ -1693,15 +2138,24 @@ fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
     let message = Pieces::new().text(format!("`{id}` did not start: "));
     match account {
         StartAccount::Manager(said) => message.cause(&**said),
-        StartAccount::NoProcess { keep_alive } => {
-            let message = message.text("the manager accepted the start, but no process is running");
-            if *keep_alive {
-                message.text(", and `restart: always` means it should have one")
-            } else {
-                message
-            }
-        }
+        StartAccount::Launch(end) => message.text(end.to_string()),
     }
+}
+
+/// [`Error::Diagnosed`]'s message.
+fn diagnosed_message<'a>(finding: &'a Finding, code: RefusalCode, refusal: &'a Error) -> Pieces<'a> {
+    finding::coded(finding.pieces(), code).hidden(refusal)
+}
+
+/// Whether `refusal`, of a logon, is for an account that was not found.
+fn has_no_account(refusal: &report::Dyn) -> bool {
+    matches!(
+        refusal.downcast_ref::<Error>(),
+        Some(Error::Diagnosed {
+            finding: Finding::AccountNotFound { .. },
+            ..
+        })
+    )
 }
 
 /// What a version source reported.
@@ -1753,33 +2207,32 @@ fn read_at(path: &Option<PathBuf>) -> String {
         .unwrap_or_default()
 }
 
-/// The reason a request announced no job: the client's diagnostic, or that it gave none.
-fn why(diagnostic: &Option<String>) -> String {
+/// [`Error::NotEnqueued`]'s message, which ends with the client's diagnostic, or says that it gave none.
+fn not_enqueued_message<'a>(request: &str, diagnostic: Option<&'a str>) -> Pieces<'a> {
+    let message = Pieces::new().text(format!(
+        "`{request}` exited 0 without enqueuing a job, so the manager did not act on it"
+    ));
     match diagnostic {
-        Some(diagnostic) => format!(": {diagnostic}"),
-        None => " and said nothing about why".to_string(),
+        Some(diagnostic) => message.text(": ").quoted(diagnostic),
+        None => message.text(" and said nothing about why"),
     }
+}
+
+/// The start of a message that begins with `path`.
+fn path_message(path: &Path) -> Pieces<'_> {
+    Pieces::new().quoted(path.display().to_string())
 }
 
 /// [`Error::ShimLockDenied`]'s message.
 fn shim_lock_denied(owner: &Option<String>) -> String {
-    const CAUSES: &str = "either the lock's permissions or the token's integrity level or privileges refuse it. If \
-                          the lock is someone else's, close every handle to it, by ending the processes that have \
-                          it open";
-    match owner {
-        Some(owner) => format!(
-            "access to the install lock `Global\\goetia-shim`, which is owned by {owner}, was denied to a token with \
-             Administrators enabled: {CAUSES}"
-        ),
-        None => format!(
-            "access to the install lock `Global\\goetia-shim` was denied to a token with Administrators enabled, and \
-             its owner could not be read: {CAUSES}"
-        ),
-    }
-}
-
-fn id_prefix(id: &Option<String>) -> String {
-    id.as_deref().map(|id| format!("`{id}`: ")).unwrap_or_default()
+    let (owned_by, unread) = match owner {
+        Some(owner) => (format!(", owned by {owner},"), ""),
+        None => (String::new(), ". Its owner could not be read"),
+    };
+    format!(
+        "the install lock `Global\\goetia-shim`{owned_by} could not be opened, although goetia has Administrator \
+         rights: the lock's permissions, or this process's integrity level or privileges, refuse it{unread}"
+    )
 }
 
 /// [`Error::RequestInDoubt`]'s message: what goetia knows of how far the
@@ -1809,12 +2262,11 @@ pub enum RunReading {
 /// [`Error::KeptAlive`]'s message.
 fn kept_alive(id: &str, run: &RunReading) -> String {
     let run = match run {
-        RunReading::InFlight => "the job has a run in flight".to_string(),
+        RunReading::InFlight => "it has a run in flight".to_string(),
         RunReading::NotRuledOut(shown) => format!("a run cannot be ruled out: {shown}"),
     };
     format!(
-        "`{id}` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and restarts it from memory \
-         whatever is removed, and {run}; nothing was changed"
+        "`{id}` cannot be uninstalled with `--no-stop`: launchd keeps its job alive, and {run}. Nothing was changed"
     )
 }
 
@@ -1850,49 +2302,43 @@ fn both_message<'a>(first: &'a Error, then: &'a Error) -> Pieces<'a> {
     Pieces::new().cause(first).text("; then: ").cause(then)
 }
 
-/// How [`Error::LogFolderMissing`] indents each statement it prints, one to a line, after the rest of its message.
-pub(crate) const PRINTED_STATEMENT_INDENT: &str = "    ";
-
-/// [`Error::LogFolderMissing`]'s message: the refusal, then [`statement_lines`].
-fn log_folder_missing_message(
-    MissingLogFolder {
-        daemon,
-        log,
-        missing,
-        account,
-        statements,
-    }: &MissingLogFolder,
-) -> Pieces<'_> {
-    Pieces::new()
-        .text(format!(
-            "daemon `{daemon}`: `logs: {}` is in a folder that does not exist ({}), and the shim does not make it; make \
-             it, and each missing folder above it, so that only administrators and {account} can change them (a folder \
-             made takes what its parent passes on, and each is judged), or remove `logs:` to use goetia's own log. To \
-             make them, run these lines in an elevated Windows PowerShell, then install again:",
-            log.display(),
-            missing.display(),
-        ))
-        .then(statement_lines(statements))
+/// [`Error::BareCommand`]'s message. With no lead, it has no daemon either.
+fn bare_command_message(daemon: &str, program: &str, lead: &str) -> String {
+    let lead = match lead {
+        "" => String::new(),
+        lead => format!("`{daemon}`: {lead}"),
+    };
+    format!("{lead}cannot resolve command[0] (`{program}`): PATH lookup is not allowed")
 }
 
-/// `statements`, each on a line of its own after what comes before, indented by [`PRINTED_STATEMENT_INDENT`]: only
-/// the line breaks are layout, so a statement is escaped as any text is.
+/// [`Error::LogFolderMissing`]'s message.
+fn log_folder_missing(
+    MissingLogFolder {
+        daemon, log, missing, ..
+    }: &MissingLogFolder,
+) -> String {
+    format!(
+        "`logs: {}` of `{daemon}` is in a folder that does not exist ({}), and goetia does not make it",
+        log.display(),
+        missing.display(),
+    )
+}
+
+/// `statements`, each on a line of its own after what comes before: only the line breaks are layout, so a statement is
+/// escaped as any text is.
 pub(crate) fn statement_lines(statements: &[String]) -> Pieces<'_> {
     statements.iter().fold(Pieces::new(), |lines, statement| {
-        lines
-            .line_break()
-            .text(PRINTED_STATEMENT_INDENT)
-            .text(statement.as_str())
+        lines.line_break().quoted(statement.as_str())
     })
 }
 
 /// [`Error::StaleJobBootedOut`]'s message.
 fn stale_job_booted_out<'a>(id: &str, path: &Path, found: &'a Occupant) -> Pieces<'a> {
     Pieces::new()
-        .text(format!("`{id}`: a job loaded under that label was booted out, but "))
+        .text(format!("a loaded job of `{id}` was booted out, but "))
         .then(found.pieces())
         .text(format!(
-            " appeared at {} before the plist could be created, so the daemon is not installed: re-run install, which decides against what is there",
+            " appeared at {} before the plist could be created, so `{id}` is not installed",
             path.display()
         ))
 }
@@ -1972,41 +2418,29 @@ fn process_wait_timeout_message<'a>(
     pid: u32,
     waited: std::time::Duration,
     terminate_failed: Option<&'a std::io::Error>,
-    recovery: &'a str,
+    note: &'a str,
 ) -> Pieces<'a> {
     terminating_failed(
         Pieces::new().text(format!(
-            "`{id}` is stopped, but its process (pid {pid}) had not exited within {}",
+            "`{id}` is stopped, but its process {pid} had not exited within {}",
             humantime::format_duration(waited)
         )),
         terminate_failed,
-        format!(". {recovery}"),
+        format!(". {note}"),
     )
 }
 
 /// The message of [`Error::LoadedJob`].
 fn loaded_job(id: &str, kind: crate::spec::DaemonKind) -> String {
     match kind {
-        crate::spec::DaemonKind::Service => format!(
-            "`{id}` is loaded in launchd, which cannot update a loaded job, so the changed plist was not installed \
-             and the installed plist is untouched: run `goetia daemon stop {id}` (a job that has exited is still \
-             loaded), re-run install, then start it"
-        ),
+        crate::spec::DaemonKind::Service => {
+            format!("`{id}` is loaded in launchd, which cannot update a loaded job. The installed plist is unchanged")
+        }
         crate::spec::DaemonKind::Task => format!(
-            "`{id}` has a run in flight, and launchd cannot replace a task's plist under one, so the changed plists \
-             were not installed and the installed ones are untouched: run `goetia daemon stop {id}` (a task that \
-             has stopped is idle), then re-run install"
+            "`{id}` has a run in flight, and launchd cannot replace its plist under one. The installed plists are \
+             unchanged"
         ),
     }
-}
-
-/// The message of [`Error::RetypeRunning`].
-fn retype_running(id: &str, old: crate::spec::DaemonKind) -> String {
-    let new = old.other();
-    format!(
-        "`{id}` is running as a {old}, and changing it to a {new} removes it first: run `goetia daemon stop {id}`, \
-         then re-run install"
-    )
 }
 
 /// What keeps the record of a deleted Windows service: see [`Error::MarkedForDeletion`].
@@ -2022,12 +2456,10 @@ pub enum RecordHolder {
 /// The message of [`Error::MarkedForDeletion`].
 fn marked_for_deletion(id: &str, kept_by: RecordHolder) -> String {
     match kept_by {
-        RecordHolder::Service => format!(
-            "`{id}` is being deleted and goes once it stops: run `goetia daemon stop {id}`, then re-run install"
-        ),
+        RecordHolder::Service => format!("`{id}` is being deleted and goes once it stops"),
         RecordHolder::Handle => format!(
             "the deleted Windows service `{id}` was still held open by a program after {}; nothing was installed or \
-             removed: close the Services console or any tool that watches services, then re-run install",
+             removed",
             humantime::format_duration(crate::manager::Budget::DEFAULT_WAIT)
         ),
     }
@@ -2040,54 +2472,18 @@ fn task_contradiction(task: &str, update: bool) -> String {
     } else {
         format!("says there is no task `{task}`, but says there is one when asked to create it")
     };
-    format!("Task Scheduler {answers}: re-run the command")
-}
-
-/// The message of [`Error::AccountChangeRunning`].
-fn account_change_running(id: &str) -> String {
-    format!(
-        "`{id}` is running, and installing it as another account registers it again, which removes the running \
-         task first: run `goetia daemon stop {id}`, then re-run install"
-    )
-}
-
-/// The message of [`Error::StandinBlocked`].
-fn standin_blocked(id: &str, path: &Path) -> String {
-    format!(
-        "`{id}` cannot be uninstalled with `--no-stop`: `{}` is not goetia's, and a run that uninstall leaves \
-         needs that path, whether or not one is running now: remove the file, or uninstall without `--no-stop`",
-        path.display()
-    )
+    format!("Task Scheduler {answers}")
 }
 
 /// What can hold a task's run records, worded for a message.
 pub(crate) const RECORD_HOLDERS: &str = "a run that is starting, a run still going after `uninstall --no-stop`, a `run` or `stop` of the task, or another \
      program";
 
-/// The message of [`Error::AccountChangeHeld`].
-fn account_change_held(id: &str, pin: &Path) -> String {
-    format!(
-        "`{id}` cannot change its account now: its run records are held (`{}`) by {RECORD_HOLDERS}, and installing \
-         it as another account registers it again, which hands them to the new account: wait for that to end, then \
-         re-run install",
-        pin.display()
-    )
-}
-
-/// The message of [`Error::RunRecordsHeld`].
-fn run_records_held(id: &str, pin: &Path) -> String {
-    format!(
-        "`{id}` cannot be installed now: the run records of the task uninstalled at that id are held (`{}`) by a run \
-         of it that is still going, or by another program: wait for that to end, then re-run install",
-        pin.display()
-    )
-}
-
 /// The message of [`Error::LoadedJobInDoubt`].
 fn loaded_job_in_doubt(id: &str, restore_failed: bool) -> String {
     format!(
         "`{id}` was loaded in launchd while its plist was written{}",
-        loaded_in_doubt_tail(id, restore_failed)
+        loaded_in_doubt_tail(restore_failed)
     )
 }
 
@@ -2098,22 +2494,18 @@ fn loaded_state_in_doubt<'a>(id: &str, read_failed: &'a Error, restore_failed: b
             "`{id}`'s plist was written, but whether launchd has its job loaded could not be read ("
         ))
         .cause(read_failed)
-        .text(format!("){}", loaded_in_doubt_tail(id, restore_failed)))
+        .text(format!("){}", loaded_in_doubt_tail(restore_failed)))
 }
 
 /// What both in-doubt messages end with. `restore_failed` is whether the put-back of the plist
 /// failed, whose error is the variant's source.
-fn loaded_in_doubt_tail(id: &str, restore_failed: bool) -> String {
-    let remedy = if restore_failed {
-        format!(
-            "Check what is on disk, then run `goetia daemon stop {id}`, re-run install, then `goetia daemon start {id}`. The plist could not be put back as it was before this install"
-        )
+fn loaded_in_doubt_tail(restore_failed: bool) -> String {
+    let plist = if restore_failed {
+        "could not be put back as it was before this install"
     } else {
-        format!(
-            "The plist is back as it was before this install, so the change is not installed: run `goetia daemon stop {id}`, re-run install, then `goetia daemon start {id}`"
-        )
+        "is back as it was before this install, so the change is not installed"
     };
-    format!(", so goetia cannot tell whether a loaded job holds the old definition or the new one. {remedy}")
+    format!(", so goetia cannot tell whether a loaded job holds the old definition or the new one. The plist {plist}")
 }
 
 /// What `Display` writes for a variant whose message sets errors inside it: its [`pieces`](Error::pieces).

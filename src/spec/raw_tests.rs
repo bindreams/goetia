@@ -345,6 +345,23 @@ env:
     );
 }
 
+#[cfg(windows)]
+#[skuld::test]
+fn windows_says_which_env_names_are_one() {
+    for (a, b, same) in [
+        ("Path", "PATH", true),
+        ("Ä", "ä", true),
+        ("ᾳ", "ᾼ", true),
+        ("Path", "Paths", false),
+        ("ſ", "S", false),
+        ("ς", "Σ", false),
+        ("ß", "ẞ", false),
+        ("ΟΔΟΣ", "οδοσ", true),
+    ] {
+        assert_eq!(super::same_env_name(a, b), same, "{a} {b}");
+    }
+}
+
 #[skuld::test]
 fn env_keys_that_differ_by_more_than_case_are_accepted() {
     // The other half of the rule: nothing but a case fold is collapsed.

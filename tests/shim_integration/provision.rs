@@ -1114,7 +1114,7 @@ fn lock_is_exclusive(#[fixture(scm_group)] _group: &Group) {
 }
 
 /// What a `goetia` that has to wait for the install lock writes first.
-const WAITS_FOR_THE_LOCK: &str = r"waiting for the install lock `Global\goetia-shim` to be released";
+const WAITS_FOR_THE_LOCK: &str = r"Waiting for the install lock `Global\goetia-shim` to be released.";
 
 /// A directory with a manifest of `id` as a `protocol: native` service.
 fn native_service_manifest(id: &str) -> tempfile::TempDir {
@@ -1139,6 +1139,7 @@ impl ReadGoetia {
     fn spawn(args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_goetia"))
             .args(args)
+            .env_remove("FORCE_COLOR")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -1151,13 +1152,13 @@ impl ReadGoetia {
         }
     }
 
-    /// Returns once the child has written the line `note`; a child that ends without it fails the test.
+    /// The line that ends with `note`, once the child has written it; a child that ends without it fails the test.
     #[track_caller]
-    fn read_up_to(&mut self, note: &str) {
+    fn read_up_to(&mut self, note: &str) -> String {
         let mut before = Vec::new();
         for line in self.stderr.by_ref() {
-            if line == note {
-                return;
+            if line.ends_with(note) {
+                return line;
             }
             before.push(line);
         }
@@ -1173,10 +1174,10 @@ impl ReadGoetia {
     }
 }
 
-/// A `goetia` that has to wait for the lock an install holds says so on stderr before it waits, and then
-/// takes the lock and ends. The child is an `uninstall` of an id that is not installed, which takes the lock
-/// for its sweep and, as that is a success for an absent id, exits `0`. The install is let go only once the
-/// child's note has been read, so the child cannot have finished without waiting.
+/// A `goetia` that has to wait for the lock an install holds says so on stderr before it waits, in colour where
+/// `--color` asks for it, and then takes the lock and ends. Each child is an `uninstall` of an id that is not installed,
+/// which takes the lock for its sweep and, as that is a success for an absent id, exits `0`. The install is let go only
+/// once every child's note has been read, so no child can have finished without waiting.
 ///
 /// A child that ends without the note fails the assertion. One that waits without saying so hangs the test:
 /// the probe waits on the child's stderr, the child on the lock, the lock on the probe. Nothing the test can
@@ -1184,20 +1185,32 @@ impl ReadGoetia {
 /// ends it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_goetia_waiting_for_the_install_lock_says_so_on_stderr(#[fixture(scm_group)] _group: &Group) {
-    let mut child = None;
+    const PLAIN: &str = "[INFO]";
+    const STYLED: &str = "\x1b[1m\x1b[36m[INFO]\x1b[0m";
+    // stderr is a pipe, which `auto` does not colour.
+    const COLOURS: [(&str, &str); 3] = [("auto", PLAIN), ("always", STYLED), ("never", PLAIN)];
+    let mut waiting = Vec::new();
     probing_the_lock_during_an_install(|_lock| {
-        child
-            .insert(ReadGoetia::spawn(&["daemon", "uninstall", &support::random_test_id()]))
-            .read_up_to(WAITS_FOR_THE_LOCK);
+        for (color, label) in COLOURS {
+            let id = support::random_test_id();
+            let mut child = ReadGoetia::spawn(&["--color", color, "daemon", "uninstall", &id]);
+            let said = child.read_up_to(WAITS_FOR_THE_LOCK);
+            waiting.push((color, child, said, format!("{label} {WAITS_FOR_THE_LOCK}")));
+        }
     });
 
-    // The install has let go, so the child has the lock and ends.
-    let (code, after) = child.expect("the probe ran").end();
-    assert_eq!(
-        code,
-        Some(0),
-        "the child must end as an uninstall of an absent id that succeeds; it said after the note: {after:?}"
-    );
+    // The install has let go, so each child gets the lock and ends.
+    assert_eq!(waiting.len(), COLOURS.len(), "the probe ran");
+    for (color, child, said, note) in waiting {
+        assert_eq!(said, note, "--color={color}");
+        let (code, after) = child.end();
+        assert_eq!(
+            code,
+            Some(0),
+            "--color={color}: the child must end as an uninstall of an absent id that succeeds; it said after the \
+             note: {after:?}"
+        );
+    }
 }
 
 // An install over a deleted service ===================================================================================
@@ -1233,7 +1246,7 @@ fn a_task_changed_while_an_install_waits_for_a_deleted_service_is_read_again(#[f
     });
     held.unwrap_or_else(|e| panic!("the install that held the lock: {}", e.report()));
     child.read_up_to(&format!(
-        "waiting for Windows to finish removing the old service `{id}`"
+        "Waiting for Windows to finish removing the old service `{id}`."
     ));
     let name = format!(r"\Goetia\{id}");
     support::cmd::run("schtasks.exe", &["/change", "/tn", &name, "/disable"]).expect_ok();
@@ -1263,7 +1276,7 @@ fn an_install_says_that_it_waits_for_a_deleted_service_and_then_installs(#[fixtu
 
     let mut child = ReadGoetia::spawn(&install);
     child.read_up_to(&format!(
-        "waiting for Windows to finish removing the old service `{id}`"
+        "Waiting for Windows to finish removing the old service `{id}`."
     ));
     drop(kept);
     let (code, after) = child.end();

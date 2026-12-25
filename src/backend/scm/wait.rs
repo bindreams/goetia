@@ -16,10 +16,12 @@ use std::io;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use crate::backend::scm::exit_status::{ERROR_SERVICE_DOES_NOT_EXIST, RecordedExit, SHIM_REFUSED};
+use crate::backend::scm::exit_status::{ERROR_SERVICE_DOES_NOT_EXIST, RecordedExit};
 use crate::backend::scm::kill::HoldOutcome;
-use crate::error::{Composite, Pieces, carried_composite, carry, terminating_failed};
+use crate::diagnose::StartCode;
+use crate::error::{Composite, Hint, Pieces, advised, carried_composite, carry, terminating_failed};
 use crate::manager::budget::Deadline;
+use crate::spec::Id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WantState {
@@ -201,10 +203,16 @@ pub trait ScmActor {
 ///
 /// `shim` is whether the stop's record is judged, whose incomplete-stop one fails the stop: see
 /// [`wait_after_stop`].
-pub(crate) fn stop_via_notify<A: ScmActor>(a: &mut A, deadline: Deadline, shim: bool) -> io::Result<Waited> {
+pub(crate) fn stop_via_notify<A: ScmActor>(a: &mut A, id: &Id, deadline: Deadline, shim: bool) -> io::Result<Waited> {
     // Issued whatever is left of the budget: only the *waiting* is bounded.
-    control_stop_or_underway(a)?;
-    wait_after_stop(a, deadline, " Run `stop` again.", StopSeen::Requested, shim)
+    control_stop_or_underway(a, id)?;
+    wait_after_stop(
+        a,
+        deadline,
+        Some(Hint::new(format!("Run `goetia daemon stop {id}` again"))),
+        StopSeen::Requested,
+        shim,
+    )
 }
 
 /// How [`end_process`] ended.
@@ -311,9 +319,9 @@ pub(crate) fn end_on_incomplete_stop<P, T>(
     let Err(e) = waited else {
         return waited;
     };
-    let Some(incomplete) = carried_composite::<IncompleteStop>(&e) else {
+    if carried_composite::<IncompleteStop>(&e).is_none() {
         return Err(e);
-    };
+    }
     let Some(process) = take_held(held) else {
         return Err(e);
     };
@@ -322,13 +330,7 @@ pub(crate) fn end_on_incomplete_stop<P, T>(
         Ok(EndProcessOutcome::Lingers { terminate_failed, .. }) => Unexited::Lingers { terminate_failed },
         Err(failure) => Unexited::WaitFailed(failure),
     };
-    Err(carry(
-        io::ErrorKind::Other,
-        IncompleteStop {
-            failed_start: incomplete.failed_start,
-            process: Some(process),
-        },
-    ))
+    Err(carry(io::ErrorKind::Other, IncompleteStop { process: Some(process) }))
 }
 
 /// [`stop_via_notify`], then, once SCM has confirmed `STOPPED`, the end of `held`, the service's
@@ -355,17 +357,18 @@ pub(crate) fn end_on_incomplete_stop<P, T>(
 /// as for one that is delivered.
 pub(crate) fn stop_and_await_exit<A: ScmActor, P>(
     a: &mut A,
+    id: &Id,
     deadline: Deadline,
     held: &mut HoldOutcome<P>,
     shim: bool,
     end: impl FnOnce(P, Deadline) -> Result<EndProcessOutcome<P>, ProcessWaitFailure>,
 ) -> io::Result<StopAndAwaitExitOutcome<P>> {
     if let HoldOutcome::Expired { pid } = *held {
-        control_stop_or_underway(a)?;
+        control_stop_or_underway(a, id)?;
         return Ok(StopAndAwaitExitOutcome::Unconfirmed { pid });
     }
     // `end` ends the process on an incomplete stop, which returns, or after a confirmed one: never both.
-    match stop_via_notify(a, deadline, shim) {
+    match stop_via_notify(a, id, deadline, shim) {
         Ok(Waited::Confirmed) => {}
         Ok(Waited::Expired) => return Ok(StopAndAwaitExitOutcome::ServiceExpired),
         Err(e) => {
@@ -409,11 +412,11 @@ pub(crate) fn stop_and_await_exit<A: ScmActor, P>(
 /// - `RUNNING` or `PAUSED`, not accepting STOP: nothing is stopping it, and nothing will. An error
 ///   names `goetia daemon kill`. `tests/scm_integration/managed.rs` (`stop` of the `refuse-stop`
 ///   fixture) measures this on CI.
-/// - `START_PENDING`: told as [`STARTING`].
+/// - `START_PENDING`: [`starting`]'s error.
 /// - any other state: the OS error.
-fn control_stop_or_underway<A: ScmActor>(a: &mut A) -> io::Result<()> {
+fn control_stop_or_underway<A: ScmActor>(a: &mut A, id: &Id) -> io::Result<()> {
     match a.control_stop() {
-        Err(e) if is_stop_refusal(&e) => decide_refused_stop(a, e, true),
+        Err(e) if is_stop_refusal(&e) => decide_refused_stop(a, id, e, true),
         other => other,
     }
 }
@@ -427,54 +430,69 @@ fn is_stop_refusal(e: &io::Error) -> bool {
 
 /// What the refusal `e` of a STOP means, from a fresh status read. `may_resend` is false once the
 /// STOP was already sent a second time, so a refusal of that one is decided without a third.
-fn decide_refused_stop<A: ScmActor>(a: &mut A, e: io::Error, may_resend: bool) -> io::Result<()> {
+fn decide_refused_stop<A: ScmActor>(a: &mut A, id: &Id, e: io::Error, may_resend: bool) -> io::Result<()> {
     let status = a.query_status()?;
     match (status.state, status.accepts_stop) {
         (QueriedState::StopPending | QueriedState::Stopped, _) => Ok(()),
         (QueriedState::Running | QueriedState::Paused, true) => {
             if e.raw_os_error() != Some(ERROR_SERVICE_CANNOT_ACCEPT_CTRL) {
-                Err(io::Error::other(STOP_NOT_DELIVERED))
+                Err(stop_not_delivered())
             } else if !may_resend {
                 Ok(())
             } else {
                 match a.control_stop() {
-                    Err(e) if is_stop_refusal(&e) => decide_refused_stop(a, e, false),
+                    Err(e) if is_stop_refusal(&e) => decide_refused_stop(a, id, e, false),
                     other => other,
                 }
             }
         }
-        (state @ (QueriedState::Running | QueriedState::Paused), false) => Err(io::Error::other(format!(
-            "the service is {state:?} and does not accept STOP; `goetia daemon kill` ends its process"
-        ))),
-        (QueriedState::StartPending, _) => Err(io::Error::other(STARTING)),
+        (state @ (QueriedState::Running | QueriedState::Paused), false) => Err(advised(
+            io::ErrorKind::Other,
+            does_not_accept_stop(state),
+            format!("`goetia daemon kill {id}` ends its process"),
+        )),
+        (QueriedState::StartPending, _) => Err(starting()),
         _ => Err(e),
     }
 }
 
 /// What a STOP refused with 1052 is told when the service accepts STOP by the time the status is
 /// read: the STOP reached it before it did, and is gone.
-const STOP_NOT_DELIVERED: &str = "the STOP was not delivered: the service was not yet accepting STOP when it was sent, and accepts STOP now; run `stop` again";
+fn stop_not_delivered() -> io::Error {
+    advised(
+        io::ErrorKind::Other,
+        "the STOP was not delivered: the service did not accept it yet",
+        "Run the command again",
+    )
+}
 
 /// What a STOP refused while SCM starts the service is told, as a recovery restart does until the
 /// new shim reports `RUNNING`. SCM drops that STOP: nothing queues it (P13c, with 1052).
-const STARTING: &str = "SCM is starting the service (for example a restart after a failure), so the STOP was not delivered and is not queued; run `stop` again once the service is running";
+fn starting() -> io::Error {
+    advised(
+        io::ErrorKind::Other,
+        "the STOP was not delivered: SCM is starting the service",
+        "Run the command again once the service is running",
+    )
+}
+
+/// What a stop is told of a service in `state` that accepts no STOP.
+fn does_not_accept_stop(state: QueriedState) -> String {
+    format!("the service is {} and does not accept STOP", state.word())
+}
 
 /// What a stop is told when the service is `state` again after it began to stop, as when SCM restarts
 /// it after a failure under its restart policy.
-fn not_left_stopped(state: QueriedState, advice: &str) -> String {
-    let now = match state {
-        QueriedState::Running => "running",
-        QueriedState::StartPending => "starting",
-        QueriedState::Paused => "paused",
-        QueriedState::ContinuePending => "continuing",
-        QueriedState::PausePending => "pausing",
-        QueriedState::Stopped | QueriedState::StopPending => {
-            unreachable!("{state:?} is a stop, not a service left running")
-        }
-    };
-    format!(
-        "the service is {now} again after it began to stop (for example SCM restarted it after a failure, under its restart policy), so the stop did not leave it stopped.{advice}"
-    )
+fn not_left_stopped(state: QueriedState, advice: Option<Hint<'static>>) -> io::Error {
+    debug_assert!(
+        !matches!(state, QueriedState::Stopped | QueriedState::StopPending),
+        "{state:?} is a stop, not a service left running"
+    );
+    let text = format!("the service is {} again after it began to stop", state.word());
+    match advice {
+        Some(advice) => advised(io::ErrorKind::Other, text, advice),
+        None => io::Error::other(text),
+    }
 }
 
 /// `ControlService(STOP)` answered `ERROR_INVALID_SERVICE_CONTROL`: the service is in a state that
@@ -586,7 +604,7 @@ pub(crate) fn settle_and_stop<A: ScmActor, E>(
             Seen::Stopped(status) => return Ok(judged(WaitEnd::confirmed_by(status), shim)?),
             Seen::Settled { state, accepts_stop } => {
                 if !accepts_stop {
-                    return Err(io::Error::other(format!("the service is {state} and does not accept STOP")).into());
+                    return Err(io::Error::other(does_not_accept_stop(state)).into());
                 }
                 let resend = refused == Some(ERROR_SERVICE_CANNOT_ACCEPT_CTRL);
                 hold(a).map_err(|error| SettleError::Hold {
@@ -598,9 +616,9 @@ pub(crate) fn settle_and_stop<A: ScmActor, E>(
                     },
                 })?;
                 match a.control_stop() {
-                    Ok(()) => return Ok(wait_after_stop(a, deadline, "", StopSeen::Requested, shim)?),
+                    Ok(()) => return Ok(wait_after_stop(a, deadline, None, StopSeen::Requested, shim)?),
                     Err(e) if resend && e.raw_os_error() == Some(ERROR_SERVICE_CANNOT_ACCEPT_CTRL) => {
-                        return Ok(wait_after_stop(a, deadline, "", StopSeen::Requested, shim)?);
+                        return Ok(wait_after_stop(a, deadline, None, StopSeen::Requested, shim)?);
                     }
                     Err(e) if is_stop_refusal(&e) => {
                         refused = e.raw_os_error();
@@ -676,8 +694,8 @@ impl<E> From<io::Error> for SettleError<E> {
 enum Seen {
     /// With the status that showed it, whose record is the stop's.
     Stopped(QueriedStatus),
-    /// `RUNNING` or `PAUSED`, named as the errors name it.
-    Settled { state: &'static str, accepts_stop: bool },
+    /// `RUNNING` or `PAUSED`.
+    Settled { state: QueriedState, accepts_stop: bool },
 }
 
 /// The state to act on in `status`, if it is one: the settled states, and `None` for every other,
@@ -686,11 +704,11 @@ fn seen_in(status: QueriedStatus) -> Option<Seen> {
     match status.state {
         QueriedState::Stopped => Some(Seen::Stopped(status)),
         QueriedState::Running => Some(Seen::Settled {
-            state: "RUNNING",
+            state: status.state,
             accepts_stop: status.accepts_stop,
         }),
         QueriedState::Paused => Some(Seen::Settled {
-            state: "PAUSED",
+            state: status.state,
             accepts_stop: status.accepts_stop,
         }),
         QueriedState::StartPending
@@ -717,7 +735,7 @@ pub enum StopSeen {
 /// have taken yet, and a `simple` service reads `RUNNING` until its shim takes it. Once a notification was delivered, the service had
 /// begun to stop, and a re-arm that reads anything but `STOP_PENDING` means it did not stay stopped: a
 /// failure that races the stop goes `STOPPED (1066)` and SCM restarts the service under its restart
-/// policy (P18a), which can reach `RUNNING` before the re-arm. An error says so, ending in `advice`; it
+/// policy (P18a), which can reach `RUNNING` before the re-arm. An error says so, with `advice` as its hint; it
 /// does not wait for the restart and does not send a second STOP.
 ///
 /// The re-arm is `STOPPED` alone, not the first mask again: after a lag reopen the new handle can deliver
@@ -732,7 +750,7 @@ pub enum StopSeen {
 pub fn wait_after_stop<A: ScmActor>(
     a: &mut A,
     deadline: Deadline,
-    advice: &str,
+    advice: Option<Hint<'static>>,
     seen: StopSeen,
     shim: bool,
 ) -> io::Result<Waited> {
@@ -748,7 +766,7 @@ pub fn wait_after_stop<A: ScmActor>(
         |sighting| match sighting.status.state {
             _ if matches!(seen, StopSeen::Requested) && !sighting.pending_delivered => Ok(ControlFlow::Continue(())),
             QueriedState::StopPending => Ok(ControlFlow::Continue(())),
-            state => Err(io::Error::other(not_left_stopped(state, advice))),
+            state => Err(not_left_stopped(state, advice.clone())),
         },
     )?;
     judged(end, shim)
@@ -770,8 +788,6 @@ pub(crate) enum ShimKind {
 /// stopped and the daemon may not have. The one text of it, for a failed start and a failed stop.
 #[derive(Debug)]
 pub(crate) struct IncompleteStop {
-    /// Whether it was met reaching `RUNNING`: the start's wording says so.
-    failed_start: bool,
     /// What became of the shim's process goetia held, when it was not seen to exit.
     process: Option<Unexited>,
 }
@@ -789,10 +805,10 @@ enum Unexited {
 impl Composite for IncompleteStop {
     /// The failed wait is a cause of the failure, the failed terminate is only mentioned.
     fn pieces(&self) -> Pieces<'_> {
-        let start = if self.failed_start { " (failed start)" } else { "" };
-        let record = Pieces::new().text(format!(
-            "service stopped{start}: SCM recorded `(0, 1003)`, the code goetia-shim records when it could not end the daemon's process tree, so the daemon may still be running"
-        ));
+        let record = Pieces::new().text(
+            "the service stopped, but its daemon may still be running: goetia-shim could not end all of its processes \
+             (SCM recorded (0, 1003))",
+        );
         let (lead, terminate_failed) = match &self.process {
             None => return record,
             Some(Unexited::Lingers { terminate_failed }) => (
@@ -824,10 +840,21 @@ impl std::error::Error for IncompleteStop {}
 /// daemon may still be running.
 #[derive(Debug)]
 pub(crate) enum FailedStart {
-    /// The service was left `STOPPED` before it reached `RUNNING`: what SCM recorded.
-    Stopped(String),
+    /// The service was left `STOPPED` before it reached `RUNNING`: what SCM recorded, and what that means.
+    Stopped { exit: RecordedExit, means: StoppedStart },
     /// SCM tried the start: what `StartServiceW` failed with ([`START_FAILURES`]).
     Attempt(io::Error),
+}
+
+/// What the record of a service that stopped before it ran means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoppedStart {
+    /// No shim connected to SCM.
+    NeverConnected,
+    /// The shim refused to start the daemon.
+    Refused,
+    /// The recorded code says why: the shim's, or the service's own.
+    Code,
 }
 
 /// What `StartServiceW` fails with once SCM has tried to start the service. Any other code keeps its own error: most
@@ -841,8 +868,21 @@ pub(crate) enum FailedStart {
 const START_FAILURES: [i32; 5] = [2, 3, 216, 1053, 1054];
 
 impl FailedStart {
-    fn stopped(reason: String) -> io::Error {
-        carry(io::ErrorKind::Other, FailedStart::Stopped(reason))
+    fn stopped(exit: RecordedExit, means: StoppedStart) -> io::Error {
+        carry(io::ErrorKind::Other, FailedStart::Stopped { exit, means })
+    }
+
+    /// The code that says why a service of `kind` did not start. A code from a service that is its own program means
+    /// whatever that program says.
+    pub(crate) fn code(&self, kind: ShimKind) -> Option<StartCode> {
+        match self {
+            FailedStart::Stopped {
+                exit,
+                means: StoppedStart::Code,
+            } if kind == ShimKind::Shim => Some(StartCode::Shim(exit.win32)),
+            FailedStart::Stopped { .. } => None,
+            FailedStart::Attempt(e) => e.raw_os_error().map(StartCode::StartService),
+        }
     }
 
     /// `e`, which `StartServiceW` failed with, as an `Attempt` where it is one.
@@ -858,7 +898,11 @@ impl FailedStart {
 impl Composite for FailedStart {
     fn pieces(&self) -> Pieces<'_> {
         match self {
-            FailedStart::Stopped(reason) => Pieces::new().text(reason.as_str()),
+            FailedStart::Stopped { exit, means } => match means {
+                StoppedStart::NeverConnected => Pieces::new().text("goetia-shim never connected to SCM"),
+                StoppedStart::Refused => Pieces::new().text("goetia-shim refused to start it, and its log says why"),
+                StoppedStart::Code => Pieces::new().text(format!("the service stopped with {exit}")),
+            },
             FailedStart::Attempt(e) => Pieces::new().cause(e),
         }
     }
@@ -881,13 +925,7 @@ fn judged(end: WaitEnd, shim: bool) -> io::Result<Waited> {
         WaitEnd {
             waited: Waited::Confirmed,
             exit: Some(exit),
-        } if shim && exit.is_incomplete_stop() => Err(carry(
-            io::ErrorKind::Other,
-            IncompleteStop {
-                failed_start: false,
-                process: None,
-            },
-        )),
+        } if shim && exit.is_incomplete_stop() => Err(carry(io::ErrorKind::Other, IncompleteStop { process: None })),
         end => Ok(end.waited),
     }
 }
@@ -1043,27 +1081,39 @@ pub enum StartReply {
 /// `reply` to a caller for whom a service already on its way to running
 /// counts as started — the plain `start` verb, idempotent per its trait doc
 /// comment. See [`already_running_is_recoverable`].
-fn accept_as_started(reply: StartReply) -> io::Result<()> {
+fn accept_as_started(id: &Id, reply: StartReply) -> io::Result<()> {
     match reply {
         StartReply::Accepted => Ok(()),
         StartReply::AlreadyRunning(queried) if already_running_is_recoverable(queried) => Ok(()),
-        StartReply::AlreadyRunning(QueriedState::StopPending) => Err(io::Error::other(STOPPING)),
-        StartReply::AlreadyRunning(QueriedState::Paused) => Err(io::Error::other(PAUSED)),
+        StartReply::AlreadyRunning(QueriedState::StopPending) => Err(stopping()),
+        StartReply::AlreadyRunning(QueriedState::Paused) => Err(paused(id)),
         StartReply::AlreadyRunning(queried) => Err(io::Error::other(format!(
-            "StartServiceW reported ERROR_SERVICE_ALREADY_RUNNING, but the service is actually \
-             {queried:?}, so nothing is on its way to running"
+            "SCM refused the start because the service was already running, but it is {}",
+            queried.word()
         ))),
     }
 }
 
 /// What a start is told when the service is `PAUSED` instead of `RUNNING`, whether it settled so after
 /// the start or SCM answered 1056 over it.
-const PAUSED: &str = "the service is paused, not running: `sc continue` resumes it";
+fn paused(id: &Id) -> io::Error {
+    advised(
+        io::ErrorKind::Other,
+        "the service is paused",
+        format!("`sc.exe continue {id}` resumes it"),
+    )
+}
 
 /// What a start over a `STOP_PENDING` service is told. SCM refuses the start (1056), so reporting it
 /// as started would be false. What follows the stop is not known here: a failed daemon's teardown is
 /// restarted by SCM under the service's restart policy (P18a, P26).
-const STOPPING: &str = "the service is stopping (STOP_PENDING), so it cannot be started yet. SCM may start it again itself under its restart policy. Run the start again once it has stopped";
+fn stopping() -> io::Error {
+    advised(
+        io::ErrorKind::Other,
+        "the service is still stopping",
+        "Run the command again once it has stopped",
+    )
+}
 
 /// Start the service and wait for a settled state, from an arm's status or a notification, under the
 /// same `deadline` throughout, so that a service that stays `START_PENDING` forever ends at the caller's
@@ -1094,14 +1144,19 @@ const STOPPING: &str = "the service is stopping (STOP_PENDING), so it cannot be 
 /// `Running` is the SCM's own answer that the goal is reached, so it is the
 /// confirmation, whatever is left of the deadline — as launchd's `print` of a
 /// running job is. Nothing is armed for it.
-pub(crate) fn start_via_notify<A: ScmActor>(a: &mut A, deadline: Deadline, kind: ShimKind) -> io::Result<Waited> {
+pub(crate) fn start_via_notify<A: ScmActor>(
+    a: &mut A,
+    id: &Id,
+    deadline: Deadline,
+    kind: ShimKind,
+) -> io::Result<Waited> {
     // Issued whatever is left of the budget: only the *waiting* is bounded, and a service left
     // unstarted because goetia ran out of budget would be the worst of both answers.
     let reply = a.start().map_err(FailedStart::attempt)?;
     if reply == StartReply::AlreadyRunning(QueriedState::Running) {
         return Ok(Waited::Confirmed);
     }
-    accept_as_started(reply)?;
+    accept_as_started(id, reply)?;
     let joined_a_start = matches!(reply, StartReply::AlreadyRunning(_));
     wait_until(
         a,
@@ -1114,7 +1169,7 @@ pub(crate) fn start_via_notify<A: ScmActor>(a: &mut A, deadline: Deadline, kind:
                 let status = sighting.status;
                 stopped_before_running(kind, joined_a_start, status.exit, status.wait_hint).map(ControlFlow::Break)
             }
-            QueriedState::Paused => Err(io::Error::other(PAUSED)),
+            QueriedState::Paused => Err(paused(id)),
             // Any other state waits: a pending one is what the wait is for.
             _ => Ok(ControlFlow::Continue(())),
         },
@@ -1140,13 +1195,7 @@ fn stopped_before_running(
     // may follow a `RUNNING` the wait never saw. An unknown service's record counts as the shim's, so a daemon that may
     // still run is reported.
     if kind != ShimKind::NotShim && exit.is_incomplete_stop() {
-        return Err(carry(
-            io::ErrorKind::Other,
-            IncompleteStop {
-                failed_start: true,
-                process: None,
-            },
-        ));
+        return Err(carry(io::ErrorKind::Other, IncompleteStop { process: None }));
     }
     match kind {
         ShimKind::Shim => {
@@ -1156,15 +1205,11 @@ fn stopped_before_running(
             // no shim connected to SCM. Must precede `daemon_ran`, which `(0, 0)` would satisfy.
             let failed_scm_start = joined_a_start && (exit.win32, exit.specific) == (0, 0) && wait_hint != 0;
             if failed_scm_start {
-                return Err(FailedStart::stopped(
-                    "service stopped before reaching Running (failed start): the shim never connected to SCM, so no daemon ran".to_string(),
-                ));
+                return Err(FailedStart::stopped(exit, StoppedStart::NeverConnected));
             }
             // The shim's `(0, SHIM_REFUSED)` says it started no daemon, though its Win32 code is 0.
             if exit.is_refusal() {
-                return Err(FailedStart::stopped(format!(
-                    "service stopped with goetia-shim's refusal record (Win32 0, service-specific {SHIM_REFUSED}; failed start): the shim refused to start the daemon, so no daemon ran; see the shim's log"
-                )));
+                return Err(FailedStart::stopped(exit, StoppedStart::Refused));
             }
             // `daemon_ran` is safe here: a host that exits before it connects also records `(0, 0)`
             // with a wait hint (P25 c/d); that is either our own start failing with `StartServiceW`
@@ -1178,9 +1223,7 @@ fn stopped_before_running(
         // means it ran: only the shim's records identify a failed start.
         ShimKind::NotShim | ShimKind::Unknown => {}
     }
-    Err(FailedStart::stopped(format!(
-        "service stopped before reaching Running (failed start): it recorded {exit}"
-    )))
+    Err(FailedStart::stopped(exit, StoppedStart::Code))
 }
 
 /// Issue the start request and return, waiting for nothing — the
@@ -1188,8 +1231,8 @@ fn stopped_before_running(
 /// service with. A named function rather than a bare [`ScmActor::start`] at
 /// the call site so that what happens when we do *not* wait is covered by
 /// the same fake-actor tests as everything else.
-pub(crate) fn request_start<A: ScmActor>(a: &mut A) -> io::Result<()> {
-    accept_as_started(a.start()?)
+pub(crate) fn request_start<A: ScmActor>(a: &mut A, id: &Id) -> io::Result<()> {
+    accept_as_started(id, a.start()?)
 }
 
 /// `daemon restart --timeout 0`'s start: [`request_start`], except `ERROR_SERVICE_ALREADY_RUNNING`
@@ -1198,17 +1241,17 @@ pub(crate) fn request_start<A: ScmActor>(a: &mut A) -> io::Result<()> {
 pub(crate) fn request_start_after_stop<A: ScmActor>(a: &mut A) -> io::Result<()> {
     match a.start()? {
         StartReply::Accepted => Ok(()),
-        StartReply::AlreadyRunning(QueriedState::StopPending) => Err(io::Error::other(STOPPING)),
+        StartReply::AlreadyRunning(QueriedState::StopPending) => Err(stopping()),
         StartReply::AlreadyRunning(queried) => Err(io::Error::other(format!(
-            "StartServiceW reported ERROR_SERVICE_ALREADY_RUNNING with the service {queried:?}: \
-             the stop issued just before it has not taken effect, so the start was refused"
+            "SCM refused the start: the service is {}, and the stop issued just before has not taken effect",
+            queried.word()
         ))),
     }
 }
 
 /// [`request_start`]'s mirror: issue the stop control and return.
-pub(crate) fn request_stop<A: ScmActor>(a: &mut A) -> io::Result<()> {
-    control_stop_or_underway(a)
+pub(crate) fn request_stop<A: ScmActor>(a: &mut A, id: &Id) -> io::Result<()> {
+    control_stop_or_underway(a, id)
 }
 
 // handle teardown =====================================================================================================
@@ -1308,6 +1351,21 @@ pub enum QueriedState {
     Paused,
 }
 
+impl QueriedState {
+    /// The state as a message says it: `the service is {word}`.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            QueriedState::Stopped => "stopped",
+            QueriedState::StartPending => "starting",
+            QueriedState::StopPending => "stopping",
+            QueriedState::Running => "running",
+            QueriedState::ContinuePending => "continuing",
+            QueriedState::PausePending => "pausing",
+            QueriedState::Paused => "paused",
+        }
+    }
+}
+
 /// What `QueryServiceStatus` reported: the state, whether `SERVICE_ACCEPT_STOP` was among the
 /// controls accepted, and the exit record and wait hint that a `Stopped` notification carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1348,16 +1406,14 @@ pub(crate) const ERROR_SERVICE_MARKED_FOR_DELETE: u32 = 1072;
 /// not the one the wait is for.
 pub(crate) fn marked_for_deletion(state: QueriedState) -> io::Error {
     io::Error::other(format!(
-        "SCM refused to watch the service because it is marked for deletion; it is {state:?}, not the \
-         state waited for"
+        "SCM refused to watch the service, which is marked for deletion; it is {}, not the state waited for",
+        state.word()
     ))
 }
 
 /// The error for a wait for a state other than `STOPPED` over a service that was deleted meanwhile.
 pub(crate) fn service_gone() -> io::Error {
-    io::Error::other(
-        "the service no longer exists (it was deleted while goetia waited), so it cannot reach the state waited for",
-    )
+    io::Error::other("the service was deleted while goetia waited, so it cannot reach the state waited for")
 }
 
 /// The two steps [`register_until_deadline`] drives: one attempt to register

@@ -193,8 +193,7 @@ pub(super) fn incomplete_stop(id: &Id, verb: &str) -> Error {
     Error::os(
         format!("{verb} `{id}`"),
         io::Error::other(
-            "run stopped: goetia-shim recorded that it could not end the program's process tree, so the program may \
-             still be running",
+            "the run stopped, but its program may still be running: goetia-shim could not end all of its processes",
         ),
     )
 }
