@@ -1920,8 +1920,6 @@ pub enum LaunchEnd {
     CannotExecute { path: PathBuf },
     /// The service's account `name` does not exist.
     NoAccount { name: String },
-    /// The launch ended with exit code 78, which launchd leaves when it cannot run the program, and goetia found why.
-    ExitCode78 { finding: Finding },
 }
 
 impl fmt::Display for LaunchEnd {
@@ -1935,7 +1933,6 @@ impl fmt::Display for LaunchEnd {
                 )
             }
             LaunchEnd::NoAccount { name } => write!(f, "the account `{name}` does not exist"),
-            LaunchEnd::ExitCode78 { finding } => write!(f, "{finding}. ({})", Exit::Code(78)),
         }
     }
 }
@@ -1944,8 +1941,8 @@ impl fmt::Display for LaunchEnd {
 #[derive(Debug)]
 pub enum StartDoubt {
     /// The launch ended with launchd's exit code 78, which one leaves whose interpreter or `cwd` is missing, and which
-    /// a program can exit with too. Where goetia finds what is missing, the error is [`LaunchEnd::ExitCode78`].
-    ExitCode78,
+    /// a program can exit with too. `finding` is what goetia then found missing.
+    ExitCode78 { finding: Option<Finding> },
     /// The manager's record of the launch cannot be read, for this reason.
     Unreadable(Box<Error>),
     /// What the manager shows is no state that says so.
@@ -1959,7 +1956,10 @@ pub enum StartDoubt {
 fn start_unconfirmed_message<'a>(id: &str, doubt: &'a StartDoubt) -> Pieces<'a> {
     let message = Pieces::new().text(format!("`{id}` may not have started: "));
     match doubt {
-        StartDoubt::ExitCode78 => message.text(
+        StartDoubt::ExitCode78 { finding: Some(finding) } => {
+            message.then(finding::coded(finding.pieces(), Some(Exit::Code(78).to_string())))
+        }
+        StartDoubt::ExitCode78 { finding: None } => message.text(
             "its launch ended with exit code 78, which launchd also leaves when it cannot run the program (a missing \
              interpreter or `cwd`)",
         ),

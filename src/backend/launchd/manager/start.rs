@@ -11,8 +11,8 @@
 //!   unloaded during that wait, by a `goetia daemon stop` for example, is not loaded again: the start ends and says so.
 //! - **What launchd could not run.** A program or an account that is missing puts the job in launchd's penalty box:
 //!   `print` says so and names it, and that is the reason given. A launch that could not run its program for any other
-//!   reason ends with 78 alone, as a program can: goetia then looks for what is missing ([`cause_of_78`]), and where it
-//!   finds nothing the start is unconfirmed.
+//!   reason ends with 78 alone, as a program can, so the start is unconfirmed. goetia looks for what is missing
+//!   ([`cause_of_78`]) and names it.
 //! - **A start under `--no-timeout` ends** only because `print` says how a launch ended (`last exit code`,
 //!   `last terminating signal`), counts the launches (`runs`), and lists `penalty box` among the job's properties, and
 //!   a start of a stopped job sends its request only because `print` says `not running` or `exited`. A macOS that words
@@ -66,10 +66,10 @@ impl Launchd {
         };
         match start.run(reservation)? {
             StartVerdict::Started | StartVerdict::Requested => Ok(()),
-            StartVerdict::ExitCode78(launched) => Err(match cause_of_78(&service.common, &launched) {
-                Some(finding) => not_started(&id, LaunchEnd::ExitCode78 { finding }),
-                None => unconfirmed(&id, StartDoubt::ExitCode78),
-            }),
+            StartVerdict::ExitCode78(launched) => {
+                let finding = cause_of_78(&service.common, &launched);
+                Err(unconfirmed(&id, StartDoubt::ExitCode78 { finding }))
+            }
             StartVerdict::NoState => Err(unconfirmed(&id, StartDoubt::NoState)),
             StartVerdict::Unloaded => Err(unconfirmed(&id, StartDoubt::Unloaded)),
             StartVerdict::NotStarted(end) => Err(not_started(&id, end)),
@@ -77,11 +77,8 @@ impl Launchd {
     }
 }
 
-/// What kept launchd from running the program of `common`, if that is what it `launched`: it can hold another job than
-/// the file says.
-///
-/// A program that ran, removed its own `cwd` or interpreter and then exited with 78 itself is told as one that did not
-/// start.
+/// What is missing of the program of `common`, if that is what launchd `launched`: it can hold another job than the file
+/// says.
 fn cause_of_78(common: &DaemonFields, launched: &Launched) -> Option<Finding> {
     let program = common.command.first().map(PathBuf::from);
     diagnose(

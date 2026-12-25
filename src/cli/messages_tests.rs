@@ -273,9 +273,23 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
     };
     vec![
         (
-            unconfirmed("prometheus", StartDoubt::ExitCode78),
+            unconfirmed("prometheus", StartDoubt::ExitCode78 { finding: None }),
             "`prometheus` may not have started: its launch ended with exit code 78, which launchd also leaves when it \
              cannot run the program (a missing interpreter or `cwd`)",
+            ExitCode::Indeterminate,
+        ),
+        (
+            unconfirmed(
+                "prometheus",
+                StartDoubt::ExitCode78 {
+                    finding: Some(Finding::InterpreterMissing {
+                        program: "/opt/prometheus/run".into(),
+                        interpreter: "/opt/venv/bin/python".into(),
+                    }),
+                },
+            ),
+            "`prometheus` may not have started: /opt/prometheus/run names the interpreter /opt/venv/bin/python, which \
+             does not exist. (exit code 78)",
             ExitCode::Indeterminate,
         ),
         (
@@ -291,7 +305,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
         ),
         // About another daemon: a start that is open is not said to have failed.
         (
-            unconfirmed("x", StartDoubt::ExitCode78),
+            unconfirmed("x", StartDoubt::ExitCode78 { finding: None }),
             "`prometheus`: `x` may not have started: its launch ended with exit code 78, which launchd also leaves when \
              it cannot run the program (a missing interpreter or `cwd`)",
             ExitCode::Indeterminate,
@@ -321,17 +335,6 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
             }),
             "`prometheus` did not start: the account `prometheus` does not exist.\n    \
              launchd keeps no output of a launch whose program did not run",
-            ExitCode::Error,
-        ),
-        (
-            never_ran(LaunchEnd::ExitCode78 {
-                finding: Finding::InterpreterMissing {
-                    program: "/opt/prometheus/run".into(),
-                    interpreter: "/opt/venv/bin/python".into(),
-                },
-            }),
-            "`prometheus` did not start: /opt/prometheus/run names the interpreter /opt/venv/bin/python, which does not \
-             exist. (exit code 78)\n    launchd keeps no output of a launch whose program did not run",
             ExitCode::Error,
         ),
     ]

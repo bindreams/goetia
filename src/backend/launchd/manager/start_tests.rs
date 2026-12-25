@@ -160,7 +160,7 @@ fn unconfirmed_78(e: &Error) -> bool {
     matches!(
         e,
         Error::StartUnconfirmed {
-            doubt: StartDoubt::ExitCode78,
+            doubt: StartDoubt::ExitCode78 { finding: None },
             ..
         }
     )
@@ -432,6 +432,7 @@ fn program_in(dir: &Path, line: &str) -> PathBuf {
     path
 }
 
+/// The program may have run and exited with 78 itself, and what is missing gone since.
 #[skuld::test]
 fn the_cause_of_a_78_is_named(#[fixture(temp_dir)] dir: &Path) {
     let bad = program_in(dir, "#!/nonexistent/sh");
@@ -450,11 +451,10 @@ fn the_cause_of_a_78_is_named(#[fixture(temp_dir)] dir: &Path) {
         let e = ends_with_78(service(&bad, cwd), &bad, cwd);
         assert_eq!(
             e.report().to_string(),
-            format!("`x` did not start: {said}. (exit code 78)")
+            format!("`x` may not have started: {said}. (exit code 78)")
         );
-        assert!(!e.is_indeterminate(), "{e:?}");
-        let log = e.log_tail().expect("what is known of its output");
-        assert!(matches!(&log.0[..], [Excerpt::NoLog(NoLog::BeforeProgram)]), "{e:?}");
+        assert!(e.is_indeterminate(), "{e:?}");
+        assert!(e.log_tail().is_none(), "{e:?}");
     }
 }
 

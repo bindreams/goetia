@@ -4,8 +4,9 @@
 //! where the look itself fails (an access refusal, say) and where it sees nothing wrong, there is no [`Finding`], and the
 //! refusal stands as the manager gave it.
 //!
-//! No finding is false: each thing a look can see stops a start on its own. A file that changed after the refusal is
-//! either as it should be now, which finds nothing, or is described as it now is.
+//! A finding says what is there now, and never changes how the start ended or the exit code. It is given only where goetia
+//! knows what the manager tried to run. That the daemon "did not start" is said only for a code that its program cannot
+//! give itself.
 
 use std::fs::Metadata;
 use std::io;

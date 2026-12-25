@@ -1000,12 +1000,6 @@ fn report_of_a_launch_that_never_ran_its_program() {
             },
             "the account `frp` does not exist",
         ),
-        (
-            LaunchEnd::ExitCode78 {
-                finding: Finding::DirectoryMissing { path: "/srv/x".into() },
-            },
-            "its `cwd` /srv/x does not exist. (exit code 78)",
-        ),
     ];
     for (end, said) in cases {
         let failed = Error::NotStarted {
@@ -1086,7 +1080,7 @@ fn report_of_a_start_whose_state_is_not_established() {
     );
     let cannot_tell = Error::StartUnconfirmed {
         id: id(),
-        doubt: StartDoubt::ExitCode78,
+        doubt: StartDoubt::ExitCode78 { finding: None },
     };
     let unreadable = Error::StartUnconfirmed {
         id: id(),

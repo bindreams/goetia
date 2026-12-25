@@ -1475,6 +1475,20 @@ fn assert_did_not_start(run: &cmd::Run, id: &str, account: &str) {
     assert!(!run.stderr.contains("last lines of"), "{run}");
 }
 
+/// Exit `4`, with what is missing: a program can exit with 78 too.
+#[cfg(feature = "cli")]
+#[track_caller]
+fn assert_may_not_have_started(run: &cmd::Run, id: &str, missing: &str) {
+    assert_eq!(run.code, Some(4), "{run}");
+    assert!(
+        run.stderr
+            .contains(&format!("`{id}` may not have started: {missing}. (exit code 78)")),
+        "{run}"
+    );
+    assert!(!run.stderr.contains("launchd keeps no output"), "{run}");
+    assert!(!run.stderr.contains("last lines of"), "{run}");
+}
+
 #[cfg(feature = "cli")]
 #[track_caller]
 fn assert_starts(id: &str) {
@@ -1538,7 +1552,7 @@ fn a_command_that_is_missing_shows_why(#[fixture(launchd_group)] _group: &Group)
 #[cfg(feature = "cli")]
 fn interpreter_is_missing(program: &Program) -> String {
     format!(
-        "{} names the interpreter /nonexistent/sh, which does not exist. (exit code 78)",
+        "{} names the interpreter /nonexistent/sh, which does not exist",
         program.path.display()
     )
 }
@@ -1554,7 +1568,7 @@ fn a_command_whose_interpreter_is_missing_shows_why(#[fixture(launchd_group)] _g
         let id = support::random_test_id();
         let _guard = Guard(Id::try_from(id.clone()).unwrap());
 
-        assert_did_not_start(
+        assert_may_not_have_started(
             &install_and_start(&id, &program, restart, &["--no-timeout"]),
             &id,
             &interpreter_is_missing(&program),
@@ -1576,10 +1590,10 @@ fn a_start_whose_cwd_is_gone_shows_why(#[fixture(launchd_group)] _group: &Group)
         let path = cwd.path().display().to_string();
         cwd.close().expect("remove the cwd");
 
-        assert_did_not_start(
+        assert_may_not_have_started(
             &goetia(&["start", &id, "--no-timeout"]),
             &id,
-            &format!("its `cwd` {path} does not exist. (exit code 78)"),
+            &format!("its `cwd` {path} does not exist"),
         );
     }
 }
@@ -1597,7 +1611,7 @@ fn a_start_is_not_told_by_the_end_of_a_run_before_it(#[fixture(launchd_group)] _
     support::wait::until(|| print_field(&print_job(&id).stdout, "last exit code = ") == Some("3"));
 
     program.put("/nonexistent/sh", 0o755);
-    assert_did_not_start(
+    assert_may_not_have_started(
         &goetia(&["start", &id, "--no-timeout"]),
         &id,
         &interpreter_is_missing(&program),
