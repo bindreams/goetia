@@ -461,21 +461,6 @@ pub(crate) struct Scan<S> {
     pub reported: Vec<Installed>,
 }
 
-// RunInFlight::Leave, where it is not built yet =======================================================================
-
-/// The refusal of [`RunInFlight::Leave`] for `what`, a kind of daemon that does not honour it yet (a Windows
-/// service): the removal has changed nothing, and `uninstall` without `--no-stop` still works. Systemd, launchd and a
-/// Windows task honour it.
-#[cfg(windows)]
-pub(crate) fn leave_not_built(id: &Id, what: &str) -> Error {
-    Error::Invalid {
-        daemon: id.to_string(),
-        message: format!("`--no-stop` is not built for {what} yet, so nothing was changed: uninstall without it"),
-        hints: Vec::new(),
-        source: None,
-    }
-}
-
 // ServiceManager ======================================================================================================
 
 impl<B: Backend> ServiceManager for B {

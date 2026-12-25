@@ -1058,16 +1058,15 @@ fn only_a_service_known_not_to_run_a_shim_is_left_unjudged() {
     assert!(!said(ShimKind::NotShim).judges_stop_record());
 }
 
-/// Only a service that is gone or marked for deletion refuses the read of its host as a matter of
+/// Only a service that is gone refuses the read of its host as a matter of
 /// course; any other failure is not "no shim", and is reported.
 #[skuld::test]
-fn only_a_gone_or_marked_service_is_an_expected_refusal_to_read_its_host() {
+fn only_a_gone_service_is_an_expected_refusal_to_read_its_host() {
     let os = |code: u32| Error::os("query configuration", std::io::Error::from_raw_os_error(code as i32));
 
-    assert!(is_gone_or_marked(&Error::NotInstalled { id: "x".to_string() }));
-    assert!(is_gone_or_marked(&os(ERROR_SERVICE_MARKED_FOR_DELETE)));
-    assert!(is_gone_or_marked(&os(ERROR_SERVICE_DOES_NOT_EXIST)));
-    assert!(!is_gone_or_marked(&os(ERROR_ACCESS_DENIED)));
+    assert!(is_gone(&Error::NotInstalled { id: "x".to_string() }));
+    assert!(is_gone(&os(ERROR_SERVICE_DOES_NOT_EXIST)));
+    assert!(!is_gone(&os(ERROR_ACCESS_DENIED)));
 }
 
 /// The provider's folder, as an uninstall tells it: none without a provider, and unknown (with the
@@ -1858,7 +1857,7 @@ fn an_uninstall_holds_the_process_of_a_shim_file_alone() {
     }
 }
 
-/// A service that is gone or marked for deletion refuses the read of its host as a matter of course,
+/// A service that is gone refuses the read of its host as a matter of course,
 /// and has no shim file to hold.
 #[skuld::test]
 fn a_host_that_is_gone_is_not_an_unread_one() {

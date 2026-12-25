@@ -104,8 +104,11 @@ pub trait ServiceManager {
     /// **Windows task**: the task is disabled and deleted with no listing, hold or stop of a run. A run still
     /// going keeps its run records, the removal's marker and the shim file it uses until an `uninstall` or
     /// `install` of the id after it has ended, and an `install` of the id meanwhile (a task or a service) is
-    /// refused with [`Error::RunRecordsHeld`], registering nothing. A Windows service refuses `Leave`, with nothing
-    /// changed.
+    /// refused with [`Error::RunRecordsHeld`], registering nothing.
+    ///
+    /// **Windows service**: a service that has not stopped is disabled and deleted with no STOP. SCM keeps it, marked
+    /// for deletion, until it stops. Until then it reads as running and disabled, and an `install` of the id is
+    /// refused with [`Error::MarkedForDeletion`]. Its shim file is left for a later sweep.
     ///
     /// On Windows a `protocol: plain` service leaves shim files behind (see
     /// `EmbeddedStockShim`), and this removes the ones no other

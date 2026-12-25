@@ -2046,7 +2046,7 @@ type is unknown. `goetia daemon install` over a service that a failed
 `uninstall` left disabled keeps it disabled, so `start` fails with 1058 until
 `enable` or `disable` sets a start type. A service that does not accept a stop
 needs `goetia daemon kill <id>` first; `sc.exe stop` fails the same way. A
-service someone else already marked for deletion is not disabled; if it will not
+service already marked for deletion is not disabled; if it will not
 stop, the error says so, and it is removed once it stops and its last handle
 closes. SCM can refuse to watch a service marked for deletion (measured: a
 re-arm that excludes `STOPPED`, on a `STOPPED` service), so `start`, `stop`,
@@ -2518,7 +2518,6 @@ manager. It reads the installed artifact, so it works where the manifest is gone
 flight and waits for nothing of it. The caller may be the run itself, or a process it started. With several ids,
 `--no-stop` applies to each. With no run in flight it is a plain `uninstall`: it does all that `uninstall` does,
 so nothing is left behind for want of a run.
-On Windows `--no-stop` is built for a task and not yet for a service: a service refuses it, and nothing is changed.
 
 What is left while the run lives is the manager's to report, and goetia reports it as it is.
 
@@ -2665,6 +2664,17 @@ own exit and shows in no listing.
   install goes on.
 - `uninstall` needs elevation whatever account the task runs as. The flag was measured with a task that runs as
   SYSTEM only; the other accounts were not measured.
+
+**Windows service.** `uninstall --no-stop` of a service that has not stopped disables it, so neither SCM nor a `start`
+runs it again, and deletes it without sending a STOP. SCM keeps the service, marked for deletion, until it stops, and
+then removes it.
+
+- Until the service stops, `status` and `list` show it running and disabled, and an `install` of the id is refused.
+- `stop`, `kill` and `uninstall` without the flag work on it and end the run, which finishes the removal.
+- The shim file of a `protocol: plain` service stays while the run uses it. Once the run has ended, an `uninstall` of
+  the id removes it, and so does the next `install` of a `protocol: plain` service.
+- The daemon's log files stay, as after any `uninstall`.
+- `uninstall` needs elevation, also when the service itself runs it. A service that runs as `LocalSystem` has it.
 
 ## Exit codes
 
