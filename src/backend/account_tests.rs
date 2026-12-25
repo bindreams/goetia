@@ -50,7 +50,7 @@ fn an_account_with_no_entry_is_not_found() {
         (name("goetia-no-such@corp"), "`goetia-no-such@corp` was not found"),
         (
             User::Id(AccountId::Uid(4_242_424)),
-            "no account has uid 4242424 on this machine",
+            "uid 4242424 was not found on this machine",
         ),
     ] {
         let err = resolve_account(&user).expect_err("no such account");

@@ -2359,7 +2359,8 @@ fn a_failed_start_checks_what_its_code_is_about(#[fixture(temp_dir)] dir: &std::
 }
 
 /// The image is a command line: a path with no extension stands for one with `.exe` too, and one with a variable in it is
-/// not looked at, since SCM expands it with another environment. Without quotes, a blank can be in the path or after it.
+/// not looked at, since SCM expands it with another environment, nor is one that is not a full path, which SCM looks for in
+/// another directory. Without quotes, a blank can be in the path or after it.
 #[cfg(windows)]
 #[skuld::test]
 fn an_image_is_looked_for_as_scm_does(#[fixture(temp_dir)] dir: &std::path::Path) {
@@ -2398,6 +2399,15 @@ fn an_image_is_looked_for_as_scm_does(#[fixture(temp_dir)] dir: &std::path::Path
     assert_eq!(cause(format!("{app} --flag")), None);
     assert_eq!(cause_with(native(app), format!("{app}x --flag")), None);
     assert_eq!(cause(spaced.to_string()), None);
+    for relative in [
+        "goetia-none.exe",
+        r"goetia-none\gone.exe",
+        r"\goetia-none\gone.exe",
+        r"C:gone.exe",
+    ] {
+        assert_eq!(cause(relative.to_string()), None, "{relative}");
+        assert_eq!(cause(format!("\"{relative}\" x")), None, "{relative}");
+    }
     assert_eq!(cause_with(native(spaced), spaced.to_string()), None);
 }
 

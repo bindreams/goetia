@@ -61,10 +61,10 @@ fn a_missing_account_is_said_to_be_missing_here_only_where_it_can_only_be_here()
         (name(r".\ghost"), r"user `.\ghost` was not found on this machine"),
         (name(r"CORP\svc"), r"`CORP\svc` was not found"),
         (name("svc@corp"), "`svc@corp` was not found"),
-        (AccountKey::Uid(7), "no account has uid 7 on this machine"),
+        (AccountKey::Uid(7), "uid 7 was not found on this machine"),
         (
             AccountKey::Sid("S-1-5-21-1".to_string()),
-            "no account has the SID `S-1-5-21-1`",
+            "the SID `S-1-5-21-1` was not found",
         ),
     ] {
         assert_said(
@@ -133,7 +133,10 @@ fn a_user_that_is_no_account_is_refused_by_its_form() {
             AccountFault::UidNotForUnit { uid: 65535 },
             "systemd will not run a unit as uid 65535: it is not a valid uid",
         ),
-        (AccountFault::IdOfNoAccount { id: 7 }, "id 7 names no account"),
+        (
+            AccountFault::IdOfNoAccount { id: 7 },
+            "id 7 names no account: `chown` reads it as \"unchanged\"",
+        ),
         (
             AccountFault::NotAServiceAccount { sid: sid() },
             "`S-1-5-21-1` is not SYSTEM, LocalService or NetworkService",

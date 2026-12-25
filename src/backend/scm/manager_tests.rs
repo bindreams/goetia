@@ -946,7 +946,7 @@ fn a_refusal_forgets_the_answer_of_its_account_or_every_answer_when_it_names_non
 /// answer is forgotten. The test ends the lookup.
 #[skuld::test]
 fn a_refused_accounts_lookup_that_does_not_answer_has_failed() {
-    let host = command(r"C:pppp.exe");
+    let host = command(r"C:\app\app.exe");
     let (provider, _) = FakeProvider::new(host.clone(), host);
     let prompt = identity::Stated::answering(vec![Ok("first".to_owned()), Ok("second".to_owned())]);
     let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());

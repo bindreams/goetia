@@ -1348,6 +1348,42 @@ fn a_start_whose_image_is_gone_names_it(#[fixture(scm_group)] _group: &Group) {
     assert_says("is not a program this Windows can run. (os error 216)".to_owned());
 }
 
+/// A start that does not wait names the cause too, as does the start of a `restart` that does not. After that stop,
+/// which nobody waited for, where the service ended up is not established.
+#[skuld::test]
+fn a_request_whose_image_is_gone_names_it(#[fixture(scm_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = dir.path().join("the program.exe");
+    std::fs::copy(support::current_exe_str(), &exe).expect("copy a program");
+    let mut fields = service_fields(conformance_mk(&id));
+    fields.protocol = Protocol::Native;
+    fields.common.command[0] = exe.to_str().expect("a UTF-8 path").to_owned();
+    let spec = ServiceSpec::new(fields).map(DaemonSpec::from).expect("a spec");
+    Scm::new().install(&spec, false).expect("install");
+    std::fs::remove_file(&exe).expect("remove the program");
+    let request = |verb| support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", verb, &id, "--timeout", "0"]);
+    let refused = format!("ailed to start `{id}`: {} does not exist. (os error 2)", exe.display());
+
+    let started = request("start");
+    assert_eq!(started.code, Some(1), "{started}");
+    assert_eq!(
+        started.stderr.lines().next(),
+        Some(&*format!("[ERROR] F{refused}")),
+        "{started}"
+    );
+
+    let restarted = request("restart");
+    assert_eq!(restarted.code, Some(4), "{restarted}");
+    let first = restarted.stderr.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with(&format!("[ERROR] `{id}` was not restarted")),
+        "{restarted}"
+    );
+    assert!(first.ends_with(&format!(": f{refused}")), "{restarted}");
+}
+
 /// SCM refuses both logons with one code. Only an account that is gone is named, and the hint is about that.
 #[skuld::test]
 fn a_logon_refusal_tells_a_deleted_account_from_a_right_it_lacks(#[fixture(scm_group)] _group: &Group) {
