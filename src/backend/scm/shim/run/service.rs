@@ -34,8 +34,8 @@ use super::exit;
 use super::logging::Log;
 use super::os::{LogKind, Os, Real, Spawned, spawn_error_code};
 use super::stop_bus::{
-    NOT_RESTARTED, PROGRESS_PERIOD, RootExit, StopBus, StopEvent, StopPlan, Supervisor, WaitEnd, WaitOutcome, Waiter,
-    kill_for_stop, terminate_exited_tree,
+    AskWith, NOT_RESTARTED, PROGRESS_PERIOD, RootExit, StopBus, StopEvent, StopPlan, Supervisor, WaitEnd, WaitOutcome,
+    Waiter, kill_for_stop, terminate_exited_tree,
 };
 
 // Entry ===============================================================================================================
@@ -115,7 +115,7 @@ fn run_service(id: &str, log: Arc<Log>, real: Arc<Real>) {
         log.failure(id, &stop.message);
         return finish(&log, id, stop.reported, |r| report_stopped(status_handle, r));
     }
-    if plan.asks() {
+    if plan.needs_proxy() {
         clear_ctrl_c_ignored(&log, id);
     }
     let mut progress = StopProgress::default();
@@ -125,7 +125,8 @@ fn run_service(id: &str, log: Arc<Log>, real: Arc<Real>) {
         &supervisor,
         id,
         || report_running(&log, id, status_handle),
-        // Nothing is reported while the ask itself is being made: cosca's `terminate_tree` has no bound.
+        // Nothing is reported while an ask is being made. cosca's proxy has 20 s at most to answer (`ASK_CAP`); its start
+        // and its end come on top.
         |event| {
             let status = stop_report(event, blob.spec.stop_action(), &mut progress);
             report_stopping(&log, id, status_handle, &status);
@@ -142,10 +143,10 @@ pub(super) fn set_daemon_log(log: &Log, id: &str, spec: &DaemonSpec) {
     }
 }
 
-/// Whether this host can run `spec`'s stop, which `plan` is: a stop that asks goes through cosca's proxy, which is a
+/// Whether this host can run `spec`'s stop, which `plan` is: a console event goes through cosca's proxy, which is a
 /// copy of the host started with the proxy's arguments, so the host's `main` must have called `init_helpers` first.
 pub(super) fn refuse_unready_host(spec: &DaemonSpec, plan: StopPlan, initialised: bool) -> Result<(), SpecStop> {
-    if initialised || !plan.asks() {
+    if initialised || !plan.needs_proxy() {
         return Ok(());
     }
     Err(SpecStop {
@@ -747,7 +748,7 @@ fn stdio_set<T, E: std::error::Error + 'static>(log: &Log, id: &str, assigned: R
 }
 
 /// Build the (unspawned) command for `spec`: argv, cwd, env, Job Object
-/// containment, the stop settings `plan` decides ([`StopPlan::spawn_setup`]), and stdout+stderr merged into the
+/// containment, the cooperative stop `plan` asks with ([`StopPlan::ask_with`]), and stdout+stderr merged into the
 /// daemon's log file, which `os` opens. `log`
 /// names that file when the spec does not, and reports a failed open or redirect.
 ///
@@ -762,12 +763,16 @@ pub(crate) fn build_command(spec: &DaemonSpec, plan: StopPlan, os: &dyn Os, log:
     // Best effort, so a daemon no Job Object contains is spawned and then refused by `require_job_object`,
     // which records the incomplete stop. The strongest request would fail the spawn instead.
     cmd.contain_with(ContainMode::BestEffort);
-    let setup = plan.spawn_setup();
-    if let Some(own_group) = setup.process_group {
-        cmd.new_process_group(own_group);
-    }
-    if let Some(event) = setup.ask_with {
-        cmd.graceful_stop(move |target| cosca::stop::send_console_event_via_proxy(target, event));
+    match plan.ask_with() {
+        Some(AskWith::Console(event)) => {
+            // A child that leads a process group starts with Ctrl+C ignored.
+            cmd.new_process_group(false);
+            cmd.graceful_stop(move |target| cosca::stop::send_console_event_via_proxy(target, event));
+        }
+        Some(AskWith::CloseWindows) => {
+            cmd.graceful_stop(cosca::stop::send_wm_close);
+        }
+        None => {}
     }
 
     let logs = spec.common().logs.as_deref();
