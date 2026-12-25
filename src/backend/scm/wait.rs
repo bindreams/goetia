@@ -161,7 +161,9 @@ pub trait ScmActor {
     fn start(&mut self) -> io::Result<StartReply>;
     /// Block in an alertable wait until the armed notification fires and
     /// return the service's observed state from the callback buffer;
-    /// `Ok(None)` iff `deadline` expired with nothing delivered.
+    /// `Ok(None)` iff `deadline` expired with nothing delivered. A notification that another
+    /// alertable wait on this thread has already taken is returned without blocking. Called once
+    /// for each [`Self::arm`] that registered.
     fn wait_callback(&mut self, deadline: Deadline) -> io::Result<Option<Observed>>;
     /// The exit code SCM recorded with the notification the last [`Self::wait_callback`] returned,
     /// for any state; the one that matters is a `Stopped`'s. Read from that notification, not queried
@@ -192,8 +194,8 @@ pub trait ScmActor {
 /// callback, under the same `deadline` throughout.
 ///
 /// The STOP is sent first and the wait armed after it, so only what follows the STOP decides: the
-/// status the arm returns and the notifications after it. A registration made before the STOP would
-/// fire at once for a `STOPPED` already current, and a service that failed to `STOPPED` just before it
+/// status the arm returns and the notifications after it. A registration made before the STOP can
+/// fire at once for a `STOPPED` already current (see [`ScmActor::arm`]), and a service that failed to `STOPPED` just before it
 /// can be running again, by a recovery restart, when the STOP lands; that stale `STOPPED` would confirm
 /// a stop of a running service.
 ///
@@ -486,10 +488,9 @@ const ERROR_SERVICE_CANNOT_ACCEPT_CTRL: i32 = 1061;
 /// `RUNNING` or `PAUSED` state that accepts it, seen in a notification or in the status an arm returns,
 /// never on an earlier observation.
 ///
-/// The status every arm returns is decided on before any wait, the first arm's included: SCM notifies
-/// nothing of the current state of a service marked for deletion after an earlier registration (see
-/// [`ScmActor::arm`]). Then loops over notifications of `RUNNING`, `PAUSED` and `STOPPED`. A pending state is not in the mask
-/// ([`WantState::RunningPausedOrStopped`]), so SCM reports none until the service has settled. A
+/// The status every arm returns is decided on before any wait, the first arm's included (see
+/// [`ScmActor::arm`]). It then loops over notifications of `RUNNING`, `PAUSED` and `STOPPED`. A pending
+/// state is not in the mask ([`WantState::RunningPausedOrStopped`]), so SCM reports none until the service has settled. A
 /// notification that is no [`verdict`] re-arms too, and the status the arm returns decides, as after a
 /// refused STOP. `STOPPED` ends the loop. On `RUNNING` or `PAUSED` the STOP is sent; SCM may have changed the state since that notification, and then it
 /// rejects the STOP with 1052 (a restart began) or 1061 (a STOP is already delivered, or the service
@@ -719,9 +720,9 @@ pub enum StopSeen {
 /// policy (P18a), which can reach `RUNNING` before the re-arm. An error says so, ending in `advice`; it
 /// does not wait for the restart and does not send a second STOP.
 ///
-/// The re-arm is `STOPPED` alone, not the first mask again: after a lag reopen the new handle delivers
-/// the current state at once (P27 c, f), which over an already-reported `STOP_PENDING` would wake the
-/// wait with a state it has seen. [`wait_until`] documents the same reason for `rearm`.
+/// The re-arm is `STOPPED` alone, not the first mask again: after a lag reopen the new handle can deliver
+/// the current state at once (see [`ScmActor::arm`]), which over an already-reported `STOP_PENDING` would
+/// wake the wait with a state it has seen. [`wait_until`] documents the same reason for `rearm`.
 ///
 /// `seen` is what the caller has already seen of the stop: after [`StopSeen::Requested`] the first arm
 /// is `STOPPED` and `STOP_PENDING`, and a first read of anything else waits; after [`StopSeen::Pending`]
@@ -919,7 +920,7 @@ pub struct Sighting {
 ///
 /// `rearm` is separate from `first` because a mask that suits the first arm can wake a re-arm for a
 /// state already seen: the stop wait's re-arm is [`WantState::StoppedOnly`], as a new handle
-/// delivers the current state at once (P27 c, f). A wait with no such state passes `first` twice.
+/// can deliver the current state at once (see [`ScmActor::arm`]). A wait with no such state passes `first` twice.
 pub fn wait_until<A: ScmActor>(
     a: &mut A,
     first: WantState,
@@ -1083,11 +1084,11 @@ const STOPPING: &str = "the service is stopping (STOP_PENDING), so it cannot be 
 ///
 /// Critical ordering: arm the settled mask ([`WantState::RunningPausedOrStopped`]) strictly AFTER
 /// issuing `start`, and decide on the status the arm returns and the notifications after it. A
-/// registration made before the start would fire at once for a `RUNNING` already current, and a run
-/// that then failed would have that stale `RUNNING` confirm a start whose new run has reported
-/// nothing. The status is read after the registration and decides: a service already `RUNNING`,
+/// registration made before the start can fire at once for a `RUNNING` already current (see
+/// [`ScmActor::arm`]), and a run that then failed would have that stale `RUNNING` confirm a start
+/// whose new run has reported nothing. The status is read after the registration and decides: a service already `RUNNING`,
 /// `PAUSED` or `STOPPED` is seen there. The first arm on a fresh handle may also queue an at-once
-/// delivery of the state at registration (P20, P27), which can be older than that status.
+/// delivery of the state at registration, which can be older than that status.
 ///
 /// An `ERROR_SERVICE_ALREADY_RUNNING` over a service the query reports
 /// `Running` is the SCM's own answer that the goal is reached, so it is the
