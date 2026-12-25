@@ -1573,39 +1573,44 @@ fn an_error_beside_a_sent_ask_is_logged_and_the_daemon_is_waited_for() {
     let _ = fake.take_infos();
 }
 
-/// Each ask may take what is left of the `timeout`, which counts from when the stop was seen: the second has the pause
-/// before it less.
+/// Each ask may take what is left of a `timeout` shorter than the cap, which counts from when the stop was seen: the
+/// second has the pause before it less.
 #[skuld::test]
 fn each_ask_is_bounded_by_what_is_left_of_the_timeout() {
+    const TIMEOUT: Duration = Duration::from_secs(19);
     let fake = FakeGuard::new();
     let daemon = asked(AskReply::NotYet)
         .ask(AskReply::Sent)
         .wait_tree(TreeWaitReply::Drained);
     let started = Instant::now();
 
-    stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
+    stopped_by(&fake, &daemon, ask_and_wait(Some(TIMEOUT)));
 
-    let spent = started.elapsed();
+    let least = TIMEOUT.saturating_sub(started.elapsed());
     let [Some(first), Some(second)] = daemon.ask_bounds()[..] else {
         panic!("two asks, each with a bound: {:?}", daemon.ask_bounds());
     };
-    assert!(first <= HOUR && first >= HOUR - spent, "{first:?} of {HOUR:?}");
+    assert!(first <= TIMEOUT && first >= least, "{first:?} of {TIMEOUT:?}");
     assert!(
-        second <= HOUR - REASK_PACE_FIRST && second >= HOUR - spent,
-        "{second:?} of {HOUR:?}"
+        second <= TIMEOUT - REASK_PACE_FIRST && second >= least,
+        "{second:?} of {TIMEOUT:?}"
     );
     let _ = (fake.take_warnings(), fake.take_infos());
 }
 
+/// With no `timeout`, or a longer one, an ask is given 20 s, which leaves room before Windows ends a silent service at
+/// a shutdown (about 45 s).
 #[skuld::test]
-fn an_ask_with_no_timeout_has_no_bound() {
-    let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Sent).wait_tree(TreeWaitReply::Drained);
+fn an_ask_with_no_timeout_or_a_long_one_is_bounded_by_the_cap() {
+    for timeout in [None, Some(HOUR)] {
+        let fake = FakeGuard::new();
+        let daemon = asked(AskReply::Sent).wait_tree(TreeWaitReply::Drained);
 
-    stopped_by(&fake, &daemon, ask_and_wait(None));
+        stopped_by(&fake, &daemon, ask_and_wait(timeout));
 
-    assert_eq!(daemon.ask_bounds(), [None]);
-    let _ = fake.take_infos();
+        assert_eq!(daemon.ask_bounds(), [Some(Duration::from_secs(20))], "{timeout:?}");
+        let _ = fake.take_infos();
+    }
 }
 
 /// The answer is a warning, not a failure, and it says what may have been sent.
