@@ -760,7 +760,10 @@ fn a_log_directory_an_account_can_write_is_refused_for_a_job_that_runs_as_root(#
     let Error::DirectoryRefused { why, .. } = &e else {
         panic!("expected a refused directory, got {e:?}");
     };
-    assert!(why.contains(dir.to_str().unwrap()) && why.contains("launchd"), "{why}");
+    assert!(
+        why.contains(dir.to_str().unwrap()) && why.contains("root's open of the log"),
+        "{why}"
+    );
 }
 
 /// A job that runs as another user has its log opened as that user: what the user can do with the
