@@ -1320,17 +1320,19 @@ fn a_runs_marker_follows_its_starting_entry_and_no_journalctl_is_left(#[fixture(
 
 /// A local account with no home and no login, removed on drop.
 #[cfg(feature = "cli")]
-struct AccountGuard {
-    name: String,
+pub(crate) struct AccountGuard {
+    pub(crate) name: String,
 }
 
 #[cfg(feature = "cli")]
 impl AccountGuard {
     /// Creates an account that is in `groups` besides the default one.
-    fn new(groups: &[&str]) -> AccountGuard {
-        let guard = AccountGuard {
-            name: support::random_test_id(),
-        };
+    pub(crate) fn new(groups: &[&str]) -> AccountGuard {
+        Self::named(support::random_test_id(), groups)
+    }
+
+    pub(crate) fn named(name: String, groups: &[&str]) -> AccountGuard {
+        let guard = AccountGuard { name };
         let groups = groups.join(",");
         let mut args = vec!["--no-create-home", "--no-user-group", "--shell", "/usr/sbin/nologin"];
         if !groups.is_empty() {

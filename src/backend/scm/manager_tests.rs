@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::*;
 use crate::backend::scm::parameters::Stray;
 use crate::backend::scm::test_support::{SHIM_HEX, blob_of};
-use crate::error::{PromptAbsence, PromptError};
+use crate::error::{AccountKey, PromptAbsence, PromptError};
 use crate::manager::{RunInFlight, ServiceManager};
 use crate::shim::{CheckPermissions, HostCommand, SweepFailure};
 use crate::spec::{AccountId, DaemonFields, DaemonSpec, Restart, ServiceFields, ServiceSpec, User};
@@ -940,6 +940,37 @@ fn a_refusal_forgets_the_answer_of_its_account_or_every_answer_when_it_names_non
     assert_eq!(password("alice", 1001), Answer::Asked);
     assert_eq!(password("bob", 1002), Answer::Asked);
     assert_eq!(*prompt.asked.lock().unwrap(), ["alice", "bob", "alice", "alice", "bob"]);
+}
+
+/// The account's server may not answer. That is a lookup that failed: the account is not known to be gone, and every
+/// answer is forgotten. The test ends the lookup.
+#[skuld::test]
+fn a_refused_accounts_lookup_that_does_not_answer_has_failed() {
+    let host = command(r"C:\app\app.exe");
+    let (provider, _) = FakeProvider::new(host.clone(), host);
+    let prompt = identity::Stated::answering(vec![Ok("first".to_owned()), Ok("second".to_owned())]);
+    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());
+    let id = Id::try_from("frpc").unwrap();
+    let password = || {
+        let sid = crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, 1001]);
+        mgr.password(&id, DaemonKind::Service, "alice", || Ok(sid)).unwrap()
+    };
+    assert_eq!(password(), Answer::Asked);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let caller = std::thread::current().id();
+    let soon = Budget::Bounded(Duration::from_millis(50)).start();
+
+    let missing = mgr.logon_refused_over(soon, move || {
+        // A lookup on the caller's own thread could only be waited for.
+        if std::thread::current().id() != caller {
+            _ = held.recv();
+        }
+        Err(Error::no_account(AccountKey::Name("alice".to_owned())))
+    });
+
+    assert_eq!(missing, None);
+    assert_eq!(password(), Answer::Asked);
+    drop(release);
 }
 
 /// With a prompt there to ask, an install of a daemon whose account needs no password reads nothing ahead and asks
@@ -2135,10 +2166,7 @@ fn an_account_that_is_no_user_is_refused_before_the_password() {
             assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");
             if name.contains("no-such-account") {
                 let text = err.to_string();
-                assert!(
-                    text.contains("user.name") && text.contains(name),
-                    "quotes the manifest's field: {text}"
-                );
+                assert!(text.contains(&format!("user `{name}` was not found")), "{text}");
             }
         }
     }
@@ -2293,10 +2321,7 @@ fn a_services_shown_account_is_the_blobs_unless_scm_names_another() {
     const ALICE: &str = "S-1-5-21-1-2-3-1001";
     const BOB: &str = "S-1-5-21-1-2-3-1002";
     const NOBODY: &str = "S-1-5-21-1-2-3-999999";
-    let missing = || Error::AccountLookup {
-        detail: "no such account".to_owned(),
-        source: None,
-    };
+    let missing = || Error::no_account(AccountKey::Name("gone".to_owned()));
     let unanswered = || Error::os("look up", std::io::Error::other("no domain controller"));
     let by_id = |sid: &str| User::Id(AccountId::Sid(sid.to_owned()));
     // The name of the blob's account.

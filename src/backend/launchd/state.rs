@@ -106,6 +106,24 @@ impl PenaltyBox {
     }
 }
 
+/// What launchd launches for a job, as `launchctl print` shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Launched {
+    pub(crate) program: Option<PathBuf>,
+    /// `None` for a job with no `cwd` of its own.
+    pub(crate) cwd: Option<PathBuf>,
+}
+
+impl Launched {
+    fn read(print_body: &str) -> Launched {
+        let path = |key| find_field(print_body, key).map(PathBuf::from);
+        Launched {
+            program: path("program"),
+            cwd: path("working directory"),
+        }
+    }
+}
+
 /// How a launch ended, in the one line that `launchctl print` has for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum End {
@@ -128,10 +146,10 @@ impl End {
         (words != "(never exited)").then(|| End::Other(words.to_string()))
     }
 
-    /// What a start makes of a launch that ended so.
-    fn verdict(&self) -> StartVerdict {
+    /// What a start makes of a launch of `launched` that ended so.
+    fn verdict(&self, launched: &Launched) -> StartVerdict {
         match self {
-            End::Exit(Exit::Code(CANNOT_RUN)) => StartVerdict::ExitCode78,
+            End::Exit(Exit::Code(CANNOT_RUN)) => StartVerdict::ExitCode78(launched.clone()),
             End::Exit(_) => StartVerdict::Started,
             End::Other(words) if words == OS_REASON_DYLD => StartVerdict::Started,
             End::Other(words) => StartVerdict::OtherEnd(words.clone()),
@@ -147,6 +165,7 @@ pub(crate) struct Past {
     pub(crate) launches: Option<u32>,
     /// How the last of them ended.
     pub(crate) ended: Option<End>,
+    pub(crate) launched: Launched,
 }
 
 impl Past {
@@ -156,6 +175,7 @@ impl Past {
         Past {
             launches: runs.map(|runs| runs.saturating_sub(in_flight)),
             ended: End::read(print_body),
+            launched: Launched::read(print_body),
         }
     }
 
@@ -378,8 +398,8 @@ pub(crate) enum StartVerdict {
     /// launchd has the request, and the start does not wait for more.
     Requested,
     NotStarted(LaunchEnd),
-    /// Neither is known: the launch ended with [`CANNOT_RUN`].
-    ExitCode78,
+    /// Neither is known: this was launched, and ended with [`CANNOT_RUN`].
+    ExitCode78(Launched),
     /// Neither is known: launchd says that the launch ended with this, which may be before the program's exec or
     /// after it.
     OtherEnd(String),
@@ -431,9 +451,10 @@ pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) 
     let past = job.past();
     let is_since = past.is_some_and(|past| past.is_since(asked));
     if let (true, PrintedJob::Launching { .. } | PrintedJob::NoProcess { .. }) = (is_since, &job)
-        && let Some(end) = past.and_then(|past| past.ended.as_ref())
+        && let Some(past) = past
+        && let Some(end) = past.ended.as_ref()
     {
-        return Done(end.verdict());
+        return Done(end.verdict(&past.launched));
     }
     match (asked, job) {
         (_, PrintedJob::Running) => Done(Started),

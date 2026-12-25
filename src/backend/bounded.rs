@@ -158,9 +158,9 @@ pub(crate) enum Role {
     /// temp files, read once it has exited, taken from the verb's reservation.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Query,
-    /// A read no verb counted — launchd's `status` and `list`. As [`Role::Query`], but its files are
-    /// made on the spot, never drawn from a reservation; failing to make one sends nothing.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A read no verb counted: launchd's `status` and `list`, and systemd's look for the cause of a failed start. As
+    /// [`Role::Query`], but its files are made on the spot, never drawn from a reservation; failing to make one sends
+    /// nothing.
     UncountedQuery,
     /// A request that says on stderr when the manager has it: `issued` holds once it has. Until
     /// then the wait is unbounded; only after it does the deadline apply, and killing the child

@@ -7,9 +7,16 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 
+#[cfg(windows)]
+use skuld::temp_dir;
+
 use super::*;
 use crate::backend::scm::exit_status::{RecordedExit, Reported};
+#[cfg(windows)]
+use crate::backend::scm::manager::{Daemon, Runs};
 use crate::backend::scm::test_support::{spent, unbounded};
+#[cfg(windows)]
+use crate::error::AccountKey;
 use crate::manager::budget::{Budget, Deadline};
 #[cfg(windows)]
 use crate::spec::Protocol;
@@ -2211,6 +2218,37 @@ fn a_failed_start_is_its_own_outcome() {
     }
 }
 
+/// Only Windows' code and the shim's say what to look at: a program that is its own service means by a code what it likes.
+#[skuld::test]
+fn the_code_of_a_failed_start_is_the_shims_or_windows() {
+    let stopped = |reported| FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
+    let rows = [
+        (
+            ShimKind::Shim,
+            stopped(Reported::shim_failure(Some(267))),
+            Some(StartCode::Shim(267)),
+        ),
+        (ShimKind::Shim, stopped(Reported::Refused), None),
+        (ShimKind::NotShim, stopped(Reported::shim_failure(Some(2))), None),
+        (ShimKind::Unknown, stopped(Reported::shim_failure(Some(2))), None),
+        (
+            ShimKind::NotShim,
+            FakeScm::new([]).rejecting_start(216),
+            Some(StartCode::StartService(216)),
+        ),
+        (
+            ShimKind::Shim,
+            FakeScm::new([]).rejecting_start(2),
+            Some(StartCode::StartService(2)),
+        ),
+    ];
+    for (kind, mut fake, code) in rows {
+        let err = start_via_notify(&mut fake, unbounded(), kind).unwrap_err();
+        let failed = carried_composite::<FailedStart>(&err).expect("a failed start");
+        assert_eq!(failed.code(kind), code, "{kind:?}: {err}");
+    }
+}
+
 /// What the start of a service says when it stopped before it ran: that it did not start, over SCM's record, whether
 /// or not its metadata could be read. A tree that may still be running is not that.
 #[cfg(windows)]
@@ -2239,7 +2277,7 @@ fn a_stopped_before_running_start_is_not_started() {
         let answer = shim_answer(blob, || image.map(str::to_string));
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
 
-        let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_refused).unwrap_err();
+        let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer).unwrap_err();
 
         assert_eq!(
             matches!(err.cause(), Error::NotStarted { id, account: StartAccount::Manager(_) } if id == "frpc"),
@@ -2251,6 +2289,179 @@ fn a_stopped_before_running_start_is_not_started() {
         assert_eq!(said.contains("corrupt"), blob.is_err(), "{said}");
         assert_eq!(said.contains("may still be running"), !not_started, "{said}");
     }
+}
+
+/// Each code is looked into where it is about: the shim's at the daemon's program and `cwd`, Windows' at the registered
+/// image, which for a hosted daemon is the shim.
+#[cfg(windows)]
+#[skuld::test]
+fn a_failed_start_checks_what_its_code_is_about(#[fixture(temp_dir)] dir: &std::path::Path) {
+    use crate::backend::scm::manager::{shim_answer, start_on};
+    use crate::backend::scm::test_support::blob_of;
+    use crate::spec::Id;
+
+    let id = Id::try_from("frpc").unwrap();
+    let (gone, bad) = (dir.join("go ne"), dir.join("ba d.exe"));
+    std::fs::write(&bad, "not a program").unwrap();
+    let does_not_exist = format!("{} does not exist", gone.display());
+    let no_program = format!("{} is not a program this Windows can run", bad.display());
+    let start = |protocol, mut fake: FakeScm, daemon: &std::path::Path, image: &std::path::Path| {
+        let blob = blob_of(protocol);
+        let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
+        let mut common = blob.spec.common().clone();
+        common.command = vec![daemon.display().to_string()];
+        common.cwd = Some(gone.clone());
+        let runs = Runs {
+            daemon: Some(match protocol {
+                Protocol::Plain => Daemon::Hosted(common),
+                Protocol::Native => Daemon::Native {
+                    program: daemon.display().to_string(),
+                },
+            }),
+            image: Some(format!("\"{}\" --service", image.display())),
+        };
+        let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer).unwrap_err();
+        let err = runs.diagnosed(err, &answer, unbounded(), never_refused);
+        (err.report().to_string(), err.raw_os_error())
+    };
+    let stopped = |code| FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::shim_failure(Some(code)));
+
+    for (code, daemon, said) in [
+        (2, &gone, does_not_exist.clone()),
+        (3, &gone, does_not_exist.clone()),
+        (267, &bad, format!("its `cwd` {does_not_exist}")),
+        (216, &bad, no_program.clone()),
+    ] {
+        let (report, _) = start(Protocol::Plain, stopped(code), daemon, &bad);
+        assert_eq!(report, format!("`frpc` did not start: {said}. (exit code {code})"));
+    }
+    for protocol in [Protocol::Plain, Protocol::Native] {
+        for (code, image, said) in [(2, &gone, &does_not_exist), (216, &bad, &no_program)] {
+            let rejected = FakeScm::new([]).rejecting_start(code);
+            let (report, os_error) = start(protocol, rejected, &bad, image);
+            assert_eq!(report, format!("`frpc` did not start: {said}. (os error {code})"));
+            assert_eq!(os_error, Some(code));
+        }
+    }
+
+    // Nothing is wrong with what the code is about, or the code is about nothing goetia looks at.
+    for (protocol, fake, daemon, image) in [
+        (Protocol::Plain, stopped(2), &bad, &gone),
+        (Protocol::Plain, stopped(5), &gone, &gone),
+        (Protocol::Native, stopped(2), &gone, &gone),
+        (Protocol::Plain, FakeScm::new([]).rejecting_start(2), &gone, &bad),
+        (Protocol::Native, FakeScm::new([]).rejecting_start(1053), &gone, &gone),
+    ] {
+        let (report, _) = start(protocol, fake, daemon, image);
+        assert!(!report.contains("does not exist"), "{report}");
+    }
+}
+
+/// The image is a command line: a path with no extension stands for one with `.exe` too, and one with a variable in it is
+/// not looked at, since SCM expands it with another environment, nor is one that is not a full path, which SCM looks for in
+/// another directory. Without quotes, a blank can be in the path or after it.
+#[cfg(windows)]
+#[skuld::test]
+fn an_image_is_looked_for_as_scm_does(#[fixture(temp_dir)] dir: &std::path::Path) {
+    use crate::backend::scm::test_support::SHIM_HEX;
+
+    let cause_with = |daemon, image: String| {
+        let runs = Runs {
+            daemon,
+            image: Some(image),
+        };
+        runs.cause(StartCode::StartService(2), unbounded())
+    };
+    let cause = |image| cause_with(None, image);
+    let missing = |path: &str| Some(crate::error::Finding::ProgramMissing { path: path.into() });
+    let program = dir.join("a b");
+    std::fs::write(dir.join("a b.exe"), "").unwrap();
+    assert_eq!(cause(format!("\"{}\" x", program.display())), None);
+    assert_eq!(cause(format!("{} x", program.display())), None);
+    let gone = dir.join("gone");
+    assert_eq!(
+        cause(format!("\"{}\" x", gone.display())),
+        missing(gone.to_str().unwrap())
+    );
+    assert_eq!(cause(format!(r"{}\%GOETIA_NONE%\x.exe", gone.display())), None);
+
+    let native = |program: &str| {
+        Some(Daemon::Native {
+            program: program.to_string(),
+        })
+    };
+    let (app, spaced) = (r"C:\goetia-none\gone.exe", r"C:\goetia none\gone.exe");
+    let shim = format!(r"C:\goetia-none\goetia-shim-{SHIM_HEX}.exe");
+    assert_eq!(cause(app.to_string()), missing(app));
+    assert_eq!(cause_with(native(app), format!("{app} --flag")), missing(app));
+    assert_eq!(cause(format!("{shim} --service-host")), missing(&shim));
+    assert_eq!(cause(format!("{app} --flag")), None);
+    assert_eq!(cause_with(native(app), format!("{app}x --flag")), None);
+    assert_eq!(cause(spaced.to_string()), None);
+    for relative in [
+        "goetia-none.exe",
+        r"goetia-none\gone.exe",
+        r"\goetia-none\gone.exe",
+        r"C:gone.exe",
+    ] {
+        assert_eq!(cause(relative.to_string()), None, "{relative}");
+        assert_eq!(cause(format!("\"{relative}\" x")), None, "{relative}");
+    }
+    assert_eq!(cause_with(native(spaced), spaced.to_string()), None);
+}
+
+/// A start that does not wait, and the start of a `restart` that does not, name the cause as one that waits does.
+#[cfg(windows)]
+#[skuld::test]
+fn a_request_that_windows_refuses_names_the_cause(#[fixture(temp_dir)] dir: &std::path::Path) {
+    use crate::backend::scm::manager::{shim_answer, start_after_stop_on, start_on};
+    use crate::backend::scm::test_support::blob_of;
+    use crate::spec::Id;
+
+    let id = Id::try_from("frpc").unwrap();
+    let blob = blob_of(Protocol::Native);
+    let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
+    let gone = dir.join("gone.exe");
+    let runs = Runs {
+        daemon: None,
+        image: Some(gone.display().to_string()),
+    };
+    let fake = || FakeScm::new([]).rejecting_start(2);
+    for err in [
+        start_on(&mut fake(), &id, Budget::Immediate, unbounded(), &answer).unwrap_err(),
+        start_after_stop_on(&mut fake(), &id).unwrap_err(),
+    ] {
+        let err = runs.diagnosed(err, &answer, unbounded(), never_refused);
+        assert_eq!(
+            err.report().to_string(),
+            format!(
+                "failed to start `frpc`: {} does not exist. (os error 2)",
+                gone.display()
+            )
+        );
+    }
+}
+
+/// The account of a refused logon has been looked up already, so naming it takes none of the start's time.
+#[cfg(windows)]
+#[skuld::test]
+fn a_missing_account_is_named_when_the_starts_time_is_spent() {
+    use crate::backend::scm::manager::{shim_answer, start_on};
+    use crate::backend::scm::test_support::blob_of;
+    use crate::error::AccountKey;
+    use crate::spec::Id;
+
+    let id = Id::try_from("frpc").unwrap();
+    let blob = blob_of(Protocol::Native);
+    let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
+    let mut fake = FakeScm::new([]).rejecting_start(1069);
+    let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer).unwrap_err();
+    let spent = Budget::Bounded(std::time::Duration::ZERO).start();
+
+    let err = Runs::default().diagnosed(err, &answer, spent, || Some(AccountKey::Name("ghost".to_owned())));
+
+    let said = err.report().to_string();
+    assert!(said.contains("ghost"), "{said}");
 }
 
 /// `StartServiceW` can say itself that the service did not start. A start it refused to try is not that, nor is one
@@ -2269,7 +2480,7 @@ fn a_start_that_windows_tried_and_failed_is_not_started() {
         let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
         let start = |code, budget: Budget| {
             let mut fake = FakeScm::new([]).rejecting_start(code);
-            start_on(&mut fake, &id, budget, unbounded(), &answer, never_refused).unwrap_err()
+            start_on(&mut fake, &id, budget, unbounded(), &answer).unwrap_err()
         };
         for (code, tried) in [(2, true), (216, true), (1053, true), (1058, false), (1068, false)] {
             let err = start(code, Budget::Unbounded);
@@ -3761,7 +3972,7 @@ fn a_start_over_an_unreadable_blob_is_strict_unless_the_image_is_a_shim() {
         let answer = shim_answer(Err(&corrupt), || image.map(str::to_string));
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::Clean);
 
-        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_refused);
+        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer);
 
         match (started, result) {
             (true, Ok(())) => {}
@@ -3797,7 +4008,6 @@ fn a_failed_start_of_a_shim_known_by_its_image_names_the_unreadable_blob() {
         Budget::Unbounded,
         unbounded(),
         &answer,
-        never_refused,
     )
     .unwrap_err();
 
@@ -3832,7 +4042,6 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
             Budget::Bounded(std::time::Duration::from_secs(3600)),
             spent(),
             &answer,
-            never_refused,
         )
         .unwrap_err();
 
@@ -3848,9 +4057,9 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
     }
 }
 
-/// The `refused` of a `start_on` whose start is not refused for a logon: it is never called.
+/// The `refused` of a start that is not refused for a logon: it is never called.
 #[cfg(windows)]
-fn never_refused() {
+fn never_refused() -> Option<AccountKey> {
     panic!("only a start refused for a logon forgets the prompt's answer")
 }
 
@@ -3872,10 +4081,11 @@ fn a_start_refused_for_a_logon_is_a_logon_failure() {
         let mut fake = FakeScm::new([]).rejecting_start(1069);
         let forgot = std::cell::Cell::new(0);
 
-        let err = start_on(&mut fake, &id, budget, unbounded(), &answer, || {
-            forgot.set(forgot.get() + 1)
-        })
-        .unwrap_err();
+        let err = start_on(&mut fake, &id, budget, unbounded(), &answer).unwrap_err();
+        let err = Runs::default().diagnosed(err, &answer, unbounded(), || {
+            forgot.set(forgot.get() + 1);
+            None
+        });
 
         assert!(
             matches!(&err, Error::ServiceLogonFailed { service, .. } if service == "frpc"),
@@ -3883,9 +4093,36 @@ fn a_start_refused_for_a_logon_is_a_logon_failure() {
         );
         assert_eq!(forgot.get(), 1, "{budget:?}");
         let mut disabled = FakeScm::new([]).rejecting_start(1058);
-        let err = start_on(&mut disabled, &id, budget, unbounded(), &answer, never_refused).unwrap_err();
+        let err = start_on(&mut disabled, &id, budget, unbounded(), &answer).unwrap_err();
+        let err = Runs::default().diagnosed(err, &answer, unbounded(), never_refused);
         assert!(!matches!(err, Error::ServiceLogonFailed { .. }), "{budget:?}: {err:?}");
     }
+}
+
+/// An account that does not exist is named, and what helps then is another thing than for a wrong password.
+#[cfg(windows)]
+#[skuld::test]
+fn a_logon_refused_for_an_account_that_is_gone_names_it() {
+    use crate::backend::scm::manager::{shim_answer, start_after_stop_on};
+    use crate::backend::scm::test_support::blob_of;
+    use crate::spec::Id;
+
+    let id = Id::try_from("frpc").unwrap();
+    let answer = shim_answer(Ok(&blob_of(Protocol::Plain)), || panic!("a blob that decodes decides"));
+    let refused = |missing: Option<AccountKey>| {
+        let mut fake = FakeScm::new([]).rejecting_start(1069);
+        let err = start_after_stop_on(&mut fake, &id).unwrap_err();
+        let err = Runs::default().diagnosed(err, &answer, unbounded(), || missing);
+        assert_eq!(err.raw_os_error(), Some(1069), "{err:?}");
+        err.report().to_string()
+    };
+    assert_eq!(
+        refused(Some(AccountKey::Name(r".\ghost".to_string()))),
+        r"failed to start the service `frpc`: user `.\ghost` was not found on this machine. (os error 1069). If the account was deleted, create it, then uninstall the daemon and install it again. Or give the daemon another `user:` and install it"
+    );
+    let as_before = refused(None);
+    assert!(as_before.contains("the password may be wrong"), "{as_before}");
+    assert!(!as_before.contains("was deleted"), "{as_before}");
 }
 
 /// `restart --timeout 0`'s start, refused because the account cannot log on, is `Error::ServiceLogonFailed` as
@@ -3893,7 +4130,8 @@ fn a_start_refused_for_a_logon_is_a_logon_failure() {
 #[cfg(windows)]
 #[skuld::test]
 fn a_restarts_start_refused_for_a_logon_is_a_logon_failure() {
-    use crate::backend::scm::manager::start_after_stop_on;
+    use crate::backend::scm::manager::{shim_answer, start_after_stop_on};
+    use crate::backend::scm::test_support::blob_of;
     use crate::error::Error;
     use crate::spec::Id;
 
@@ -3901,7 +4139,14 @@ fn a_restarts_start_refused_for_a_logon_is_a_logon_failure() {
     let mut fake = FakeScm::new([]).rejecting_start(1069);
     let forgot = std::cell::Cell::new(0);
 
-    let err = start_after_stop_on(&mut fake, &id, || forgot.set(forgot.get() + 1)).unwrap_err();
+    let answer = shim_answer(Ok(&blob_of(Protocol::Plain)), || panic!("a blob that decodes decides"));
+    let told = Runs::default();
+
+    let err = start_after_stop_on(&mut fake, &id).unwrap_err();
+    let err = told.diagnosed(err, &answer, unbounded(), || {
+        forgot.set(forgot.get() + 1);
+        None
+    });
 
     assert!(
         matches!(&err, Error::ServiceLogonFailed { service, .. } if service == "frpc"),
@@ -3909,7 +4154,8 @@ fn a_restarts_start_refused_for_a_logon_is_a_logon_failure() {
     );
     assert_eq!(forgot.get(), 1);
     let mut disabled = FakeScm::new([]).rejecting_start(1058);
-    let err = start_after_stop_on(&mut disabled, &id, never_refused).unwrap_err();
+    let err = start_after_stop_on(&mut disabled, &id).unwrap_err();
+    let err = told.diagnosed(err, &answer, unbounded(), never_refused);
     assert!(
         matches!(&err, Error::Os { what, .. } if what == "start `frpc`"),
         "{err:?}"
@@ -3933,7 +4179,7 @@ fn a_start_over_a_decodable_blob_is_read_by_its_kind() {
         let answer = shim_answer(Ok(&blob_of(kind)), image_is_not_read);
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::Clean);
 
-        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer, never_refused);
+        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer);
 
         match (kind, result) {
             (Protocol::Plain, Ok(())) => {}
@@ -4439,7 +4685,6 @@ fn an_incomplete_stop_is_told_by_what_scm_recorded_and_not_by_who_wrote_it() {
         Budget::Unbounded,
         unbounded(),
         &answer,
-        never_refused,
     )
     .unwrap_err()
     .report()

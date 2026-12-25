@@ -1,0 +1,55 @@
+system/goetia.probe.mm19.nocwd.never.l0.1 = {
+	active count = 0
+	path = /Library/LaunchDaemons/goetia.probe.mm19.nocwd.never.l0.1.plist
+	type = LaunchDaemon
+	state = not running
+
+	program = /bin/sleep
+	arguments = {
+		/bin/sleep
+		600
+	}
+
+	working directory = /private/tmp/mm19/goetia.probe.mm19.nocwd.never.l0.1/no-such-dir
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => goetia.probe.mm19.nocwd.never.l0.1
+	}
+
+	domain = system
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 1
+	last exit code = 78: EX_CONFIG
+
+	resource coalition = {
+		ID = 1292
+		type = resource
+		state = active
+		active count = 1
+		name = goetia.probe.mm19.nocwd.never.l0.1
+	}
+
+	jetsam coalition = {
+		ID = 1293
+		type = jetsam
+		state = active
+		active count = 1
+		name = goetia.probe.mm19.nocwd.never.l0.1
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = inferred program | system service | tle system
+}

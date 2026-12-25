@@ -12,7 +12,7 @@ use crate::backend::scm::parameters::Parameters;
 use crate::backend::scm::test_support::{blob_of, registered_task, task_host, task_spec, task_spec_as};
 use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
-use crate::error::Error;
+use crate::error::{AccountKey, Error};
 use crate::manager::{Exit, Installed, State, Status};
 use crate::message::Styling;
 use crate::spec::{AccountId, DaemonSpec, Protocol, User};
@@ -185,10 +185,7 @@ fn knowing(known: &'static [(&'static str, &'static str)]) -> impl Fn(&str, Opti
             .iter()
             .find(|(known, _)| *known == name)
             .map(|(_, sid)| sid_text(sid))
-            .ok_or_else(|| Error::AccountLookup {
-                detail: format!("cannot look up account {name}"),
-                source: None,
-            })
+            .ok_or_else(|| Error::no_account(AccountKey::Name(name.to_owned())))
     }
 }
 

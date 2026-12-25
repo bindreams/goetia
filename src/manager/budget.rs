@@ -221,6 +221,13 @@ impl Deadline {
         }
     }
 
+    /// This deadline of a start that has failed, for what goetia reads and looks at only to report the failure: at most
+    /// [`Budget::DEFAULT`] from now, since the start itself is over.
+    pub(crate) fn for_report(self) -> Deadline {
+        let latest = Budget::DEFAULT.start();
+        if self.ends_before(latest) { self } else { latest }
+    }
+
     /// [`Self::remaining`] in whole milliseconds, rounded up, capped below
     /// `u32::MAX` (which means `INFINITE` to `SleepEx`). `None` = unbounded
     /// — pass `INFINITE` deliberately.

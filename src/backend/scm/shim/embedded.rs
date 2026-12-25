@@ -38,6 +38,11 @@ pub(crate) fn shim_file(name: &str) -> Option<ShimFile> {
     (!random.is_empty()).then_some(ShimFile::StaleAside)
 }
 
+/// The file name in the Windows path `path`, if it is a shim file's (see [`shim_file`]).
+pub(crate) fn shim_name(path: &str) -> Option<&str> {
+    path.rsplit(['\\', '/']).next().filter(|name| shim_file(name).is_some())
+}
+
 #[cfg(windows)]
 pub use stock::EmbeddedStockShim;
 #[cfg(all(windows, feature = "cli"))]
