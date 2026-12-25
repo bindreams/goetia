@@ -1198,6 +1198,16 @@ impl Error {
                  with: if that is wrong, uninstall the daemon and install it again with the right one, correcting \
                  GOETIA_SERVICE_PASSWORD first if the password came from it.",
             )],
+            Error::StartUnconfirmed { id, doubt } => match doubt {
+                StartDoubt::HeldBack => vec![Hint::new(format!(
+                    "Run `launchctl print system/{id}` to see what launchd says of it"
+                ))],
+                StartDoubt::ExitCode78
+                | StartDoubt::Unreadable(_)
+                | StartDoubt::OtherEnd(_)
+                | StartDoubt::NoState
+                | StartDoubt::Unloaded => Vec::new(),
+            },
             Error::Kept(kept) => kept.hints(),
             Error::Os { .. }
             | Error::RawOs { .. }
@@ -1211,7 +1221,6 @@ impl Error {
             | Error::AmbiguousInstall { .. }
             | Error::NotStarted { .. }
             | Error::WithLogTail { .. }
-            | Error::StartUnconfirmed { .. }
             | Error::StopUnconfirmed { .. }
             | Error::KillUnconfirmed { .. }
             | Error::LoadedJob { .. }
