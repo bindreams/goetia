@@ -78,6 +78,8 @@ struct FakeScm {
     /// What `query_status` answers, front to back, the last answer repeating; empty fails the test, so
     /// a refused STOP's status is always scripted.
     queried: VecDeque<QueriedStatus>,
+    /// The Win32 error every `query_status` fails with.
+    query_fails: Option<i32>,
     /// The notification no `control_stop` has answered yet. `None` after a `control_stop` and after
     /// an expiry.
     unanswered: Option<(Observed, bool)>,
@@ -147,6 +149,7 @@ impl FakeScm {
             last_accepts: true,
             stop_replies: VecDeque::new(),
             queried: VecDeque::new(),
+            query_fails: None,
             unanswered: None,
             bad_stops: vec![],
             armed: false,
@@ -304,6 +307,12 @@ impl FakeScm {
     /// accepting STOP iff `accepts_stop`: the service moved on between two reads.
     fn then_queried(mut self, state: QueriedState, accepts_stop: bool) -> Self {
         self.queried.push_back(scripted(state, accepts_stop));
+        self
+    }
+
+    /// Every `query_status` fails with the Win32 error `code`.
+    fn failing_query_status(mut self, code: i32) -> Self {
+        self.query_fails = Some(code);
         self
     }
 
@@ -535,6 +544,9 @@ impl ScmActor for FakeScm {
     }
     fn query_status(&mut self) -> std::io::Result<QueriedStatus> {
         self.log.push("query_status");
+        if let Some(code) = self.query_fails {
+            return Err(std::io::Error::from_raw_os_error(code));
+        }
         // The service's state once a notification has told it, else the scripted answer.
         if self.state.is_some() {
             return Ok(self.model_status());
@@ -4355,10 +4367,31 @@ fn a_failed_wait_for_the_held_process_is_a_stop_error_with_the_waits_code_and_th
     );
 }
 
-/// What an uninstall that disabled the service found it as: not marked, with this start type before.
+/// The service an uninstall disabled, with this start type before.
 #[cfg(windows)]
-const DISABLED_BY_US: (bool, Option<windows_service::service::ServiceStartType>) =
-    (false, Some(windows_service::service::ServiceStartType::AutoStart));
+const DISABLED_BY_US: crate::backend::scm::manager::Undeleted = crate::backend::scm::manager::Undeleted::Disabled {
+    previous: Some(windows_service::service::ServiceStartType::AutoStart),
+};
+
+/// What an uninstall found of a service that was `marked` for deletion or not, with `previous` as its start type.
+#[cfg(windows)]
+fn found(
+    marked: bool,
+    previous: Option<windows_service::service::ServiceStartType>,
+) -> crate::backend::scm::manager::Undeleted {
+    use crate::backend::scm::manager::Undeleted;
+
+    match marked {
+        true => Undeleted::MarkedBefore,
+        false => Undeleted::Disabled { previous },
+    }
+}
+
+/// The mark an uninstall reads for a failure, when there is none to tell.
+#[cfg(windows)]
+fn mark_not_read() -> crate::error::Result<bool> {
+    panic!("the mark was read")
+}
 
 /// An uninstall whose stop SCM confirmed with the shim's incomplete-stop record ends the process it held
 /// before it fails, and fails saying the service was left stopped, disabled and not deleted.
@@ -4375,14 +4408,13 @@ fn an_uninstall_over_an_incomplete_stop_ends_the_held_process_before_failing() {
             .stop_replies([StopReply::Ok]),
     );
     let ended = std::cell::RefCell::new(vec![]);
-    let (marked, previous) = DISABLED_BY_US;
 
     let err = uninstall_stop_on(
         &mut fake,
         &Id::try_from("frpc").unwrap(),
         &answer,
-        marked,
-        previous,
+        DISABLED_BY_US,
+        || Ok(false),
         Some(|| Ok(HoldOutcome::Held(7u32))),
         |process| {
             ended.borrow_mut().push(process);
@@ -4406,7 +4438,6 @@ fn an_uninstall_holds_only_when_told_to_and_judges_only_what_may_be_a_shim() {
     use crate::spec::Id;
 
     let id = Id::try_from("frpc").unwrap();
-    let (marked, previous) = DISABLED_BY_US;
     let stop = || {
         incomplete(
             FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)])
@@ -4419,8 +4450,8 @@ fn an_uninstall_holds_only_when_told_to_and_judges_only_what_may_be_a_shim() {
             &mut stop(),
             &id,
             &answer,
-            marked,
-            previous,
+            DISABLED_BY_US,
+            || Ok(false),
             None::<fn() -> crate::error::Result<HoldOutcome<u32>>>,
             no_end_of,
         );
@@ -4440,8 +4471,8 @@ fn an_uninstall_holds_only_when_told_to_and_judges_only_what_may_be_a_shim() {
             &mut stop(),
             &id,
             &answer,
-            marked,
-            previous,
+            DISABLED_BY_US,
+            || Ok(false),
             Some(|| {
                 holds.set(holds.get() + 1);
                 Ok(HoldOutcome::Held(7u32))
@@ -4486,7 +4517,6 @@ fn an_uninstall_replaces_the_process_it_held_only_with_another_it_holds() {
         }),
     ];
     let [(_, answer), ..] = answers();
-    let (marked, previous) = DISABLED_BY_US;
     for (what, first, later, kept) in rows {
         // A hold finds no process once the service has stopped, and then so does the STOP after it.
         let mut fake = if matches!(later, Hold::NoProcess) {
@@ -4501,8 +4531,8 @@ fn an_uninstall_replaces_the_process_it_held_only_with_another_it_holds() {
             &mut fake,
             &Id::try_from("frpc").unwrap(),
             &answer,
-            marked,
-            previous,
+            DISABLED_BY_US,
+            mark_not_read,
             Some(|| Ok(holds.pop_front().expect("held once before each STOP"))),
             no_end_of,
         );
@@ -4512,9 +4542,9 @@ fn an_uninstall_replaces_the_process_it_held_only_with_another_it_holds() {
     }
 }
 
-/// `Leave` reads the state once and registers, sends and waits for nothing. It leaves a run in any state, and takes a
-/// stopped service as stopped whatever its record says, marked before or not. `Stop` stops the run, and refuses to go
-/// on over a record of an incomplete stop.
+/// `Leave` reads the state once and registers, sends and waits for nothing. It leaves a run in any state but `STOPPED`,
+/// and ignores a stopped service's record, marked before or not. `Stop` stops the run, and refuses to go on over a
+/// record of an incomplete stop.
 #[cfg(windows)]
 #[skuld::test]
 fn only_a_no_stop_uninstall_of_a_service_that_has_not_stopped_leaves_its_run() {
@@ -4523,13 +4553,13 @@ fn only_a_no_stop_uninstall_of_a_service_that_has_not_stopped_leaves_its_run() {
 
     let uninstall = |fake: &mut FakeScm, marked, in_flight| {
         let [(_, answer), ..] = answers();
-        uninstall_run_on(fake, &id(), marked, None, in_flight, |fake| {
+        uninstall_run_on(fake, &id(), found(marked, None), in_flight, |fake| {
             uninstall_stop_on(
                 fake,
                 &id(),
                 &answer,
-                marked,
-                None,
+                found(marked, None),
+                || Ok(marked),
                 None::<fn() -> crate::error::Result<HoldOutcome<u32>>>,
                 no_end_of,
             )
@@ -4581,7 +4611,151 @@ fn only_a_no_stop_uninstall_of_a_service_that_has_not_stopped_leaves_its_run() {
     }
 }
 
-/// A failed hold is goetia's own doing, never the marker's or the service's refusal of STOP: one sentence says so, marked or not, and says what goetia knows of the STOP.
+/// Under `Leave`, a state that cannot be read fails with what the disable did, says nothing of a stop, and keeps the flag
+/// in the retry. Nothing is sent or waited for.
+#[cfg(windows)]
+#[skuld::test]
+fn a_no_stop_uninstall_that_cannot_read_the_state_says_how_the_service_was_left() {
+    use crate::backend::scm::manager::uninstall_run_on;
+    use crate::manager::RunInFlight;
+    use windows_service::service::ServiceStartType;
+
+    fn stop_nothing(_: &mut FakeScm) -> crate::error::Result<HoldOutcome<u32>> {
+        panic!("`--no-stop` stops the run")
+    }
+
+    let disabled = "`frpc` was not deleted and is now disabled, so `goetia daemon start frpc` fails. Its start type was \
+                    automatic";
+    let marked_before = "`frpc` was already marked for deletion, so `uninstall` did not disable or delete it. It is \
+                         removed once it stops and its last handle closes";
+    for (marked, text) in [(false, disabled), (true, marked_before)] {
+        let mut fake = FakeScm::new([]).failing_query_status(5);
+        let found = found(marked, Some(ServiceStartType::AutoStart));
+
+        let error = uninstall_run_on(&mut fake, &id(), found, RunInFlight::Leave, stop_nothing)
+            .expect_err("the state could not be read");
+
+        assert_eq!(error.raw_os_error(), Some(5), "marked {marked}");
+        let said = error.report().to_string();
+        assert!(
+            said.starts_with(&format!("{text}: failed to query status for `frpc`: ")),
+            "marked {marked}: {said}"
+        );
+        assert!(
+            said.contains("Run `goetia daemon uninstall --no-stop frpc` again"),
+            "marked {marked}: {said}"
+        );
+        assert_eq!(fake.log, ["query_status"], "marked {marked}");
+    }
+}
+
+/// The program an uninstall stops can mark the service for deletion while the uninstall waits for it. A failure then
+/// tells of the mark as it is at the failure, and not that the service was not deleted, that it can be started again, or
+/// that someone had marked it before.
+#[cfg(windows)]
+#[skuld::test]
+fn a_service_marked_during_the_wait_is_told_as_disabled_and_marked() {
+    use crate::backend::scm::manager::uninstall_stop_on;
+
+    let incomplete_stop = || {
+        incomplete(FakeScm::new([Some(Observed::Stopped)]))
+            .starting_in(QueriedState::Running)
+            .stop_replies([StopReply::Ok])
+    };
+    let refused_stop = || {
+        FakeScm::new([])
+            .starting_in(QueriedState::Running)
+            .stop_replies([StopReply::Os(INVALID_SERVICE_CONTROL)])
+            .withdrawing_stop_once_refused()
+    };
+    let refused_hold = || FakeScm::new([]).starting_in(QueriedState::Running);
+    let told = "`frpc` is now disabled, and was marked for deletion while `uninstall` ran. It is removed once";
+    // The service, whether the hold fails, what follows `told`, and the hint that ends the report.
+    let rows: [(&str, FakeScm, bool, &str, Option<&str>); 3] = [
+        (
+            "an incomplete stop",
+            incomplete_stop(),
+            false,
+            "its last handle closes: ",
+            None,
+        ),
+        (
+            "a refused STOP",
+            refused_stop(),
+            false,
+            "it stops and its last handle closes: ",
+            Some("If the service does not accept STOP, run `goetia daemon kill frpc`"),
+        ),
+        (
+            "a failed hold",
+            refused_hold(),
+            true,
+            "it stops and its last handle closes. No STOP was sent. ",
+            Some("Run `goetia daemon uninstall frpc` again. If it fails the same way, run `sc.exe stop frpc` first"),
+        ),
+    ];
+    let [(_, answer), ..] = answers();
+    for (what, mut fake, hold_fails, goes, hint) in rows {
+        // Set right before the STOP, so a mark read any earlier is not there yet.
+        let marked = std::cell::Cell::new(false);
+
+        let said = uninstall_stop_on(
+            &mut fake,
+            &id(),
+            &answer,
+            DISABLED_BY_US,
+            || Ok(marked.get()),
+            Some(|| -> crate::error::Result<HoldOutcome<u32>> {
+                marked.set(true);
+                match hold_fails {
+                    true => Err(crate::error::Error::blob("held badly")),
+                    false => Ok(HoldOutcome::NoProcess),
+                }
+            }),
+            no_end_of,
+        )
+        .expect_err(what)
+        .report()
+        .to_string();
+
+        assert!(said.starts_with(&format!("{told} {goes}")), "{what}: {said}");
+        assert!(!said.contains("To keep the service"), "{what}: {said}");
+        match hint {
+            Some(hint) => assert!(said.ends_with(hint), "{what}: {said}"),
+            None => assert!(!said.contains("--no-stop"), "{what}: {said}"),
+        }
+    }
+}
+
+/// A mark that cannot be read at the failure leaves what the disable found.
+#[cfg(windows)]
+#[skuld::test]
+fn a_failed_uninstall_that_cannot_read_the_mark_tells_what_the_disable_found() {
+    use crate::backend::scm::manager::uninstall_stop_on;
+
+    let [(_, answer), ..] = answers();
+    let mut fake = incomplete(FakeScm::new([])).starting_in(QueriedState::Stopped);
+
+    let said = uninstall_stop_on(
+        &mut fake,
+        &id(),
+        &answer,
+        DISABLED_BY_US,
+        || Err(crate::error::Error::blob("unreadable")),
+        None::<fn() -> crate::error::Result<HoldOutcome<u32>>>,
+        no_end_of,
+    )
+    .expect_err("an incomplete stop")
+    .report()
+    .to_string();
+
+    assert!(
+        said.starts_with("`frpc` was not deleted and is now disabled") && !said.contains("unreadable"),
+        "{said}"
+    );
+}
+
+/// A failed hold is goetia's own doing, never the service's refusal of STOP: one sentence says so, marked or not, and says what goetia knows of the STOP.
 #[cfg(windows)]
 #[skuld::test]
 fn an_uninstall_whose_hold_failed_says_what_is_known_of_the_stop_marked_or_not() {
@@ -4658,8 +4832,8 @@ fn an_uninstall_whose_hold_failed_says_what_is_known_of_the_stop_marked_or_not()
                 &mut fake,
                 &Id::try_from("frpc").unwrap(),
                 &answer,
-                marked,
-                previous,
+                found(marked, previous),
+                || Ok(marked),
                 Some(|| -> crate::error::Result<HoldOutcome<u32>> {
                     holds.set(holds.get() + 1);
                     if holds.get() == fails_on {
@@ -4716,8 +4890,8 @@ fn an_uninstall_over_a_service_that_stops_accepting_stop_is_a_stop_failure_wheth
                 &mut fake,
                 &Id::try_from("frpc").unwrap(),
                 &answer,
-                marked,
-                None,
+                found(marked, None),
+                || Ok(marked),
                 held.then_some(|| -> crate::error::Result<HoldOutcome<u32>> {
                     holds.set(holds.get() + 1);
                     Ok(HoldOutcome::Held(7))

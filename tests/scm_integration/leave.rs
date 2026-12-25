@@ -12,8 +12,10 @@ use goetia::decide::Outcome;
 use goetia::error::Error;
 use goetia::manager::{Budget, Installed, RunInFlight, ServiceManager as _, State};
 use goetia::spec::{DaemonSpec, Id, Protocol, Restart, ServiceFields, ServiceSpec, User};
+use windows_sys::Win32::Foundation::ERROR_SERVICE_DISABLED;
 use winreg::enums::KEY_READ;
 
+use crate::common::fixture_command;
 use crate::managed::{UNIT_DIR_EXCLUSIVE, assert_kept_by_the_service, install_native, reporting};
 use crate::support::registry::service_key;
 use crate::support::scm_wait::wait_for_record_gone;
@@ -290,8 +292,8 @@ fn a_service_that_uninstalls_itself_with_no_stop_goes_on_until_it_exits(#[fixtur
 
 /// A `protocol: native` service that `uninstall --no-stop` left running, with its process held.
 ///
-/// SCM is silent about the state current at an arm only on a service that had a registration before the mark. This one
-/// had: `start` arms once SCM has accepted the start, and waits for `RUNNING` on it.
+/// `start` registers a notification before the mark, so a later arm on this service can be silent about the current
+/// state (SCM does that only after an earlier registration): the case these tests cover.
 struct LeftService {
     mgr: Scm,
     spec: DaemonSpec,
@@ -365,6 +367,126 @@ fn a_plain_uninstall_of_a_service_left_running_stops_and_removes_it(#[fixture(sc
 
     left.stopped.accept("the fixture to handle SERVICE_CONTROL_STOP");
     left.assert_gone();
+}
+
+/// SCM refuses to start a service that is disabled, also while it runs, and the run goes on.
+#[skuld::test]
+fn a_start_of_a_service_left_running_fails_and_leaves_the_run(#[fixture(scm_group)] _group: &Group) {
+    let left = LeftService::new();
+
+    let refused = left
+        .mgr
+        .start(left.id(), Budget::DEFAULT)
+        .expect_err("the service is disabled");
+
+    assert_eq!(
+        refused.raw_os_error(),
+        Some(ERROR_SERVICE_DISABLED as i32),
+        "{}",
+        refused.report()
+    );
+    let status = left.mgr.status(left.id()).expect("SCM still has the service");
+    assert_eq!(
+        (status.common().state, status.common().pid),
+        (State::Running, Some(left.pid))
+    );
+}
+
+/// `restart` ends the run, which finishes the removal, and has nothing to start.
+#[skuld::test]
+fn a_restart_of_a_service_left_running_stops_and_removes_it_and_fails(#[fixture(scm_group)] _group: &Group) {
+    let left = LeftService::new();
+
+    let restart = support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", "restart", left.id().as_str()]);
+
+    // 4 when the start met the record as SCM removed it.
+    assert!(matches!(restart.code, Some(1 | 4)), "{restart}");
+    left.stopped.accept("the fixture to handle SERVICE_CONTROL_STOP");
+    left.assert_gone();
+}
+
+/// The `protocol: native` service `id` that runs [`crate::fixture`] in `mode`, with `extra` after it.
+fn native_in_mode(id: &str, started: &ConnectBack, stopped: &ConnectBack, mode: &str, extra: &[&str]) -> DaemonSpec {
+    let mut command = fixture_command(id, started.port(), stopped.port(), mode);
+    command.extend(extra.iter().map(|arg| arg.to_string()));
+    ServiceSpec::new(support::base_fields(id, command))
+        .map(DaemonSpec::from)
+        .expect("a valid service")
+}
+
+/// A `protocol: native` service has no shim between it and SCM: it uninstalls itself with `--no-stop` from its run, is
+/// sent no STOP, and goes on to its own exit, which finishes the removal.
+#[skuld::test]
+fn a_native_service_that_uninstalls_itself_with_no_stop_goes_on_until_it_exits(#[fixture(scm_group)] _group: &Group) {
+    // Declared first, so it goes last: the service is stopped before the directory its program writes in is removed.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mgr = Scm::new();
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let (listener, stopped) = (ConnectBack::listen(), ConnectBack::listen());
+    let after = dir.path().join("after");
+    let spec = native_in_mode(
+        &id,
+        &listener,
+        &stopped,
+        "uninstall-self",
+        &[env!("CARGO_BIN_EXE_goetia"), &after.display().to_string()],
+    );
+    let id = &spec.common().id;
+    mgr.install(&spec, false).expect("install");
+    mgr.start(id, Budget::DEFAULT).expect("start");
+
+    let run = LeftRun::accept(&listener);
+
+    assert_eq!(
+        run.uninstall_code, "0",
+        "the service's own uninstall failed: {}",
+        run.uninstall_output
+    );
+    assert!(!run.process.has_exited(), "the run was not ended");
+    let status = mgr.status(id).expect("SCM still has the service");
+    assert_eq!(status.common().state, State::Running);
+    assert_eq!(start_type_and_mark(id), (DISABLED, true));
+
+    run.release_and_wait_for_its_exit();
+
+    assert!(after.exists(), "the run went on after its uninstall returned");
+    wait_for_record_gone(id.as_str());
+}
+
+/// A `protocol: native` service that answers its STOP with `uninstall --no-stop` of itself is not held up by the
+/// `uninstall` that stops it. Both end, and the service is gone.
+#[skuld::test]
+fn a_native_service_can_uninstall_itself_with_no_stop_while_an_uninstall_stops_it(
+    #[fixture(scm_group)] _group: &Group,
+) {
+    let mgr = Scm::new();
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let (started, stopped) = (ConnectBack::listen(), ConnectBack::listen());
+    let spec = native_in_mode(
+        &id,
+        &started,
+        &stopped,
+        "uninstall-on-stop",
+        &[env!("CARGO_BIN_EXE_goetia")],
+    );
+    let id = &spec.common().id;
+    mgr.install(&spec, false).expect("install");
+    mgr.start(id, Budget::DEFAULT).expect("start");
+    started.accept("the fixture to report SERVICE_RUNNING");
+
+    mgr.uninstall(id, RunInFlight::Stop)
+        .expect("the uninstall that stopped the service");
+
+    // The service has stopped, so its program has reported.
+    let report = stopped.accept_value("what the service's own uninstall did");
+    assert_eq!(
+        report.split('\n').nth(1),
+        Some("0"),
+        "the service's own uninstall failed: {report}"
+    );
+    wait_for_record_gone(id.as_str());
 }
 
 /// `restart: on-failure` does not bring back a service left running once it is killed.

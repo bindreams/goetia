@@ -162,6 +162,37 @@ fn only_shim_file_names_are_referenced_by_name() {
     );
 }
 
+// What a service marked for deletion references -----------------------------------------------------------------------
+
+/// SCM can still be starting a service that is marked for deletion, before any process runs its file, so the service
+/// references the file until SCM says that it has stopped or is gone. One whose state cannot be read references it too.
+/// The state of a service that is not marked is not asked for.
+#[skuld::test]
+fn a_marked_service_references_its_image_until_it_has_stopped() {
+    type IsDead = fn() -> Result<bool>;
+    let rows: [(&str, bool, IsDead, bool); 4] = [
+        ("not marked", false, || panic!("the state was read"), true),
+        ("marked, not stopped", true, || Ok(false), true),
+        ("marked, stopped or gone", true, || Ok(true), false),
+        (
+            "marked, state unreadable",
+            true,
+            || Err(denied("query the status")),
+            true,
+        ),
+    ];
+    for (what, marked, is_dead, references) in rows {
+        let command_line = "C:/a.exe".to_string();
+        let read = RegistryReadOutcome::Read(Some(RegisteredImage { command_line, marked }));
+
+        let RegistryReadOutcome::Read(image) = referenced_image(read, is_dead) else {
+            panic!("{what}: the service was read, and is not gone");
+        };
+
+        assert_eq!(image, references.then(|| "C:/a.exe".to_string()), "{what}");
+    }
+}
+
 // An image path whose registry key cannot be read ---------------------------------------------------------------------
 
 fn denied(what: &str) -> Error {

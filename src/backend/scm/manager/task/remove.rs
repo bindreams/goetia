@@ -25,7 +25,7 @@ use super::{TaskPath, TaskSnapshot};
 use crate::backend::InstalledService;
 use crate::backend::scm::folder::{FolderOwnership, program_data};
 use crate::backend::scm::kill::HoldOutcome;
-use crate::backend::scm::manager::{Scm, Uninstalled, shim_exe, uninstall_command};
+use crate::backend::scm::manager::{Scm, SweepLock, Uninstalled, shim_exe, uninstall_command};
 use crate::backend::scm::runs::{MarkerCheck, PauseKind, RemoveUnheldOutcome, Runs};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::task_xml::TaskXml;
@@ -173,7 +173,7 @@ impl Scm {
     /// sweeps it.
     pub(in crate::backend::scm) fn task_uninstall(&self, snapshot: TaskSnapshot, in_flight: RunInFlight) -> Result<()> {
         // An install of the id that this waits for stands if it changed the daemon's kind, as if it had run after.
-        let _lock = InstallLock::acquire()?;
+        let lock = InstallLock::acquire()?;
         let host = task_shim_host(snapshot.registered());
         self.task_remove(&snapshot, in_flight)?;
         self.after_uninstall(
@@ -182,7 +182,7 @@ impl Scm {
                 process: HoldOutcome::NoProcess,
             },
             host,
-            || Ok(()),
+            SweepLock::Held(lock),
         )
     }
 

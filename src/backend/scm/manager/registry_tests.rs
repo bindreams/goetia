@@ -442,7 +442,7 @@ fn an_event_message_file_needs_a_system_root() {
 }
 
 /// Writes keys under `HKLM\SOFTWARE`, a scratch key standing for `Services`. The image is read
-/// below the root the scan hands over: a service marked for deletion, one with no key, and one whose
+/// below the root the scan hands over, with SCM's mark for deletion. One with no key, and one whose
 /// `ImagePath` is not a string start nothing.
 #[skuld::test]
 fn a_registered_image_is_read_below_the_root_it_is_given(#[fixture(scm_group)] _group: &Group) {
@@ -466,8 +466,12 @@ fn a_registered_image_is_read_below_the_root_it_is_given(#[fixture(scm_group)] _
         RegistryReadOutcome::ServiceGone => None,
     };
 
-    assert_eq!(read("runs"), Some(Some(r"C:\a\host.exe --x".to_string())));
-    assert_eq!(read("marked"), Some(None));
+    let registered = |command_line: &str, marked| {
+        let command_line = command_line.to_string();
+        Some(Some(RegisteredImage { command_line, marked }))
+    };
+    assert_eq!(read("runs"), registered(r"C:\a\host.exe --x", false));
+    assert_eq!(read("marked"), registered(r"C:\a\host.exe", true));
     assert_eq!(read("not-a-string"), Some(None));
     assert_eq!(read("no-image"), Some(None));
     assert_eq!(read("not-listed-any-more"), None);
@@ -535,7 +539,7 @@ fn a_service_key_that_is_a_link_is_read_through_to_its_target(#[fixture(scm_grou
     let read = read_registered_image(&services, "linked").expect("read the linked service");
 
     assert!(
-        matches!(&read, RegistryReadOutcome::Read(Some(image)) if image == r"C:\linked\host.exe --x"),
+        matches!(&read, RegistryReadOutcome::Read(Some(image)) if image.command_line == r"C:\linked\host.exe --x"),
         "the target's ImagePath was not read"
     );
 }

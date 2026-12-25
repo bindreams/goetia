@@ -1606,7 +1606,8 @@ fn a_service_can_uninstall_itself_with_no_stop_while_an_uninstall_stops_it(#[fix
 }
 
 /// A re-provided service still runs the file it started from. Another service's uninstall leaves
-/// that file alone, and its own waits for its process and then takes both files.
+/// that file alone, and its own waits for its process and then takes both files. Both files are kept as well once
+/// `--no-stop` has left the service running: SCM has it, with the second file, until it stops.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn uninstall_keeps_a_running_old_shim(#[fixture(scm_group)] _group: &Group) {
     let (_root, folder) = temp_shim_folder();
@@ -1635,14 +1636,21 @@ fn uninstall_keeps_a_running_old_shim(#[fixture(scm_group)] _group: &Group) {
         .exe;
     assert!(old.is_file() && new.is_file(), "both files exist: {old:?} {new:?}");
     let b_spec = simple_spec(&b_id, fixture_command("report", &["1"]), &logs);
-    second.install(&b_spec, false).expect("install B on the second file");
+    for left in [false, true] {
+        if left {
+            second
+                .uninstall(&a_spec.common().id, RunInFlight::Leave)
+                .expect("uninstall --no-stop A");
+        }
+        second.install(&b_spec, false).expect("install B on the second file");
 
-    second
-        .uninstall(&b_spec.common().id, RunInFlight::Stop)
-        .expect("uninstall B");
+        second
+            .uninstall(&b_spec.common().id, RunInFlight::Stop)
+            .expect("uninstall B");
 
-    assert!(old.is_file(), "the file A's process runs is kept");
-    assert!(new.is_file(), "the file A is registered with is kept");
+        assert!(old.is_file(), "the file A's process runs is kept, A left {left}");
+        assert!(new.is_file(), "the file A is registered with is kept, A left {left}");
+    }
     second
         .uninstall(&a_spec.common().id, RunInFlight::Stop)
         .expect("uninstall A");

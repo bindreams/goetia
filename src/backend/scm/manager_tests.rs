@@ -1441,7 +1441,8 @@ fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
     let no_hold = "The service's process could not be held to wait for its exit";
     let keep = |command: &str| format!("To keep the service, run `{command}` to set its start type again");
     let enable = keep("goetia daemon enable frpc");
-    let hold = |marked, stop, previous| UninstallFailure::HoldFailed { marked, stop, previous };
+    let was = |previous| Undeleted::Disabled { previous };
+    let hold = |service, stop| UninstallFailure::HoldFailed { service, stop };
 
     let mut rows = vec![
         (
@@ -1455,7 +1456,7 @@ fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
             vec![again.to_string()],
         ),
         (
-            UninstallFailure::Stop { previous: None },
+            UninstallFailure::Stop(was(None)),
             disabled.to_string(),
             vec![again.to_string(), format!("{kill} first")],
         ),
@@ -1472,12 +1473,12 @@ fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
             vec![again.to_string()],
         ),
         (
-            UninstallFailure::AlreadyMarked,
+            UninstallFailure::Stop(Undeleted::MarkedBefore),
             marked("it stops and its last handle closes"),
             vec![kill.to_string()],
         ),
         (
-            hold(false, StopSent::None, Some(AutoStart)),
+            hold(was(Some(AutoStart)), StopSent::None),
             format!("{disabled}. Its start type was automatic. No STOP was sent. {no_hold}"),
             vec![
                 format!("{again}. If it fails the same way, run `sc.exe stop frpc` first"),
@@ -1485,12 +1486,12 @@ fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
             ],
         ),
         (
-            hold(false, StopSent::UnderWay, None),
+            hold(was(None), StopSent::UnderWay),
             format!("{disabled}. The service was already stopping, so no STOP was sent. {no_hold}"),
             vec!["Wait until the service has stopped, then run `goetia daemon uninstall frpc` again".to_string()],
         ),
         (
-            hold(true, StopSent::Maybe, None),
+            hold(Undeleted::MarkedBefore, StopSent::Maybe),
             format!(
                 "{}. A STOP was sent and refused, and may have been delivered. None was sent after it. {no_hold}",
                 marked("it stops and its last handle closes")
@@ -1500,10 +1501,7 @@ fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
             )],
         ),
         (
-            UninstallFailure::DaemonMayRun {
-                previous: Some(AutoStart),
-                marked: false,
-            },
+            UninstallFailure::DaemonMayRun(was(Some(AutoStart))),
             format!(
                 "{disabled}. Its start type was automatic. `uninstall` without `--no-stop` fails the same way while SCM \
                  holds the record of this stop"
@@ -1515,15 +1513,12 @@ fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
             ],
         ),
         (
-            UninstallFailure::DaemonMayRun {
-                previous: None,
-                marked: true,
-            },
+            UninstallFailure::DaemonMayRun(Undeleted::MarkedBefore),
             marked("its last handle closes"),
             Vec::new(),
         ),
     ];
-    for (previous, was, restore) in [
+    for (previous, told, restore) in [
         (AutoStart, "Its start type was automatic", enable.clone()),
         (
             OnDemand,
@@ -1548,10 +1543,8 @@ fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
         ),
     ] {
         rows.push((
-            UninstallFailure::Stop {
-                previous: Some(previous),
-            },
-            format!("{disabled}. {was}"),
+            UninstallFailure::Stop(was(Some(previous))),
+            format!("{disabled}. {told}"),
             vec![again.to_string(), format!("{kill} first"), restore],
         ));
     }
@@ -1588,18 +1581,14 @@ fn a_failed_no_stop_uninstall_is_retried_with_no_stop() {
             vec![again],
         ),
         (
-            UninstallFailure::RunLeft {
-                marked: false,
+            UninstallFailure::RunLeft(Undeleted::Disabled {
                 previous: Some(ServiceStartType::AutoStart),
-            },
+            }),
             format!("{disabled}. Its start type was automatic"),
             vec![again, enable],
         ),
         (
-            UninstallFailure::RunLeft {
-                marked: true,
-                previous: None,
-            },
+            UninstallFailure::RunLeft(Undeleted::MarkedBefore),
             marked.to_string(),
             vec![again],
         ),
@@ -1611,6 +1600,37 @@ fn a_failed_no_stop_uninstall_is_retried_with_no_stop() {
         assert_eq!(
             error.report().to_string(),
             format!("{text}: failed to query `frpc`: no answer{hints}")
+        );
+    }
+}
+
+/// A failed delete says that the service has stopped only when it has.
+#[skuld::test]
+fn a_failed_delete_says_that_the_service_stopped_only_if_it_did() {
+    let stopped = Uninstalled::Deleted {
+        process: HoldOutcome::<u32>::NoProcess,
+    };
+    for (uninstalled, text) in [
+        (stopped, "`frpc` is stopped and disabled, but was not deleted"),
+        (
+            Uninstalled::Left,
+            "`frpc` was not deleted and is now disabled, so `goetia daemon start frpc` fails",
+        ),
+    ] {
+        let cause = Error::os("delete service `frpc`", std::io::Error::other("no answer"));
+
+        let error = uninstall_failed(
+            &Id::try_from("frpc").unwrap(),
+            RunInFlight::Leave,
+            &uninstalled.not_deleted(None),
+            cause,
+        );
+
+        assert_eq!(
+            error.report().to_string(),
+            format!(
+                "{text}: failed to delete service `frpc`: no answer. Run `goetia daemon uninstall --no-stop frpc` again"
+            )
         );
     }
 }
@@ -1641,27 +1661,27 @@ fn a_denied_service_manager_open_is_named_as_the_managers() {
 
 // What an uninstall decides before the stop and after the delete ------------------------------------------------------
 
-/// `plan_uninstall` over `blob` and an image that reads as `image`, with what it asked for, in order:
-/// `"lock"` and `"image"`.
-fn planned(
+/// `plan_uninstall` over `blob` and an image that reads as `image`. `asked` gets what is asked for, in order:
+/// `"lock"`, by the plan or later by its sweep, and `"image"`.
+fn planned<'a>(
+    asked: &'a std::sync::Mutex<Vec<&'static str>>,
     blob: std::result::Result<&Blob, &Arc<Error>>,
     in_flight: RunInFlight,
     image: impl Fn() -> Result<String>,
-) -> (Vec<&'static str>, Result<UninstallPlan<()>>) {
-    let asked = std::cell::RefCell::new(vec![]);
-    let plan = plan_uninstall(
+) -> UninstallPlan<'a, ()> {
+    plan_uninstall(
         blob,
         in_flight,
         || {
-            asked.borrow_mut().push("lock");
+            asked.lock().unwrap().push("lock");
             Ok(())
         },
         || {
-            asked.borrow_mut().push("image");
+            asked.lock().unwrap().push("image");
             image()
         },
-    );
-    (asked.into_inner(), plan)
+    )
+    .expect("the lock is given")
 }
 
 fn shim_image() -> Result<String> {
@@ -1677,16 +1697,20 @@ fn shim_image() -> Result<String> {
 fn an_uninstall_takes_the_install_lock_before_it_reads_the_image() {
     let corrupt = Arc::new(Error::blob("corrupt"));
     for (what, blob) in [("simple", Ok(blob_of(Protocol::Plain))), ("undecodable", Err(corrupt))] {
-        let (asked, plan) = planned(blob.as_ref(), RunInFlight::Stop, shim_image);
+        let asked = std::sync::Mutex::default();
+        let plan = planned(&asked, blob.as_ref(), RunInFlight::Stop, shim_image);
 
-        assert!(plan.unwrap().lock.is_some(), "{what}");
+        let asked = asked.lock().unwrap();
+        assert!(matches!(plan.lock, SweepLock::Held(())), "{what}");
         assert_eq!(asked.first(), Some(&"lock"), "{what}: {asked:?}");
         assert!(asked.contains(&"image"), "{what}: the host is read: {asked:?}");
     }
 
-    let (asked, plan) = planned(Ok(&blob_of(Protocol::Native)), RunInFlight::Stop, shim_image);
+    let asked = std::sync::Mutex::default();
+    let plan = planned(&asked, Ok(&blob_of(Protocol::Native)), RunInFlight::Stop, shim_image);
 
-    assert!(plan.unwrap().lock.is_none());
+    assert!(matches!(plan.lock, SweepLock::Unneeded));
+    let asked = asked.lock().unwrap();
     assert!(
         asked.is_empty(),
         "a managed service has no lock and no image read: {asked:?}"
@@ -1694,17 +1718,47 @@ fn an_uninstall_takes_the_install_lock_before_it_reads_the_image() {
 }
 
 /// `--no-stop` takes no lock before the delete: another `uninstall` can hold it while it waits for the very run that
-/// this one is called from.
+/// this one is called from. For a service that had stopped it takes the lock before it reads what the sweep must keep.
+/// For a run that is left it never does.
 #[skuld::test]
-fn a_no_stop_uninstall_reads_the_image_without_the_install_lock() {
+fn a_no_stop_uninstall_takes_the_install_lock_only_for_its_sweep() {
     let corrupt = Arc::new(Error::blob("corrupt"));
+    let id = Id::try_from("frpc").unwrap();
     for (what, blob) in [("plain", Ok(blob_of(Protocol::Plain))), ("undecodable", Err(corrupt))] {
-        let (asked, plan) = planned(blob.as_ref(), RunInFlight::Leave, shim_image);
+        for stopped in [true, false] {
+            let cell = format!("{what}, stopped {stopped}");
+            let (provider, calls) = FakeProvider::new(command(r"C:\app\app.exe"), command(r"C:\app\app.exe"));
+            // The first read of what the sweep must keep. It fails, so that the test reads nothing of this machine.
+            let tasks = crate::backend::scm::manager::task::fake::Fake::new();
+            if stopped {
+                let read = Arc::clone(&calls);
+                tasks
+                    .on_names(Err(Error::os("list the tasks", std::io::Error::other("stopped"))))
+                    .during(move || read.lock().unwrap().push("references"));
+            }
+            let scm = Scm::with_shim(provider, CheckPermissions::Disable).with_tasks(Box::new(tasks.clone()));
 
-        let plan = plan.unwrap();
-        assert!(plan.lock.is_none(), "{what}");
-        assert!(!asked.contains(&"lock"), "{what}: {asked:?}");
-        assert!(matches!(plan.host, Ok(Some(_))), "{what}: the host is read");
+            let plan = planned(&calls, blob.as_ref(), RunInFlight::Leave, shim_image);
+
+            let planned = calls.lock().unwrap().clone();
+            assert!(!planned.contains(&"lock"), "{cell}: {planned:?}");
+            assert!(matches!(plan.host, Ok(Some(_))), "{cell}: the host is read");
+            calls.lock().unwrap().clear();
+            let uninstalled = if stopped {
+                Uninstalled::Deleted {
+                    process: HoldOutcome::NoProcess,
+                }
+            } else {
+                Uninstalled::Left
+            };
+
+            let cleaned = scm.after_uninstall(&id, uninstalled, plan.host, plan.lock);
+
+            assert_eq!(cleaned.is_err(), stopped, "{cell}: {cleaned:?}");
+            let expected: &[&str] = if stopped { &["lock", "references"] } else { &[] };
+            assert_eq!(*calls.lock().unwrap(), expected, "{cell}");
+            tasks.finish();
+        }
     }
 }
 
@@ -1857,8 +1911,8 @@ fn an_uninstall_holds_the_process_of_a_shim_file_alone() {
     let unread = || -> Result<String> { Err(Error::os("query configuration", std::io::Error::other("denied"))) };
     let user_exe = || -> Result<String> { Ok(r"C:\bin\frpc.exe".to_string()) };
 
-    let (_, shim) = planned(Ok(&blob), RunInFlight::Stop, shim_image);
-    let shim = shim.unwrap();
+    let asked = std::sync::Mutex::default();
+    let shim = planned(&asked, Ok(&blob), RunInFlight::Stop, shim_image);
     assert!(matches!(shim.host, Ok(Some(_))));
     assert!(shim.hold());
 
@@ -1866,8 +1920,7 @@ fn an_uninstall_holds_the_process_of_a_shim_file_alone() {
         ("unread", &unread as &dyn Fn() -> Result<String>, true),
         ("not a shim file", &user_exe, false),
     ] {
-        let (_, plan) = planned(Ok(&blob), RunInFlight::Stop, image);
-        let plan = plan.unwrap();
+        let plan = planned(&asked, Ok(&blob), RunInFlight::Stop, image);
 
         assert!(!plan.hold(), "{what}");
         assert_eq!(plan.host.is_err(), unread, "{what}");
@@ -1881,9 +1934,10 @@ fn an_uninstall_holds_the_process_of_a_shim_file_alone() {
 fn a_host_that_is_gone_is_not_an_unread_one() {
     let gone = || -> Result<String> { Err(Error::NotInstalled { id: "frpc".to_string() }) };
 
-    let (_, plan) = planned(Ok(&blob_of(Protocol::Plain)), RunInFlight::Stop, gone);
+    let asked = std::sync::Mutex::default();
+    let plan = planned(&asked, Ok(&blob_of(Protocol::Plain)), RunInFlight::Stop, gone);
 
-    assert!(matches!(plan.unwrap().host, Ok(None)));
+    assert!(matches!(plan.host, Ok(None)));
 }
 
 /// `finish_uninstall` is told nothing for a host that is not a shim file, and for one that could not
@@ -1898,7 +1952,7 @@ fn an_uninstall_reports_an_unread_host_and_sweeps_nothing_for_it() {
     let (provider, calls) = FakeProvider::new(command(r"C:\app\app.exe"), command(r"C:\app\app.exe"));
     let scm = Scm::with_shim(provider, CheckPermissions::Disable);
 
-    scm.after_uninstall(&id, deleted(), Ok(None), no_lock).unwrap();
+    scm.after_uninstall(&id, deleted(), Ok(None), no_lock()).unwrap();
     assert_eq!(
         *calls.lock().unwrap(),
         Vec::<&str>::new(),
@@ -1906,7 +1960,7 @@ fn an_uninstall_reports_an_unread_host_and_sweeps_nothing_for_it() {
     );
 
     let said = scm
-        .after_uninstall(&id, deleted(), Err(unread()), no_lock)
+        .after_uninstall(&id, deleted(), Err(unread()), no_lock())
         .expect_err("an unread host is reported")
         .report()
         .to_string();
@@ -1918,13 +1972,13 @@ fn an_uninstall_reports_an_unread_host_and_sweeps_nothing_for_it() {
         "nothing is swept for an unread host"
     );
 
-    scm.after_uninstall(&id, Uninstalled::Left, Err(unread()), no_lock)
+    scm.after_uninstall(&id, Uninstalled::Left, Err(unread()), no_lock())
         .unwrap();
 }
 
 /// The lock of an uninstall that has nothing to sweep.
-fn no_lock() -> Result<()> {
-    panic!("the install lock was taken with nothing to sweep")
+fn no_lock() -> SweepLock<'static, ()> {
+    SweepLock::AtSweep(Box::new(|| panic!("the install lock was taken with nothing to sweep")))
 }
 
 /// An uninstall that takes the install lock only for its sweep has deleted the service by then: a lock it cannot take is
@@ -1939,10 +1993,12 @@ fn an_uninstall_that_cannot_take_the_lock_for_its_sweep_says_the_service_was_del
         process: HoldOutcome::NoProcess,
     };
 
+    let denied = SweepLock::<()>::AtSweep(Box::new(|| {
+        Err(Error::os("take the install lock", std::io::Error::other("denied")))
+    }));
+
     let said = scm
-        .after_uninstall(&id, deleted, host(), || {
-            Err::<(), _>(Error::os("take the install lock", std::io::Error::other("denied")))
-        })
+        .after_uninstall(&id, deleted, host(), denied)
         .expect_err("the lock could not be taken")
         .report()
         .to_string();
@@ -1954,7 +2010,7 @@ fn an_uninstall_that_cannot_take_the_lock_for_its_sweep_says_the_service_was_del
     );
     assert_eq!(*calls.lock().unwrap(), Vec::<&str>::new(), "nothing is swept");
 
-    scm.after_uninstall(&id, Uninstalled::Left, host(), no_lock).unwrap();
+    scm.after_uninstall(&id, Uninstalled::Left, host(), no_lock()).unwrap();
 }
 
 #[skuld::test]
@@ -2033,7 +2089,7 @@ fn a_service_uninstall_with_an_unusable_task_scheduler_reports_the_leftover_shim
     let host = PathBuf::from(format!(r"C:\app\goetia-shim-{SHIM_HEX}.exe"));
 
     let said = scm
-        .finish_uninstall(&id, Ok(host), HoldOutcome::NoProcess, || Ok(()))
+        .finish_uninstall(&id, Ok(host), HoldOutcome::NoProcess, SweepLock::Held(()))
         .expect_err("the cleanup could not finish")
         .report()
         .to_string();

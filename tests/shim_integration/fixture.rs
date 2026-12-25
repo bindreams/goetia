@@ -333,8 +333,8 @@ unsafe extern "system" fn on_ctrl_c(event: u32) -> i32 {
 /// Runs `goetia daemon uninstall --no-stop <id>` and sends `port` either `said: <line>`, its first line on stderr, or
 /// `exited: <code>` for one that ended without a line.
 ///
-/// One that said a line may be waiting for the stop this process is asked to make way for. It is ended and not waited
-/// out, or the shim, which waits for the whole process tree, would never report the service stopped.
+/// A `goetia` that printed a line may be blocked on the stop this process is handling, so it is killed, not waited for:
+/// the shim reports the service stopped only once the whole process tree has exited.
 fn uninstall_and_report(port: u16, goetia: &str, id: &str) {
     let mut uninstall = std::process::Command::new(goetia)
         .args(["daemon", "uninstall", "--no-stop", id])

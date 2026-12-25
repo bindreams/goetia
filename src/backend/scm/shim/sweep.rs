@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use super::embedded::shim_name;
-use crate::backend::scm::parameters::RegistryReadOutcome;
+use crate::backend::scm::parameters::{RegisteredImage, RegistryReadOutcome};
 use crate::error::{Error, Hint, Result};
 
 /// The files of `files` that are shim files (see [`shim_name`]) and that none of `referenced`
@@ -111,6 +111,19 @@ fn name_key(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().to_lowercase())
         .unwrap_or_default()
+}
+
+/// What the image `read` from a service's registry key references.
+pub(crate) fn referenced_image(
+    read: RegistryReadOutcome<Option<RegisteredImage>>,
+    _is_dead: impl FnOnce() -> Result<bool>,
+) -> RegistryReadOutcome<Option<String>> {
+    match read {
+        RegistryReadOutcome::ServiceGone => RegistryReadOutcome::ServiceGone,
+        RegistryReadOutcome::Read(image) => {
+            RegistryReadOutcome::Read(image.filter(|image| !image.marked).map(|image| image.command_line))
+        }
+    }
 }
 
 /// The `ImagePath` of the service `name`, from `from_registry` (the read of its key: `Read(None)`
@@ -337,10 +350,10 @@ mod system {
     use crate::backend::scm::wide::wide_null_cut;
     use windows_service::service_manager::ServiceManagerAccess;
 
-    use super::{SweepFailure, image_of, image_references, same_path, unreferenced};
+    use super::{SweepFailure, image_of, image_references, referenced_image, same_path, unreferenced};
     use crate::backend::scm::instance::TaskPath;
     use crate::backend::scm::manager::task::TaskApi;
-    use crate::backend::scm::manager::{open_scm, read_image_through_scm, registry};
+    use crate::backend::scm::manager::{marked, open_scm, read_image_through_scm, registry};
     use crate::backend::scm::task_xml::TaskXml;
     use crate::error::{Error, Result};
     use crate::manager::Installed;
@@ -378,7 +391,9 @@ mod system {
                 };
                 read_image_through_scm(scm, &name)
             };
-            match image_of(&name, registry::read_registered_image(services, &name), through_scm) {
+            let from_registry = registry::read_registered_image(services, &name)
+                .map(|read| referenced_image(read, || marked::is_dead(&name)));
+            match image_of(&name, from_registry, through_scm) {
                 Ok(Some(image)) => hosts.extend(referenced_by(&image)),
                 Ok(None) => {}
                 Err(e) => failed.push(e),
