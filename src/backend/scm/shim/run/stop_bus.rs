@@ -762,7 +762,7 @@ impl Supervisor {
         let left = || timeout.map(|t| t.saturating_sub(seen.elapsed()));
         let spent = || timeout.is_some_and(|t| seen.elapsed() >= t);
         let mut asking_told = false;
-        // The last answer to ask again on.
+        // The first answer to ask again on. A later one can be only that the `timeout` left no time to ask.
         let mut unasked = None;
         let mut pace = REASK_PACE_FIRST;
         loop {
@@ -825,7 +825,7 @@ impl Supervisor {
                             on_progress();
                         }
                     }
-                    unasked = Some(e);
+                    unasked.get_or_insert(e);
                 }
             }
         }
