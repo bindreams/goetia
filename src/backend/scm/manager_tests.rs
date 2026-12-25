@@ -2166,10 +2166,7 @@ fn an_account_that_is_no_user_is_refused_before_the_password() {
             assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");
             if name.contains("no-such-account") {
                 let text = err.to_string();
-                assert!(
-                    text.contains("user.name") && text.contains(name),
-                    "quotes the manifest's field: {text}"
-                );
+                assert!(text.contains(&format!("user `{name}` was not found")), "{text}");
             }
         }
     }
