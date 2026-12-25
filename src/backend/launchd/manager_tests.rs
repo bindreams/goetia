@@ -2670,8 +2670,12 @@ fn a_changed_spec_is_refused_while_the_job_is_loaded(#[fixture(launchd_group)] _
         let (mgr, script) = scripted(&[("print", loaded)]);
         let refused = mgr.install(&spec, false).expect_err("a changed spec over a loaded job");
         assert!(
-            refused.to_string().contains(&format!("goetia daemon stop {name}")),
-            "{refused}"
+            refused
+                .report()
+                .to_string()
+                .contains(&format!("goetia daemon stop {name}")),
+            "{}",
+            refused.report()
         );
         script.assert_spent("install over a loaded job sends nothing but the read");
         assert_eq!(
@@ -2818,7 +2822,11 @@ fn a_job_loaded_between_the_check_and_the_write_leaves_the_install_in_doubt(#[fi
         ),
         "{e:?}"
     );
-    assert!(e.to_string().contains(&format!("goetia daemon stop {name}")), "{e}");
+    assert!(
+        e.report().to_string().contains(&format!("goetia daemon stop {name}")),
+        "{}",
+        e.report()
+    );
     script.assert_spent("install, job loaded after the write");
     assert_restored_and_rerun_refused(&spec, &name, &installed);
 }
@@ -2852,7 +2860,11 @@ fn an_unreadable_recheck_after_the_write_leaves_the_install_in_doubt(#[fixture(l
         ),
         "{e:?}"
     );
-    assert!(e.to_string().contains(&format!("goetia daemon stop {name}")), "{e}");
+    assert!(
+        e.report().to_string().contains(&format!("goetia daemon stop {name}")),
+        "{}",
+        e.report()
+    );
     assert!(e.report().to_string().contains("Input/output error"), "{}", e.report());
     script.assert_spent("install, unreadable recheck");
     assert_restored_and_rerun_refused(&spec, &name, &installed);
@@ -3032,8 +3044,12 @@ fn a_stale_plist_is_refused_over_a_loaded_job_only_when_its_rendering_differs(
         .expect_err("a stale plist that renders differently");
     assert!(
         matches!(refused, Error::LoadedJob { .. })
-            && refused.to_string().contains(&format!("goetia daemon stop {name}")),
-        "{refused}"
+            && refused
+                .report()
+                .to_string()
+                .contains(&format!("goetia daemon stop {name}")),
+        "{}",
+        refused.report()
     );
     script.assert_spent("the stale plist's rendering differs, so launchd is asked");
     assert_eq!(
