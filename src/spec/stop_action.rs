@@ -73,12 +73,11 @@ impl StopAction {
     /// The longest a stop of this action takes, from the request to the manager's record: the `timeout`
     /// and the [`TEARDOWN_MARGIN`](Self::TEARDOWN_MARGIN); `None` where there is no timeout. A `kill` waits for
     /// nothing, so it is the margin alone. The one rule that the CLI's wait for a stop, `STOP_PENDING`'s wait
-    /// hint and a Windows service's pre-shutdown time all read. For `wm-close` on Windows the figure is an upper
-    /// bound until its stop asks: it sends nothing yet, so its stop takes at most the margin.
+    /// hint and a Windows service's pre-shutdown time all read.
     pub fn longest_stop(&self) -> Option<Duration> {
-        match self.send_signal {
-            StopSignal::Kill => Some(Self::TEARDOWN_MARGIN),
-            _ => self.timeout.map(|timeout| timeout + Self::TEARDOWN_MARGIN),
+        match self.send_signal.request() {
+            None => Some(Self::TEARDOWN_MARGIN),
+            Some(_) => self.timeout.map(|timeout| timeout + Self::TEARDOWN_MARGIN),
         }
     }
 
@@ -194,10 +193,21 @@ pub enum StopSignal {
     /// A Windows console control event, which systemd and launchd have no equivalent of.
     CtrlC,
     CtrlBreak,
-    /// `WM_CLOSE`, posted to the daemon's top-level windows.
+    /// `WM_CLOSE`, posted to the visible top-level windows of the daemon and what it started that no other window
+    /// owns. With none, it is looked for again until the daemon shows one, exits or its `timeout` is over.
     WmClose,
     /// A signal as systemd names it.
     Native(NativeSignal),
+}
+
+/// What a signal that asks is on Windows ([`StopSignal::request`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopRequest {
+    CtrlC,
+    CtrlBreak,
+    WmClose,
+    /// A signal Windows has nothing for.
+    Native,
 }
 
 /// A signal systemd's `KillSignal=` accepts that has no portable name. Read with
@@ -325,6 +335,18 @@ fn portable_by_native_name(text: &str) -> Option<StopSignal> {
 }
 
 impl StopSignal {
+    /// What a stop asks the daemon with, or `None` for `kill`, which ends it at once. The one classification of the
+    /// signals, for the longest wait of a stop and for the Windows shim.
+    pub(crate) fn request(self) -> Option<StopRequest> {
+        match self {
+            StopSignal::Terminate | StopSignal::Interrupt | StopSignal::CtrlC => Some(StopRequest::CtrlC),
+            StopSignal::Quit | StopSignal::CtrlBreak => Some(StopRequest::CtrlBreak),
+            StopSignal::WmClose => Some(StopRequest::WmClose),
+            StopSignal::Native(_) => Some(StopRequest::Native),
+            StopSignal::Kill => None,
+        }
+    }
+
     /// Why `backend` cannot send this signal, or `None`. Where a platform cannot, the value is
     /// refused rather than turned into another signal.
     pub(crate) fn defect(self, backend: BackendKind) -> Option<String> {

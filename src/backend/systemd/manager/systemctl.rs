@@ -36,8 +36,8 @@ impl Held {
     /// What `steps` draw under `budget`, all or none: see [`listeners`].
     ///
     /// A spawn needs a task of its own, the child's, which goetia cannot reserve. A host short by
-    /// exactly that fails the spawn as [`Error::Spawn`], with no child made, which sent nothing. cosca
-    /// 0.10's spawn starts no thread. Its drain pump of a contained child (`cosca-cgrp-pump`) was
+    /// exactly that fails the spawn as [`Error::Spawn`], with no child made, which sent nothing. cosca's
+    /// spawn starts no thread. Its drain pump of a contained child (`cosca-cgrp-pump`) was
     /// measured on cosca 0.7.0, and not since, to start only on a blocking wait for the tree to drain:
     /// `Child::wait_tree`, `Child::wait_tree_timeout`, `Child::graceful_shutdown_tree` and a leaf's
     /// teardown on drop, of which goetia never calls the first three.
