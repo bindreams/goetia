@@ -14,7 +14,9 @@
 //!   `last terminating signal`), counts the launches (`runs`), and lists `penalty box` among the job's properties, and
 //!   a start of a stopped job sends its request only because `print` says `not running` or `exited`. A macOS that words
 //!   any of these otherwise would make it wait.
-//! - **A `print` that fails** is made once more. Two in a row end the start, also under `--no-timeout`.
+//! - **A `print` that fails** is made once more. Two in a row end the start, also under `--no-timeout`: with the read's
+//!   own error until a start has been asked for, which the load of a `restart: never` job does not do, and unconfirmed
+//!   after that. After a refused `bootstrap` the refusal is the error.
 //! - **The deadline** bounds the waits for a launch: for the `kickstart`'s answer, and for `print` to show something
 //!   that decides. What sends a request is under none of it, the read that decides what to send and a
 //!   [`Launchctl::reload`] with its wait for the old job included: a spent budget still reaches launchd, and never
@@ -144,8 +146,8 @@ impl Start<'_> {
         Ok(start_step(printed.job(), asked, restart))
     }
 
-    /// Reads the job `until` that, or `deadline` (`Ok(None)`). Two failures in a row are the read's own error before the
-    /// start has asked for anything, and leave it open whether the job runs after that.
+    /// Reads the job `until` that, or `deadline` (`Ok(None)`). Two failures in a row are the read's own error before a
+    /// start of the job has been asked for, and leave it open whether the job runs after that.
     fn read(
         &self,
         deadline: Deadline,
@@ -160,6 +162,8 @@ impl Start<'_> {
             .wait_print(self.id.as_str(), deadline, &kept, until, FailedRead::Repeats)
             .map_err(|e| match asked {
                 LastRequest::Nothing { .. } => e,
+                // launchd starts no such job at its load.
+                LastRequest::Load if self.restart == Restart::Never => e,
                 LastRequest::Load | LastRequest::Kickstart => unconfirmed(self.id, StartDoubt::Unreadable(Box::new(e))),
             })
     }

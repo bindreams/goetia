@@ -222,6 +222,10 @@ fn read_of(e: &Error) -> bool {
     matches!(e, Error::Command { command, .. } if command.starts_with("launchctl print"))
 }
 
+fn unreadable(e: &Error) -> bool {
+    matches!(e, Error::StartUnconfirmed { doubt: StartDoubt::Unreadable(cause), .. } if read_of(cause))
+}
+
 // A job found loaded ==================================================================================================
 
 #[skuld::test]
@@ -598,7 +602,8 @@ fn a_read_that_fails_in_a_reload_is_made_again_once() {
     }
 }
 
-/// `--no-timeout` too: nothing else would end it.
+/// `--no-timeout` too: nothing else would end it. The load of a `never` job launches nothing, so no start has been
+/// asked for until its `kickstart`.
 #[skuld::test]
 fn two_reads_in_a_row_that_fail_end_the_start() {
     for budget in [Budget::Unbounded, Budget::DEFAULT] {
@@ -612,8 +617,15 @@ fn two_reads_in_a_row_that_fail_end_the_start() {
                 assert_ends(start(restart, budget, calls), &format!("{restart:?}, {what}"), read_of);
             }
 
+            let loaded = calls([loads(), shows([UNREADABLE, UNREADABLE])]);
+            let result = start(restart, budget, loaded);
+            let what = format!("{restart:?}, loaded");
+            match restart {
+                Restart::Never => assert_ends(result, &what, read_of),
+                Restart::OnFailure | Restart::Always => assert_ends(result, &what, unreadable),
+            }
+
             for (what, asked) in [
-                ("loaded", loads()),
                 ("asked for", calls([loads(), launches(restart)])),
                 ("launching", calls([loads(), launches(restart), shows([LAUNCHING])])),
             ] {
@@ -621,7 +633,7 @@ fn two_reads_in_a_row_that_fail_end_the_start() {
                 assert_ends(
                     start(restart, budget, calls),
                     &format!("{restart:?}, {what}"),
-                    |e| matches!(e, Error::StartUnconfirmed { doubt: StartDoubt::Unreadable(cause), .. } if read_of(cause)),
+                    unreadable,
                 );
             }
         }
