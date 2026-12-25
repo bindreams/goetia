@@ -182,6 +182,7 @@ impl Scm {
                 process: HoldOutcome::NoProcess,
             },
             host,
+            || Ok(()),
         )
     }
 

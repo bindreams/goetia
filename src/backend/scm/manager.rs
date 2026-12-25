@@ -695,7 +695,7 @@ impl Scm {
     /// is a service whose run `in_flight` leaves: that run uses the file.
     fn service_uninstall(&self, snapshot: ScmSnapshot, in_flight: RunInFlight) -> Result<()> {
         // An install of the id that this waits for stands if it changed the daemon's kind, as if it had run after.
-        let plan = plan_uninstall(snapshot.blob(), InstallLock::acquire, || {
+        let plan = plan_uninstall(snapshot.blob(), in_flight, InstallLock::acquire, || {
             snapshot
                 .config()
                 .map(|config| config.executable_path.to_string_lossy().into_owned())
@@ -710,12 +710,18 @@ impl Scm {
         // handle leaves the service only marked for deletion.
         let id = snapshot.into_id();
         let uninstalled = self.service_remove(&id, &answer, hold, in_flight)?;
-        self.after_uninstall(&id, uninstalled, host)
+        self.after_uninstall(&id, uninstalled, host, || Ok(()))
     }
 
     /// The service stopped and deleted, with its process held (`hold`) for the caller to wait for, or, where `in_flight`
     /// leaves its run, only deleted.
-    fn service_remove(&self, id: &Id, answer: &ShimAnswer, hold: bool, in_flight: RunInFlight) -> Result<Uninstalled> {
+    fn service_remove(
+        &self,
+        id: &Id,
+        answer: &ShimAnswer,
+        hold: bool,
+        in_flight: RunInFlight,
+    ) -> Result<Uninstalled<Held>> {
         let scm = open_scm_for(id, "uninstall")
             .map_err(|e| uninstall_failed(id, in_flight, &UninstallFailure::Untouched, e))?;
         uninstall_locked(&scm, id, answer, hold, in_flight)
@@ -729,6 +735,7 @@ impl Scm {
         // The lock is held by the caller: nothing is taken here.
         let plan = plan_uninstall(
             snapshot.blob(),
+            RunInFlight::Stop,
             || Ok(()),
             || {
                 snapshot
@@ -1965,7 +1972,7 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// the record is removed, which is what `uninstall` is for. A second `uninstall` racing the first
 /// can meet 1060 at the first open.
 ///
-/// Under [`RunInFlight::Leave`] a service that has not stopped once it is disabled ([`leaves_run`]) is deleted as it
+/// Under [`RunInFlight::Leave`] a service that has not stopped once it is disabled ([`uninstall_run_on`]) is deleted as it
 /// is: no STOP, no hold, no wait. SCM then keeps the record, marked for deletion, until the service stops, and the
 /// disable keeps a crash from restarting it (measured). One that was marked before is left as it was found. One
 /// that has stopped is uninstalled as under [`RunInFlight::Stop`].
@@ -1983,7 +1990,7 @@ fn uninstall_locked(
     answer: &ShimAnswer,
     hold: bool,
     in_flight: RunInFlight,
-) -> Result<Uninstalled> {
+) -> Result<Uninstalled<Held>> {
     // Opened first and kept through the stop: no state change slips between the disable and the wait.
     let mut actor = match super::wait::SystemScmActor::open(id.as_str()) {
         Ok(actor) => actor,
@@ -2005,28 +2012,20 @@ fn uninstall_locked(
         Disabled::Now { previous } => (false, previous),
     };
 
-    let left = leaves_run(&mut actor, in_flight).map_err(|e| {
-        uninstall_failed(
-            id,
-            in_flight,
-            &UninstallFailure::RunLeft { marked, previous },
-            Error::os(format!("query status for `{id}`"), e),
-        )
-    })?;
-
     // Taken here and not before the disable: a start in flight at the disable, or a recovery
     // restart, replaces the process, and a disabled service cannot be started again.
     let hold = hold.then_some(|| {
         let not_done = format!("`{id}`'s process could not be held to wait for its exit");
         hold_process(id, "uninstall", Budget::Unbounded.start(), &not_done)
     });
-    let (uninstalled, not_deleted) = if left {
-        (Uninstalled::Left, UninstallFailure::RunLeft { marked, previous })
-    } else {
-        let process = uninstall_stop_on(&mut actor, id, answer, marked, previous, hold, |held| {
+    let uninstalled = uninstall_run_on(&mut actor, id, marked, previous, in_flight, |actor| {
+        uninstall_stop_on(actor, id, answer, marked, previous, hold, |held| {
             end_held(id, held, Budget::Unbounded.start())
-        })?;
-        (Uninstalled::Deleted { process }, UninstallFailure::Delete { previous })
+        })
+    })?;
+    let not_deleted = match uninstalled {
+        Uninstalled::Deleted { .. } => UninstallFailure::Delete { previous },
+        Uninstalled::Left => UninstallFailure::RunLeft { marked, previous },
     };
     // Closed before the delete: an open handle would keep the record after it.
     drop(actor);
@@ -2126,22 +2125,38 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
     }
 }
 
-/// Whether an uninstall leaves the run of the service `actor` watches: under [`RunInFlight::Leave`], in any state but
-/// `STOPPED`, whatever its process is doing. Asked once the service is disabled, so that a `STOPPED` stays one. It
-/// registers and waits for nothing.
-pub(super) fn leaves_run<A: super::wait::ScmActor>(actor: &mut A, in_flight: RunInFlight) -> std::io::Result<bool> {
-    Ok(match in_flight {
-        RunInFlight::Stop => false,
-        RunInFlight::Leave => actor.query_status()?.state != QueriedState::Stopped,
-    })
+/// What an uninstall does with the run of the service `actor` watches.
+pub(super) fn uninstall_run_on<A: super::wait::ScmActor, P>(
+    actor: &mut A,
+    id: &Id,
+    marked: bool,
+    previous: Option<ServiceStartType>,
+    in_flight: RunInFlight,
+    stop: impl FnOnce(&mut A) -> Result<HoldOutcome<P>>,
+) -> Result<Uninstalled<P>> {
+    if in_flight == RunInFlight::Leave {
+        let status = actor.query_status().map_err(|e| {
+            uninstall_failed(
+                id,
+                in_flight,
+                &UninstallFailure::RunLeft { marked, previous },
+                Error::os(format!("query status for `{id}`"), e),
+            )
+        })?;
+        if status.state != QueriedState::Stopped {
+            return Ok(Uninstalled::Left);
+        }
+    }
+    stop(actor).map(|process| Uninstalled::Deleted { process })
 }
 
 /// How far a successful [`uninstall_locked`] got.
-enum Uninstalled {
+#[derive(Debug)]
+pub(super) enum Uninstalled<P> {
     /// The service was stopped and is deleted, or is about to be when a handle closes: nothing it
     /// ran is running or will start again, once the process SCM reported has exited. `process` is
     /// what holding it came to: never an expiry, since the hold has no bound.
-    Deleted { process: HoldOutcome<Held> },
+    Deleted { process: HoldOutcome<P> },
     /// Nothing of this call's is left to wait for: the service was already gone (1060), or someone
     /// else had marked it for deletion, so it was stopped but not deleted by this call. What it ran
     /// is left for the next sweep.
@@ -2178,6 +2193,7 @@ fn takes_install_lock(blob: std::result::Result<&Blob, &Arc<Error>>) -> bool {
 /// read finds, and it is cached for the rest of the uninstall.
 pub(super) fn plan_uninstall<L>(
     blob: std::result::Result<&Blob, &Arc<Error>>,
+    _in_flight: RunInFlight,
     acquire: impl FnOnce() -> Result<L>,
     image: impl Fn() -> Result<String>,
 ) -> Result<UninstallPlan<L>> {
@@ -2407,7 +2423,13 @@ impl Scm {
     /// What follows an `uninstall_locked` that succeeded: [`Self::finish_uninstall`] for a service it
     /// deleted whose host is a shim file or could not be read. A host that is not a shim file has
     /// nothing to wait for or sweep, and no cleanup to report, and a service it left was not deleted.
-    fn after_uninstall(&self, id: &Id, uninstalled: Uninstalled, host: Result<Option<PathBuf>>) -> Result<()> {
+    fn after_uninstall<L>(
+        &self,
+        id: &Id,
+        uninstalled: Uninstalled<Held>,
+        host: Result<Option<PathBuf>>,
+        _lock: impl FnOnce() -> Result<L>,
+    ) -> Result<()> {
         match (uninstalled, host.transpose()) {
             (Uninstalled::Deleted { process }, Some(host)) => self.finish_uninstall(id, host, process),
             _ => Ok(()),
@@ -2618,7 +2640,7 @@ enum UninstallFailure {
     /// The stop itself failed on a service that was already marked for deletion, so `uninstall` did not
     /// delete or disable it. Its wait may already have sent a STOP before it failed.
     AlreadyMarked,
-    /// A run was left in flight ([`leaves_run`]) and the delete failed, or the state that says whether there is one
+    /// A run was left in flight ([`uninstall_run_on`]) and the delete failed, or the state that says whether there is one
     /// could not be read. No STOP was sent. Unless `marked` (the service was marked for deletion before) it is
     /// disabled, with `previous` its start type before.
     RunLeft {

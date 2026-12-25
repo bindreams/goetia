@@ -1518,6 +1518,93 @@ fn uninstall_leaves_nothing(#[fixture(scm_group)] _group: &Group) {
     assert!(matches!(mgr.status(&spec.common().id), Err(Error::NotInstalled { .. })));
 }
 
+/// The shim file of a service that `--no-stop` left running stays while the run uses it. The `uninstall` that ends the
+/// run waits for its process and removes the file.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn uninstall_of_a_service_left_running_takes_its_shim_file(#[fixture(scm_group)] _group: &Group) {
+    let (_root, folder) = temp_shim_folder();
+    let logs = LogDir::new();
+    let id = support::random_test_id();
+    let _guard = ShimGuard::new(&id);
+    let started = ConnectBack::listen();
+    let mgr = embedded_manager(Some(folder.clone()), CheckPermissions::Disable);
+    let spec = simple_spec(&id, fixture_command("report", &[&started.port().to_string()]), &logs);
+    mgr.install(&spec, false).expect("install");
+    mgr.start(&spec.common().id, Budget::DEFAULT).expect("start");
+    started.accept("the service to report in");
+    let running = ShimProcess::attach(&id);
+    let file = shim_in(&folder);
+    mgr.uninstall(&spec.common().id, RunInFlight::Leave)
+        .expect("uninstall --no-stop");
+    assert!(!running.has_exited(), "the run is left");
+    assert!(file.is_file(), "with the file it runs");
+
+    mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
+
+    assert!(!file.exists(), "the uninstall that ended the run removes its file");
+    assert!(running.has_exited(), "once the shim's process is gone");
+    support::scm_wait::wait_for_record_gone(&id);
+}
+
+/// A stopped service has no run to leave: `--no-stop` removes its shim file too.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_no_stop_uninstall_of_a_stopped_service_takes_its_shim_file(#[fixture(scm_group)] _group: &Group) {
+    let (_root, folder) = temp_shim_folder();
+    let logs = LogDir::new();
+    let id = support::random_test_id();
+    let _guard = ShimGuard::new(&id);
+    let mgr = embedded_manager(Some(folder.clone()), CheckPermissions::Disable);
+    let spec = simple_spec(&id, fixture_command("report", &["1"]), &logs);
+    mgr.install(&spec, false).expect("install");
+    let file = shim_in(&folder);
+    assert!(file.is_file(), "the install placed the file");
+
+    mgr.uninstall(&spec.common().id, RunInFlight::Leave)
+        .expect("uninstall --no-stop");
+
+    assert!(!file.exists(), "nothing runs the file, so the uninstall removes it");
+    support::scm_wait::wait_for_record_gone(&id);
+}
+
+/// A program that answers its stop with `uninstall --no-stop` of its own service is not held up by the `uninstall` that
+/// stops it: that one holds the install lock and waits for the program. Both end, and the service is gone.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_service_can_uninstall_itself_with_no_stop_while_an_uninstall_stops_it(#[fixture(scm_group)] _group: &Group) {
+    let logs = LogDir::new();
+    let id = support::random_test_id();
+    let _guard = ShimGuard::new(&id);
+    let (started, reported) = (ConnectBack::listen(), ConnectBack::listen());
+    let mgr = manager();
+    let command = fixture_command(
+        "uninstall-on-stop",
+        &[
+            &started.port().to_string(),
+            &reported.port().to_string(),
+            env!("CARGO_BIN_EXE_goetia"),
+            &id,
+        ],
+    );
+    let spec = support::stopping_by(
+        simple_spec(&id, command.clone(), &logs),
+        command,
+        stopping(StopSignal::CtrlC, None),
+    );
+    mgr.install(&spec, false).expect("install");
+    mgr.start(&spec.common().id, Budget::DEFAULT).expect("start");
+    started.accept("the program to install its handler and report in");
+
+    let (code, said) = ReadGoetia::spawn(&["daemon", "uninstall", &id]).end();
+
+    assert_eq!(code, Some(0), "the uninstall that stopped the service said: {said:?}");
+    // The service has stopped, so its program has reported.
+    assert_eq!(
+        reported.accept_value("what the program's own uninstall did"),
+        "exited: 0",
+        "the program's `uninstall --no-stop` ends by itself and has nothing to say"
+    );
+    support::scm_wait::wait_for_record_gone(&id);
+}
+
 /// A re-provided service still runs the file it started from. Another service's uninstall leaves
 /// that file alone, and its own waits for its process and then takes both files.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]

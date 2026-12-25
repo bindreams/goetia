@@ -53,6 +53,10 @@
 //!   to shut down (a slow shutdown, which the launcher's own exit must not cut short), then records
 //!   `worker: exiting by the event` and exits 0.
 //!
+//! - `uninstall-on-stop <started> <reported> <goetia> <id>` — reports its pid to `<started>` once its handler is in place,
+//!   and blocks. On the Ctrl+C of a stop it runs `<goetia> daemon uninstall --no-stop <id>`, sends `<reported>` what
+//!   came of it (see [`uninstall_and_report`]), and exits 0.
+//!
 //! - `window ...` and `window-worker ...` — a daemon with a window: see the module `window`.
 //!
 //! `<exe> --goetia-shim-host <init|no-init|hung-proxy <port>>` is not a daemon but a host of the shim that a service runs
@@ -61,8 +65,9 @@
 //! except that each copy of it that cosca starts as a stop's proxy connects to `<port>`, writes its pid on a line,
 //! and never answers: it ends when the test closes the connection, or is ended.
 
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -290,6 +295,17 @@ pub fn run_if_requested() -> bool {
             send_line(port, &std::process::id().to_string());
             block_forever();
         }
+        "uninstall-on-stop" => {
+            let (asked, stop) = mpsc::channel();
+            assert!(ASKED.set(asked).is_ok(), "set once");
+            // SAFETY: `on_ctrl_c` is a function, so it lives for the whole process; `TRUE` adds it.
+            let added = unsafe { SetConsoleCtrlHandler(Some(on_ctrl_c), 1) };
+            assert_ne!(added, 0, "SetConsoleCtrlHandler: {}", std::io::Error::last_os_error());
+            send_line(args[3].parse().expect("port"), &std::process::id().to_string());
+            stop.recv().expect("the sender is a static");
+            uninstall_and_report(args[4].parse().expect("port"), &args[5], &args[6]);
+            std::process::exit(0);
+        }
         "window" => window::run(&args[3..], "daemon"),
         "window-worker" => window::run(&args[3..], "worker"),
         other => panic!("unknown shim fixture mode: {other}"),
@@ -299,6 +315,51 @@ pub fn run_if_requested() -> bool {
     // never returns at all once a recognized mode matched — `main`'s own
     // `if fixture::run_if_requested() { return; }` never actually observes
     // the `true` and it would be dead code to write one.
+}
+
+// A daemon that uninstalls itself when it is stopped ------------------------------------------------------------------
+
+/// Tells `uninstall-on-stop`'s main thread of the Ctrl+C.
+static ASKED: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+
+unsafe extern "system" fn on_ctrl_c(event: u32) -> i32 {
+    let (CTRL_C_EVENT, Some(asked)) = (event, ASKED.get()) else {
+        return 0;
+    };
+    let _ = asked.send(());
+    1
+}
+
+/// Runs `goetia daemon uninstall --no-stop <id>` and sends `port` either `said: <line>`, its first line on stderr, or
+/// `exited: <code>` for one that ended without a line.
+///
+/// One that said a line may be waiting for the stop this process is asked to make way for. It is ended and not waited
+/// out, or the shim, which waits for the whole process tree, would never report the service stopped.
+fn uninstall_and_report(port: u16, goetia: &str, id: &str) {
+    let mut uninstall = std::process::Command::new(goetia)
+        .args(["daemon", "uninstall", "--no-stop", id])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run goetia");
+    let mut line = String::new();
+    let read = BufReader::new(uninstall.stderr.take().expect("stderr is piped")).read_line(&mut line);
+    let report = match read {
+        // The end of its stderr is its exit.
+        Ok(0) => match uninstall.wait().expect("wait for goetia").code() {
+            Some(code) => format!("exited: {code}"),
+            None => "exited: no code".to_string(),
+        },
+        read => {
+            uninstall.kill().expect("end goetia");
+            match read {
+                Ok(_) => format!("said: {}", line.trim_end()),
+                Err(e) => format!("its stderr could not be read: {e}"),
+            }
+        }
+    };
+    send_line(port, &report);
 }
 
 // Console events ------------------------------------------------------------------------------------------------------

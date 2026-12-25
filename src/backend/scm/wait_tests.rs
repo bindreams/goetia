@@ -4512,14 +4512,29 @@ fn an_uninstall_replaces_the_process_it_held_only_with_another_it_holds() {
     }
 }
 
-/// `Leave` leaves a service that has a run in any state, and nothing is registered, sent or waited for to know it: SCM
-/// is read once. A stopped service has no run to leave, and `Stop` never leaves one, so SCM is not asked.
+/// `Leave` reads the state once and registers, sends and waits for nothing. It leaves a run in any state, and takes a
+/// stopped service as stopped whatever its record says, marked before or not. `Stop` stops the run, and refuses to go
+/// on over a record of an incomplete stop.
 #[cfg(windows)]
 #[skuld::test]
 fn only_a_no_stop_uninstall_of_a_service_that_has_not_stopped_leaves_its_run() {
-    use crate::backend::scm::manager::leaves_run;
+    use crate::backend::scm::manager::{Uninstalled, uninstall_run_on, uninstall_stop_on};
     use crate::manager::RunInFlight;
 
+    let uninstall = |fake: &mut FakeScm, marked, in_flight| {
+        let [(_, answer), ..] = answers();
+        uninstall_run_on(fake, &id(), marked, None, in_flight, |fake| {
+            uninstall_stop_on(
+                fake,
+                &id(),
+                &answer,
+                marked,
+                None,
+                None::<fn() -> crate::error::Result<HoldOutcome<u32>>>,
+                no_end_of,
+            )
+        })
+    };
     let states = [
         (QueriedState::Stopped, false),
         (QueriedState::StartPending, true),
@@ -4529,14 +4544,40 @@ fn only_a_no_stop_uninstall_of_a_service_that_has_not_stopped_leaves_its_run() {
         (QueriedState::PausePending, true),
         (QueriedState::Paused, true),
     ];
-    for (state, left) in states {
-        let mut fake = FakeScm::new([]).queried(state, true);
-        assert_eq!(leaves_run(&mut fake, RunInFlight::Leave).unwrap(), left, "{state:?}");
-        assert_eq!(fake.log, ["query_status"], "{state:?}");
+    for marked in [false, true] {
+        for (state, left) in states {
+            let cell = format!("{state:?}, marked {marked}");
+            let mut fake = incomplete(FakeScm::new([])).starting_in(state);
 
-        let mut fake = FakeScm::new([]);
-        assert!(!leaves_run(&mut fake, RunInFlight::Stop).unwrap(), "{state:?}");
-        assert!(fake.log.is_empty(), "{state:?}: {:?}", fake.log);
+            let uninstalled = uninstall(&mut fake, marked, RunInFlight::Leave)
+                .unwrap_or_else(|e| panic!("{cell}: `--no-stop` was refused: {}", e.report()));
+
+            match uninstalled {
+                Uninstalled::Left => assert!(left, "{cell}: a stopped service has no run to leave"),
+                Uninstalled::Deleted { process } => {
+                    assert!(!left, "{cell}: the run is to be left");
+                    assert!(matches!(process, HoldOutcome::NoProcess), "{cell}: {process:?}");
+                }
+            }
+            assert_eq!(fake.log, ["query_status"], "{cell}");
+        }
+
+        let mut stopped = incomplete(FakeScm::new([])).starting_in(QueriedState::Stopped);
+        let refused = uninstall(&mut stopped, marked, RunInFlight::Stop)
+            .expect_err("a plain uninstall over an incomplete stop")
+            .report()
+            .to_string();
+        assert!(refused.contains("may still be running"), "marked {marked}: {refused}");
+
+        let mut running = FakeScm::new([Some(Observed::Stopped)])
+            .starting_in(QueriedState::Running)
+            .stop_replies([StopReply::Ok]);
+        let stopped = uninstall(&mut running, marked, RunInFlight::Stop);
+        assert!(
+            matches!(stopped, Ok(Uninstalled::Deleted { .. })),
+            "marked {marked}: {stopped:?}"
+        );
+        assert_eq!(running.stop_count(), 1, "marked {marked}: {:?}", running.log);
     }
 }
 
