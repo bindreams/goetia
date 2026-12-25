@@ -4,8 +4,9 @@ use super::verbs::{Processes, System, gone, stop_runs};
 use super::{Com, TaskApi};
 use crate::backend::scm::instance::TaskPath;
 use crate::backend::scm::shim::lock::InstallLock;
-use crate::error::{Error, Result};
+use crate::error::{Error, Pieces, Result};
 use crate::manager::Budget;
+use crate::message::{Label, Message, notice};
 use crate::spec::Id;
 use crate::testing::cleanup::{CLEANUP_BOUND, retrying, warn_left_behind};
 
@@ -33,7 +34,7 @@ fn remove_task_with<P: Processes, L>(
     // So that a scheduled fire starts no run the delete would leave behind. Best effort, as an uninstall's
     // first step is not: a task that cannot be disabled (or is not there) is deleted all the same.
     if let Some(warning) = disable_warning(&path, tasks.set_enabled(&path, false)) {
-        eprintln!("{warning}");
+        notice(&warning);
     }
     // A shim that outlives its task has nothing to stop it. A run that cannot be ended, or that does not
     // end in time, is warned of, and the task is deleted all the same.
@@ -67,12 +68,16 @@ fn remove_task_with<P: Processes, L>(
 
 /// The warning a failed disable of the task at `path` is, or `None` for one that went through or found no
 /// task. Not a "left behind" warning: the guard goes on to delete the task.
-fn disable_warning(path: &TaskPath, disabled: Result<()>) -> Option<String> {
+fn disable_warning(path: &TaskPath, disabled: Result<()>) -> Option<Message> {
     disabled.err().filter(|e| !gone(e)).map(|e| {
-        format!(
-            "warning: disable the task `{}` (a scheduled fire can still start a run): {}",
-            path.as_str(),
-            e.report()
+        Message::of(
+            Label::Warning,
+            &Pieces::new()
+                .text(format!(
+                    "could not disable the task `{}`, so a scheduled run can still start: ",
+                    path.as_str()
+                ))
+                .cause(&e),
         )
     })
 }

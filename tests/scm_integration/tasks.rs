@@ -460,9 +460,9 @@ fn a_start_after_an_unwaited_stop_is_refused_while_the_run_is_alive(#[fixture(sc
     mgr.uninstall(id, RunInFlight::Stop).expect("uninstall");
 }
 
-/// `run` of a task with no `logs` shows why it shows nothing, and still returns the run's exit.
+/// `run` of a task with no `logs` writes nothing to the output, not even why, and still returns the run's exit.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
-fn run_of_a_task_without_logs_says_why_it_shows_no_output(#[fixture(scm_group)] _group: &Group) {
+fn run_of_a_task_without_logs_shows_no_output_and_returns_the_exit(#[fixture(scm_group)] _group: &Group) {
     let guard = TaskGuard::new();
     let id = &guard.id;
     let mgr = support::stock_shim_manager();
@@ -473,15 +473,7 @@ fn run_of_a_task_without_logs_says_why_it_shows_no_output(#[fixture(scm_group)] 
     let exit = mgr.run(id, &mut out).expect("run");
 
     assert_eq!(exit, Exit::Code(3));
-    let out = String::from_utf8(out).expect("text");
-    assert!(
-        out.contains("has no `logs` file, so its output is not shown"),
-        "the note that says why: {out:?}"
-    );
-    assert!(
-        !out.contains("hello"),
-        "the program's line has nowhere to be read from: {out:?}"
-    );
+    assert_eq!(String::from_utf8_lossy(&out), "");
     mgr.uninstall(id, RunInFlight::Stop).expect("uninstall");
 }
 

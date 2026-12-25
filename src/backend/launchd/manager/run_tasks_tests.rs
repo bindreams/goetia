@@ -27,8 +27,7 @@ use crate::testing::base_fields;
 const IDLE: &str = "\tstate = not running\n";
 
 /// The note a run that waited for a scheduled one writes.
-const NOTE: &str = "note: a scheduled run of `goetia-task-unit` is in progress; waiting for it to end before \
-                    starting this run\n";
+const NOTE: &str = "[INFO] Waiting for a scheduled run of `goetia-task-unit` to end before starting this one.\n";
 
 fn target() -> String {
     format!("system/{ID}")
@@ -282,7 +281,7 @@ fn snapshot(tree: &Tree, logs: Option<&Path>) -> Plist {
 /// process's signal dispositions, so it takes its turn.
 fn begin_noting(fake: &Fake, plist: Plist, handed: &mut Reservation, notes: &mut dyn std::io::Write) -> Result<Run> {
     let _turn = serial();
-    launchd_over(fake.clone()).begin_run(plist, handed, notes)
+    launchd_over(fake.clone()).begin_task_run(plist, handed, notes)
 }
 
 /// `begin_run` of `plist` over `fake`, drawing on a reservation made for [`Step::Start`], as `run` does, and
@@ -678,7 +677,7 @@ fn a_run_in_flight_is_waited_for_and_the_run_starts_over() {
     assert_eq!(run.wait().expect("the exit"), Exit::Code(0));
 }
 
-/// A note that cannot be written does not end the run: it is a warning, and the wait goes on.
+/// A notice that cannot be written does not end the run.
 #[skuld::test]
 fn a_note_that_cannot_be_written_does_not_end_the_run() {
     let mut scheduled = Held::new(0);

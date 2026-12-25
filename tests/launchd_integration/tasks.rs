@@ -784,9 +784,10 @@ fn run_streams_the_logs_file_and_returns_the_exit_code(#[fixture(launchd_group)]
     assert_no_hold_pending(&id);
 }
 
-/// A task with no `logs` has no output launchd keeps: one note says so, and `run` still returns the exit.
+/// A task with no `logs` has no output launchd keeps: nothing is written to the output, not even why, and `run` still
+/// returns the exit.
 #[skuld::test]
-fn run_of_a_task_without_logs_notes_why_and_returns_the_exit(#[fixture(launchd_group)] _group: &Group) {
+fn run_of_a_task_without_logs_shows_no_output_and_returns_the_exit(#[fixture(launchd_group)] _group: &Group) {
     let id = support::random_test_id();
     let task_id = id_of(&id);
     let mgr = Launchd::new();
@@ -795,10 +796,7 @@ fn run_of_a_task_without_logs_notes_why_and_returns_the_exit(#[fixture(launchd_g
     let (exit, out) = run_task(&mgr, &task_id);
 
     assert_eq!(exit, Exit::Code(4));
-    assert_eq!(
-        String::from_utf8_lossy(&out),
-        format!("note: `{id}` has no `logs` file, so its output is not shown; waiting for the run to end\n")
-    );
+    assert_eq!(String::from_utf8_lossy(&out), "");
     assert_no_hold_pending(&id);
 }
 
@@ -882,13 +880,11 @@ fn a_second_run_shows_none_of_the_first_runs_lines(#[fixture(launchd_group)] _gr
     assert_no_hold_pending(&id);
 }
 
-/// Panics unless `out` is one run's two lines, `begin <n>` and `end <n>` for the same `n`, after the
-/// note that a scheduled run was waited for, if it has one.
+/// Panics unless `out` is one run's two lines, `begin <n>` and `end <n>` for the same `n`.
 #[track_caller]
-fn assert_one_runs_lines(shown: usize, out: &[u8], note: &str) {
+fn assert_one_runs_lines(shown: usize, out: &[u8]) {
     let text = String::from_utf8_lossy(out).into_owned();
-    let body = text.strip_prefix(&format!("{note}\n")).unwrap_or(text.as_str());
-    let lines: Vec<&str> = body.lines().collect();
+    let lines: Vec<&str> = text.lines().collect();
     let [begin, end] = lines.as_slice() else {
         panic!("run {shown}: not the two lines of one run: {text:?}");
     };
@@ -919,8 +915,6 @@ fn a_scheduled_run_beginning_right_after_ours_is_not_shown(#[fixture(launchd_gro
     let mgr = Launchd::new();
     let _guard = Guard::install(&mgr, &with_logs(task(&id, sh(&script), Some("* * * * *")), &log));
     mgr.enable(&task_id).expect("enable");
-    let note =
-        format!("note: a scheduled run of `{id}` is in progress; waiting for it to end before starting this run");
     let fires = runs_of(&timer);
     let mut shown = 0;
 
@@ -930,7 +924,7 @@ fn a_scheduled_run_beginning_right_after_ours_is_not_shown(#[fixture(launchd_gro
             Ok(exit) => {
                 assert_eq!(exit, Exit::Code(0));
                 shown += 1;
-                assert_one_runs_lines(shown, &out, &note);
+                assert_one_runs_lines(shown, &out);
             }
             Err(Error::AlreadyRunning { .. }) => {}
             Err(e) => panic!("run: {}", e.report()),
@@ -949,7 +943,7 @@ fn a_scheduled_run_beginning_right_after_ours_is_not_shown(#[fixture(launchd_gro
 #[cfg(feature = "cli")]
 #[skuld::test]
 fn a_scheduled_run_in_flight_is_waited_for_by_run(#[fixture(launchd_group)] _group: &Group) {
-    waits_for_the_launch_that_began_first(false);
+    waits_for_the_launch_that_began_first(false, "always", "\x1b[1m\x1b[36m[INFO]\x1b[0m");
 }
 
 /// The same, where a hold was left pending by hand before: the scheduled launch takes it, so it is started
@@ -960,13 +954,13 @@ fn a_scheduled_run_in_flight_is_waited_for_by_run(#[fixture(launchd_group)] _gro
 fn a_scheduled_launch_that_took_a_stranded_hold_is_resumed_and_waited_for_by_run(
     #[fixture(launchd_group)] _group: &Group,
 ) {
-    waits_for_the_launch_that_began_first(true);
+    waits_for_the_launch_that_began_first(true, "never", "[INFO]");
 }
 
 /// The body of the two tests above: `stranded` is whether a hold is pending when the scheduled launch
-/// begins.
+/// begins. Under `--color <color>`, the label of what goetia says is `label`.
 #[cfg(feature = "cli")]
-fn waits_for_the_launch_that_began_first(stranded: bool) {
+fn waits_for_the_launch_that_began_first(stranded: bool, color: &str, label: &str) {
     let id = support::random_test_id();
     let task_id = id_of(&id);
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1006,13 +1000,15 @@ fn waits_for_the_launch_that_began_first(stranded: bool) {
     );
     let mut child = ChildGuard(
         Command::new(env!("CARGO_BIN_EXE_goetia"))
-            .args(["daemon", "run", id.as_str()])
+            .args(["--color", color, "daemon", "run", id.as_str()])
             .env("PATH", path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("spawn goetia daemon run"),
     );
+    let mut said = BufReader::new(child.0.stderr.take().expect("goetia's stderr")).lines();
     let stdout = child.0.stdout.take().expect("goetia's stdout");
     let (lines, shown) = mpsc::channel::<String>();
     std::thread::spawn(move || {
@@ -1023,10 +1019,13 @@ fn waits_for_the_launch_that_began_first(stranded: bool) {
         }
     });
 
-    let note = shown.recv().expect("goetia ended before it said it waits");
+    let note = said
+        .next()
+        .expect("goetia ended before it said it waits")
+        .expect("read goetia's stderr");
     assert_eq!(
         note,
-        format!("note: a scheduled run of `{id}` is in progress; waiting for it to end before starting this run")
+        format!("{label} Waiting for a scheduled run of `{id}` to end before starting this one.")
     );
     // The scheduled launch is in flight (resumed, where it took a hold) and `run` waits for it: it has not
     // started its own.

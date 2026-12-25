@@ -217,9 +217,9 @@ fn a_command_that_cannot_run_shows_the_shims_line(#[fixture(scm_group)] _group: 
         let places: Vec<&str> = failed
             .stderr
             .lines()
-            .filter(|line| line.starts_with("last lines of ") || line.contains("gained no lines"))
+            .filter(|line| line.starts_with("    last lines of ") || line.contains("gained no lines"))
             .collect();
-        let own = format!("last lines of {} since the start:", logs.path_for(&id).display());
+        let own = format!("    last lines of {} since the start:", logs.path_for(&id).display());
         let default = format!(r"\Goetia\logs\{id}.log since the start:");
         assert!(
             matches!(places.as_slice(), [place] if if own_log { *place == own } else { place.ends_with(&default) }),
@@ -232,10 +232,9 @@ fn a_command_that_cannot_run_shows_the_shims_line(#[fixture(scm_group)] _group: 
             );
         }
         assert!(
-            failed
-                .stderr
-                .lines()
-                .any(|line| line.starts_with("    ") && line.contains(": spawn ") && line.ends_with("(os error 216)")),
+            failed.stderr.lines().any(|line| line.starts_with("        ")
+                && line.contains(": spawn ")
+                && line.ends_with("(os error 216)")),
             "own log: {own_log}: {failed}"
         );
 

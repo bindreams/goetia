@@ -34,7 +34,7 @@ use super::os::{Channels, LogKind, Real, Severity};
 use super::service::TABLE_NAME;
 use crate::backend::scm::default_log;
 use crate::backend::scm::folder::{logs_folder, program_data};
-use crate::error::{Chain, Result};
+use crate::error::{Chain, Result, escape};
 
 /// The shim's failure log: composes the two channels for one service run. One shim serves one
 /// service, so one daemon log path.
@@ -227,8 +227,9 @@ impl Log {
     }
 }
 
+/// One line of the log and of the Event Log: a line feed in `message` starts no line of its own.
 fn failure_line(id: &str, message: &str) -> String {
-    format!("goetia-shim[{id}]: {message}")
+    format!("goetia-shim[{id}]: {}", escape(message))
 }
 
 /// An open of the log file `path` that failed with `e`, and what `consequence` says it costs.

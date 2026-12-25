@@ -42,7 +42,7 @@ fn an_embedded_errors_remedy_prints_last_not_inside_the_sentence() {
         assert!(text.ends_with(". re-run as root"), "{text}");
         assert!(text.contains("failed to read /p: denied)"), "{text}");
         assert!(!e.to_string().contains("re-run as root"), "Display drops it: {e}");
-        assert_eq!(e.remedy(), None, "the embedding error has no remedy of its own");
+        assert!(e.hints().is_empty(), "the embedding error has no hint of its own");
     }
 }
 
@@ -91,7 +91,9 @@ fn remedies_join_after_any_sentence_terminator_and_each_after_the_one_before() {
     let mut text = String::new();
     let mut sink = Sink::new(&mut text, true);
     sink.write_str("it broke").unwrap();
-    write_remedies(&mut sink, &["fix it.", "then retry", "or ask?", "ok"]).unwrap();
+    for remedy in ["fix it.", "then retry", "or ask?", "ok"] {
+        sink.write_remedy(remedy).unwrap();
+    }
     assert_eq!(text, "it broke. fix it. then retry. or ask? ok");
 }
 

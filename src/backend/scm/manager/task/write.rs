@@ -320,7 +320,7 @@ impl Scm {
             Err(e) => Error::both_all([
                 failed,
                 Error::Step {
-                    what: format!("enable `{id}` again"),
+                    what: format!("could not enable `{id}` again"),
                     source: Box::new(e),
                 },
             ])
@@ -452,7 +452,10 @@ enum Registering<'a> {
 /// The record directory of `id` with permissions that name `accounts`. Nothing is read back.
 fn run_records(id: &Id, runs: &Runs, accounts: &[Sid]) -> Result<()> {
     runs.ensure(accounts).map_err(|e| Error::Step {
-        what: format!("make the run records of `{id}` writable by {}", whose(accounts)),
+        what: format!(
+            "could not make the run records of `{id}` writable by {}",
+            whose(accounts)
+        ),
         source: Box::new(e),
     })
 }

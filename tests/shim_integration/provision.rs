@@ -1103,10 +1103,10 @@ fn lock_is_exclusive(#[fixture(scm_group)] _group: &Group) {
     assert_ne!(unsafe { ReleaseMutex(lock.as_raw_handle()) }, 0);
 }
 
-/// A `goetia` that has to wait for the lock an install holds says so on stderr before it waits, and then
-/// takes the lock and ends. The child is an `uninstall` of an id that is not installed, which takes the lock
-/// for its sweep and, as that is a success for an absent id, exits `0`. The install is let go only once the
-/// child's note has been read, so the child cannot have finished without waiting.
+/// A `goetia` that has to wait for the lock an install holds says so on stderr before it waits, in colour where
+/// `--color` asks for it, and then takes the lock and ends. Each child is an `uninstall` of an id that is not installed,
+/// which takes the lock for its sweep and, as that is a success for an absent id, exits `0`. The install is let go only
+/// once every child's note has been read, so no child can have finished without waiting.
 ///
 /// A child that ends without the note fails the assertion. One that waits without saying so hangs the test:
 /// the probe waits on the child's stderr, the child on the lock, the lock on the probe. Nothing the test can
@@ -1114,46 +1114,61 @@ fn lock_is_exclusive(#[fixture(scm_group)] _group: &Group) {
 /// ends it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_goetia_waiting_for_the_install_lock_says_so_on_stderr(#[fixture(scm_group)] _group: &Group) {
-    const NOTE: &str = r"waiting for the install lock `Global\goetia-shim` to be released";
-    let mut child = None;
-    let mut rest = None;
+    const NOTE: &str = r"Waiting for the install lock `Global\goetia-shim` to be released.";
+    const PLAIN: &str = "[INFO]";
+    const STYLED: &str = "\x1b[1m\x1b[36m[INFO]\x1b[0m";
+    // stderr is a pipe, which `auto` does not colour.
+    const COLOURS: [(&str, &str); 3] = [("auto", PLAIN), ("always", STYLED), ("never", PLAIN)];
+    let mut waiting = Vec::new();
     probing_the_lock_during_an_install(|_lock| {
-        let spawned = Command::new(env!("CARGO_BIN_EXE_goetia"))
-            .args(["daemon", "uninstall", &support::random_test_id()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap_or_else(|e| panic!("spawn goetia: {e}"));
-        let child = child.insert(spawned);
-        let stderr = child.stderr.take().expect("stderr is piped");
-        let lines = rest.insert(BufReader::new(stderr).lines().map_while(Result::ok));
-        let mut before = Vec::new();
-        let said = lines.any(|line| {
-            let is_note = line == NOTE;
-            before.push(line);
-            is_note
-        });
-        assert!(
-            said,
-            "the child's stderr ended without the note; {}",
-            if before.is_empty() {
-                "it said nothing, so it ended early: it did not wait for the lock".to_string()
-            } else {
-                format!("it said: {before:?}")
-            }
-        );
+        for (color, label) in COLOURS {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_goetia"))
+                .args(["--color", color, "daemon", "uninstall", &support::random_test_id()])
+                .env_remove("FORCE_COLOR")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn goetia: {e}"));
+            let stderr = child.stderr.take().expect("stderr is piped");
+            let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
+            let mut before = Vec::new();
+            // Found by its words, whatever its label: the child waits after it, so a read past it would not end.
+            let said = lines.find(|line| {
+                let is_note = line.ends_with(NOTE);
+                if !is_note {
+                    before.push(line.clone());
+                }
+                is_note
+            });
+            let said = said.unwrap_or_else(|| {
+                panic!(
+                    "--color={color}: the child's stderr ended without the note; {}",
+                    if before.is_empty() {
+                        "it said nothing, so it ended early: it did not wait for the lock".to_string()
+                    } else {
+                        format!("it said: {before:?}")
+                    }
+                )
+            });
+            waiting.push((color, child, lines, said, format!("{label} {NOTE}")));
+        }
     });
 
-    // The install has let go, so the child has the lock and ends. Its stderr is read to the end first, so
+    // The install has let go, so each child gets the lock and ends. Its stderr is read to the end first, so
     // that nothing it still writes meets a closed pipe.
-    let after: Vec<String> = rest.expect("the probe ran").collect();
-    let status = child.expect("the probe ran").wait().expect("wait for the child");
-    assert_eq!(
-        status.code(),
-        Some(0),
-        "the child must end as an uninstall of an absent id that succeeds; it said after the note: {after:?}"
-    );
+    assert_eq!(waiting.len(), COLOURS.len(), "the probe ran");
+    for (color, mut child, lines, said, note) in waiting {
+        assert_eq!(said, note, "--color={color}");
+        let after: Vec<String> = lines.collect();
+        let status = child.wait().expect("wait for the child");
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "--color={color}: the child must end as an uninstall of an absent id that succeeds; it said after the \
+             note: {after:?}"
+        );
+    }
 }
 
 /// The DACL of the kernel object `handle` (open with `READ_CONTROL`): whether it is protected, and

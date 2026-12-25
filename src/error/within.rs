@@ -24,6 +24,12 @@ pub(crate) fn within(context: impl Into<String>, source: io::Error) -> io::Error
     )
 }
 
+/// The context that `e` is, if [`within`] made it.
+#[cfg(feature = "cli")]
+pub(super) fn context<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
+    e.downcast_ref::<Within>().map(|within| within.context.as_str())
+}
+
 /// What an [`io::Error`] is, one layer down, as [`seen`] looks through what carries it: the one place that
 /// knows how [`within`] is laid in it.
 ///
@@ -100,32 +106,36 @@ fn told(e: io::Error) -> Error {
 }
 
 /// The failure `e` of a target (a manager, a process), which reports through [`io::Error`], as an
-/// [`Error`], told under `what`, the operation:
-///
-/// - an error that carries an [`Error::KillUnconfirmed`], at any depth of contexts, says that the
-///   operation's outcome is open and how far it got, so `what` names the operation with no verdict on it;
-/// - any other failure is one of `what`: `failed to <what>`, over the goetia error it carries, else an OS
-///   failure.
+/// [`Error`]: `failed to <what>`, over the goetia error it carries, else an OS failure. A kill whose
+/// outcome is open is [`open_kill_failed`]'s.
 pub(crate) fn target_failed(what: impl Into<String>, e: io::Error) -> Error {
     let what = what.into();
-    let (open, carried) = match look(&e) {
-        Some(Error::KillUnconfirmed { .. }) => (true, true),
-        Some(_) => (false, true),
-        None => (false, false),
-    };
-    if open {
-        Error::Step {
-            what,
-            source: Box::new(told(e)),
+    match look(&e) {
+        Some(carried) => {
+            debug_assert!(
+                !matches!(carried, Error::KillUnconfirmed { .. }),
+                "an open kill is told with no verdict: {carried:?}"
+            );
+            Error::Step {
+                what: format!("failed to {what}"),
+                source: Box::new(told(e)),
+            }
         }
-    } else if carried {
-        Error::Step {
-            what: format!("failed to {what}"),
-            source: Box::new(told(e)),
-        }
-    } else {
-        Error::os(what, e)
+        None => Error::os(what, e),
     }
+}
+
+/// The failure `e` of a kill of the daemon `id` whose outcome is open, as it carries an
+/// [`Error::KillUnconfirmed`] at any depth of contexts: the daemon's name, then what is known of the
+/// process, with no claim that the kill failed. Any other `e` is given back.
+pub(crate) fn open_kill_failed(id: &str, e: io::Error) -> Result<Error, io::Error> {
+    if !matches!(look(&e), Some(Error::KillUnconfirmed { .. })) {
+        return Err(e);
+    }
+    Ok(Error::Step {
+        what: format!("`{id}`"),
+        source: Box::new(told(e)),
+    })
 }
 
 /// The failure of a wait of a kill of the process `pid`, `source`, as a target reports it through

@@ -5,6 +5,7 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
+use super::messages::Verb;
 use super::support::{WordedVerbCall, run_worded_verb};
 use super::wait::{self, WaitArgs};
 use crate::error::{EscapedStream, Result};
@@ -28,12 +29,12 @@ pub(crate) fn run(
 ) -> ExitCode {
     run_worded_verb(
         WordedVerbCall {
-            subcommand: "daemon stop",
+            verb: Verb::Stop,
             ids: &args.ids,
             get_manager,
             is_elevated,
             // With no flag the wait is each daemon's own, which always waits, so the word follows the flag.
-            verb: &|mgr, id| {
+            act: &|mgr, id| {
                 let given = args.wait.given();
                 mgr.stop(id, given)?;
                 Ok(wait::reported(
