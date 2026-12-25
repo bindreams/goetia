@@ -1456,7 +1456,7 @@ fn an_ask_that_sent_nothing_is_logged_and_the_daemon_is_ended_at_once() {
             &fake.take_failures(),
             ID,
             &failure_line(format!(
-                "the stop could not ask the daemon to exit: {}; nothing was sent, so the daemon is ended without being asked",
+                "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked",
                 Chain(&error())
             )),
         );

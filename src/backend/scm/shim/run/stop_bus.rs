@@ -771,7 +771,9 @@ impl Supervisor {
                     break;
                 }
                 Ask::NothingSent(e) => {
-                    // It may have exited since the read above, which is then why nothing was sent.
+                    // It may have exited since the read above, which is then why nothing was sent. One in the middle of its
+                    // exit can still read as running, and its kill is then harmless; bindreams/cosca#1065 is where
+                    // cosca tells the two apart.
                     if let Some(gone) = self.find_gone(child, id, &mut unreadable_told) {
                         self.log.info(id, EXITED_UNASKED);
                         return gone.status;
@@ -1002,7 +1004,7 @@ fn fallback_kill_failed(e: &cosca::error::Error) -> String {
 
 fn could_not_ask(e: &cosca::error::Error) -> String {
     format!(
-        "the stop could not ask the daemon to exit: {}; nothing was sent, so the daemon is ended without being asked",
+        "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked",
         Chain(e)
     )
 }
