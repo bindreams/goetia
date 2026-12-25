@@ -12,16 +12,22 @@
 //! launch got there first: a scheduled run can be in flight, or can have taken a pending hold. So a pass
 //! tells what the pid is from the kernel, not from `print`, which lags the launch ([`super::proc`]). The
 //! pid is registered for its exec and exit, and its start time is read at once (it is read of a process
-//! that is still `xpcproxy` too). Then it is told whether the process is the job's launch, before any signal
-//! or follow, and its first exec is waited for ([`super::launch`]): a pid is a number, and what it names can
-//! have changed between `kickstart -p` printing it and goetia reading it. The rule that decides from the reads
-//! is [`launch_of`], with `ta` the time read after the `launchctl debug` process was reaped:
+//! that is still `xpcproxy` too). Then its program's path is read, and `launchctl procinfo` is asked
+//! whether the pid is the job's launch: launchd's own pid-to-job lookup names the launch from the
+//! `xpcproxy` stage on, with no lag, and never a descendant of it, a stranger or a dead pid (KB, "macOS -
+//! launchctl procinfo names a launch's job from the xpcproxy stage on, in every call"). That is asked
+//! before any signal, wait or follow, once per pass: a pid is a number, and what it names can have changed
+//! between `kickstart -p` printing it and goetia reading it. Where the program is `xpcproxy` its first exec
+//! is waited for, and then the state is read, which is only a fact of the launch after the exec. A read by
+//! pid counts only if the watch shows no exit for the pid after it: otherwise the process is gone at that
+//! read. The reads and the rule that decides from them are [`launch_of`], with `ta` the time read after the
+//! `launchctl debug` process was reaped:
 //!
 //! | process | started | the launch is | `run` |
 //! | --- | --- | --- | --- |
 //! | gone at the registration, or at the read of its start | | not known: this run's, or a scheduled run's | ends: [`run_vanished`], in doubt |
-//! | not the job's launch | | another process's: not known whose launch ended | ends: [`run_vanished`], in doubt |
-//! | gone at a later read, or exited before its exec | after `ta` | ours, which ended before goetia could follow it | ends: [`run_ended_unfollowed`] |
+//! | not named by `launchctl procinfo` | | another process's: not known whose launch ended | ends: [`run_vanished`], in doubt |
+//! | gone at the read of its path, exited before its exec, or gone at the read of its state | after `ta` | ours, which ended before goetia could follow it | ends: [`run_ended_unfollowed`] |
 //! | stopped | after `ta` | the one `debug` held | resumes it, and follows it |
 //! | running | after `ta` | our own `kickstart`'s, with no hold | ends: [`run_unfollowed`] |
 //! | gone, as above | at or before `ta` | an older one, that is over | starts another pass |
@@ -60,20 +66,20 @@
 //! [`run_ended_unfollowed`]: crate::backend::launchd::refuse::run_ended_unfollowed
 //! [`run_unfollowed`]: crate::backend::launchd::refuse::run_unfollowed
 
-use std::io::Write;
+use std::ffi::OsStr;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use super::interrupts::{Deferred, Interrupts};
-use super::launch::{FollowOutcome, Seen, kernel, seen, then_of};
 use super::proc;
 use super::watch::{Added, Registered, Watch, Woke};
-use super::{KickstartOutcome, Launchd, Plist, SignalOutcome, never_expires};
+use super::{Kickstarted, Launchd, Plist, SignalOutcome, never_expires};
 use crate::backend::bounded::Reservation;
 use crate::backend::launchd::generate::run_marker;
 use crate::backend::launchd::refuse::{
     run_ended_without_status, run_interrupted, run_lost, run_unresumed, stranded_hold,
 };
-use crate::backend::launchd::state::{Evidence, Launch, PrintedJob, exit_of, launch_of, launch_unknown};
+use crate::backend::launchd::state::{Evidence, Launch, Then, exit_of, launch_of, launch_unknown};
 use crate::backend::{OutputSource, RunHandle};
 use crate::error::{Error, Result};
 use crate::manager::{Budget, Exit, Step, flow, output};
@@ -105,11 +111,7 @@ impl RunHandle for Run {
     /// the run, which may still be going ([`run_lost`]). An exit the kernel reported without a status is
     /// the run's end with its result unknown ([`run_ended_without_status`]).
     fn wait(self) -> Result<Exit> {
-        let exited = never_expires(
-            self.registered
-                .wait(Budget::Unbounded.start())
-                .map_err(|e| run_lost(&self.id, e))?,
-        );
+        let exited = never_expires(self.registered.wait(None).map_err(|e| run_lost(&self.id, e))?);
         match exited.status {
             Some(status) => Ok(exit_of(status)),
             None => Err(run_ended_without_status(&self.id)),
@@ -212,22 +214,16 @@ impl Attempt<'_> {
             .debug_start_suspended(name, reservation)
             .map_err(before_debug)?;
         let issuing = Budget::Unbounded.start();
-        let kickstart = never_expires(
+        let Kickstarted::Confirmed(pid) = never_expires(
             self.launchd
                 .launchctl
                 .kickstart(name, Budget::Unbounded, issuing, Evidence::Queued, reservation)
                 .map_err(strand)?,
-        );
-        let pid = match kickstart {
-            KickstartOutcome::Confirmed(pid) => pid,
-            KickstartOutcome::NoPid => {
-                let why = "launchctl kickstart -p printed no whole pid".to_string();
-                return Err(strand(unestablished(id, why)));
-            }
-            KickstartOutcome::Stalled(job) => {
-                let why = format!("no launch came of launchctl kickstart -p: {}", stall(job));
-                return Err(strand(unestablished(id, why)));
-            }
+        ) else {
+            return Err(strand(unestablished(
+                id,
+                "launchctl kickstart -p printed no whole pid".to_string(),
+            )));
         };
 
         // Registered before anything reads the pid: what happens to it from here on is an event. A pid that
@@ -274,26 +270,75 @@ impl Attempt<'_> {
         }
     }
 
-    /// The [`Launch`] `pid` is: its start time is read at once, and [`then_of`] says what became of it. A pid
-    /// with no process at the start time's read has no start time. The wait for the exec is under no bound: the
-    /// exec, or the exit, is certain to come (measured). A failure is the stranded hold.
+    /// The [`Launch`] `pid` is, from the kernel: its start time is read at once, and [`Self::then_of`] says
+    /// what became of it. A pid with no process at the start time's read has no start time.
     fn read_launch(&self, pid: u32, ta: u64, registered: &Registered, reservation: &mut Reservation) -> Result<Launch> {
+        let Seen::Value(started) = self.seen(registered, || kernel(pid, proc::started))? else {
+            return Err(launch_unknown(self.id, pid));
+        };
+        launch_of(started, self.then_of(pid, registered, reservation)?, ta, self.id, pid)
+    }
+
+    /// What the reads of `pid` show after its start time was read. Its program's path is read together with
+    /// `launchctl procinfo`'s answer to whether it is the job's launch, before anything else: a pid that is
+    /// not is [`Then::Stranger`] and nothing more is read or waited for. Where the program is `xpcproxy`
+    /// its first exec is waited for, under no bound: the exec is certain to come (measured), and from it the
+    /// process is stopped if it is held. A launch that exits before it execs is [`Then::Gone`], with its
+    /// status.
+    fn then_of(&self, pid: u32, registered: &Registered, reservation: &mut Reservation) -> Result<Then> {
         let id = self.id;
         let strand = |e: Error| stranded_hold(id, e);
-        let Seen::Value(started) = seen(registered, || kernel(pid, proc::started)).map_err(strand)? else {
-            return Err(launch_unknown(id, pid));
+        let (path, named) = match self.seen(registered, || {
+            let Some(path) = kernel(pid, proc::path_of)? else {
+                return Ok(None);
+            };
+            let named = self.launchd.launchctl.names_launch(id.as_str(), pid, reservation)?;
+            Ok(Some((path, named)))
+        })? {
+            Seen::Value(read) => read,
+            Seen::Gone(status) => return Ok(Then::Gone(status)),
         };
-        let unbounded = Budget::Unbounded.start();
-        let launchctl = &self.launchd.launchctl;
-        match then_of(launchctl, id, pid, registered, unbounded, reservation).map_err(strand)? {
-            FollowOutcome::Then(then) => launch_of(started, then, ta, id, pid),
-            FollowOutcome::Interrupted(interrupts) => Err(strand(self.interrupted(
-                interrupts,
-                "before goetia resumed or released the launch it waited to exec its program",
-                "a launch may be held and stopped, or a hold pending",
-            ))),
-            FollowOutcome::Expired => unreachable!("a wait under an unbounded deadline never expires"),
+        if !named {
+            return Ok(Then::Stranger);
         }
+        if path.file_name() == Some(OsStr::new("xpcproxy")) {
+            match registered.first_exec().map_err(strand)? {
+                Woke::Exec => {}
+                Woke::Exited(status) => return Ok(Then::Gone(status)),
+                Woke::Interrupted(interrupts) => {
+                    return Err(strand(self.interrupted(
+                        interrupts,
+                        "before goetia resumed or released the launch it waited to exec its program",
+                        "a launch may be held and stopped, or a hold pending",
+                    )));
+                }
+            }
+        }
+        Ok(match self.seen(registered, || kernel(pid, proc::stopped))? {
+            Seen::Value(stopped) => Then::Process { stopped },
+            Seen::Gone(status) => Then::Gone(status),
+        })
+    }
+
+    /// What `reads` say of the pid `registered` watches: [`Seen::Value`] where they count, and
+    /// [`Seen::Gone`] where there is no such process, and where the watch shows an exit of the pid after the
+    /// reads, as the pid may be another process's by then. The exit's status goes with it only where the
+    /// watch has the exit by the time of the check, whichever read it raced; a pid that no read found, and
+    /// no exit has been seen of yet, is gone with no status. The reads are made together and checked once:
+    /// an exit is no later than its event, and until the pid is reaped it names no other process, so a
+    /// check that shows none after the last read covers every read before it. A read that fails is the
+    /// stranded hold.
+    fn seen<T>(&self, registered: &Registered, reads: impl FnOnce() -> Result<Option<T>>) -> Result<Seen<T>> {
+        let id = self.id;
+        let strand = |e: Error| stranded_hold(id, e);
+        let value = reads().map_err(strand)?;
+        if let Some(exited) = registered.exit_kept().map_err(strand)? {
+            return Ok(Seen::Gone(exited.status));
+        }
+        Ok(match value {
+            Some(value) => Seen::Value(value),
+            None => Seen::Gone(None),
+        })
     }
 
     /// Says a scheduled run is in progress, then waits for the launch `registered` to exit, ending on an
@@ -361,19 +406,18 @@ impl Attempt<'_> {
     }
 }
 
-/// What `print` showed of the job that ended a `kickstart` ([`KickstartOutcome::Stalled`]).
-fn stall(job: PrintedJob) -> String {
-    match job {
-        PrintedJob::HeldBack(held) => match held.launch_end() {
-            Some(end) => end.to_string(),
-            None => "launchd holds the job back, and does not say what for".to_string(),
-        },
-        PrintedJob::TearingDown => "launchd is unloading the job".to_string(),
-        PrintedJob::Absent => "launchd no longer has the job loaded".to_string(),
-        PrintedJob::Process(_) | PrintedJob::NoProcess { .. } => {
-            unreachable!("a kickstart is not ended for a job that can still start: {job:?}")
-        }
-    }
+/// What [`Attempt::seen`] made of a read of a pid.
+enum Seen<T> {
+    /// The read counts.
+    Value(T),
+    /// There is no such process, or the watch showed it exit after the read: with the `wait(2)` status the
+    /// watch has for the exit by the time of the check, where it has one.
+    Gone(Option<i32>),
+}
+
+/// What the kernel shows of `pid` through `read`, a read of [`proc`]: its failure said as the run's.
+fn kernel<T>(pid: u32, read: impl FnOnce(u32) -> io::Result<Option<T>>) -> Result<Option<T>> {
+    read(pid).map_err(|source| Error::os(format!("read what the kernel shows of process {pid}"), source))
 }
 
 /// What `run` could not establish of the launch it started, `why`: the start was accepted and its state is
@@ -381,7 +425,10 @@ fn stall(job: PrintedJob) -> String {
 fn unestablished(id: &Id, why: String) -> Error {
     Error::Step {
         what: why,
-        source: Box::new(Error::StartUnconfirmed { id: id.to_string() }),
+        source: Box::new(Error::StartUnconfirmed {
+            id: id.to_string(),
+            ended: None,
+        }),
     }
 }
 

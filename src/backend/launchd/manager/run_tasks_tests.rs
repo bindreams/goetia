@@ -12,13 +12,12 @@ use super::super::interrupts::interrupts_tests::{StandIn, ignore, seen, send_to_
 use super::super::manager_tests::launchd_over;
 use super::super::task::task_tests::{ID, Tree, marked, plists_of, task_spec};
 use super::super::watch::test_hook;
-use super::super::watch::watch_tests::{Held, pending, xpcproxy_in};
-use super::super::{RUN_FIRST_PASS_CALLS, RUN_FIRST_PASS_REQUESTS, START_CALLS, START_REQUESTS};
+use super::super::watch::watch_tests::{Held, pending};
 use super::*;
 use crate::backend::Backend as _;
-use crate::backend::bounded::{self, Fate, Role};
+use crate::backend::bounded::{self, Role};
 use crate::backend::client::ClientError;
-use crate::backend::client::fake::{Entry, Fake, exited, fail, lingering, reply, reply_at};
+use crate::backend::client::fake::{Entry, Fake, exited, fail, reply, reply_at};
 use crate::spec::{DaemonSpec, TaskFields, TaskSpec};
 use crate::testing::base_fields;
 
@@ -289,20 +288,9 @@ fn begin_noting(fake: &Fake, plist: Plist, handed: &mut Reservation, notes: &mut
 /// `begin_run` of `plist` over `fake`, drawing on a reservation made for [`Step::Start`], as `run` does, and
 /// writing its notes to `notes`.
 fn begin_with(fake: &Fake, plist: Plist, notes: &mut dyn std::io::Write) -> Result<Run> {
-    begin_over(launchd_over(fake.clone()), plist, notes)
-}
-
-/// [`begin_with`], where the `xpcproxy` of a launch is the stand-in in `dir` ([`Held::at_xpcproxy`]).
-fn begin_in(dir: &Path, fake: &Fake, plist: Plist, notes: &mut dyn std::io::Write) -> Result<Run> {
-    let mut mgr = launchd_over(fake.clone());
-    mgr.launchctl.xpcproxy = xpcproxy_in(dir);
-    begin_over(mgr, plist, notes)
-}
-
-fn begin_over(mgr: Launchd, plist: Plist, notes: &mut dyn std::io::Write) -> Result<Run> {
+    let mgr = launchd_over(fake.clone());
     let mut handed = mgr.reserve(&[Step::Start], Budget::Immediate).expect("reserve");
-    let _turn = serial();
-    mgr.begin_run(plist, &mut handed, notes)
+    begin_noting(fake, plist, &mut handed, notes)
 }
 
 /// `begin_run` of `plist` over `fake`, drawing on `handed`.
@@ -788,26 +776,22 @@ fn our_launch_that_is_gone_at_the_registration_is_in_doubt_too() {
     fake.assert_spent("nothing was sent after the kickstart");
 }
 
-/// A launch whose program is `xpcproxy` is waited for its exec before it is read. Its exec comes as `procinfo`
-/// names it, which is asked as its arguments do not name the job, and the program it
-/// execs goes on running until the note says the run waits for it: it is a run in flight, and
+/// A launch whose program is `xpcproxy` is waited for its exec before it is read. It is answered as the
+/// call that names it returns, so its exec comes after, or before, the registration, and the program it
+/// execs goes on running until the note says the run waits for it: either way it is a run in flight, and
 /// the run goes on to its own launch.
 #[skuld::test]
 fn an_xpcproxy_launch_that_execs_is_read_after_the_exec_and_the_run_goes_on() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let proxy = Launched::of(Held::at_xpcproxy(
-        dir.path(),
-        "another-job",
-        "read _; exec /bin/sh -c 'read _'",
-    ));
+    let proxy = Launched::of(Held::at_xpcproxy(dir.path(), "read _; exec /bin/sh -c 'read _'"));
     let a = proxy.pid();
     let (answered, ended) = (proxy.clone(), proxy.clone());
     let (kick, ours) = our_launch(0);
     let fake = Fake::new([
         print(IDLE),
         debug(),
-        kickstart(a),
-        procinfo(a).then(move || answered.advance()),
+        kickstart(a).then(move || answered.advance()),
+        procinfo(a),
         debug_exiting(37),
         kick,
         procinfo_of(&ours),
@@ -816,8 +800,7 @@ fn an_xpcproxy_launch_that_execs_is_read_after_the_exec_and_the_run_goes_on() {
     let tree = Tree::new();
     let mut notes = Noting::on_write(move || ended.release());
 
-    let run = begin_in(dir.path(), &fake, snapshot(&tree, None), &mut notes)
-        .unwrap_or_else(|e| panic!("begin_run failed: {e}"));
+    let run = begin_with(&fake, snapshot(&tree, None), &mut notes).unwrap_or_else(|e| panic!("begin_run failed: {e}"));
 
     fake.assert_spent("the second pass followed the first");
     assert_eq!(notes.text(), NOTE, "the exec'd program is a run in flight");
@@ -910,7 +893,7 @@ fn a_launch_that_ends_during_the_procinfo_is_gone_at_the_read() {
 fn our_launch_that_exits_before_its_exec_ended_before_goetia_could_follow_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let at = dir.path().to_path_buf();
-    let (kick, launched) = kickstart_launching(move || Held::at_xpcproxy(&at, "another-job", "read _; exit 3"));
+    let (kick, launched) = kickstart_launching(move || Held::at_xpcproxy(&at, "read _; exit 3"));
     let releasing = launched.clone();
     let fake = Fake::new([
         print(IDLE),
@@ -920,13 +903,11 @@ fn our_launch_that_exits_before_its_exec_ended_before_goetia_could_follow_it() {
     ]);
     let tree = Tree::new();
 
-    let mut notes = Vec::new();
-
-    let run = begin_in(dir.path(), &fake, snapshot(&tree, None), &mut notes);
+    let (run, notes) = begin(&fake, snapshot(&tree, None));
 
     assert_ended_unfollowed(&run.err().expect("the launch ended"));
     fake.assert_spent("nothing was sent after the procinfo");
-    assert!(notes.is_empty(), "nothing was waited for");
+    assert_eq!(notes, "", "nothing was waited for");
 }
 
 // Reservations ========================================================================================================
@@ -949,8 +930,8 @@ fn a_later_pass_makes_its_own_reservation_and_the_first_draws_only_what_it_was_h
         sigcont_ending(&ours),
     ]);
     let tree = Tree::new();
-    // The load's read, `debug`, `kickstart -p`, its reads and `procinfo`: five calls, two requests.
-    let mut handed = Reservation::make(2, 5 * Role::COUNTED_FILES).expect("a reservation");
+    // The load's read, `debug`, `kickstart -p` and `procinfo`: four calls, two requests.
+    let mut handed = Reservation::make(2, 4 * Role::COUNTED_FILES).expect("a reservation");
 
     let run = begin_noting(&fake, snapshot(&tree, None), &mut handed, &mut notes);
 
@@ -968,7 +949,7 @@ fn a_later_pass_that_cannot_reserve_returns_the_stranded_hold_error() {
     let (a, mut notes) = in_flight_ending();
     let fake = Fake::new([print(IDLE), debug(), kickstart(a), procinfo(a)]);
     let tree = Tree::new();
-    let mut handed = Reservation::make(2, 5 * Role::COUNTED_FILES).expect("a reservation");
+    let mut handed = Reservation::make(2, 4 * Role::COUNTED_FILES).expect("a reservation");
     let _short = bounded::test_hook::temp_files(0);
 
     let run = begin_noting(&fake, snapshot(&tree, None), &mut handed, &mut notes);
@@ -983,8 +964,8 @@ fn a_later_pass_that_cannot_reserve_returns_the_stranded_hold_error() {
 }
 
 /// The longest first pass: the load that is refused and reads again (three calls, one request), then
-/// `debug`, `kickstart -p` and the reads it was ready to make, `procinfo` and `SIGCONT`. It stays within what
-/// `run` reserves for a start.
+/// `debug`, `kickstart -p`, `procinfo` and `SIGCONT`. It stays within what `run` reserves for a start, and
+/// uses 7 calls and 4 requests of it.
 #[skuld::test]
 fn begin_run_draws_no_more_than_a_start_reserves() {
     let (kick, ours) = our_launch(0);
@@ -1012,11 +993,8 @@ fn begin_run_draws_no_more_than_a_start_reserves() {
     fake.assert_spent("the longest first pass");
     assert_eq!(
         bounded::test_hook::left(&handed),
-        (
-            START_REQUESTS - RUN_FIRST_PASS_REQUESTS,
-            (START_CALLS - RUN_FIRST_PASS_CALLS) * Role::COUNTED_FILES
-        ),
-        "what a start reserves, less the first pass"
+        (0, 3 * Role::COUNTED_FILES),
+        "a start reserves 4 requests and 10 calls"
     );
 }
 
@@ -1198,26 +1176,6 @@ fn a_debug_failure_on_a_later_pass_names_the_stranded_hold() {
 
     assert_stranded(&e, "a later pass's debug that failed");
     fake.assert_spent("nothing was sent after the failed debug");
-}
-
-/// `kickstart -p` of a job launchd holds back never returns, and nor would the `run`.
-#[skuld::test]
-fn a_run_whose_kickstart_meets_a_penalty_box_is_the_stranded_hold() {
-    let boxed = include_str!("../testdata/goetia.probe.ltq.q1a.missing.never.1.print-boxed.txt");
-    let tree = Tree::new();
-    let (kickstart, ended) = lingering(&["kickstart", "-p", &target()], []);
-    let fake = Fake::new([print(IDLE), debug(), kickstart, print(boxed)]);
-
-    let e = failed(&fake, snapshot(&tree, None));
-
-    assert_stranded(&e, "a job held back");
-    assert_eq!(ended.fate(), Some(Fate::Kill));
-    assert!(e.is_indeterminate(), "{e:?}");
-    let said = e.report().to_string();
-    let waits_for = "launchd waits for /private/tmp/ltq/goetia.probe.ltq.q1a.missing.never.1/program to be an \
-                     executable file";
-    assert!(said.contains(waits_for), "{said}");
-    fake.assert_spent("nothing was sent after the kickstart was ended");
 }
 
 /// A `kickstart -p` that prints no whole pid cannot be followed, and it may have started a launch: the
@@ -1458,18 +1416,21 @@ fn a_failed_begin_run_restores_the_signal_handlers() {
 fn an_interrupt_while_waiting_for_xpcproxy_is_the_stranded_hold_and_starts_nothing() {
     let stand_in = StandIn::install();
     let dir = tempfile::tempdir().expect("tempdir");
-    let proxy = Held::at_xpcproxy(dir.path(), ID, "read _");
-    let fake = Fake::new([print(IDLE), debug(), kickstart(proxy.pid()).then(interrupt)]);
+    let proxy = Held::at_xpcproxy(dir.path(), "read _");
+    let fake = Fake::new([
+        print(IDLE),
+        debug(),
+        kickstart(proxy.pid()).then(interrupt),
+        procinfo(proxy.pid()),
+    ]);
     let tree = Tree::new();
 
-    let mut notes = Vec::new();
-
-    let result = begin_in(dir.path(), &fake, snapshot(&tree, None), &mut notes);
+    let (result, notes) = begin(&fake, snapshot(&tree, None));
 
     let e = result.err().expect("the wait ended on the interrupt");
     assert_interrupted(&e, "an interrupt at xpcproxy");
     fake.assert_spent("nothing was sent after the interrupt");
-    assert!(notes.is_empty());
+    assert_eq!(notes, "");
     assert_eq!(stand_in.seen(), 1, "the interrupt is re-raised once begin_run returns");
 }
 

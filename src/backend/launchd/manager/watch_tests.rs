@@ -2,13 +2,13 @@
 //! Nothing here needs root, launchd or a file outside the process.
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::os::unix::process::CommandExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::Duration;
 
 use super::super::interrupts::interrupts_tests::{Blocking, Receiver, StandIn, ignore, mark_thread, send_to_process};
 use super::*;
+use crate::manager::Budget;
 
 /// A child that exits `code` once its stdin closes: alive, and so watchable, until the test says. The
 /// stop tests use it as the run a task's job has.
@@ -82,13 +82,12 @@ impl Held {
         }
     }
 
-    /// A child that runs [`xpcproxy_in`]`(dir)`, as the process of a launch runs launchd's until it execs, with
-    /// the one argument `argument`, which for a launch is its job's label. It is a copy of `/bin/bash` that runs
-    /// `script`, from a file of the argument's name in `dir`, which must outlive it. Not `/bin/sh`, which on macOS
-    /// is a stub that execs the selected shell, so the process would stop being `xpcproxy` at once. The copy is
+    /// A child whose program is named `xpcproxy`, as the process of a launch is until it execs: a copy of
+    /// `/bin/bash` in `dir`, which must outlive it, running `script`. Not `/bin/sh`, which on macOS is a
+    /// stub that execs the selected shell, so the process would stop being `xpcproxy` at once. The copy is
     /// signed again: macOS kills one that has the signature of the system's.
-    pub(in crate::backend::launchd::manager) fn at_xpcproxy(dir: &Path, argument: &str, script: &str) -> Held {
-        let copy = xpcproxy_in(dir);
+    pub(in crate::backend::launchd::manager) fn at_xpcproxy(dir: &Path, script: &str) -> Held {
+        let copy = dir.join("xpcproxy");
         std::fs::copy("/bin/bash", &copy).expect("copy /bin/bash");
         let signed = Command::new("/usr/bin/codesign")
             .args(["--force", "--sign", "-"])
@@ -96,8 +95,7 @@ impl Held {
             .output()
             .expect("run codesign");
         assert!(signed.status.success(), "sign the copy: {signed:?}");
-        std::fs::write(dir.join(argument), format!("echo up; {script}")).expect("write the script");
-        Held::spawned(Command::new(&copy).arg0("xpcproxy").arg(argument).current_dir(dir))
+        Held::spawned(Command::new(&copy).args(["-c", &format!("echo up; {script}")]))
     }
 
     /// A child that ignores SIGTERM, as a run that does not answer it: it ends of SIGKILL, or of its stdin
@@ -158,15 +156,10 @@ impl Drop for Held {
     }
 }
 
-/// The program of [`Held::at_xpcproxy`] in `dir`, as the kernel names it: with no symlink in it.
-pub(in crate::backend::launchd::manager) fn xpcproxy_in(dir: &Path) -> PathBuf {
-    dir.canonicalize().expect("the directory").join("xpcproxy")
-}
-
 /// How long a test waits for an exit event that is due before it calls the event lost: the failure bound
 /// of an external event, surfaced as a test failure. A passing test never waits for it.
-fn failure_bound() -> Deadline {
-    Budget::Bounded(Duration::from_secs(60)).start()
+fn failure_bound() -> Option<Deadline> {
+    Some(Budget::Bounded(Duration::from_secs(60)).start())
 }
 
 fn watch() -> Watch {
@@ -183,19 +176,11 @@ fn registered(watch: &Watch, pid: u32) -> Registered {
 
 /// The `wait(2)` status of the exit `registered` waits for, which must have one; `None` iff `deadline`
 /// expired first.
-fn status_of(registered: Registered, deadline: Deadline) -> Option<i32> {
+fn status_of(registered: Registered, deadline: Option<Deadline>) -> Option<i32> {
     registered
         .wait(deadline)
         .expect("wait")
         .map(|exited| exited.status.expect("a status"))
-}
-
-/// What ends the wait of `registered` for its first exec, under no bound.
-fn first_exec(registered: &Registered) -> Woke {
-    registered
-        .first_exec(Budget::Unbounded.start())
-        .expect("first_exec")
-        .expect("a wait under no bound never expires")
 }
 
 /// How many events `queue` holds now, which it gives up: a poll that blocks for none.
@@ -279,7 +264,7 @@ fn wait_with_an_expired_deadline_is_none() {
     let child = Held::new(0);
     let registered = registered(&watch, child.pid());
 
-    assert_eq!(status_of(registered, Budget::Immediate.start()), None);
+    assert_eq!(status_of(registered, Some(Budget::Immediate.start())), None);
 }
 
 /// An exit that is already queued is reported past a deadline that has expired, as a poll.
@@ -290,7 +275,7 @@ fn an_exit_already_queued_is_reported_under_an_expired_deadline() {
     let registered = registered(&watch, child.pid());
     child.finish();
 
-    assert_eq!(status_of(registered, Budget::Immediate.start()), Some(2 << 8));
+    assert_eq!(status_of(registered, Some(Budget::Immediate.start())), Some(2 << 8));
 }
 
 #[skuld::test]
@@ -400,7 +385,7 @@ fn interruptible() -> (StandIn, Watch) {
 }
 
 /// `pid` registered as a launch, which must be alive.
-pub(in crate::backend::launchd::manager) fn launched(watch: &Watch, pid: u32) -> Registered {
+fn launched(watch: &Watch, pid: u32) -> Registered {
     match watch.add_launch(pid).expect("add_launch") {
         Added::Watching(registered) => registered,
         Added::Gone => panic!("process {pid} is gone, and it was held alive"),
@@ -421,23 +406,12 @@ fn a_launch_reports_its_first_exec_and_keeps_its_exit() {
     let registered = launched(&watch, child.pid());
     child.finish();
 
-    assert!(matches!(first_exec(&registered), Woke::Exec));
+    assert!(matches!(registered.first_exec().expect("first_exec"), Woke::Exec));
 
     assert!(
         matches!(registered.exit().expect("exit"), Woke::Exited(Some(status)) if status == 3 << 8),
         "the exit was kept"
     );
-}
-
-#[skuld::test]
-fn a_wait_for_an_exec_that_does_not_come_ends_at_its_deadline() {
-    let watch = watch();
-    let child = Held::new(0);
-    let registered = launched(&watch, child.pid());
-
-    let woke = registered.first_exec(Budget::Immediate.start()).expect("first_exec");
-
-    assert!(woke.is_none());
 }
 
 /// A launch that exits without an exec is reported as its exit.
@@ -448,7 +422,7 @@ fn a_launch_that_exits_without_an_exec_is_its_exit() {
     let registered = launched(&watch, child.pid());
     child.finish();
 
-    assert!(matches!(first_exec(&registered), Woke::Exited(Some(status)) if status == 2 << 8));
+    assert!(matches!(registered.first_exec().expect("first_exec"), Woke::Exited(Some(status)) if status == 2 << 8));
 }
 
 /// A registration made for a launch is still a registration of one pid, deleted on drop: the exec and the
@@ -473,7 +447,10 @@ fn an_interrupt_recorded_before_a_wait_ends_it_before_it_blocks() {
     let registered = launched(&watch, child.pid());
     raise_interrupt();
 
-    assert!(matches!(first_exec(&registered), Woke::Interrupted(_)));
+    assert!(matches!(
+        registered.first_exec().expect("first_exec"),
+        Woke::Interrupted(_)
+    ));
     assert!(matches!(registered.exit().expect("exit"), Woke::Interrupted(_)));
 }
 
@@ -492,7 +469,10 @@ fn an_interrupt_wins_over_an_exec_and_an_exit_that_were_kept() {
     );
     raise_interrupt();
 
-    assert!(matches!(first_exec(&registered), Woke::Interrupted(_)));
+    assert!(matches!(
+        registered.first_exec().expect("first_exec"),
+        Woke::Interrupted(_)
+    ));
     assert!(matches!(registered.exit().expect("exit"), Woke::Interrupted(_)));
 }
 
@@ -674,5 +654,5 @@ fn a_poll_keeps_the_exec_for_the_wait_for_it() {
 
     assert!(registered.exit_kept().expect("poll").is_some());
 
-    assert!(matches!(first_exec(&registered), Woke::Exec));
+    assert!(matches!(registered.first_exec().expect("first_exec"), Woke::Exec));
 }

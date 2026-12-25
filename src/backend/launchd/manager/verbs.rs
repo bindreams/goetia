@@ -42,8 +42,7 @@ pub(super) fn quiet(id: &Id, print: &TaskPrint) -> Result<Quiet> {
 impl Launchd {
     /// Loads the job from where its plist is, waiting out one that is being torn down, then a plain
     /// `launchctl kickstart system/<id>`: no `-p`, so the pid is not waited for, and no state read
-    /// before it, so no budget is read. The CLI refuses `--timeout` per id for a task. A job launchd holds back
-    /// is `Ok` too: the start only requests a run.
+    /// before it, so no budget is read. The CLI refuses `--timeout` per id for a task.
     pub(super) fn start_task(&self, snapshot: Plist, reservation: &mut Reservation) -> Result<()> {
         let path = snapshot.job()?.location.path.clone();
         let id = snapshot.id.as_str();

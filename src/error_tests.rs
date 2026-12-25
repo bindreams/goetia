@@ -58,7 +58,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             path: PathBuf::new(),
             found: Occupant::File,
         },
-        Error::StartUnconfirmed { id: id() },
+        Error::StartUnconfirmed { id: id(), ended: None },
         Error::StopUnconfirmed {
             id: id(),
             shown: String::new(),
@@ -175,7 +175,9 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         },
         Error::NotStarted {
             id: id(),
-            account: StartAccount::Launch(LaunchEnd::BeforeExec { status: None }),
+            account: StartAccount::Launch(LaunchEnd::AwaitsProgram {
+                path: PathBuf::from("/opt/x"),
+            }),
         },
         Error::LoadedJob {
             id: id(),
@@ -990,16 +992,6 @@ fn report_of_a_launch_that_never_ran_its_program() {
             },
             "launchd waits for the account `frp` to exist",
         ),
-        (
-            LaunchEnd::BeforeExec {
-                status: Some(Exit::Code(78)),
-            },
-            "the launch ended with exit code 78 before it ran the program",
-        ),
-        (
-            LaunchEnd::BeforeExec { status: None },
-            "the launch ended before it ran the program",
-        ),
     ];
     for (end, said) in cases {
         let failed = Error::NotStarted {
@@ -1061,8 +1053,17 @@ fn a_log_tail_changes_nothing_of_the_failure_it_is_added_to() {
 #[skuld::test]
 fn report_of_a_start_whose_state_is_not_established() {
     assert_eq!(
-        Error::StartUnconfirmed { id: id() }.report().to_string(),
+        Error::StartUnconfirmed { id: id(), ended: None }.report().to_string(),
         "`x` may not have started: the manager accepted the start, but its state is not established"
+    );
+    let cannot_tell = Error::StartUnconfirmed {
+        id: id(),
+        ended: Some(Exit::Code(78)),
+    };
+    assert_eq!(
+        cannot_tell.report().to_string(),
+        "`x` may not have started: its launch ended with exit code 78, which launchd also leaves when it cannot run \
+         the program (a missing interpreter or `cwd`)"
     );
 }
 
