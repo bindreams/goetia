@@ -39,7 +39,7 @@ pub(crate) fn run(
     err: &mut EscapedStream<'_>,
 ) -> ExitCode {
     let spec = match load_and_warn(&args.file, err) {
-        Ok(spec) => spec,
+        Ok(manifest) => manifest.spec,
         Err(e) => {
             print_error(err, None, &e);
             return ExitCode::Error;

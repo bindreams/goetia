@@ -78,7 +78,7 @@ pub(crate) fn run(
 
 fn show_from_file(file: &Path, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     let spec = match load_and_warn(file, err) {
-        Ok(spec) => spec,
+        Ok(manifest) => manifest.spec,
         Err(e) => {
             print_error(err, None, &e);
             return ExitCode::Error;
