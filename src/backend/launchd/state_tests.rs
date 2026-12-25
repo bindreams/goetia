@@ -632,12 +632,12 @@ fn printed_job_reads_each_edited_body() {
         (
             "an end by a reason",
             with_end("last exit reason = OS_REASON_DYLD"),
-            ended(Some(End::Reason("OS_REASON_DYLD".to_string()))),
+            ended(Some(End::Other("OS_REASON_DYLD".to_string()))),
         ),
         (
             "an end with no code",
             with_end("last exit code = (abandoned)"),
-            ended(Some(End::NoCode("(abandoned)".to_string()))),
+            ended(Some(End::Other("(abandoned)".to_string()))),
         ),
         (
             "an end by a signal",
@@ -773,8 +773,7 @@ fn a_start_that_waits_decides_from_what_print_shows() {
     let scheduled: Shown = |past| NoProcess { past, stopped: false };
     let code = |n| Some(End::Exit(Exit::Code(n)));
     let signal = |n| Some(End::Exit(Exit::Signal(n)));
-    let reason = |words: &str| Some(End::Reason(words.to_string()));
-    let no_code = |words: &str| Some(End::NoCode(words.to_string()));
+    let words = |words: &str| Some(End::Other(words.to_string()));
     let other_end = |words: &str| Done(StartVerdict::OtherEnd(words.to_string()));
 
     let launches = [
@@ -796,10 +795,10 @@ fn a_start_that_waits_decides_from_what_print_shows() {
         (launching, code(3), ReadAgain, started()),
         (launching, signal(9), ReadAgain, started()),
         (launching, code(78), ReadAgain, cannot_run()),
-        (launching, reason("OS_REASON_DYLD"), ReadAgain, started()),
+        (launching, words("OS_REASON_DYLD"), ReadAgain, started()),
         (
             launching,
-            reason("OS_REASON_EXEC"),
+            words("OS_REASON_EXEC"),
             ReadAgain,
             other_end("OS_REASON_EXEC"),
         ),
@@ -808,21 +807,29 @@ fn a_start_that_waits_decides_from_what_print_shows() {
         // A signal of that number is no exit code.
         (stopped, signal(78), Reload, started()),
         (stopped, code(78), Reload, cannot_run()),
-        (stopped, reason("OS_REASON_DYLD"), Reload, started()),
+        (stopped, words("OS_REASON_DYLD"), Reload, started()),
         (
             stopped,
-            reason("OS_REASON_CODESIGNING"),
+            words("OS_REASON_CODESIGNING"),
             Reload,
             other_end("OS_REASON_CODESIGNING"),
         ),
-        (stopped, reason("OS_REASON_EXEC"), Reload, other_end("OS_REASON_EXEC")),
-        (stopped, no_code("(abandoned)"), Reload, other_end("(abandoned)")),
+        (stopped, words("OS_REASON_EXEC"), Reload, other_end("OS_REASON_EXEC")),
+        // launchd does not word every reason `OS_REASON_...`.
+        (stopped, words("(unknown)"), Reload, other_end("(unknown)")),
+        (
+            stopped,
+            words("EXEC_EXIT_REASON_FAIRPLAY_DECRYPT"),
+            Reload,
+            other_end("EXEC_EXIT_REASON_FAIRPLAY_DECRYPT"),
+        ),
+        (stopped, words("(abandoned)"), Reload, other_end("(abandoned)")),
         (scheduled, code(0), ReadAgain, started()),
         (scheduled, code(3), ReadAgain, started()),
         (scheduled, signal(9), ReadAgain, started()),
         (scheduled, code(78), ReadAgain, cannot_run()),
-        (scheduled, reason("OS_REASON_DYLD"), ReadAgain, started()),
-        (scheduled, no_code("(abandoned)"), ReadAgain, other_end("(abandoned)")),
+        (scheduled, words("OS_REASON_DYLD"), ReadAgain, started()),
+        (scheduled, words("(abandoned)"), ReadAgain, other_end("(abandoned)")),
     ];
     for (shown, ended, before, since) in launches {
         for restart in RESTARTS {

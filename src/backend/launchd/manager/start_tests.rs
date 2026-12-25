@@ -441,7 +441,8 @@ fn a_launch_since_the_load_decides_the_start() {
 }
 
 /// launchd says neither a code nor a signal of a launch that the system ended, for a missing library or a bad signature
-/// among others. No later read would show more, so it decides, under `--no-timeout` too.
+/// among others. No later read would show more, so it decides, under `--no-timeout` too: dyld's reason as a start, any
+/// other as unconfirmed.
 #[skuld::test]
 fn a_launch_that_ended_with_no_code_or_signal_decides_the_start() {
     for restart in RESTARTS {
@@ -454,6 +455,11 @@ fn a_launch_that_ended_with_no_code_or_signal_decides_the_start() {
         for (line, said) in [
             ("last exit reason = OS_REASON_EXEC", "OS_REASON_EXEC"),
             ("last exit reason = OS_REASON_CODESIGNING", "OS_REASON_CODESIGNING"),
+            (
+                "last exit reason = EXEC_EXIT_REASON_FAIRPLAY_DECRYPT",
+                "EXEC_EXIT_REASON_FAIRPLAY_DECRYPT",
+            ),
+            ("last exit reason = (unknown)", "(unknown)"),
             ("last exit code = (abandoned)", "(abandoned)"),
             ("last exit code = (failed reap)", "(failed reap)"),
         ] {

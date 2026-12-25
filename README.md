@@ -2201,8 +2201,9 @@ confirms differs:
   script or the `cwd` is missing, and a program can exit with 78 too. So a start
   whose launch ends with 78 is unconfirmed (exit `4`), and the error names the
   code. A program that stops because a library is missing did start. If launchd
-  gives a reason that does not tell whether the program ran, such as its
-  signature, the start is unconfirmed (exit `4`), and the error names the reason.
+  gives any other reason in place of a code or a signal, that does not tell
+  whether the program ran: the start is unconfirmed (exit `4`), and the error
+  names the reason.
 
 ### When a start fails
 

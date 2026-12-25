@@ -73,8 +73,8 @@ pub(crate) fn has_process(print_body: &str) -> Option<u32> {
 /// [`Exit::Code`], where a code with a name has it after a colon (`78: EX_CONFIG`), and
 /// `last terminating signal = Terminated: 15` (the signal's name, a colon, its number) is
 /// [`Exit::Signal`]. `None` before the first exit (`last exit code = (never exited)`), and
-/// for a body with neither line. `print` has one of the two lines at a time, and while a run is in
-/// flight (a `pid` line) it holds the run before's.
+/// for a body with neither line. `print` has one line for an end: one of these two, or `last exit reason`, which this
+/// does not read. While a run is in flight (a `pid` line) it holds the run before's.
 pub(crate) fn last_result(print_body: &str) -> Option<Exit> {
     if let Some(code) = find_field(print_body, "last exit code") {
         return code.split(':').next()?.trim().parse().ok().map(Exit::Code);
@@ -106,15 +106,13 @@ impl PenaltyBox {
     }
 }
 
-/// How a launch ended, in the one line that `launchctl print` has for it. The last two hold launchd's words.
+/// How a launch ended, in the one line that `launchctl print` has for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum End {
     Exit(Exit),
-    /// `last exit reason = <OS_REASON_...>`: the system ended the process, for a missing library or a bad signature
-    /// among others.
-    Reason(String),
-    /// `last exit code = (abandoned)`, or another that is no number.
-    NoCode(String),
+    /// Neither a code nor a signal, in launchd's words: the `last exit reason`, or a `last exit code` that is no
+    /// number, such as `(abandoned)`.
+    Other(String),
 }
 
 impl End {
@@ -124,10 +122,10 @@ impl End {
             return Some(End::Exit(exit));
         }
         if let Some(reason) = find_field(print_body, "last exit reason") {
-            return Some(End::Reason(reason.trim().to_string()));
+            return Some(End::Other(reason.trim().to_string()));
         }
         let words = find_field(print_body, "last exit code")?.trim();
-        (words != "(never exited)").then(|| End::NoCode(words.to_string()))
+        (words != "(never exited)").then(|| End::Other(words.to_string()))
     }
 
     /// What a start makes of a launch that ended so.
@@ -135,8 +133,8 @@ impl End {
         match self {
             End::Exit(Exit::Code(CANNOT_RUN)) => StartVerdict::ExitCode78,
             End::Exit(_) => StartVerdict::Started,
-            End::Reason(words) if !BEFORE_OR_AFTER_EXEC.contains(&words.as_str()) => StartVerdict::Started,
-            End::Reason(words) | End::NoCode(words) => StartVerdict::OtherEnd(words.clone()),
+            End::Other(words) if words == OS_REASON_DYLD => StartVerdict::Started,
+            End::Other(words) => StartVerdict::OtherEnd(words.clone()),
         }
     }
 }
@@ -396,9 +394,9 @@ pub(crate) enum StartVerdict {
 /// exits with `EX_CONFIG`. A program can exit with it too.
 const CANNOT_RUN: i32 = 78;
 
-/// The reasons that do not tell whether the exec succeeded. A bad signature can end a process within its exec. That is
-/// not measured: GitHub's macOS runners have System Integrity Protection off.
-const BEFORE_OR_AFTER_EXEC: [&str; 2] = ["OS_REASON_EXEC", "OS_REASON_CODESIGNING"];
+/// The one reason that shows the exec succeeded: dyld runs after the exec, so it fails there too, for a missing library
+/// for example.
+const OS_REASON_DYLD: &str = "OS_REASON_DYLD";
 
 /// What a start that waits does after a `print` that shows `job`. `asked` is what it has asked for so far. The first
 /// row that fits is the step:
@@ -408,8 +406,8 @@ const BEFORE_OR_AFTER_EXEC: [&str; 2] = ["OS_REASON_EXEC", "OS_REASON_CODESIGNIN
 /// | runs its program | started | started |
 /// | a new end by a signal, or by a code other than [`CANNOT_RUN`] | started | started |
 /// | the new end [`CANNOT_RUN`] | exit code 78 | exit code 78 |
-/// | a new end by a reason, other than [`BEFORE_OR_AFTER_EXEC`] | started | started |
-/// | a new end by one of those, or with no code | other end | other end |
+/// | a new end by [`OS_REASON_DYLD`] | started | started |
+/// | any other new end without a code or signal | other end | other end |
 /// | newly held back for its program or account | not started, with that reason | the same |
 /// | newly held back, unexplained | held back | held back |
 /// | going away, or absent | unloaded | unloaded |
