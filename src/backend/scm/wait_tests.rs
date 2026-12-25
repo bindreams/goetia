@@ -2363,7 +2363,7 @@ fn a_missing_account_is_named_when_the_starts_time_is_spent() {
     let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
     let mut fake = FakeScm::new([]).rejecting_start(1069);
     let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer).unwrap_err();
-    let spent = Budget::Bounded(Duration::ZERO).start();
+    let spent = Budget::Bounded(std::time::Duration::ZERO).start();
 
     let err = Runs::default().diagnosed(err, &answer, spent, || Some(AccountKey::Name("ghost".to_owned())));
 
