@@ -1930,7 +1930,7 @@ fn dry_run_reports_a_host_error() {
     );
 
     assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
-    assert!(err.contains("no shim provider configured"), "stderr:\n{err}");
+    assert!(err.contains("No shim provider configured"), "stderr:\n{err}");
 }
 
 /// The `list`/`status`/`show`/`diff` partitioning helper must warn about an
