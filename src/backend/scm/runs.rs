@@ -69,7 +69,7 @@ use super::dir::{Dir, ParentDir, SHARE_ALL};
 use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
 use super::shim::acl::{Descriptor, FolderCheck, Judged};
 use super::sid::{Sid, distinct};
-use crate::error::{Error, Hint, OwnFolderKind, Result, advised};
+use crate::error::{Error, Hint, OwnFolderKind, Result, advised, force_install};
 use crate::spec::Id;
 
 use super::instance::InstanceId;
@@ -144,7 +144,8 @@ pub(crate) const UNFINISHED_CHANGE: &str = "an install or uninstall of it is und
 /// The hint of [`UNFINISHED_CHANGE`]: only an install or an uninstall of `id` finishes it.
 pub(crate) fn finish_change(id: &str) -> Hint<'static> {
     Hint::new(format!(
-        "If nothing is doing that now, run `goetia daemon install --force` or `goetia daemon uninstall {id}`"
+        "If nothing is doing that now, run {} or `goetia daemon uninstall {id}`",
+        force_install(id)
     ))
 }
 

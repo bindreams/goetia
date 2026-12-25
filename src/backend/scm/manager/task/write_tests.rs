@@ -3444,8 +3444,9 @@ fn arming_is_refused_naming(snapshot: &TaskSnapshot, armed: bool, registered: &s
     assert!(
         text.ends_with(&format!(
             "`{}` is registered for `{registered}`, which is not the account its user names now. Run `goetia daemon \
-             install --force` to register the task for the account its `user:` names. If that account does not exist, \
+             install --force` with the manifest of `{}` to register the task for the account its `user:` names. If that account does not exist, \
              change `user:` first",
+            id(),
             id()
         )),
         "{text}"
@@ -3814,7 +3815,7 @@ fn arming_is_refused_while_the_marker_stands(armed: bool) {
     assert!(
         text.ends_with(
             "`nightly`: an install or uninstall of it is under way or did not finish. If nothing is doing that now, \
-             run `goetia daemon install --force` or `goetia daemon uninstall nightly`"
+             run `goetia daemon install --force` with the manifest of `nightly` or `goetia daemon uninstall nightly`"
         ),
         "{text}"
     );

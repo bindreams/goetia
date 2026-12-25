@@ -72,7 +72,7 @@ fn a_run_refused_for_a_disabled_task_names_the_cause_and_both_remedies() {
     assert_eq!(
         said.hints(),
         [crate::error::Hint::new(
-            "If nothing is doing that now, run `goetia daemon install --force` or `goetia daemon uninstall x`"
+            "If nothing is doing that now, run `goetia daemon install --force` with the manifest of `x` or `goetia daemon uninstall x`"
         )]
     );
     assert!(com_code(&said) == Some(SCHED_E_TASK_DISABLED), "the cause is kept");

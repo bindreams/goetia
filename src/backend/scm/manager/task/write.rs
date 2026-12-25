@@ -39,7 +39,7 @@ use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::sid::{Sid, distinct, sid_from_parts, try_sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token};
 use crate::backend::{EnableOutcome, Identity, InstalledService, WriteOutcome};
-use crate::error::{AccountFault, Error, Hint, Result, advised};
+use crate::error::{AccountFault, Error, Hint, Result, advised, force_install};
 use crate::manager::{RunInFlight, State};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
@@ -470,8 +470,11 @@ fn registered_for_another_account(id: &Id, registered: &str) -> std::io::Error {
     advised(
         std::io::ErrorKind::Other,
         format!("`{id}` is registered for `{registered}`, which is not the account its user names now"),
-        "Run `goetia daemon install --force` to register the task for the account its `user:` names. If that account \
-         does not exist, change `user:` first",
+        format!(
+            "Run {} to register the task for the account its `user:` names. If that account does not exist, change \
+             `user:` first",
+            force_install(id.as_str())
+        ),
     )
 }
 

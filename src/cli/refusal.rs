@@ -11,7 +11,7 @@ use std::ops::ControlFlow;
 use super::ExitCode;
 use super::support::print_line;
 use crate::decide::{self, Outcome, Recovery, note_after};
-use crate::error::{EscapedStream, Hint, Reason, Sink};
+use crate::error::{EscapedStream, Hint, Reason, Sink, force_install};
 use crate::message::{Label, Message};
 use crate::spec::Id;
 
@@ -93,7 +93,7 @@ impl Lines<'_> {
             Mood::Done => "the install changed nothing",
             Mood::Would => "an install would refuse",
         };
-        let overwrite = Hint::new("`goetia daemon install --force` overwrites it");
+        let overwrite = Hint::new(format!("{} overwrites it", force_install(self.id.as_str())));
         self.print_error(
             err,
             Some(unclearable_recovery.map_or(&overwrite, |recovery| &recovery.hint)),

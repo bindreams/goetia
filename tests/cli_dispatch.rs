@@ -589,7 +589,7 @@ fn install_offers_force_only_for_a_conflict_force_can_resolve() {
     assert_eq!(
         err,
         "[ERROR] `frpc` was changed outside goetia, so the install changed nothing.\n\
-         Hint: `goetia daemon install --force` overwrites it.\n"
+         Hint: `goetia daemon install --force` with the manifest of `frpc` overwrites it.\n"
     );
 
     let recovery = "Remove /usr/lib/systemd/system/frpc.service.d by hand, then run the command again";
@@ -655,7 +655,7 @@ fn diff_offers_force_only_for_a_conflict_force_can_resolve() {
     assert_eq!(
         err,
         "[ERROR] `frpc` was changed outside goetia, so an install would refuse.\n\
-         Hint: `goetia daemon install --force` overwrites it.\n"
+         Hint: `goetia daemon install --force` with the manifest of `frpc` overwrites it.\n"
     );
 
     let recovery = "Remove /etc/systemd/system.control/frpc.service.d by hand, then run the command again";

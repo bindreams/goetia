@@ -2639,7 +2639,7 @@ nothing else — so a drop-in under another search root (`/usr/lib`,
 `/etc/systemd/system.control`, where `systemctl set-property` writes) survives
 the overwrite, and the run after it reports the identical conflict. Both
 `install` and `diff` say which case a conflict is: the hint on stderr is either
-"`goetia daemon install --force` overwrites it", or the paths to remove by hand
+"`goetia daemon install --force` with the manifest of `<id>` overwrites it", or the paths to remove by hand
 followed by `systemctl daemon-reload`. The exit code is `5` for both — it is a conflict
 either way, and only the remedy differs — so a script that branches on `5`
 alone and forces unconditionally can loop. Read the hint.

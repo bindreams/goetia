@@ -66,7 +66,7 @@ use crate::backend::scm::manager::task::clock::file_time_of;
 use crate::backend::scm::manager::task::{Com, TaskApi};
 use crate::backend::scm::runs::{Pin, RunOutcome, RunRecord, Runs, stopping_name};
 use crate::backend::scm::task_xml::{TaskXml, Token, ending, extract_from_data};
-use crate::error::{Error, log_line};
+use crate::error::{Error, force_install, log_line};
 use crate::spec::{DaemonSpec, Id};
 
 /// What a task ends with when a stop ended it: `STATUS_CONTROL_C_EXIT`, which a console program
@@ -374,8 +374,9 @@ fn started_under(path: &TaskPath, id: &str, token: Option<Token>, xml: &str) -> 
         ))),
         (Ok(None), _) => Err(not_started_under(format!(
             "the task {}'s registration carries no goetia ending for this task, so it is not the one this shim was \
-             started under: no program was started. Run `goetia daemon install --force` with the manifest of `{id}` to register it again",
-            path.as_str()
+             started under: no program was started. Run {} to register it again",
+            path.as_str(),
+            force_install(id)
         ))),
         (Err(e), _) => Err(not_started_under(log_line(
             format!("read the registration of the task {}: ", path.as_str()),

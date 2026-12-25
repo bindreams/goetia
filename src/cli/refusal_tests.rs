@@ -43,7 +43,7 @@ fn a_conflict_that_force_resolves_names_force() {
             ExitCode::Conflict,
             "frpc: conflict (re-run with --force to overwrite)\n-a\n+b\n".to_string(),
             "[ERROR] `frpc` was changed outside goetia, so the install changed nothing.\n\
-             Hint: `goetia daemon install --force` overwrites it.\n"
+             Hint: `goetia daemon install --force` with the manifest of `frpc` overwrites it.\n"
                 .to_string()
         )
     );
@@ -54,7 +54,7 @@ fn a_conflict_that_force_resolves_names_force() {
             "frpc: would conflict (hand-edited outside goetia; `install --force` would overwrite it)\n-a\n+b\n"
                 .to_string(),
             "[ERROR] `frpc` was changed outside goetia, so an install would refuse.\n\
-             Hint: `goetia daemon install --force` overwrites it.\n"
+             Hint: `goetia daemon install --force` with the manifest of `frpc` overwrites it.\n"
                 .to_string()
         )
     );

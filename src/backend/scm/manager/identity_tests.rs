@@ -202,7 +202,7 @@ fn a_prompt_that_gives_no_password_is_the_accounts_error() {
     assert_eq!(
         ended(Reply::Failed).report().to_string(),
         "failed to ask for the password of task account `alice`: the console went away. Set GOETIA_SERVICE_PASSWORD \
-         and run the command again."
+         and run the command again"
     );
 }
 

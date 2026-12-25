@@ -661,7 +661,7 @@ fn shim_refused_by_the_marker_of_a_refused_change_logs_it() {
             ))
             && failures[0].ends_with(&format!(
                 "are closed to a new pin: an install or uninstall of it is under way or did not finish: no program was \
-                 started. If nothing is doing that now, run `goetia daemon install --force` or `goetia daemon uninstall \
+                 started. If nothing is doing that now, run `goetia daemon install --force` with the manifest of `{ID}` or `goetia daemon uninstall \
                  {ID}`"
             )),
         "{failures:?}"

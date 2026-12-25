@@ -1818,6 +1818,13 @@ impl fmt::Display for Hint<'_> {
     }
 }
 
+/// The command that installs `id` over what is there, in the middle of a sentence. It names the manifest, since `install`
+/// takes the one in the current directory where it is told none, and that can be another daemon's.
+#[cfg(any(feature = "cli", windows))]
+pub(crate) fn force_install(id: &str) -> String {
+    format!("`goetia daemon install --force` with the manifest of `{id}`")
+}
+
 /// How to see what became of `id`.
 pub(crate) fn status_hint(id: &str) -> Hint<'static> {
     Hint::new(format!("Run `goetia daemon status {id}` to see its state"))
