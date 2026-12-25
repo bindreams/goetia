@@ -40,17 +40,28 @@ impl<S> Record<S> {
 }
 
 /// Looks at `id`. The mark and the state are read while the service is open, so that they are of one record.
-pub(super) fn look(id: &Id) -> Result<Record<Service>> {
+pub(super) fn look(id: &str) -> Result<Record<Service>> {
     let Some(service) = open_to_classify(id)? else {
         return Ok(Record::Absent);
     };
-    let marked = held_service(id.as_str(), registry::read_marked(id.as_str())?)?;
-    Record::of(service, marked, |service| {
-        service
-            .query_status()
-            .map(|status| status.current_state)
-            .map_err(|e| service_undetermined(id.as_str(), &format!("query status for `{id}`"), e))
-    })
+    let marked = held_service(id, registry::read_marked(id)?)?;
+    Record::of(service, marked, |service| state_of(id, service))
+}
+
+/// Whether the service `name`, whose registry key shows it marked for deletion, is a [`Record::Dead`] one or gone. The
+/// mark is not read again: a dead service's key can go while SCM still opens the service.
+pub(in crate::backend::scm) fn is_dead(name: &str) -> Result<bool> {
+    let Some(service) = open_to_classify(name)? else {
+        return Ok(true);
+    };
+    Record::of(service, true, |service| state_of(name, service)).map(|record| matches!(record, Record::Dead))
+}
+
+fn state_of(id: &str, service: &Service) -> Result<ServiceState> {
+    service
+        .query_status()
+        .map(|status| status.current_state)
+        .map_err(|e| service_undetermined(id, &format!("query status for `{id}`"), e))
 }
 
 /// What an install knows of whether it writes, once [`gate`] let it go on.
@@ -82,7 +93,7 @@ pub(super) fn gate<W: FnOnce() -> Result<bool>>(id: &Id, writes: W) -> Result<Wr
     let mut limit = None;
     gate_over(
         id.as_str(),
-        || look(id),
+        || look(id.as_str()),
         writes,
         || notice(&waiting_notice(id.as_str())),
         || pause(*limit.get_or_insert_with(|| Budget::DEFAULT.start())),

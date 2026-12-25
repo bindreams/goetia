@@ -58,7 +58,7 @@ fn id_of(s: &str) -> Id {
 }
 
 /// A fresh, installed `protocol: native` service at `id`, with no ports wired up.
-fn install_native(mgr: &Scm, id: &str) -> DaemonSpec {
+pub(crate) fn install_native(mgr: &Scm, id: &str) -> DaemonSpec {
     // The command is `conformance_mk`'s; the protocol is stated here, not inherited from it.
     let fields = ServiceFields {
         protocol: Protocol::Native,
@@ -311,7 +311,7 @@ fn start_stop_status_reflect_reality(#[fixture(scm_group)] _group: &Group) {
 
 /// The fixture as a daemon that reports in on every start, under `restart`. `on-failure`, not
 /// `always`: SCM's recovery actions are what restart a service whose process was terminated.
-fn reporting(id: &str, restart: Restart, started: &ConnectBack, stopped: &ConnectBack) -> DaemonSpec {
+pub(crate) fn reporting(id: &str, restart: Restart, started: &ConnectBack, stopped: &ConnectBack) -> DaemonSpec {
     ServiceSpec::new(ServiceFields {
         restart,
         restart_delay: Some(Duration::from_secs(1)),
@@ -486,7 +486,7 @@ fn an_uninstalled_service_that_a_handle_keeps_is_not_installed_for_an_install(#[
 
 /// Asserts that `answer`, what `verb` of `id` gave, refuses goetia's own service that was deleted while it runs.
 #[track_caller]
-fn assert_kept_by_the_service(verb: &str, answer: &Result<Outcome, Error>, id: &str) {
+pub(crate) fn assert_kept_by_the_service(verb: &str, answer: &Result<Outcome, Error>, id: &str) {
     assert!(
         matches!(
             answer,

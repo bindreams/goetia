@@ -50,7 +50,7 @@ pub const PRINT_AND_EXIT: &str = "--goetia-print-and-exit";
 #[cfg(windows)]
 pub const RUN_UNTIL_RELEASED: &str = "--goetia-run-until-released";
 
-/// `<exe> --goetia-uninstall-self-then-release <goetia> <id> <port> <file>`: a run that removes its own task. It runs
+/// `<exe> --goetia-uninstall-self-then-release <goetia> <id> <port> <file>`: a run that removes its own daemon. It runs
 /// `<goetia> daemon uninstall --no-stop <id>` and waits for it, connects to the test's listener, sends its pid, the
 /// uninstall's exit code and its output (the first two on a line each), and shuts its writing half down; then blocks
 /// reading the connection until the test closes its end, writes `<file>` and exits 0. The test chooses when the run
@@ -175,16 +175,20 @@ fn run_until_released(port: u16) {
     }
 }
 
-/// [`UNINSTALL_SELF_THEN_RELEASE`]. A connection that cannot be made ends the run without the file, as for
-/// [`connect`]: the test, which holds the listener, is the one that sees no connection.
+/// [`UNINSTALL_SELF_THEN_RELEASE`].
 #[cfg(windows)]
 fn uninstall_self_then_release(goetia: &str, id: &str, port: u16, file: &str) {
-    use std::io::Read as _;
+    report_then_release(port, &uninstall_self(goetia, id), file);
+}
 
+/// Runs `<goetia> daemon uninstall --no-stop <id>` and waits for it: this process's pid, the uninstall's exit code and
+/// its output, the first two on a line each.
+#[cfg(windows)]
+pub fn uninstall_self(goetia: &str, id: &str) -> String {
     let uninstalled = std::process::Command::new(goetia)
         .args(["daemon", "uninstall", "--no-stop", id])
         .output();
-    let report = match uninstalled {
+    match uninstalled {
         Ok(output) => format!(
             "{}\n{}\n{}{}",
             std::process::id(),
@@ -196,7 +200,16 @@ fn uninstall_self_then_release(goetia: &str, id: &str, port: u16, file: &str) {
             String::from_utf8_lossy(&output.stderr),
         ),
         Err(e) => format!("{}\nnot run\n{e}", std::process::id()),
-    };
+    }
+}
+
+/// Sends `report` to the test, blocks until the test closes its end of the connection, and writes `file`. A connection
+/// that cannot be made leaves no file, as for [`connect`]: the test, which holds the listener, is the one that sees no
+/// connection.
+#[cfg(windows)]
+pub fn report_then_release(port: u16, report: &str, file: &str) {
+    use std::io::Read as _;
+
     if let Some(mut stream) = open(port) {
         log_failure(port, "write", stream.write_all(report.as_bytes()));
         log_failure(port, "shutdown", stream.shutdown(std::net::Shutdown::Write));
