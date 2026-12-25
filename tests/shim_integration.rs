@@ -46,10 +46,15 @@ mod supervisor_integration;
 #[cfg(windows)]
 #[path = "shim_integration/tasks.rs"]
 mod tasks;
+#[cfg(windows)]
+#[path = "shim_integration/window.rs"]
+mod window;
 
 fn main() {
     #[cfg(windows)]
     {
+        // The proxy of a host whose proxy hangs: before the call below, which would play it.
+        fixture::hang_if_a_hung_hosts_proxy();
         // A host of the shim that did not initialise: before the call below, which every other invocation makes.
         fixture::run_uninitialised_host_if_requested();
         // First thing, as a program that hosts the shim must: the stop's proxy is a copy of this binary.

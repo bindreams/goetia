@@ -29,7 +29,7 @@ use super::logging::Log;
 use super::os::{AskError, Os, Spawned};
 use crate::backend::standby::Standby;
 use crate::error::{Chain, os_error_in};
-use crate::spec::{DaemonSpec, StopSignal};
+use crate::spec::{DaemonSpec, StopRequest};
 
 /// How the run ends, decided once under the [`StopBus`] mutex: a stop accepted before the exit is
 /// decided wins over any failure; an exit decided first is reported whatever stop follows. SCM
@@ -90,26 +90,43 @@ pub enum StopEvent {
 /// spec ([`StopPlan::of`]), and hands it to everything that needs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopPlan {
-    /// Ask the daemon to exit with `event`, then wait for its whole tree for `timeout` (`None`: as long as it
+    /// Ask the daemon to exit with `ask`, then wait for its whole tree for `timeout` (`None`: as long as it
     /// takes), counted from when the supervisor saw the stop. A service whose `send-signal` asks.
-    AskAndWait {
-        event: CtrlEvent,
-        timeout: Option<Duration>,
-    },
-    /// No ask, no wait: the teardown at once. `send-signal: kill` and `wm-close` (it has no send yet).
+    AskAndWait { ask: AskWith, timeout: Option<Duration> },
+    /// No ask, no wait: the teardown at once. `send-signal: kill`.
     AtOnce,
     /// No ask; wait for the daemon's own exit with no cap of goetia's, then the teardown. For a task, whose stop is
     /// the console close event; see the module doc of `shim::run::task`.
     WaitOnly,
 }
 
+/// What a stop asks the daemon with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskWith {
+    /// A console event, sent through cosca's proxy to every process on the daemon's console.
+    Console(CtrlEvent),
+    /// `WM_CLOSE`, posted by the shim itself to the visible, unowned top-level windows of the daemon's tree.
+    CloseWindows,
+}
+
+impl AskWith {
+    /// What the log calls it.
+    fn name(self) -> &'static str {
+        match self {
+            AskWith::Console(CtrlEvent::CtrlC) => "Ctrl+C",
+            AskWith::Console(CtrlEvent::CtrlBreak) => "Ctrl+Break",
+            AskWith::CloseWindows => "WM_CLOSE",
+        }
+    }
+}
+
 /// What a spawn sets for a stop, decided by the plan.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct SpawnSetup {
-    /// The console event the cooperative stop sends: set only where the plan asks.
-    pub(super) ask_with: Option<CtrlEvent>,
-    /// `Some(false)`: no process group of its own, which is what lets the event reach the daemon (a child that
-    /// leads a group starts with Ctrl+C ignored, and Ctrl+Break reaches either). `None`: cosca's default.
+    /// What the cooperative stop sends: set only where the plan asks.
+    pub(super) ask_with: Option<AskWith>,
+    /// `Some(false)`, for a console event: no process group of its own, which is what lets the event reach the daemon
+    /// (a child that leads a group starts with Ctrl+C ignored, and Ctrl+Break reaches either). `None`: cosca's default.
     pub(super) process_group: Option<bool>,
 }
 
@@ -118,41 +135,46 @@ impl StopPlan {
     pub(super) fn of(spec: &DaemonSpec) -> StopPlan {
         match spec {
             DaemonSpec::Task(_) => StopPlan::WaitOnly,
-            DaemonSpec::Service(service) => match console_event(service.stop_action.send_signal) {
-                Some(event) => StopPlan::AskAndWait {
-                    event,
+            DaemonSpec::Service(service) => {
+                let ask = match service.stop_action.send_signal.request() {
+                    Some(StopRequest::CtrlC) => AskWith::Console(CtrlEvent::CtrlC),
+                    Some(StopRequest::CtrlBreak) => AskWith::Console(CtrlEvent::CtrlBreak),
+                    Some(StopRequest::WmClose) => AskWith::CloseWindows,
+                    // `kill`, and a native signal, which `install` refuses on Windows.
+                    None | Some(StopRequest::Native) => return StopPlan::AtOnce,
+                };
+                StopPlan::AskAndWait {
+                    ask,
                     timeout: service.stop_action.timeout,
-                },
-                None => StopPlan::AtOnce,
-            },
+                }
+            }
         }
     }
 
     /// What the daemon is spawned with for this plan: the one place the spawn's stop settings are decided.
     pub(super) fn spawn_setup(self) -> SpawnSetup {
         match self {
-            StopPlan::AskAndWait { event, .. } => SpawnSetup {
-                ask_with: Some(event),
-                process_group: Some(false),
+            StopPlan::AskAndWait { ask, .. } => SpawnSetup {
+                ask_with: Some(ask),
+                process_group: match ask {
+                    AskWith::Console(_) => Some(false),
+                    AskWith::CloseWindows => None,
+                },
             },
             StopPlan::AtOnce | StopPlan::WaitOnly => SpawnSetup::default(),
         }
     }
 
-    /// Whether the stop asks through cosca's proxy, which needs a host that called `init_helpers`.
-    pub(super) fn asks(self) -> bool {
-        matches!(self, StopPlan::AskAndWait { .. })
-    }
-}
-
-/// The console event a stop of `signal` sends the daemon, or `None` where it sends nothing: the one source for which
-/// signals ask.
-fn console_event(signal: StopSignal) -> Option<CtrlEvent> {
-    match signal {
-        StopSignal::Terminate | StopSignal::Interrupt | StopSignal::CtrlC => Some(CtrlEvent::CtrlC),
-        StopSignal::Quit | StopSignal::CtrlBreak => Some(CtrlEvent::CtrlBreak),
-        // `wm-close` sends nothing yet; a native signal is refused on Windows at install.
-        StopSignal::Kill | StopSignal::WmClose | StopSignal::Native(_) => None,
+    /// Whether the stop sends a console event, which goes through cosca's proxy: that needs a host that called
+    /// `init_helpers`, and a shim that does not ignore Ctrl+C.
+    pub(super) fn needs_proxy(self) -> bool {
+        matches!(
+            self,
+            StopPlan::AskAndWait {
+                ask: AskWith::Console(_),
+                ..
+            }
+        )
     }
 }
 
@@ -447,7 +469,7 @@ impl Supervisor {
     /// before the plan is neither asked nor waited for, and the tree it left is ended as after any exit. A
     /// wait-only plan has no `timeout`: it waits as long as the daemon lives, so what ends the daemon is outside
     /// this call (a task's close event, which Windows follows by ending the shim).
-    /// The ask's answers are mapped in one place ([`judge_console_ask`]). The waiter stays in `child.wait()`
+    /// The ask's answers are mapped in one place ([`judge`]). The waiter stays in `child.wait()`
     /// throughout, which cosca supports beside `terminate_tree` and `wait_tree_timeout`.
     ///
     /// **Which teardown** is chosen by the status a read gave, the stop's or one the plan made, and with none by the
@@ -715,7 +737,7 @@ impl Supervisor {
                 self.bus.await_exit_report();
                 None
             }
-            StopPlan::AskAndWait { event, timeout } => self.ask_and_wait(child, id, event, timeout, saw, on_progress),
+            StopPlan::AskAndWait { ask, timeout } => self.ask_and_wait(child, id, ask, timeout, saw, on_progress),
         }
     }
 
@@ -725,7 +747,7 @@ impl Supervisor {
     /// report when that read fails): one that has exited is neither asked (again) nor waited for. The first ask is
     /// told in the log before it is made, so that the line comes before whatever the daemon does in answer.
     ///
-    /// Each ask is bounded by what is left of `timeout`. A tree is waited for after any answer that may mean the event
+    /// Each ask is bounded by what is left of `timeout`. A tree is waited for after any answer that may mean `ask`
     /// was sent, whether or not the root has exited since: a launcher that was sent it can leave a worker shutting down.
     /// After an answer that nothing was sent there is no wait.
     ///
@@ -736,7 +758,7 @@ impl Supervisor {
         &self,
         child: &dyn Spawned,
         id: &str,
-        event: CtrlEvent,
+        ask: AskWith,
         timeout: Option<Duration>,
         saw: SawStop,
         on_progress: &mut impl FnMut(),
@@ -758,16 +780,16 @@ impl Supervisor {
             }
             if !asking_told {
                 asking_told = true;
-                self.log.info(id, &asking(event, left()));
+                self.log.info(id, &asking(ask, left()));
             }
-            match judge_console_ask(child.terminate_tree(left())) {
+            match judge(ask, child.terminate_tree(left())) {
                 Ask::Sent(None) => break,
                 Ask::Sent(Some(e)) => {
-                    self.log.warning(id, &sent_with_error(event, &e));
+                    self.log.warning(id, &sent_with_error(ask, &e));
                     break;
                 }
                 Ask::MaySent(e) => {
-                    self.log.warning(id, &may_have_sent(event, &e));
+                    self.log.warning(id, &may_have_sent(ask, &e));
                     break;
                 }
                 Ask::NothingSent(e) => {
@@ -891,6 +913,14 @@ enum Ask {
     Again(cosca::error::Error),
 }
 
+/// What the answer to an ask with `ask` means.
+fn judge(ask: AskWith, answer: Result<(), AskError>) -> Ask {
+    match ask {
+        AskWith::Console(_) => judge_console_ask(answer),
+        AskWith::CloseWindows => judge_ask(answer),
+    }
+}
+
 /// The one mapping of an ask's answer, by cosca's `SendOutcome`. An outcome it does not name (the enum is
 /// non-exhaustive) is read as "may have been sent": ending a tree that may be shutting down is the worse mistake.
 fn judge_ask(answer: Result<(), AskError>) -> Ask {
@@ -1009,18 +1039,18 @@ fn could_not_ask(e: &cosca::error::Error) -> String {
     )
 }
 
-fn may_have_sent(event: CtrlEvent, e: &cosca::error::Error) -> String {
+fn may_have_sent(ask: AskWith, e: &cosca::error::Error) -> String {
     format!(
         "the stop may have sent {} to ask the daemon to exit: {}; waiting for it as if it had been asked",
-        event_name(event),
+        ask.name(),
         Chain(e)
     )
 }
 
-fn sent_with_error(event: CtrlEvent, e: &cosca::error::Error) -> String {
+fn sent_with_error(ask: AskWith, e: &cosca::error::Error) -> String {
     format!(
         "the stop sent {} to ask the daemon to exit, and then failed: {}; waiting for it as asked",
-        event_name(event),
+        ask.name(),
         Chain(e)
     )
 }
@@ -1043,27 +1073,20 @@ fn never_asked(e: &cosca::error::Error) -> String {
     )
 }
 
-fn event_name(event: CtrlEvent) -> &'static str {
-    match event {
-        CtrlEvent::CtrlC => "Ctrl+C",
-        CtrlEvent::CtrlBreak => "Ctrl+Break",
-    }
-}
-
 /// The line before the first ask. `left` is what is left of the spec's `timeout`, which counts from when the stop was
 /// seen, to the millisecond: the wait ends at the end of it.
-fn asking(event: CtrlEvent, left: Option<Duration>) -> String {
-    let event = event_name(event);
+fn asking(ask: AskWith, left: Option<Duration>) -> String {
+    let ask = ask.name();
     match left {
         Some(left) => {
             let left = Duration::new(left.as_secs(), left.subsec_millis() * 1_000_000);
             format!(
-                "asking the daemon to exit with {event}; the daemon and what it started have {} to exit",
+                "asking the daemon to exit with {ask}; the daemon and what it started have {} to exit",
                 humantime::format_duration(left)
             )
         }
         None => format!(
-            "asking the daemon to exit with {event}; the daemon and what it started are waited for with no time limit"
+            "asking the daemon to exit with {ask}; the daemon and what it started are waited for with no time limit"
         ),
     }
 }

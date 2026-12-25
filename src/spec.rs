@@ -39,6 +39,8 @@ pub use user::{AccountId, User};
 // `spec::backend`.
 pub(crate) use backend::{scm_restart_delay, systemd_defect, systemd_raw_value_defect, windows_builtin};
 // Read by `diff`, which renders what a stop action writes.
+#[cfg(windows)]
+pub(crate) use stop_action::StopRequest;
 pub(crate) use stop_action::Written;
 // Named from `generate_tests.rs` alone.
 #[cfg(test)]

@@ -611,12 +611,15 @@ fn stopped_after_exit(fake: &FakeGuard, daemon: &FakeProcess, plan: StopPlan) ->
 }
 
 fn ask_and_wait(timeout: Option<Duration>) -> StopPlan {
-    ask_and_wait_with(cosca::CtrlEvent::CtrlC, timeout)
+    ask_and_wait_with(CTRL_C, timeout)
 }
 
-fn ask_and_wait_with(event: cosca::CtrlEvent, timeout: Option<Duration>) -> StopPlan {
-    StopPlan::AskAndWait { event, timeout }
+fn ask_and_wait_with(ask: AskWith, timeout: Option<Duration>) -> StopPlan {
+    StopPlan::AskAndWait { ask, timeout }
 }
+
+const CTRL_C: AskWith = AskWith::Console(cosca::CtrlEvent::CtrlC);
+const CTRL_BREAK: AskWith = AskWith::Console(cosca::CtrlEvent::CtrlBreak);
 
 /// The start of the line a stop logs before it asks, for the event named; what follows is how long the daemon is given.
 fn asking_prefix(event: &str) -> String {
@@ -1204,16 +1207,17 @@ fn a_daemon_that_ignores_the_ask_is_killed_when_the_wait_expires() {
 
 /// One line for an asked stop, saying what happened: the ask, then how the wait ended.
 #[skuld::test]
-fn an_asked_stop_tells_the_event_it_sent_and_that_the_daemon_exited_within_the_wait() {
-    let events = [
-        (cosca::CtrlEvent::CtrlC, "Ctrl+C"),
-        (cosca::CtrlEvent::CtrlBreak, "Ctrl+Break"),
+fn an_asked_stop_tells_what_it_sent_and_that_the_daemon_exited_within_the_wait() {
+    let asks = [
+        (CTRL_C, "Ctrl+C"),
+        (CTRL_BREAK, "Ctrl+Break"),
+        (AskWith::CloseWindows, "WM_CLOSE"),
     ];
-    for (event, named) in events {
+    for (ask, named) in asks {
         let fake = FakeGuard::new();
         let daemon = asked(AskReply::Sent).wait_tree(TreeWaitReply::Drained);
 
-        stopped_by(&fake, &daemon, ask_and_wait_with(event, Some(HOUR)));
+        stopped_by(&fake, &daemon, ask_and_wait_with(ask, Some(HOUR)));
 
         assert_eq!(
             told_asking_within_the_hour(fake.take_infos(), named),
@@ -1516,6 +1520,37 @@ fn an_ask_that_cosca_could_not_judge_is_asked_again_until_it_is_sent() {
     let _ = fake.take_infos();
 }
 
+/// What a daemon with no window to ask is under `wm-close`: ended at once, and asked once, whatever the error says. A
+/// refused post is an `Unsupported` with a source, which a console event alone is asked again on.
+#[skuld::test]
+fn a_close_that_reached_no_window_is_not_asked_again() {
+    let answers: [(AskReply, fn() -> cosca::error::Error); 2] =
+        [(AskReply::NoConsole, ask_no_console), (AskReply::Untold, ask_untold)];
+    for ((reply, error), timeout) in answers.into_iter().flat_map(|a| [Some(HOUR), None].map(|t| (a, t))) {
+        let fake = FakeGuard::new();
+        let daemon = asked(reply);
+
+        let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait_with(AskWith::CloseWindows, timeout));
+
+        assert!(matches!(outcome, WaitOutcome::Stopping(RootExit::NotSeen)), "{reply:?}");
+        assert_eq!(
+            daemon.calls(),
+            [ProcessCall::Ask, ProcessCall::SendKillTree],
+            "{reply:?}"
+        );
+        assert_failures(
+            &fake.take_failures(),
+            ID,
+            &failure_line(format!(
+                "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked",
+                Chain(&error())
+            )),
+        );
+        assert_eq!(fake.take_warnings(), Vec::<String>::new(), "{reply:?}");
+        let _ = fake.take_infos();
+    }
+}
+
 /// The event went out and a check after it failed: the error is told, and the daemon has its `timeout`.
 #[skuld::test]
 fn an_error_beside_a_sent_ask_is_logged_and_the_daemon_is_waited_for() {
@@ -1573,22 +1608,23 @@ fn an_ask_with_no_timeout_has_no_bound() {
     let _ = fake.take_infos();
 }
 
-/// The answer is a warning, not a failure, and it says which event may have been sent.
+/// The answer is a warning, not a failure, and it says what may have been sent.
 #[skuld::test]
 fn an_ask_that_may_have_been_sent_is_waited_for() {
     let answers: [(AskReply, fn() -> cosca::error::Error); 2] = [
         (AskReply::MayHaveStarted, ask_may_have_started),
         (AskReply::Unassessable, ask_unassessable),
     ];
-    let events = [
-        (cosca::CtrlEvent::CtrlC, "Ctrl+C"),
-        (cosca::CtrlEvent::CtrlBreak, "Ctrl+Break"),
+    let asks = [
+        (CTRL_C, "Ctrl+C"),
+        (CTRL_BREAK, "Ctrl+Break"),
+        (AskWith::CloseWindows, "WM_CLOSE"),
     ];
-    for ((reply, error), (event, named)) in answers.into_iter().flat_map(|a| events.map(|e| (a, e))) {
+    for ((reply, error), (ask, named)) in answers.into_iter().flat_map(|a| asks.map(|e| (a, e))) {
         let fake = FakeGuard::new();
         let daemon = asked(reply).wait_tree(TreeWaitReply::Expires(Duration::ZERO));
 
-        let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait_with(event, Some(BRIEF)));
+        let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait_with(ask, Some(BRIEF)));
 
         assert!(matches!(outcome, WaitOutcome::Stopping { .. }), "{reply:?}");
         let [ProcessCall::Ask, ProcessCall::WaitTree(_), ProcessCall::SendKillTree] = daemon.calls()[..] else {
@@ -2003,90 +2039,51 @@ fn a_failed_wait_for_the_tree_is_logged_and_the_daemon_is_ended() {
 
 // The plans -----------------------------------------------------------------------------------------------------------
 
+/// Ctrl+C for the signals Windows maps to it, Ctrl+Break for the two it maps to that, a close of the windows for
+/// `wm-close`, each with the spec's `timeout`; `kill` asks nothing.
 #[skuld::test]
-fn a_service_asks_for_every_signal_but_kill_and_wm_close() {
+fn each_signal_but_kill_asks_with_what_it_is_on_windows() {
     use crate::spec::StopSignal::{CtrlBreak, CtrlC, Interrupt, Kill, Quit, Terminate, WmClose};
-    let timeout = Some(Duration::from_secs(5));
-    use cosca::CtrlEvent;
-    let events = [
-        (Terminate, CtrlEvent::CtrlC),
-        (Interrupt, CtrlEvent::CtrlC),
-        (Quit, CtrlEvent::CtrlBreak),
-        (CtrlC, CtrlEvent::CtrlC),
-        (CtrlBreak, CtrlEvent::CtrlBreak),
-    ];
-    for (signal, event) in events {
-        assert_eq!(
-            StopPlan::of(&service_stopping_by(signal, timeout)),
-            ask_and_wait_with(event, timeout),
-            "{signal}"
-        );
+    for timeout in [Some(Duration::from_secs(5)), None] {
+        for (signal, ask) in [
+            (Terminate, CTRL_C),
+            (Interrupt, CTRL_C),
+            (CtrlC, CTRL_C),
+            (Quit, CTRL_BREAK),
+            (CtrlBreak, CTRL_BREAK),
+            (WmClose, AskWith::CloseWindows),
+        ] {
+            assert_eq!(
+                StopPlan::of(&service_stopping_by(signal, timeout)),
+                StopPlan::AskAndWait { ask, timeout },
+                "{signal}"
+            );
+        }
     }
-    assert_eq!(
-        StopPlan::of(&service_stopping_by(Terminate, None)),
-        ask_and_wait(None),
-        "`timeout: null` is a wait with no bound"
-    );
-    for signal in [Kill, WmClose] {
-        assert_eq!(
-            StopPlan::of(&service_stopping_by(signal, None)),
-            StopPlan::AtOnce,
-            "{signal}"
-        );
-    }
+    assert_eq!(StopPlan::of(&service_stopping_by(Kill, None)), StopPlan::AtOnce);
 }
 
-/// Ctrl+C for the signals Windows maps to it, Ctrl+Break for the two it maps to that, and nothing to send for
-/// `kill` and `wm-close`.
+/// A daemon whose stop asks is spawned with the cooperative stop set to what it is asked with. Only a console event needs
+/// it to have no process group of its own; any other daemon is spawned with cosca's default.
 #[skuld::test]
-fn each_signal_is_the_console_event_it_is_on_windows() {
-    use crate::spec::StopSignal::{CtrlBreak, CtrlC, Interrupt, Kill, Quit, Terminate, WmClose};
-    use cosca::CtrlEvent::{CtrlBreak as Break, CtrlC as C};
-    let events = [
-        (Terminate, Some(C)),
-        (Interrupt, Some(C)),
-        (CtrlC, Some(C)),
-        (Quit, Some(Break)),
-        (CtrlBreak, Some(Break)),
-        (Kill, None),
-        (WmClose, None),
-    ];
-    for (signal, event) in events {
-        assert_eq!(console_event(signal), event, "{signal}");
+fn a_daemon_is_spawned_for_what_its_plan_asks_with() {
+    let asking = |ask| StopPlan::AskAndWait { ask, timeout: None };
+    for (plan, ask_with, process_group) in [
+        (asking(CTRL_C), Some(CTRL_C), Some(false)),
+        (asking(CTRL_BREAK), Some(CTRL_BREAK), Some(false)),
+        (asking(AskWith::CloseWindows), Some(AskWith::CloseWindows), None),
+        (StopPlan::AtOnce, None, None),
+        (StopPlan::WaitOnly, None, None),
+    ] {
+        assert_eq!(
+            plan.spawn_setup(),
+            SpawnSetup {
+                ask_with,
+                process_group
+            },
+            "{plan:?}"
+        );
     }
-}
-
-/// A daemon whose stop asks is spawned with the cooperative stop set to the event of its signal and no process group of
-/// its own; one whose stop does not ask is spawned with cosca's defaults.
-#[skuld::test]
-fn a_daemon_is_spawned_for_a_stop_that_asks_exactly_where_its_plan_asks() {
-    use crate::spec::StopSignal::{CtrlBreak, CtrlC, Interrupt, Kill, Quit, Terminate, WmClose};
-    use cosca::CtrlEvent::{CtrlBreak as Break, CtrlC as C};
-    let signals = [
-        (Terminate, Some(C)),
-        (Interrupt, Some(C)),
-        (CtrlC, Some(C)),
-        (Quit, Some(Break)),
-        (CtrlBreak, Some(Break)),
-        (Kill, None),
-        (WmClose, None),
-    ];
-    for (signal, event) in signals {
-        let plan = StopPlan::of(&service_stopping_by(signal, Some(Duration::from_secs(5))));
-        let setup = plan.spawn_setup();
-
-        assert_eq!(setup.ask_with, event, "{signal}");
-        assert_eq!(setup.process_group, event.map(|_| false), "{signal}");
-        assert_eq!(plan.asks(), setup.ask_with.is_some(), "{signal}");
-    }
-    assert_eq!(
-        StopPlan::of(&crate::testing::task(ID, vec!["C:/daemon.exe".to_string()], None)).spawn_setup(),
-        SpawnSetup {
-            ask_with: None,
-            process_group: None
-        },
-        "a task is spawned with cosca's defaults"
-    );
 }
 
 /// Task Scheduler's stop is the console close event, which reaches the program on its own: goetia sends nothing
@@ -2099,10 +2096,15 @@ fn a_task_waits_only_for_the_programs_own_exit() {
     );
 }
 
-/// Only a stop that asks needs a host that called `init_helpers`.
+/// Only a console event goes through the proxy: the shim posts `WM_CLOSE` itself.
 #[skuld::test]
-fn only_an_ask_needs_the_proxy() {
-    assert!(ask_and_wait(None).asks());
-    assert!(!StopPlan::AtOnce.asks());
-    assert!(!StopPlan::WaitOnly.asks());
+fn only_a_console_event_needs_the_proxy() {
+    assert!(ask_and_wait(None).needs_proxy());
+    for plan in [
+        ask_and_wait_with(AskWith::CloseWindows, None),
+        StopPlan::AtOnce,
+        StopPlan::WaitOnly,
+    ] {
+        assert!(!plan.needs_proxy(), "{plan:?}");
+    }
 }

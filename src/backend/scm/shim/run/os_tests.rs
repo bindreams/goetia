@@ -819,7 +819,7 @@ impl Drop for EndTree {
 /// has written its marker and exited, which a tree kill at the root's exit would have prevented.
 #[skuld::test]
 fn a_descendant_that_outlives_the_root_keeps_the_supervisors_wait_going(#[fixture(temp_dir)] dir: &Path) {
-    use crate::backend::scm::shim::run::stop_bus::{PROGRESS_PERIOD, StopPlan, Supervisor, WaitOutcome};
+    use crate::backend::scm::shim::run::stop_bus::{AskWith, PROGRESS_PERIOD, StopPlan, Supervisor, WaitOutcome};
     use std::sync::mpsc::{self, TryRecvError};
 
     let script_path = |name: &str| dir.join(name).to_str().expect("a UTF-8 path").replace('\\', "/");
@@ -877,7 +877,7 @@ fn a_descendant_that_outlives_the_root_keeps_the_supervisors_wait_going(#[fixtur
                 &child,
                 ID,
                 StopPlan::AskAndWait {
-                    event: cosca::CtrlEvent::CtrlC,
+                    ask: AskWith::Console(cosca::CtrlEvent::CtrlC),
                     timeout: None,
                 },
                 |_| {},

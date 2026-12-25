@@ -282,15 +282,22 @@ records the end as it does.
   `timeout` (as long as it takes for `null`) before it ends what is left. A launcher whose worker needs time
   to exit, and whatever a daemon that honoured the event left running, have the `timeout` too. A daemon that
   had exited before the event could be sent is not asked, and what it left in the job is ended at once. `kill`
-  sends nothing and ends the daemon at once. `wm-close` still does too: it sends nothing yet. A stop that asks writes its lines to the
-  daemon's log (the file `logs` names, or the default log when it has none) and to the Windows Event Log: one
-  before the first ask, naming the event and how long the daemon and what it started are given, and one saying
-  how the stop ended: that they exited within the wait, or (a warning) that the daemon's process tree had not
-  been seen to exit when the `timeout` was over and is being ended. The limits:
-  - The event reaches every process that shares the daemon's console, not only the daemon.
-  - A program with no console (a GUI program) cannot be sent the event, so it is ended at once, and the log
-    says why. A stop right after a `start` finds the daemon without its console for a few milliseconds: the
-    shim asks again until the daemon has it, exits, or the `timeout` is over.
+  sends nothing and ends the daemon at once. `wm-close` posts `WM_CLOSE` instead of a console event, to the
+  visible top-level windows that no other window owns, of the daemon and of whatever it started, and then waits
+  the same way. A stop that asks writes its lines to the daemon's log (the file `logs` names, or the default log
+  when it has none) and to the Windows Event Log: one before the first ask, naming the event (or `WM_CLOSE`) and
+  how long the daemon and what it started are given, and one saying how the stop ended: that they exited within
+  the wait, or (a warning) that the daemon's process tree had not been seen to exit when the `timeout` was over
+  and is being ended. The limits:
+  - `wm-close` asks the windows that are visible when the stop comes. If there are none, the daemon is ended at
+    once, and the log says why. That is the case for a program that keeps its window hidden or lives in the
+    notification area, one that has not shown its window yet, and a console program (its console's window is
+    not asked).
+  - A console event reaches every process that shares the daemon's console, not only the daemon.
+  - A program with no console (a GUI program) cannot be sent a console event, so it is ended at once, and the
+    log says why; `send-signal: wm-close` asks one that shows a window. A stop right after a `start` finds the
+    daemon without its console for a few milliseconds: the shim asks again until the daemon has it, exits, or
+    the `timeout` is over.
   - A 32-bit program with no console, or an x64 one on ARM64, cannot be told from one that is still starting. It
     is asked again, after a pause that doubles from 25 ms to 1 s, and ended when its `timeout` is over; with
     `timeout: null` it is asked until `goetia daemon kill`. Write `send-signal: kill` for one.

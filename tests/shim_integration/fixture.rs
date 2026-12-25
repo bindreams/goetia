@@ -53,9 +53,13 @@
 //!   to shut down (a slow shutdown, which the launcher's own exit must not cut short), then records
 //!   `worker: exiting by the event` and exits 0.
 //!
-//! `<exe> --goetia-shim-host <init|no-init>` is not a daemon but a host of the shim that a service runs
+//! - `window ...` and `window-worker ...` — a daemon with a window: see the module `window`.
+//!
+//! `<exe> --goetia-shim-host <init|no-init|hung-proxy <port>>` is not a daemon but a host of the shim that a service runs
 //! (`goetia::shim::main()`), as a consumer's program would: `init` has called `goetia::shim::init_host()`
-//! first thing in `main` (as every invocation of this binary does), `no-init` has not.
+//! first thing in `main` (as every invocation of this binary does), `no-init` has not. `hung-proxy` is `init`,
+//! except that each copy of it that cosca starts as a stop's proxy connects to `<port>`, writes its pid on a line,
+//! and never answers: it ends when the test closes the connection, or is ended.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -69,10 +73,11 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass}
 
 use crate::support::sentinel::{connect, open, send_line};
 use crate::support::wait;
+use crate::window;
 
 pub const FIXTURE: &str = "--goetia-shim-fixture";
 
-/// The argument that makes this binary a host of the shim, followed by `init` or `no-init`.
+/// The argument that makes this binary a host of the shim, followed by `init`, `no-init` or `hung-proxy <port>`.
 pub const HOST: &str = "--goetia-shim-host";
 
 /// What the `no-init` host does, which must come before anything of `main` that calls `init_host`: runs
@@ -84,11 +89,36 @@ pub fn run_uninitialised_host_if_requested() {
     }
 }
 
+/// The port a `hung-proxy` host's proxy reports to, which the proxy inherits from the host.
+const HUNG_PROXY_PORT: &str = "GOETIA_TEST_HUNG_PROXY_PORT";
+
+/// What a host's own `main` can do to the proxy, since it runs from the top in every copy. In a `hung-proxy` host this
+/// sets the port and returns; in the copy that cosca starts as its proxy it reports in and never answers.
+pub fn hang_if_a_hung_hosts_proxy() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(HOST) && args.get(2).map(String::as_str) == Some("hung-proxy") {
+        // SAFETY: the first thing `main` does, so no other thread reads the environment.
+        unsafe { std::env::set_var(HUNG_PROXY_PORT, &args[3]) };
+        return;
+    }
+    // The variable cosca tells a proxy by. The daemon inherits the port too, and is not one.
+    let (Some(_), Ok(port)) = (std::env::var_os("__COSCA_HELPER"), std::env::var(HUNG_PROXY_PORT)) else {
+        return;
+    };
+    let mut test = open(port.parse().expect("port")).expect("reach the test");
+    writeln!(test, "{}", std::process::id()).expect("report the proxy's pid");
+    let _ = test.read(&mut [0]);
+    std::process::exit(1);
+}
+
 pub fn run_if_requested() -> bool {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(HOST) {
-        // `main` called `init_host` before this: the `init` host.
-        assert_eq!(args.get(2).map(String::as_str), Some("init"), "{args:?}");
+        // `main` called `init_host` before this.
+        assert!(
+            matches!(args.get(2).map(String::as_str), Some("init" | "hung-proxy")),
+            "{args:?}"
+        );
         goetia::shim::main();
     }
     if args.get(1).map(String::as_str) != Some(FIXTURE) {
@@ -260,6 +290,8 @@ pub fn run_if_requested() -> bool {
             send_line(port, &std::process::id().to_string());
             block_forever();
         }
+        "window" => window::run(&args[3..], "daemon"),
+        "window-worker" => window::run(&args[3..], "worker"),
         other => panic!("unknown shim fixture mode: {other}"),
     }
     // Every arm above diverges (`block_forever`/`process::exit`/`panic!`):
@@ -321,7 +353,7 @@ fn note(catch: &Catch, line: &str) {
     append_line(&catch.record, catch.role, line);
 }
 
-fn append_line(record: &Path, role: &str, line: &str) {
+pub fn append_line(record: &Path, role: &str, line: &str) {
     let line = format!("{role}: {line}\n");
     let written = std::fs::OpenOptions::new()
         .create(true)
@@ -341,10 +373,7 @@ unsafe extern "system" fn on_event(event: u32) -> i32 {
         CTRL_CLOSE_EVENT => "CTRL_CLOSE",
         _ => return 0,
     };
-    let at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_micros());
-    note(catch, &format!("event={name} at_us={at}"));
+    note(catch, &format!("event={name} at_us={}", now_us()));
     if Some(event) == catch.exit_on {
         std::thread::sleep(catch.linger);
         if catch.hangs {
@@ -354,6 +383,12 @@ unsafe extern "system" fn on_event(event: u32) -> i32 {
         std::process::exit(catch.exit_code);
     }
     1
+}
+
+pub fn now_us() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_micros())
 }
 
 /// The text of the provisional file (`<instance>.stopping`) once `dir` holds one. Each pass re-reads the directory,

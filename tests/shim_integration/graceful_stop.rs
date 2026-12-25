@@ -4,8 +4,10 @@
 //!
 //! The daemon is `fixture`'s `catch` mode: it records the events it receives in a file and exits 0 on the one
 //! it is told to exit on. A record that shows the event *and* the daemon's own exit is what says the daemon was
-//! asked and answered, which a stop that ended it at once never produces.
+//! asked and answered, which a stop that ended it at once never produces. For `wm-close` it is `window`'s, whose
+//! record shows the `WM_CLOSE`s its window was posted.
 
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,7 +26,7 @@ use crate::common::{
 use crate::fixture::{HOST, started_marker};
 use crate::provision::default_folder;
 use crate::support::windows_tasks::ProcessHandle;
-use crate::support::{self, ConnectBack, Group, WorldReadableExe, scm_group};
+use crate::support::{self, ConnectBack, Group, LocalUserGuard, RecordingPrompt, WorldReadableExe, scm_group};
 
 /// How the stop is issued.
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +93,8 @@ fn event_name(exit_on: &str) -> &'static str {
 enum Program {
     /// `catch` of this executable: the test binary, or a copy of it that an account can execute.
     Catcher(String),
+    /// A `window` daemon of this executable, in this mode.
+    Window(String, &'static str),
     /// This command, which reports nothing to the test: only for a [`Setup::stop_at_once`].
     Other(Vec<String>),
 }
@@ -197,6 +201,14 @@ fn run_to_stop(run: Run) -> Stopped {
                 args.push("launcher");
             }
             fixture_command_with_exe(&exe, "catch", &args)
+        }
+        Program::Window(exe, mode) => {
+            let port = reported.port().to_string();
+            let mut args = vec![&port, record.to_str().expect("a UTF-8 path"), mode];
+            if setup.launcher {
+                args.push("launcher");
+            }
+            fixture_command_with_exe(&exe, "window", &args)
         }
         Program::Other(command) => {
             assert!(setup.stop_at_once, "{command:?} does not report in");
@@ -560,6 +572,157 @@ fn the_worker_of_a_launcher_that_exits_late_is_given_the_timeout(#[fixture(scm_g
     stopped.log_timing("goetia-stop-launcher");
 }
 
+// `wm-close` ----------------------------------------------------------------------------------------------------------
+
+/// Stops a daemon by `wm-close`, run as LocalSystem and as a local user, and hands `check` each stopped service with the
+/// lines the shim logged for it, without their prefix. `program` is given a copy of this binary that both can run.
+fn stop_by_wm_close(
+    timeout: Duration,
+    launcher: bool,
+    program: impl Fn(String) -> Program,
+    check: impl Fn(&Stopped, &[String]),
+) {
+    let (_folder, _folder_guard) = default_folder();
+    let user = LocalUserGuard::create_random();
+    let mgr = embedded_manager(None, CheckPermissions::Enable)
+        .with_password_prompt(RecordingPrompt::new(&Default::default()));
+    for account in [User::Root, User::Name(user.name().to_string())] {
+        let id = support::random_test_id();
+        // Held until the service has stopped: the account cannot run the build tree's binary.
+        let exe = WorldReadableExe::new(&id);
+        let stopped = run_to_stop(Run {
+            mgr: &mgr,
+            how: StopBy::Goetia,
+            setup: Setup {
+                signal: StopSignal::WmClose,
+                timeout: Some(timeout),
+                exit_on: "none",
+                launcher,
+                stop_at_once: false,
+            },
+            logs: match &account {
+                User::Name(name) => LogDir::for_account(name),
+                _ => LogDir::new(),
+            },
+            program: program(exe.path_str()),
+            user: account.clone(),
+            id,
+        });
+        let log = std::fs::read_to_string(stopped.logs.path_for(&stopped.id)).expect("read the daemon's log");
+        let prefix = format!("goetia-shim[{}]: ", stopped.id);
+        let lines: Vec<String> = log
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix).map(str::to_string))
+            .collect();
+        println!("{account:?}: record {:?}, log {lines:#?}", stopped.record());
+
+        check(&stopped, &lines);
+        stopped.assert_clean_and_gone();
+        stopped.log_timing(&format!("wm-close-{}", stopped.id));
+    }
+}
+
+/// A GUI program of `exe`, which has a window in this mode.
+fn gui(exe: String, mode: &'static str) -> Program {
+    make_gui(Path::new(&exe));
+    Program::Window(exe, mode)
+}
+
+const EXITED_WITHIN_THE_WAIT: &str = "the daemon and what it started exited within the wait";
+
+fn assert_asked_by_wm_close(log: &[String]) {
+    assert!(
+        log.iter()
+            .any(|line| line.starts_with("asking the daemon to exit with WM_CLOSE; ")),
+        "{log:#?}"
+    );
+}
+
+/// A GUI program that shows a window is posted `WM_CLOSE`, and exits by itself: nothing is ended.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn wm_close_asks_a_shown_window_and_its_program_exits_by_itself(#[fixture(scm_group)] _group: &Group) {
+    stop_by_wm_close(
+        Duration::from_secs(30),
+        false,
+        |exe| gui(exe, "exits"),
+        |stopped, log| {
+            let record = stopped.record();
+            assert_eq!(record.len(), 2, "one WM_CLOSE, then the exit: {record:?}");
+            assert!(record[0].starts_with("daemon: event=WM_CLOSE"), "{record:?}");
+            assert_eq!(record[1], "daemon: exiting by the event");
+            assert_asked_by_wm_close(log);
+            assert_eq!(log.last().map(String::as_str), Some(EXITED_WITHIN_THE_WAIT), "{log:#?}");
+        },
+    );
+}
+
+/// A program that ignores `WM_CLOSE` is ended when its `timeout` is over, and not before.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_window_that_ignores_wm_close_is_ended_when_its_timeout_is_over(#[fixture(scm_group)] _group: &Group) {
+    let timeout = Duration::from_secs(3);
+    stop_by_wm_close(
+        timeout,
+        false,
+        |exe| gui(exe, "ignores"),
+        |stopped, log| {
+            let record = stopped.record();
+            assert_eq!(record.len(), 1, "asked once: {record:?}");
+            assert!(record[0].starts_with("daemon: event=WM_CLOSE"), "{record:?}");
+            assert!(stopped.stop_took >= timeout, "ended after {:?}", stopped.stop_took);
+            assert_asked_by_wm_close(log);
+            assert!(
+                log.iter()
+                    .any(|line| line.contains("had not been seen to exit when its timeout of 3s was over")),
+                "{log:#?}"
+            );
+        },
+    );
+}
+
+/// The window can be a worker's: it is asked, and has the `timeout` to exit, though the launcher the shim started has
+/// no window.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn wm_close_asks_the_window_of_a_launchers_worker(#[fixture(scm_group)] _group: &Group) {
+    stop_by_wm_close(
+        Duration::from_secs(30),
+        true,
+        |exe| gui(exe, "exits"),
+        |stopped, log| {
+            let record = stopped.record();
+            assert_eq!(record.len(), 3, "{record:?}");
+            assert!(record[0].starts_with("worker: event=WM_CLOSE"), "{record:?}");
+            assert_eq!(
+                record[1..],
+                [
+                    "worker: exiting by the event",
+                    "launcher: the worker ended with Some(0)"
+                ]
+            );
+            assert_asked_by_wm_close(log);
+            assert_eq!(log.last().map(String::as_str), Some(EXITED_WITHIN_THE_WAIT), "{log:#?}");
+        },
+    );
+}
+
+/// Nothing to ask: a window that is never shown is not posted to, and a console program has none of its own. The daemon
+/// is ended at once, and the log says that it was not asked.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn wm_close_ends_a_daemon_that_shows_no_window_at_once(#[fixture(scm_group)] _group: &Group) {
+    let timeout = Duration::from_secs(30);
+    let programs: [fn(String) -> Program; 2] = [|exe| gui(exe, "hidden"), Program::Catcher];
+    for program in programs {
+        stop_by_wm_close(timeout, false, program, |stopped, log| {
+            assert_eq!(stopped.record(), Vec::<String>::new(), "it was sent something");
+            assert!(
+                log.iter()
+                    .any(|line| line.starts_with("the stop could not ask the daemon to exit: ")),
+                "{log:#?}"
+            );
+            assert!(stopped.stop_took < timeout, "the stop took {:?}", stopped.stop_took);
+        });
+    }
+}
+
 // Accounts and hosts --------------------------------------------------------------------------------------------------
 
 /// The account a service runs as, from the service's id: a virtual account is named for it.
@@ -607,11 +770,11 @@ fn a_service_account_is_asked_through_the_proxy(#[fixture(scm_group)] _group: &G
 
 /// A manager whose services run this test binary as their host, started with `mode` after the host argument:
 /// a consumer's own program that calls `goetia::shim::main()`.
-fn host_manager(mode: &str) -> Scm {
+fn host_manager(mode: &[&str]) -> Scm {
     Scm::with_shim(
         StandaloneShim::new(
             PathBuf::from(support::current_exe_str()),
-            vec![HOST.to_string(), mode.to_string()],
+            [&[HOST], mode].concat().into_iter().map(str::to_string).collect(),
         ),
         CheckPermissions::Disable,
     )
@@ -624,7 +787,7 @@ fn a_consumer_style_host_asks_the_daemon(#[fixture(scm_group)] _group: &Group) {
     let setup = Setup::asked_by(StopSignal::CtrlC);
 
     let stopped = run_to_stop(Run {
-        mgr: &host_manager("init"),
+        mgr: &host_manager(&["init"]),
         how: StopBy::Goetia,
         setup,
         logs: LogDir::new(),
@@ -645,7 +808,7 @@ fn a_host_that_did_not_initialise_is_refused_at_start(#[fixture(scm_group)] _gro
     let logs = LogDir::new();
     let _guard = ShimGuard::new(&id);
     let reported = ConnectBack::listen();
-    let mgr = host_manager("no-init");
+    let mgr = host_manager(&["no-init"]);
     let record = logs.path().join("record.txt");
     let spec = simple_spec(
         &id,
@@ -702,7 +865,7 @@ fn a_host_that_did_not_initialise_runs_a_service_that_is_killed(#[fixture(scm_gr
     };
 
     let stopped = run_to_stop(Run {
-        mgr: &host_manager("no-init"),
+        mgr: &host_manager(&["no-init"]),
         how: StopBy::Goetia,
         setup,
         logs: LogDir::new(),
@@ -713,4 +876,78 @@ fn a_host_that_did_not_initialise_runs_a_service_that_is_killed(#[fixture(scm_gr
 
     assert_eq!(stopped.record(), Vec::<String>::new());
     stopped.assert_clean_and_gone();
+}
+
+/// `goetia daemon kill` ends a service whose stop is stuck in its ask: the proxy never answers, and with
+/// `timeout: null` nothing else ends the wait for it. The service can be started again.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
+fn a_kill_ends_a_service_whose_ask_never_returns(#[fixture(scm_group)] _group: &Group) {
+    /// Kills the service, so that the uninstall of a failed test does not wait for the stop that hangs.
+    struct KillOnDrop<'a>(&'a Scm, &'a goetia::spec::Id);
+    impl Drop for KillOnDrop<'_> {
+        fn drop(&mut self) {
+            // `NotRunning`, once the test has killed it.
+            let _ = self.0.kill(self.1);
+        }
+    }
+
+    let id = support::random_test_id();
+    let logs = LogDir::new();
+    let reported = ConnectBack::listen();
+    let proxies = ConnectBack::listen();
+    let mgr = host_manager(&["hung-proxy", &proxies.port().to_string()]);
+    let record = logs.path().join("record.txt");
+    let command = fixture_command_with_exe(
+        &support::current_exe_str(),
+        "catch",
+        &[
+            &reported.port().to_string(),
+            record.to_str().expect("a UTF-8 path"),
+            "ctrl-c",
+        ],
+    );
+    let spec = support::stopping_by(
+        simple_spec(&id, command.clone(), &logs),
+        command,
+        StopAction {
+            send_signal: StopSignal::CtrlC,
+            timeout: None,
+        },
+    );
+    let goetia_id = spec.common().id.clone();
+    let _guard = ShimGuard::new(&id);
+    mgr.install(&spec, false).expect("install");
+    let _kill = KillOnDrop(&mgr, &goetia_id);
+
+    let run = || {
+        mgr.start(&goetia_id, Budget::Unbounded).expect("start");
+        let pid = reported.accept_line("the daemon to report in");
+        ProcessHandle::open(pid.trim().parse().expect("the daemon reports its pid"))
+    };
+    let daemon = run();
+    support::cmd::run("sc.exe", &["stop", &id]).expect_ok();
+    // Held to the end of the test: closing it ends the proxy.
+    let mut proxy = BufReader::new(proxies.accept_stream("the stop's proxy to start and hang"));
+    let mut pid = String::new();
+    proxy.read_line(&mut pid).expect("the proxy reports its pid");
+    let proxy_process = ProcessHandle::open(pid.trim().parse().expect("a pid"));
+    assert_eq!(scm_status(&id).current_state, ServiceState::StopPending);
+    assert!(!daemon.has_exited(), "the daemon was not asked, so it runs");
+
+    mgr.kill(&goetia_id).expect("kill");
+
+    daemon.wait_for_exit();
+    assert_eq!(scm_status(&id).current_state, ServiceState::Stopped);
+    assert!(
+        !record.exists(),
+        "the daemon was sent an event, so the ask was not stuck: {:?}",
+        std::fs::read_to_string(&record)
+    );
+    support::record_probe(
+        "kill-of-a-stuck-ask",
+        &format!("the proxy has exited with the kill: {}\n", proxy_process.has_exited()),
+    );
+    let again = run();
+    mgr.kill(&goetia_id).expect("kill the second run");
+    again.wait_for_exit();
 }

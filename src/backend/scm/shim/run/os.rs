@@ -74,7 +74,7 @@ pub(crate) trait Spawned: Send + Sync {
 #[derive(Debug)]
 pub(crate) struct AskError {
     pub(crate) error: cosca::error::Error,
-    /// Whether the event was sent. The error's variant does not say.
+    /// Whether the request was sent. The error's variant does not say.
     pub(crate) outcome: SendOutcome,
 }
 
