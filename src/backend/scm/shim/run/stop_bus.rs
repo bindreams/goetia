@@ -689,9 +689,9 @@ const ASK_CAP: Duration = Duration::from_secs(20);
 
 /// How long the asking pauses after the first answer to ask again ([`Ask::Again`]). Each console event starts a proxy
 /// process, so the pause doubles ([`grown_pace`]) up to [`REASK_PACE_CEILING`]: the first re-ask is fast, which is the
-/// case that matters (a daemon right after its start), and a program that can never be asked (a 32-bit GUI program that
-/// cosca cannot read, or one that shows no window) is asked about once a second. A pause only spaces the re-asks of a question each answer decides; a
-/// daemon's exit ends it at once.
+/// case that matters (a daemon right after its start), and a program that can never be asked (a 32-bit GUI program
+/// that cosca cannot read, or one that shows no window) is asked about once a second. A pause only spaces the re-asks
+/// of a question each answer decides; a daemon's exit ends it at once.
 const REASK_PACE_FIRST: Duration = Duration::from_millis(25);
 const REASK_PACE_CEILING: Duration = Duration::from_secs(1);
 
