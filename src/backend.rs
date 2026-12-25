@@ -27,8 +27,6 @@ pub mod systemd;
 pub(crate) mod test_allowance;
 mod unreaped;
 
-#[cfg(windows)]
-pub(crate) use contract::leave_not_built;
 pub(crate) use contract::{
     Backend, Decoded, EnableOutcome, InstalledDefinition, InstalledService, Marker, NativeRestart, OutputSource,
     ReadOutcome, RunHandle, Scan, ScanEntry, Settle, Standing, Unnamed, WriteOutcome,

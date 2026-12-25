@@ -21,7 +21,7 @@ use winreg::{RegKey, RegValue};
 
 use crate::backend::scm::generate::{FIELDS, field_named};
 pub use crate::backend::scm::parameters::RegistryReadOutcome;
-use crate::backend::scm::parameters::{Parameters, field_named_utf16, shown_name, type_name};
+use crate::backend::scm::parameters::{Parameters, RegisteredImage, field_named_utf16, shown_name, type_name};
 use crate::backend::scm::wide::wide_null;
 use crate::error::{Error, Result};
 use crate::manager::{Installed, flow};
@@ -537,16 +537,16 @@ fn scan_names_under(path: &str, mut keep: impl FnMut(String, &ServicesRoot<'_>))
 }
 
 /// The `ImagePath` of the service `name`, read below `services`, the key a scan lists it from (see
-/// [`read_parameters_in`]): the command line SCM starts for it. `Read(None)` when the service is
-/// marked for deletion (its record outlives it until the last handle closes, but it starts nothing),
-/// and when it has no `ImagePath` or none that is a string. [`RegistryReadOutcome::ServiceGone`]
-/// when its key is not there, or the service key was marked deleted at the open or mid-read and the
-/// service no longer stands, which is how [`settle()`] reads every key that vanishes: the registry's
-/// word only, which the sweep does not take alone. Any other failure to read is an error, a key that
-/// vanished under a service that still stands included, and a service key that is a registry link to
-/// a missing key (see [`stands`]): what the service runs is then unknown. A service key that is a
-/// registry link is read through it, as SCM reads it.
-pub fn read_registered_image(services: &ServicesRoot<'_>, name: &str) -> Result<RegistryReadOutcome<Option<String>>> {
+/// [`read_parameters_in`]). `Read(None)` when it has no `ImagePath` or none that is a string.
+/// [`RegistryReadOutcome::ServiceGone`] when its key is not there, or the service key was marked deleted at the open or
+/// mid-read and the service no longer stands, which is how [`settle()`] reads every key that vanishes: the registry's
+/// word only, which the sweep does not take alone. Any other failure to read is an error, a key that vanished under a
+/// service that still stands included, and a service key that is a registry link to a missing key (see [`stands`]):
+/// what the service runs is then unknown. A service key that is a registry link is read through it, as SCM reads it.
+pub fn read_registered_image(
+    services: &ServicesRoot<'_>,
+    name: &str,
+) -> Result<RegistryReadOutcome<Option<RegisteredImage>>> {
     let path = service_key_path(name);
     let service = Name::new(name);
     read_settled(
@@ -555,11 +555,9 @@ pub fn read_registered_image(services: &ServicesRoot<'_>, name: &str) -> Result<
         || {
             let key = counted::open_child(services.0, &service, KEY_READ, LinkHandling::Followed)
                 .map_err(|e| Stop::at_open(failure("open", &path, e), None))?;
-            if marked(&key, &path).map_err(Stop::mid_read)? {
-                return Ok(None);
-            }
+            let marked = marked(&key, &path).map_err(Stop::mid_read)?;
             match key.get_raw_value(IMAGE_PATH_VALUE) {
-                Ok(raw) => Ok(image_text(&raw)),
+                Ok(raw) => Ok(image_text(&raw).map(|command_line| RegisteredImage { command_line, marked })),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(Stop::mid_read(failure(
                     &format!("read {IMAGE_PATH_VALUE} under"),
