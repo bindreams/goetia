@@ -1962,7 +1962,7 @@ fn status_reports_undetermined_for_a_dropin_directory_it_cannot_read(#[fixture(s
         "the message must name the path that could not be read: {context}"
     );
     assert!(
-        stdout.contains("re-run as root"),
+        stdout.contains("Run it as root"),
         "and say what would make it readable: {context}"
     );
     assert!(
@@ -1991,7 +1991,7 @@ fn diff_reports_a_dropin_directory_it_cannot_read_as_indeterminate(#[fixture(sys
 
     // Root would read the drop-in and report a conflict (`5`), so this cannot pass vacuously either.
     assert_eq!(output.status.code(), Some(4), "{context}");
-    assert!(stderr.contains("[ERROR] Cannot determine"), "{context}");
+    assert!(stderr.contains("[ERROR] Cannot tell whether "), "{context}");
     assert!(!stderr.contains("uninstall"), "{context}");
 }
 
@@ -2056,7 +2056,7 @@ fn diff_refuses_our_own_fragment_with_an_unreadable_dropin(#[fixture(systemd_gro
     assert_eq!(output.status.code(), Some(4), "{context}");
     assert!(stdout.contains("would be refused"), "{context}");
     assert!(
-        !stdout.contains("determine whether daemon") && !stderr.contains("determine whether daemon"),
+        !stdout.contains("tell whether") && !stderr.contains("tell whether"),
         "the fragment was read and its marker decoded, so this id's installation is not in doubt: \
          {context}"
     );
@@ -2088,7 +2088,7 @@ fn status_reports_undetermined_for_a_fragment_it_cannot_read(#[fixture(systemd_g
         stdout.contains(&format!("{}.service", guard.id())),
         "the message must name the path that could not be read: {context}"
     );
-    assert!(stdout.contains("re-run as root"), "{context}");
+    assert!(stdout.contains("Run it as root"), "{context}");
 }
 
 // Every drop-in systemd reads is drift ================================================================================

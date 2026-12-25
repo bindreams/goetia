@@ -293,7 +293,7 @@ fn replace_reports_raced_twice_rather_than_guessing_which_file_wins(#[fixture(sy
             Err(e) => {
                 let message = e.to_string();
                 assert!(matches!(e, Error::QuarantineStranded { .. }), "{e:?}");
-                assert!(message.contains("quarantined"), "{message}");
+                assert!(message.contains("goetia-quarantine"), "{message}");
                 let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
                 assert_eq!(
                     on_disk, intruder_text,

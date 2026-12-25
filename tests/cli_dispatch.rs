@@ -4108,7 +4108,7 @@ fn restart_with_no_budget_keeps_a_step_over_an_undetermined_start_undetermined()
 }
 
 /// The same step over an `Undetermined` read, under a budget that waits: still the read, with the
-/// stop leg's clause inside the step, not a "failed to restart" wrapped around the whole.
+/// stop leg's clause inside the step, not a "the stop succeeded, but" wrapped around the whole.
 #[skuld::test]
 fn a_waited_restart_keeps_a_step_over_an_undetermined_start_undetermined() {
     let inner = Fake::new();
@@ -4217,7 +4217,7 @@ fn a_start_in_doubt_exits_4_through_every_verb_that_starts() {
             "{args:?}: {err}"
         );
         assert!(err.contains(disclosed), "{args:?}: {err}");
-        for claim in ["failed to restart", "refused", "not established"] {
+        for claim in ["the start failed", "refused", "not established"] {
             assert!(!err.contains(claim), "{args:?}: {err}");
         }
     }
