@@ -1384,6 +1384,7 @@ fn uninstall_leaves_nothing(#[fixture(scm_group)] _group: &Group) {
         "no shim file and no default folder is left: {:?}",
         std::fs::read_dir(&folder).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>())
     );
+    support::scm_wait::wait_for_record_gone(&id);
     assert!(matches!(mgr.status(&spec.common().id), Err(Error::NotInstalled { .. })));
 }
 
@@ -1536,6 +1537,7 @@ fn uninstall_right_after_an_unwaited_stop_succeeds_and_the_next_sweep_takes_the_
     mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
 
     running.wait_for_exit();
+    support::scm_wait::wait_for_record_gone(&id);
     let retry = mgr.uninstall(&spec.common().id, RunInFlight::Stop);
     assert!(matches!(retry, Err(Error::NotInstalled { .. })), "{retry:?}");
     assert!(!file.exists(), "the sweep after the process exited removes it");

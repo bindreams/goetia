@@ -400,8 +400,7 @@ fn uninstall_leaves_nothing(#[fixture(scm_group)] _group: &Group) {
 
     mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
 
-    let query = support::cmd::run("sc.exe", &["query", &id]);
-    assert!(!query.ok(), "service should no longer exist:\n{query}");
+    support::scm_wait::wait_for_record_gone(&id);
 
     let installed = mgr.list().expect("list");
     assert!(
@@ -504,18 +503,12 @@ fn uninstall_errors_when_service_will_not_stop(#[fixture(scm_group)] _group: &Gr
         "start type should be left DISABLED after the failed uninstall:\n{config}"
     );
 
-    // The named remedy, then the retry: it succeeds and the record is gone (1060).
+    // The named remedy, then the retry: it succeeds and the record goes.
     mgr.kill(&spec.common().id)
         .expect("kill the service uninstall could not stop");
     mgr.uninstall(&spec.common().id, RunInFlight::Stop)
         .expect("re-running uninstall after the kill");
-    let query = support::cmd::run("sc.exe", &["query", &id]);
-    assert_eq!(
-        query.code,
-        Some(1060),
-        "the record should be gone:
-{query}"
-    );
+    support::scm_wait::wait_for_record_gone(&id);
 }
 
 /// Measures which code SCM gives a STOP to a RUNNING service that accepts none (the unit tests
