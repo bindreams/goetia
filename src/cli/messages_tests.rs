@@ -1,8 +1,8 @@
 use super::*;
 use crate::cli::ExitCode;
 use crate::error::error_tests::os;
-use crate::error::{KillProgress, StartAccount, within};
-use crate::manager::{Excerpt, LogTail, NoLog};
+use crate::error::{KillProgress, LaunchEnd, StartAccount, within};
+use crate::manager::{Excerpt, Exit, LogTail, NoLog};
 use crate::message::Styling;
 
 fn printed(about: Option<About<'_>>, e: &Error) -> String {
@@ -155,6 +155,75 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
             ExitCode::Error,
         ),
     ]
+}
+
+/// The starts launchd's record decides, as the daemon `prometheus`'s: how the whole message reads, and the exit code.
+fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
+    let unconfirmed = |id: &str, ended| Error::StartUnconfirmed {
+        id: id.to_string(),
+        ended,
+    };
+    let never_ran = |end| Error::WithLogTail {
+        log: LogTail(vec![Excerpt::NoLog(NoLog::BeforeProgram)]),
+        failed: Box::new(Error::NotStarted {
+            id: "prometheus".to_string(),
+            account: StartAccount::Launch(end),
+        }),
+    };
+    vec![
+        (
+            unconfirmed("prometheus", Some(Exit::Code(78))),
+            "`prometheus` may not have started: its launch ended with exit code 78, which launchd also leaves when it \
+             cannot run the program (a missing interpreter or `cwd`)",
+            ExitCode::Indeterminate,
+        ),
+        (
+            unconfirmed("prometheus", None),
+            "`prometheus` may not have started: the manager accepted the start, but its state is not established.",
+            ExitCode::Indeterminate,
+        ),
+        // About another daemon: a start that is open is not said to have failed.
+        (
+            unconfirmed("x", Some(Exit::Code(78))),
+            "`prometheus`: `x` may not have started: its launch ended with exit code 78, which launchd also leaves when \
+             it cannot run the program (a missing interpreter or `cwd`)",
+            ExitCode::Indeterminate,
+        ),
+        // What a `run` could not establish.
+        (
+            step("the launch was not seen", unconfirmed("prometheus", None)),
+            "The launch was not seen: `prometheus` may not have started: the manager accepted the start, but its state \
+             is not established.",
+            ExitCode::Indeterminate,
+        ),
+        // A line feed in the path is escaped.
+        (
+            never_ran(LaunchEnd::AwaitsProgram {
+                path: "/opt/a\nb".into(),
+            }),
+            "`prometheus` did not start: launchd waits for /opt/a\\u{a}b to be an executable file.\n    \
+             launchd keeps no output of a launch whose program did not run",
+            ExitCode::Error,
+        ),
+        // The account has the daemon's name.
+        (
+            never_ran(LaunchEnd::AwaitsAccount {
+                name: "prometheus".to_string(),
+            }),
+            "`prometheus` did not start: launchd waits for the account `prometheus` to exist.\n    \
+             launchd keeps no output of a launch whose program did not run",
+            ExitCode::Error,
+        ),
+    ]
+}
+
+#[skuld::test]
+fn a_launchd_start_names_the_daemon_once() {
+    for (e, message, code) in launchd_starts() {
+        let about = About::new("prometheus", Verb::Start);
+        assert_eq!(printed(Some(about), &e), format!("[ERROR] {message}\n"), "{e:?}");
+        assert_eq!(ExitCode::of(&e), code, "{e:?}");
+    }
 }
 
 #[skuld::test]
