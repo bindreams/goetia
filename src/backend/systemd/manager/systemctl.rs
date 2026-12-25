@@ -995,7 +995,12 @@ impl Systemctl {
 
     /// [`Systemctl::show_properties`], except that an answer may leave out any of `optional`: a property systemd
     /// prints only when it has a value.
-    fn show_with_optional(&self, unit: &str, props: &[&str], optional: &[&str]) -> Result<BTreeMap<String, String>> {
+    pub(super) fn show_with_optional(
+        &self,
+        unit: &str,
+        props: &[&str],
+        optional: &[&str],
+    ) -> Result<BTreeMap<String, String>> {
         let joined = props.join(",");
         let (status, capture) = self.completed(
             Purpose::Read,

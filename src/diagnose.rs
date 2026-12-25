@@ -69,16 +69,41 @@ impl StartCode {
 pub(crate) struct Start<'a> {
     /// The account it runs as, if that does not exist.
     pub(crate) missing_account: &'a dyn Fn() -> Option<AccountKey>,
-    pub(crate) cwd: Option<&'a Path>,
+    pub(crate) cwd: Cwd<'a>,
     /// Each file the manager may have taken for the program, in its order.
     pub(crate) programs: Vec<PathBuf>,
+}
+
+/// The directory the program was to start in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cwd<'a> {
+    /// The manager's own, which is the root directory on Unix: the spec names none.
+    Default,
+    /// The spec's.
+    Spec(&'a Path),
+    /// Another than the spec says. It is not looked at, and nor is a path relative to it.
+    Other,
+}
+
+impl<'a> Cwd<'a> {
+    /// `spec`'s, if that is `held`, the one the manager says it used.
+    pub(crate) fn used(spec: Option<&'a Path>, held: Option<&Path>) -> Cwd<'a> {
+        match spec {
+            _ if spec != held => Cwd::Other,
+            Some(cwd) => Cwd::Spec(cwd),
+            None => Cwd::Default,
+        }
+    }
 }
 
 /// The first thing the checks of `code` find wrong with `start`.
 pub(crate) fn diagnose(code: StartCode, start: &Start) -> Option<Finding> {
     code.checks().iter().find_map(|check| match check {
         Check::Account => (start.missing_account)().map(|account| Finding::AccountNotFound { account }),
-        Check::Cwd => start.cwd.and_then(directory),
+        Check::Cwd => match start.cwd {
+            Cwd::Spec(cwd) => directory(cwd),
+            Cwd::Default | Cwd::Other => None,
+        },
         Check::Program => platform::program(&start.programs, start.cwd),
         Check::ProgramFormat => format(&start.programs),
     })

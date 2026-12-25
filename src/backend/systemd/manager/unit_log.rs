@@ -3,34 +3,51 @@
 
 use std::collections::VecDeque;
 
-use super::journal::{Entry, Follower, Job, Journal, Match, RESTART_SCHEDULED, RanOut, STARTING, Scope, lacks};
+use super::journal::{
+    Ending, Entry, Follower, Job, Journal, Match, RESTART_SCHEDULED, RanOut, STARTING, Scope, ending_of, lacks,
+};
 use super::{UnitKind, unit_name};
 use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
 use crate::manager::budget::Deadline;
 use crate::manager::log_tail::{LINE_BYTES, TAIL_LINES};
-use crate::manager::{Budget, Excerpt, Line, LogPlace};
+use crate::manager::{Budget, Excerpt, Exit, Line, LogPlace};
+
+/// What the journal has of a failed start.
+#[derive(Debug)]
+pub(super) struct FailedStart {
+    pub(super) log: Excerpt,
+    /// How the main process of this start ended: not that of a try systemd made before it or after it by itself, and
+    /// not that of a command a drop-in adds. `None` where the journal does not say.
+    pub(super) exit: Option<Exit>,
+}
 
 /// The last lines the journal has of the start of `id`'s service that systemd ended as failed, as its job `job`.
 ///
 /// journald stores an entry some time after it was sent, so the end of the job is waited for: to `deadline`, and for no
 /// longer than [`Budget::DEFAULT`], since the start is over and only its report is late. `journalctl --sync` is not
 /// asked: where units write without a pause it may not return.
-pub(super) fn failed_start(journal: &dyn Journal, id: &str, job: Job, deadline: Deadline) -> Excerpt {
+pub(super) fn failed_start(journal: &dyn Journal, id: &str, job: Job, deadline: Deadline) -> FailedStart {
     let unit = unit_name(id, UnitKind::Service);
     let latest = Budget::DEFAULT.start();
     let deadline = if deadline.ends_before(latest) { deadline } else { latest };
-    let lines = lines_of_job(journal, &unit, job, deadline);
-    match lines {
-        Ok(lines) => Excerpt::Journal { unit, lines },
-        Err(e) => Excerpt::Unread {
-            place: LogPlace::Journal { unit },
-            error: Box::new(e),
+    match read_job(journal, &unit, job, deadline) {
+        Ok((lines, exit)) => FailedStart {
+            log: Excerpt::Journal { unit, lines },
+            exit,
+        },
+        Err(e) => FailedStart {
+            log: Excerpt::Unread {
+                place: LogPlace::Journal { unit },
+                error: Box::new(e),
+            },
+            exit: None,
         },
     }
 }
 
-fn lines_of_job(journal: &dyn Journal, unit: &str, job: Job, deadline: Deadline) -> Result<Vec<Line>> {
+/// The last lines of the start, and how its main process ended.
+fn read_job(journal: &dyn Journal, unit: &str, job: Job, deadline: Deadline) -> Result<(Vec<Line>, Option<Exit>)> {
     let mut draws = Reservation::make(0, 2).map_err(|e| Error::os("make a file for `journalctl`'s diagnostics", e))?;
     let ends = job
         .follow(journal, unit, deadline, &mut draws)
@@ -40,7 +57,7 @@ fn lines_of_job(journal: &dyn Journal, unit: &str, job: Job, deadline: Deadline)
     let Some(starting) = ends.starting else {
         // Nothing says which of the unit's other lines are of this start.
         last.push(&ends.failed);
-        return Ok(last.0.into());
+        return Ok((last.0.into(), None));
     };
     last.push(&starting);
     // A unit that runs as an account writes to that account's journal.
@@ -54,6 +71,7 @@ fn lines_of_job(journal: &dyn Journal, unit: &str, job: Job, deadline: Deadline)
     let run = starting.get("INVOCATION_ID");
     let number = job.number().to_string();
     let mut ended = false;
+    let mut exit = None;
     while let Some(entry) = entries.next()? {
         // A unit's process can write any field but one with a leading `_`.
         if entry.get("_PID") == Some("1") {
@@ -62,6 +80,12 @@ fn lines_of_job(journal: &dyn Journal, unit: &str, job: Job, deadline: Deadline)
                 break;
             }
             ended |= entry.get("JOB_ID") == Some(&number) && ends_as_failed(&entry);
+            if exit.is_none() && run.is_some() && entry.get("INVOCATION_ID") == run {
+                exit = match ending_of(&entry) {
+                    Some(Ending::Exit(exit)) => exit.ok(),
+                    _ => None,
+                };
+            }
         } else if entry.get("_SYSTEMD_UNIT") == Some(unit)
             && entry.get("_SYSTEMD_INVOCATION_ID").is_some_and(|of| Some(of) != run)
         {
@@ -70,7 +94,7 @@ fn lines_of_job(journal: &dyn Journal, unit: &str, job: Job, deadline: Deadline)
         }
         last.push(&entry);
     }
-    Ok(last.0.into())
+    Ok((last.0.into(), exit))
 }
 
 /// The entries of a failed start job that say where its lines are.
@@ -152,4 +176,4 @@ fn lines_of(entry: &Entry) -> impl Iterator<Item = Line> {
 
 #[cfg(test)]
 #[path = "unit_log_tests.rs"]
-mod unit_log_tests;
+pub(super) mod unit_log_tests;

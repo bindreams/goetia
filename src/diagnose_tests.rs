@@ -12,7 +12,7 @@ fn no_account() -> Option<AccountKey> {
 fn found(code: StartCode, program: &Path, cwd: Option<&Path>) -> Option<Finding> {
     let start = Start {
         missing_account: &|| None,
-        cwd,
+        cwd: Cwd::used(cwd, cwd),
         programs: vec![program.to_path_buf()],
     };
     diagnose(code, &start)
@@ -60,7 +60,7 @@ fn the_code_picks_the_check() {
 fn an_account_that_does_not_exist_is_found() {
     let start = Start {
         missing_account: &no_account,
-        cwd: None,
+        cwd: Cwd::Default,
         programs: vec![],
     };
     for code in [StartCode::Systemd(Exit::Code(217)), StartCode::StartService(1069)] {
@@ -118,7 +118,7 @@ fn a_program_that_windows_did_not_run_is_missing_or_no_program(#[fixture(temp_di
     let (short, long) = (dir.join("a"), dir.join("a b.exe"));
     let start = || Start {
         missing_account: &|| None,
-        cwd: None,
+        cwd: Cwd::Default,
         programs: vec![short.clone(), long.clone()],
     };
     let missing = Some(Finding::ProgramMissing { path: short.clone() });

@@ -7,7 +7,7 @@ use nix::unistd::Uid;
 
 use crate::backend::account::{find_uid, resolve_account};
 use crate::backend::created_dirs::{CreatedDirs, Owner, refuse_writable_log_dir};
-use crate::error::{AccountFault, Error, Result};
+use crate::error::{AccountFault, AccountKey, Error, Result};
 use crate::spec::{AccountId, DaemonSpec, User};
 
 /// Make the parent of `logs` and `cwd` where they are missing, refuse a log that root's `append:` open
@@ -93,6 +93,18 @@ pub(super) fn numeric_uid(user: &User) -> Result<Option<u32>> {
         });
     }
     Ok(Some(uid))
+}
+
+/// The account `user` names, if there is none: as systemd reads it, so a number is a uid. `None` also where the look
+/// for it fails.
+pub(super) fn missing_account(user: &User) -> Option<AccountKey> {
+    match numeric_uid(user).ok()? {
+        Some(uid) => find_uid(uid).ok()?.is_none().then_some(AccountKey::Uid(uid)),
+        None => match resolve_account(user) {
+            Err(Error::AccountLookup { what, .. }) => what.missing().cloned(),
+            _ => None,
+        },
+    }
 }
 
 fn canonical_uid(name: &str) -> Option<u32> {

@@ -71,6 +71,7 @@
 //!    `Error::Undetermined` for, and leaving an id out is how a listing says nothing is there.
 
 mod busctl;
+mod cause;
 mod dirs;
 mod discover;
 mod journal;
@@ -365,9 +366,12 @@ impl Backend for Systemd {
         let started = self.systemctl.start_impl(id, budget, deadline, reservation)?;
         match started {
             StartOutcome::Started => Ok(()),
-            StartOutcome::JobFailed { job, failed } => Err(with_log(failed, || {
-                LogTail(vec![unit_log::failed_start(self.journal.as_ref(), id, job, deadline)])
-            })),
+            StartOutcome::JobFailed { job, failed } => {
+                let unit_log::FailedStart { log, exit } =
+                    unit_log::failed_start(self.journal.as_ref(), id, job, deadline);
+                let failed = self.diagnosed(failed, &snapshot, exit);
+                Err(with_log(failed, || LogTail(vec![log])))
+            }
         }
     }
 

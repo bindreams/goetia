@@ -15,7 +15,7 @@ fn file(dir: &Path, name: &str, text: &str, mode: u32) -> PathBuf {
 }
 
 fn read(program: &Path, cwd: Option<&Path>) -> Option<Finding> {
-    super::program(&[program.to_path_buf()], cwd)
+    super::program(&[program.to_path_buf()], Cwd::used(cwd, cwd))
 }
 
 #[skuld::test]
@@ -127,5 +127,21 @@ fn a_check_that_fails_finds_nothing(#[fixture(temp_dir)] dir: &Path) {
         assert_eq!(found, [None, None, None, None]);
         let cwd = super::super::directory(&closed.join("gone"));
         assert_eq!(cwd, None);
+    }
+}
+
+/// The manager ran the program in a directory that is not the spec's.
+#[skuld::test]
+fn only_an_absolute_interpreter_is_looked_for_where_the_cwd_is_another(#[fixture(temp_dir)] dir: &Path) {
+    for (named, missing) in [("/nonexistent/sh", true), ("nonexistent/sh", false)] {
+        let program = file(dir, "program", &format!("#!{named}\n"), 0o755);
+        assert_eq!(
+            super::program(std::slice::from_ref(&program), Cwd::Other),
+            missing.then(|| Finding::InterpreterMissing {
+                program,
+                interpreter: named.into()
+            }),
+            "{named}"
+        );
     }
 }
