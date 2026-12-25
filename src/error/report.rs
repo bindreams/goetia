@@ -182,11 +182,11 @@ impl Sink<'_> {
     fn write_hint(&mut self, hint: &Hint, after_commands: bool) -> fmt::Result {
         if after_commands {
             self.out.write_str("\n")?;
-            self.write_str(&hint.text)?;
+            self.write_str(hint.text())?;
         } else {
-            self.write_remedy(&hint.text)?;
+            self.write_remedy(hint.text())?;
         }
-        super::statement_lines(&hint.commands).write(self, &mut Vec::new())
+        super::statement_lines(hint.commands()).write(self, &mut Vec::new())
     }
 }
 
@@ -214,17 +214,18 @@ impl fmt::Display for Chain<'_> {
     }
 }
 
-/// The hints of an error and its causes, each a sentence that follows a line [`Chain`] wrote the error in; nothing where
-/// there are none. A log line takes them this way: it is all its reader has.
+/// A line for a log about `error`: `before`, the error as [`Chain`] writes it, `after`, and then its hints, since the line
+/// is all its reader has. The log escapes it.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) struct Advice<'a>(pub(crate) &'a (dyn std::error::Error + 'static));
-
-impl fmt::Display for Advice<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut hints = Vec::new();
-        write_chain(self.0, &mut Sink::without_stderr(&mut String::new()), &mut hints)?;
-        hints.iter().try_for_each(|hint| write!(f, ". {hint}"))
-    }
+pub(crate) fn log_line<'a>(before: impl Into<Cow<'a, str>>, error: &'a Dyn, after: impl Into<Cow<'a, str>>) -> String {
+    let mut line = String::new();
+    Pieces::new()
+        .text(before)
+        .cause(error)
+        .text(after)
+        .write_to(&mut Sink::without_stderr(&mut line))
+        .expect("writing to a String cannot fail");
+    line
 }
 
 pub(super) type Dyn = dyn std::error::Error + 'static;
@@ -536,7 +537,7 @@ pub(super) fn write_hints(out: &mut Sink, hints: &[Hint]) -> fmt::Result {
     let mut after_commands = false;
     for hint in hints {
         out.write_hint(hint, after_commands)?;
-        after_commands = !hint.commands.is_empty();
+        after_commands = !hint.commands().is_empty();
     }
     Ok(())
 }

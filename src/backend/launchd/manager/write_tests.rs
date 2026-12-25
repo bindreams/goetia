@@ -350,7 +350,7 @@ fn a_foreign_file_at_the_timer_path_refuses_with_nothing_changed() {
 
     let recovery = refused_as_foreign(rewrite(&tree, &fake, &task_spec(Some(SCHEDULE))));
 
-    assert!(recovery.hint.contains(&timer_name()), "{recovery:?}");
+    assert!(recovery.hint.text().contains(&timer_name()), "{recovery:?}");
     fake.assert_spent("nothing but the two reads was sent");
     assert_eq!(text_at(&tree, false, ID), service.job, "the job was not replaced");
     assert_eq!(text_at(&tree, false, &timer_name()), "a stranger's file\n");
@@ -1119,7 +1119,7 @@ fn a_strangers_file_of_any_shape_at_the_timer_path_is_refused_as_foreign() {
 
         let recovery = refused_as_foreign(rewrite(&tree, &fake, &task_spec(Some(SCHEDULE))));
 
-        assert!(recovery.hint.contains(&timer_name()), "{what}: {recovery:?}");
+        assert!(recovery.hint.text().contains(&timer_name()), "{what}: {recovery:?}");
     }
 }
 
@@ -2184,7 +2184,7 @@ fn a_stranger_at_the_new_timers_name_is_foreign() {
     let e = enable(&tree, &fake).expect_err("the timer's name was taken");
 
     assert!(
-        matches!(&e, Error::Foreign { id, recovery } if id == ID && recovery.hint.contains(&timer_name())),
+        matches!(&e, Error::Foreign { id, recovery } if id == ID && recovery.hint.text().contains(&timer_name())),
         "{e:?}"
     );
     fake.assert_spent("the job was loaded, and the timer was not");

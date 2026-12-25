@@ -1961,8 +1961,7 @@ fn drive_relative_path_resolves_against_the_drives_current_directory_and_warns()
         (
             "field `command` is `C:bin/frpc.exe`, a drive-relative path: it depends on the current directory of that \
              drive, not on the manifest",
-            [r"Write a full path (`C:\bin\frpc.exe`) or a manifest-relative one (`.\bin\frpc.exe`)".to_string()]
-                .as_slice()
+            [r"Write a full path (`C:\bin\frpc.exe`) or a manifest-relative one (`.\bin\frpc.exe`)".into()].as_slice()
         )
     );
 }
@@ -2028,7 +2027,7 @@ fn a_drive_relative_manifest_directory_resolves_and_warns() {
         (warnings[0].message.as_str(), warnings[0].hints.as_slice()),
         (
             "`-f C:proj` is a drive-relative path: it depends on the current directory of that drive",
-            [r"Pass a full path (`C:\repo`) or a `.`-relative one".to_string()].as_slice()
+            [r"Pass a full path (`C:\repo`) or a `.`-relative one".into()].as_slice()
         )
     );
 }

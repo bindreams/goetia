@@ -913,7 +913,7 @@ fn resolve_path_string(
                      drive, not on the manifest"
                 ),
                 hints: vec![
-                    r"Write a full path (`C:\bin\frpc.exe`) or a manifest-relative one (`.\bin\frpc.exe`)".to_string(),
+                    r"Write a full path (`C:\bin\frpc.exe`) or a manifest-relative one (`.\bin\frpc.exe`)".into(),
                 ],
             });
         }
@@ -1068,7 +1068,7 @@ fn absolutize(dir: &Path, warnings: &mut Vec<Warning>) -> Result<PathBuf, Error>
                     "`-f {}` is a drive-relative path: it depends on the current directory of that drive",
                     dir.display()
                 ),
-                hints: vec![r"Pass a full path (`C:\repo`) or a `.`-relative one".to_string()],
+                hints: vec![r"Pass a full path (`C:\repo`) or a `.`-relative one".into()],
             });
         }
         resolved
@@ -1098,7 +1098,7 @@ fn canonicalize_cwd(cwd: &Path) -> Result<PathBuf, Error> {
             "the current directory could not be resolved: it may be unreadable, or on a volume with no drive letter or \
                mount point"
                 .to_string(),
-        hints: vec!["Pass `-f` with an absolute path".to_string()],
+        hints: vec!["Pass `-f` with an absolute path".into()],
         source: Box::new(Error::os_at("canonicalise", cwd, source)),
     })?;
     Ok(strip_verbatim_prefix(canonical))

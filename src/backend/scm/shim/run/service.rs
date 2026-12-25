@@ -17,7 +17,7 @@ use crate::backend::scm::manager::read_spec_blob;
 use crate::backend::scm::wide::wide_null;
 use crate::backend::scm::win32::winapi_io;
 use crate::blob::Blob;
-use crate::error::{Chain, Error};
+use crate::error::{Chain, Error, log_line};
 use crate::spec::{DaemonSpec, Restart, StopAction};
 use cosca::error::ChildFate;
 use cosca::{ContainMode, Containment, Fd, Stdio};
@@ -95,7 +95,7 @@ fn run_service(id: &str, log: Arc<Log>, real: Arc<Real>) {
     let status_handle = match register_control_handler(id, &supervisor.bus) {
         Ok(h) => h,
         Err(e) => {
-            log.failure(id, &format!("register SCM control handler: {}", Chain(&e)));
+            log.failure(id, &log_line("register SCM control handler: ", &e, ""));
             exit::end_process(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT as i32);
         }
     };
@@ -197,9 +197,9 @@ fn spec_read(id: &str, read: crate::error::Result<Option<Blob>>) -> Result<Blob,
         Error::NotInstalled { .. } => Err(refused(format!(
             r"Services\{id} is gone, or this service's record does not name it: no daemon was started"
         ))),
-        Error::Blob { .. } | Error::Invalid { .. } => Err(refused(format!("decode metadata blob: {}", e.report()))),
+        Error::Blob { .. } | Error::Invalid { .. } => Err(refused(log_line("decode metadata blob: ", &e, ""))),
         _ => Err(SpecStop {
-            message: format!(r"read the metadata under Services\{id}\Parameters: {}", e.report()),
+            message: log_line(format!(r"read the metadata under Services\{id}\Parameters: "), &e, ""),
             reported: Reported::shim_failure(Some(e.raw_os_error().unwrap_or(ERROR_INVALID_DATA as i32))),
         }),
     }
@@ -375,7 +375,7 @@ fn report_running(log: &Log, id: &str, handle: StatusHandle) {
     // SAFETY: `handle` is live for the life of the process, and `status` outlives the call.
     if unsafe { SetServiceStatus(handle.0, &status) } == 0 {
         let e = std::io::Error::last_os_error();
-        log.failure(id, &format!("report SERVICE_RUNNING to SCM: {}", Chain(&e)));
+        log.failure(id, &log_line("report SERVICE_RUNNING to SCM: ", &e, ""));
     }
 }
 
@@ -388,9 +388,10 @@ fn clear_ctrl_c_ignored(log: &Log, id: &str) {
         let e = std::io::Error::last_os_error();
         log.warning(
             id,
-            &format!(
-                "clear the shim's own Ctrl+C-ignore state: {}; a stop's Ctrl+C may not reach the daemon",
-                Chain(&e)
+            &log_line(
+                "clear the shim's own Ctrl+C-ignore state: ",
+                &e,
+                "; a stop's Ctrl+C may not reach the daemon",
             ),
         );
     }
@@ -402,7 +403,7 @@ fn report_stopping(log: &Log, id: &str, handle: StatusHandle, status: &SERVICE_S
     // SAFETY: `handle` is live for the life of the process, and `status` outlives the call.
     if unsafe { SetServiceStatus(handle.0, status) } == 0 {
         let e = std::io::Error::last_os_error();
-        log.failure(id, &format!("report SERVICE_STOP_PENDING to SCM: {}", Chain(&e)));
+        log.failure(id, &log_line("report SERVICE_STOP_PENDING to SCM: ", &e, ""));
     }
 }
 
@@ -416,16 +417,17 @@ fn report_stopped(handle: StatusHandle, reported: Reported) -> std::io::Result<(
 }
 
 fn dispatcher_failure(e: windows_service::Error) -> String {
-    format!("connect to the SCM dispatcher: {}", Chain(&winapi_io(e)))
+    log_line("connect to the SCM dispatcher: ", &winapi_io(e), "")
 }
 
 /// The shim exits after this without a `STOPPED` report. SCM is expected to read that as a crash
 /// (1067) and may apply the restart policy, even after a commanded stop; exits without a report were
 /// measured from `START_PENDING`, after `RUNNING` and after connecting, not from `STOP_PENDING`.
 fn stopped_report_failure(e: &std::io::Error) -> String {
-    format!(
-        "report SERVICE_STOPPED to SCM: {}; the shim exits anyway; SCM is expected to record 1067 (a crash) and may apply the restart policy",
-        Chain(e)
+    log_line(
+        "report SERVICE_STOPPED to SCM: ",
+        e,
+        "; the shim exits anyway; SCM is expected to record 1067 (a crash) and may apply the restart policy",
     )
 }
 
@@ -663,13 +665,14 @@ fn require_job_object(
 const NO_EXIT_CODE: &str = "child exited with no reportable exit code";
 
 fn exit_status_unavailable(e: &cosca::error::Error) -> String {
-    format!("query child exit status: {}", Chain(e))
+    log_line("query child exit status: ", e, "")
 }
 
 fn thread_refused(command: &[String], e: &std::io::Error) -> String {
-    format!(
-        "make the thread that waits on {command:?}: {}; it was not spawned, so nothing of this daemon is running",
-        Chain(e)
+    log_line(
+        format!("make the thread that waits on {command:?}: "),
+        e,
+        "; it was not spawned, so nothing of this daemon is running",
     )
 }
 
@@ -680,13 +683,14 @@ fn not_job_contained(command: &[String], containment: Containment) -> String {
 }
 
 fn spawn_failed(command: &[String], e: &cosca::error::Error) -> String {
-    format!("spawn {command:?}: {}", Chain(e))
+    log_line(format!("spawn {command:?}: "), e, "")
 }
 
 fn spawn_failed_daemon_may_run(command: &[String], e: &cosca::error::Error) -> String {
-    format!(
-        "{}; the daemon may still be running{NOT_RESTARTED}",
-        spawn_failed(command, e)
+    log_line(
+        format!("spawn {command:?}: "),
+        e,
+        format!("; the daemon may still be running{NOT_RESTARTED}"),
     )
 }
 
@@ -738,7 +742,7 @@ fn stdio_set<T, E: std::error::Error + 'static>(log: &Log, id: &str, assigned: R
             "a stdio assignment build_command expects to succeed failed: {}",
             Chain(&e)
         );
-        log.failure(id, &format!("redirect the daemon's output: {}", Chain(&e)));
+        log.failure(id, &log_line("redirect the daemon's output: ", &e, ""));
     }
 }
 

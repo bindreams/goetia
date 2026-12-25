@@ -347,10 +347,10 @@ fn left(provider: Option<&str>, second_folder: &str, files: &[&str]) -> LeftBehi
     left_behind("frpc", &provider, Some(Path::new(second_folder)), &files)
 }
 
-fn says(text: impl Into<String>, hint: Option<&str>) -> LeftBehind {
+fn says(text: impl Into<String>, hint: Option<&'static str>) -> LeftBehind {
     LeftBehind {
         text: text.into(),
-        hint: hint.map(String::from),
+        hint: hint.map(Hint::new),
     }
 }
 
@@ -470,7 +470,10 @@ fn with_no_provider_and_no_folder_named_nothing_is_retried_and_it_says_so() {
 #[skuld::test]
 fn the_providers_folder_itself_is_in_it() {
     assert_eq!(
-        left(Some("/p/Goetia"), "/p/Goetia", &["/p/Goetia"]).hint.as_deref(),
+        left(Some("/p/Goetia"), "/p/Goetia", &["/p/Goetia"])
+            .hint
+            .as_ref()
+            .map(crate::error::Hint::text),
         Some("Run `goetia daemon uninstall frpc` again to retry `/p/Goetia`")
     );
 }

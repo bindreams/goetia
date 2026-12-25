@@ -69,22 +69,20 @@ impl Launchd {
     }
 }
 
-/// What is missing of the program of `common`, if that is what launchd `launched`: it can hold another job than the file
-/// says.
+/// What is wrong with the `cwd` or the program of `common`, each only if launchd `launched` it: it can hold another job
+/// than the file says.
 fn cause_of_78(common: &DaemonFields, launched: &Launched, deadline: Deadline) -> Option<Finding> {
     let program = common.command.first().map(PathBuf::from);
-    diagnose(
-        StartCode::Launchd78,
-        diagnose::Start {
-            missing_account: Box::new(|| None),
+    diagnose(StartCode::Launchd78, deadline, |_| {
+        Some(diagnose::Start {
+            missing_account: None,
             cwd: Cwd::used(common.cwd.as_deref(), launched.cwd.as_deref()),
             programs: program
                 .filter(|program| Some(program) == launched.program.as_ref())
                 .into_iter()
                 .collect(),
-        },
-        deadline,
-    )
+        })
+    })
 }
 
 fn not_started(id: &Id, end: LaunchEnd) -> Error {

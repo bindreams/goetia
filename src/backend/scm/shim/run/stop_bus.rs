@@ -28,7 +28,7 @@ use crate::backend::scm::exit_status::Reported;
 use super::logging::Log;
 use super::os::{AskError, Os, Spawned};
 use crate::backend::standby::Standby;
-use crate::error::{Chain, os_error_in};
+use crate::error::{log_line, os_error_in};
 use crate::spec::{DaemonSpec, StopRequest};
 
 /// How the run ends, decided once under the [`StopBus`] mutex: a stop accepted before the exit is
@@ -1017,16 +1017,17 @@ pub(super) fn kill_for_stop(child: &dyn Spawned, log: &Log, id: &str) -> Teardow
 // Failure reports -----------------------------------------------------------------------------------------------------
 
 fn wait_failed(e: &cosca::error::Error) -> String {
-    format!("background wait on child: {}", Chain(e))
+    log_line("background wait on child: ", e, "")
 }
 
 const WAITER_PANICKED: &str = "the thread waiting on the child panicked";
 
 fn send_kill_tree_failed(e: &cosca::error::Error) -> String {
-    format!(
-        "terminating the daemon's process tree failed: {}; falling back to killing the direct child only (its own descendants, if any, \
+    log_line(
+        "terminating the daemon's process tree failed: ",
+        e,
+        "; falling back to killing the direct child only (its own descendants, if any, \
          cannot be reached without a containment mechanism)",
-        Chain(e)
     )
 }
 
@@ -1034,50 +1035,57 @@ fn send_kill_tree_failed(e: &cosca::error::Error) -> String {
 pub(super) const NOT_RESTARTED: &str = " — SCM is told the service stopped with Win32 exit code 0, so that it does not start a second copy beside it, and with service-specific exit code 1003 as the record of this failure";
 
 fn fallback_kill_failed(e: &cosca::error::Error) -> String {
-    format!(
-        "fallback kill: {}; the daemon was neither killed nor reaped and may still be running{NOT_RESTARTED}",
-        Chain(e)
+    log_line(
+        "fallback kill: ",
+        e,
+        format!("; the daemon was neither killed nor reaped and may still be running{NOT_RESTARTED}"),
     )
 }
 
 fn could_not_ask(e: &cosca::error::Error) -> String {
-    format!(
-        "the stop could not ask the daemon to exit: {}; nothing was sent, so what is left of the daemon is ended without being asked",
-        Chain(e)
+    log_line(
+        "the stop could not ask the daemon to exit: ",
+        e,
+        "; nothing was sent, so what is left of the daemon is ended without being asked",
     )
 }
 
 fn may_have_sent(ask: AskWith, e: &cosca::error::Error) -> String {
-    format!(
-        "the stop may have sent {} to ask the daemon to exit: {}; waiting for it as if it had been asked",
-        ask.name(),
-        Chain(e)
+    log_line(
+        format!("the stop may have sent {} to ask the daemon to exit: ", ask.name()),
+        e,
+        "; waiting for it as if it had been asked",
     )
 }
 
 fn sent_with_error(ask: AskWith, e: &cosca::error::Error) -> String {
-    format!(
-        "the stop sent {} to ask the daemon to exit, and then failed: {}; waiting for it as asked",
-        ask.name(),
-        Chain(e)
+    log_line(
+        format!(
+            "the stop sent {} to ask the daemon to exit, and then failed: ",
+            ask.name()
+        ),
+        e,
+        "; waiting for it as asked",
     )
 }
 
 fn exit_unreadable(e: &cosca::error::Error) -> String {
-    format!("could not read whether the daemon has exited: {}", Chain(e))
+    log_line("could not read whether the daemon has exited: ", e, "")
 }
 
 fn not_asked_yet(e: &cosca::error::Error) -> String {
-    format!(
-        "the daemon could not be asked to exit, and may still be starting: {}; asking again until it answers otherwise, the daemon exits or the timeout is over",
-        Chain(e)
+    log_line(
+        "the daemon could not be asked to exit, and may still be starting: ",
+        e,
+        "; asking again until it answers otherwise, the daemon exits or the timeout is over",
     )
 }
 
 fn never_asked(e: &cosca::error::Error) -> String {
-    format!(
-        "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked",
-        Chain(e)
+    log_line(
+        "the daemon was never asked to exit: ",
+        e,
+        "; its timeout is over, so it is ended without being asked",
     )
 }
 
@@ -1116,9 +1124,10 @@ fn tree_not_seen_to_exit(timeout: Duration) -> String {
 const MARKERS_CLOSED: &str = "the wait for the daemon's process tree ended when the last copy of its marker was closed, which is no proof that every process in it exited; it is being ended";
 
 fn wait_tree_failed(e: &cosca::error::Error) -> String {
-    format!(
-        "waiting for the daemon's tree to exit failed: {}; the tree is ended now",
-        Chain(e)
+    log_line(
+        "waiting for the daemon's tree to exit failed: ",
+        e,
+        "; the tree is ended now",
     )
 }
 
@@ -1129,9 +1138,10 @@ fn tree_unkilled() -> String {
 }
 
 fn exited_tree_unkilled(e: &cosca::error::Error) -> String {
-    format!(
-        "terminating the process tree after the daemon ended failed: {}; its descendants may still be running{NOT_RESTARTED}",
-        Chain(e)
+    log_line(
+        "terminating the process tree after the daemon ended failed: ",
+        e,
+        format!("; its descendants may still be running{NOT_RESTARTED}"),
     )
 }
 

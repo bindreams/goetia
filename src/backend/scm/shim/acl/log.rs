@@ -19,7 +19,7 @@ use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
 use crate::backend::scm::manager::identity;
 use crate::backend::scm::sid::creator_owner;
-use crate::error::{LogRefusal, MissingLogFolder, OWN_LOG, is_escaped};
+use crate::error::{Hint, LogRefusal, MissingLogFolder, OWN_LOG, is_escaped};
 use crate::spec::Id;
 
 /// `OBJECT_INHERIT_ACE`: the entry is passed on to the files made in the folder it is on.
@@ -33,10 +33,10 @@ const OBJECT_INHERIT_ACE: u8 = 0x01;
 /// refusal names the daemon's account by its SID's name, or by `given_name` (the install's) when the SID has none yet
 /// (a virtual account before its service exists).
 pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> Result<()> {
-    let refuse_with = |message: String, hints: &[&str]| Error::Invalid {
+    let refuse_with = |message: String, hints: &[&'static str]| Error::Invalid {
         daemon: id.to_string(),
         message,
-        hints: hints.iter().map(ToString::to_string).collect(),
+        hints: hints.iter().copied().map(Hint::new).collect(),
         source: None,
     };
     let refuse = |message: String| refuse_with(message, &[]);

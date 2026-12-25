@@ -40,7 +40,7 @@ use nix::sys::stat::Mode;
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{Decoded, InstalledDefinition, InstalledService, ReadOutcome, Unnamed};
 use crate::decide::{ExternalConfig, Recovery};
-use crate::error::{Error, Result};
+use crate::error::{Error, Hint, Result};
 use crate::spec::{DaemonKind, Id};
 
 use super::task::{Body, Fragment, Timer};
@@ -441,10 +441,10 @@ pub(super) fn foreign_timer_recovery(id: &str) -> Recovery {
         note: Some(format!(
             "`{timer}` is not goetia's, and a task needs that name for its schedule"
         )),
-        hint: format!(
+        hint: Hint::new(format!(
             "Remove or rename `{timer}` (`systemctl disable --now {id}.timer` first, if it is enabled), run `systemctl \
              daemon-reload`, then run the command again"
-        ),
+        )),
     }
 }
 
@@ -531,7 +531,7 @@ fn undetermined(id: &str, op: &str, path: &Path, source: io::Error) -> Error {
     Error::Undetermined {
         id: id.to_string(),
         reason: Box::new(Error::os_at(op, path, source)),
-        recovery: recovery.to_string(),
+        recovery: recovery.into(),
     }
 }
 
@@ -605,7 +605,7 @@ fn dropin_recovery(unclearable: &[&Path]) -> Recovery {
             "systemd applies configuration goetia did not write, from outside `{UNIT_DIR}`: {paths}. `--force` clears \
              only `{UNIT_DIR}`'s own drop-ins, so it cannot resolve this"
         )),
-        hint: "Remove those directories by hand, run `systemctl daemon-reload`, then run the command again".to_string(),
+        hint: "Remove those directories by hand, run `systemctl daemon-reload`, then run the command again".into(),
     }
 }
 
@@ -777,10 +777,10 @@ fn residue_recovery(id: &str, residue: &Residue) -> Recovery {
              goetia cannot tell its own leftovers from an administrator's overrides of a unit shipped elsewhere, so it \
              removes neither"
         )),
-        hint: format!(
+        hint: Hint::new(format!(
             "Run `systemctl disable {units}` to drop an enablement link, and remove a drop-in directory by hand. Then \
              run `systemctl daemon-reload` and the command again"
-        ),
+        )),
     }
 }
 

@@ -36,7 +36,7 @@ use crate::backend::scm::sid::{Sid, copy_sid, is_whole_sid, sid_display};
 use crate::backend::scm::task_xml::builtin_sid;
 use crate::backend::scm::wide::wide_null;
 use crate::backend::scm::win32::win32_status;
-use crate::error::{AccountFault, AccountKey, BoxError, Error, PromptAbsence, PromptError, Result};
+use crate::error::{AccountFault, AccountKey, BoxError, Error, PromptAbsence, PromptError, Result, written};
 use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
 mod remembered;
@@ -60,7 +60,6 @@ pub fn resolve(user: &User) -> Result<Identity> {
         }),
         User::Id(AccountId::Uid(uid)) => Err(Error::AccountLookup {
             what: AccountFault::UidOnWindows { uid: *uid },
-            source: None,
         }),
     }
 }
@@ -80,14 +79,9 @@ impl Subject {
         }
     }
 
-    /// The value under its field, or under `noun` where it has none. It is plain; the report escapes it. No account
-    /// stands alone in backticks, since a daemon can have its name and would then pass for named
-    /// (`Error::names_daemon`).
+    /// See [`written`].
     fn under(&self, noun: &str) -> String {
-        match self.field {
-            Some(field) => format!("`{field}: {}`", self.value),
-            None => format!("{noun} {}", self.value),
-        }
+        written(self.field, noun, &self.value)
     }
 }
 
@@ -132,7 +126,6 @@ fn account_error(subject: Subject, step: LookupStep, err: std::io::Error) -> Err
                 account,
                 refusal: Some(err),
             },
-            source: None,
         },
         (Some(ERROR_NONE_MAPPED | ERROR_INVALID_SID | ERROR_INVALID_PARAMETER), _) => refused_input(subject, step, err),
         _ => Error::os(step.action(&subject), err),
@@ -141,20 +134,23 @@ fn account_error(subject: Subject, step: LookupStep, err: std::io::Error) -> Err
 
 /// The refusal of a value that no Windows call takes, such as one that holds a NUL.
 fn refused_input(subject: Subject, step: LookupStep, cause: impl Into<BoxError>) -> Error {
-    let failed = |account| AccountFault::LookupFailed { account };
-    Error::AccountLookup {
-        what: match step {
-            LookupStep::Name => failed(AccountKey::Name(subject.value)),
-            LookupStep::Sid => failed(AccountKey::Sid(subject.value)),
-            LookupStep::ParseSid => AccountFault::NotASid {
-                value: match subject.field {
-                    Some(field) => format!("{field}: {}", subject.value),
-                    None => subject.value,
+    let source = cause.into();
+    let account = match step {
+        LookupStep::Name => AccountKey::Name(subject.value),
+        LookupStep::Sid => AccountKey::Sid(subject.value),
+        LookupStep::VirtualSid => AccountKey::Name(format!(r"NT SERVICE\{}", subject.value)),
+        LookupStep::ParseSid => {
+            return Error::AccountLookup {
+                what: AccountFault::NotASid {
+                    field: subject.field,
+                    value: subject.value,
+                    source: Some(source),
                 },
-            },
-            LookupStep::VirtualSid => failed(AccountKey::Name(format!(r"NT SERVICE\{}", subject.value))),
-        },
-        source: Some(cause.into()),
+            };
+        }
+    };
+    Error::AccountLookup {
+        what: AccountFault::LookupFailed { account, source },
     }
 }
 
@@ -464,9 +460,10 @@ pub(crate) fn account_name_of_sid(sid: &[u8]) -> Result<String> {
     if !is_whole_sid(sid) {
         return Err(Error::AccountLookup {
             what: AccountFault::NotASid {
+                field: None,
                 value: format!("{sid:?}"),
+                source: None,
             },
-            source: None,
         });
     }
     lookup_account_sid(sid.as_ptr() as PSID, None, || sid_display(sid)).map(|(name, _)| name)
@@ -743,10 +740,10 @@ pub fn require_user_account(account: &str, written: Option<Written>) -> Result<U
     }
     Err(Error::AccountLookup {
         what: AccountFault::NotAUser {
-            subject: Subject::new(field, value).under("account"),
+            field,
+            value: value.to_owned(),
             kind: name_use_kind(use_),
         },
-        source: None,
     })
 }
 

@@ -6,7 +6,7 @@
 # the stock shim, and that goetia's own build routes do too:
 #
 #   1. a consumer built without the `goetia-shim` feature type-checks with no variable set, and
-#      its `install` reports "built without a stock shim"; one that never declared the feature
+#      its `install` reports "Built without a stock shim"; one that never declared the feature
 #      type-checks with `unexpected_cfgs` denied;
 #   2. the same consumer built in two stages (shim first, then the program with the feature and
 #      `GOETIA_SHIM_EXE`) installs, runs and uninstalls a `protocol: plain` service, leaving no shim;
@@ -268,9 +268,9 @@ consumer_routes() {
         echo "$out"
         fail "a consumer built without the feature previewed a stock shim"
     fi
-    if [[ "$out" != *"built without a stock shim"* ]]; then
+    if [[ "$out" != *"Built without a stock shim"* ]]; then
         echo "$out"
-        fail "the dry run did not report 'built without a stock shim'"
+        fail "the dry run did not report 'Built without a stock shim'"
     fi
 
     # (2b) The README's build.rs hardened both of the consumer's bins.

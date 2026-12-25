@@ -37,7 +37,12 @@ pub(crate) fn print_warnings(warnings: &[Warning], err: &mut EscapedStream<'_>) 
     for warning in warnings {
         let id = warning.id.as_ref().map(Id::as_str);
         let message = labeled(Label::Warning, id, |sink| sink.write_str(&warning.message));
-        let _ = err.write_message(&warning.hints.iter().fold(message, |message, hint| message.hint(hint)));
+        let _ = err.write_message(
+            &warning
+                .hints
+                .iter()
+                .fold(message, |message, hint| message.hint(hint.clone())),
+        );
     }
 }
 

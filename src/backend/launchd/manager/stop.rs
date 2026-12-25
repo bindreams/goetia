@@ -13,7 +13,7 @@ use super::{Launchd, TASK_STOP_CALLS, TASK_STOP_REQUESTS, UNLOAD_POLL, own_reser
 use crate::backend::bounded::{Reservation, Role};
 use crate::backend::kill::process::{Signal, Signalling, send_signal};
 use crate::backend::kill::{Hold, KillTarget as _, hold_pid};
-use crate::error::{Error, Result, target_failed};
+use crate::error::{Error, Hint, Result, target_failed};
 use crate::manager::Budget;
 use crate::manager::budget::{self, Deadline};
 use crate::spec::{Id, StopAction, StopSignal};
@@ -201,8 +201,8 @@ enum Escalation {
 }
 
 /// [`budget::timed_out`] for a `stop` of a launchd task, which says what it had sent the run: goetia sends SIGKILL
-/// after the SIGTERM's `timeout` only while it waits, so a wait that ended before it was sent says nothing
-/// will, and its hint is what ends the run; one that ended after it was sent says that.
+/// after the SIGTERM's `timeout` only while it waits, so a wait that ended before then says nothing will send it,
+/// and its hint ends the run; a later one says it was sent.
 fn timed_out_stopping(id: &str, budget: Budget, sent: Escalation) -> Error {
     match budget::timed_out(id, "stopped", budget) {
         Error::WaitTimeout {
@@ -230,7 +230,7 @@ fn timed_out_stopping(id: &str, budget: Budget, sent: Escalation) -> Error {
             };
             hints.extend(match sent {
                 Escalation::Unsent | Escalation::Pending | Escalation::Spent => {
-                    Some(format!("Run `goetia daemon kill {id}` to end it"))
+                    Some(Hint::new(format!("Run `goetia daemon kill {id}` to end it")))
                 }
                 Escalation::Uncleared => Some(stop_again(&id)),
                 Escalation::Sent => None,
@@ -247,8 +247,8 @@ fn timed_out_stopping(id: &str, budget: Budget, sent: Escalation) -> Error {
     }
 }
 
-fn stop_again(id: &str) -> String {
-    format!("Run `goetia daemon stop {id}` again")
+fn stop_again(id: &str) -> Hint<'static> {
+    Hint::new(format!("Run `goetia daemon stop {id}` again"))
 }
 
 /// What an `Immediate` stop ends with when launchd showed the same pid `pid` on two readings in a row and the

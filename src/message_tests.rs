@@ -34,7 +34,8 @@ fn only_the_label_and_the_word_hint_are_styled() {
     );
 }
 
-struct Writes(Vec<String>);
+/// Each write, apart.
+pub(crate) struct Writes(pub(crate) Vec<String>);
 
 impl io::Write for Writes {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -87,6 +88,22 @@ fn hints_come_after_the_block_one_to_a_line() {
         message.compose(Styling::Plain),
         "[ERROR] It broke.\n    a line\nHint: Mend it.\nHint: Try `x` again:\n"
     );
+}
+
+/// A hint is a sentence held without its period, so what it ends in does not say that it has one.
+#[skuld::test]
+fn a_hint_gets_its_period_after_a_bracket_or_a_quote() {
+    for (hint, line) in [
+        ("mend it (all of it)", "Mend it (all of it)."),
+        ("write \"x\"", "Write \"x\"."),
+        ("mend it.", "Mend it."),
+        ("run this:", "Run this:"),
+    ] {
+        assert_eq!(
+            message(Label::Error, "it broke").hint(hint).compose(Styling::Plain),
+            format!("[ERROR] It broke.\nHint: {line}\n")
+        );
+    }
 }
 
 #[skuld::test]
@@ -186,6 +203,17 @@ fn a_notice_is_labelled_escaped_and_one_write() {
         writes.0,
         ["[INFO] Waiting for a\\u{a}[ERROR] forged\\u{1b}[2J.\nHint: Wait.\n"]
     );
+}
+
+/// goetia's work does not depend on what it says of it: a stderr that is closed or full ends nothing.
+#[skuld::test]
+fn a_notice_that_cannot_be_written_is_dropped() {
+    let message = Message::said(Label::Info, "it broke");
+    // A slice takes no more than its length.
+    let mut full: &mut [u8] = &mut [];
+    write_notice(&mut full, Styling::Plain, &message).expect_err("nothing fits");
+
+    notice_to(&mut full, &message);
 }
 
 /// The line break is the notice's own: it goes where the notice goes.

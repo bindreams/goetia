@@ -29,7 +29,7 @@ use crate::backend::scm::manager::{Scm, Uninstalled, shim_exe};
 use crate::backend::scm::runs::{MarkerCheck, PauseKind, RemoveUnheldOutcome, Runs};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::task_xml::TaskXml;
-use crate::error::{Error, RECORD_HOLDERS, Result};
+use crate::error::{Error, Hint, RECORD_HOLDERS, Result};
 use crate::manager::{Budget, RunInFlight};
 use crate::message::{Label, Message, notice};
 use crate::spec::Id;
@@ -79,13 +79,13 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
     };
     Error::Step {
         what,
-        hints: vec![format!("Run `{command}` again")],
+        hints: vec![Hint::new(format!("Run `{command}` again"))],
         source: Box::new(cause),
     }
 }
 
 /// What an uninstall says on stderr when its removal of the run records has to wait, each time the path it
-/// waits for changes: the manager has no channel for a notice, so it is said as its warnings are.
+/// waits for changes: the manager has no channel for a notice, so it goes to stderr.
 fn waiting_for_records(waits_for: &Path, kind: PauseKind) {
     notice(&wait_note(waits_for, kind));
 }
@@ -133,7 +133,7 @@ fn left_notice(id: &Id, left: &Path, kind: PauseKind) -> Message {
             format!("{command} them"),
         ),
     };
-    Message::said(Label::Warning, text).hint(&hint)
+    Message::said(Label::Warning, text).hint(hint)
 }
 
 /// The run records of a task that is removed, or of an id that is not installed. Under [`RunInFlight::Stop`] they

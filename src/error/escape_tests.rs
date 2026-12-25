@@ -287,6 +287,23 @@ fn a_failing_inner_stream_returns_its_own_error_from_write_and_flush() {
     assert_eq!(e.to_string(), "the disk is full");
 }
 
+/// A message goes on whole, so that goetia puts no seam between a colour and its reset, or before a hint.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_message_on_a_stream_is_one_write() {
+    use crate::message::message_tests::Writes;
+    use crate::message::{Label, Message};
+
+    let message = Message::said(Label::Error, "a\x1bb").hint("mend it").hint("or not");
+    for styling in [Styling::Plain, Styling::Styled] {
+        let mut writes = Writes(Vec::new());
+        EscapedStream::new(&mut writes, styling)
+            .write_message(&message)
+            .unwrap();
+        assert_eq!(writes.0, [message.compose(styling)]);
+    }
+}
+
 /// What was held for the next write is not continued by a message: it is written before it, as at the stream's end.
 #[cfg(feature = "cli")]
 #[skuld::test]

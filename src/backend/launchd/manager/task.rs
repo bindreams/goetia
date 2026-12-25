@@ -21,7 +21,7 @@ use crate::backend::launchd::state;
 use crate::backend::launchd::task::{Classified, Slot, classify};
 use crate::backend::{Decoded, ReadOutcome, Unnamed};
 use crate::decide::Recovery;
-use crate::error::{Error, Result};
+use crate::error::{Error, Hint, Result};
 use crate::manager::budget::Deadline;
 use crate::manager::{Budget, DaemonStatus, Exit, State, Status, TaskStatus};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
@@ -141,9 +141,9 @@ pub(super) enum Assembled {
     /// the reason, which `uninstall` can still act on; `scan` reports the reason.
     Unusable { reason: &'static str, body: Body },
     /// A task goetia installed, whose timer's name a stranger's file holds. `read` and the verbs call
-    /// the id foreign, with `recovery`; `scan` reports it as goetia's and unusable, for `list` is not
+    /// the id foreign; `scan` reports it as goetia's and unusable, for `list` is not
     /// to lose a task that is installed and may be running.
-    ForeignTimer { recovery: Recovery },
+    ForeignTimer(ForeignTimer),
 }
 
 /// What the job at `job` and the timer at `timer()` (asked only where it can change the answer, so
@@ -183,12 +183,12 @@ pub(super) fn assemble(
         Classified::Absent => Assembled::Read(ReadOutcome::Absent),
         Classified::Foreign { timer: false } => Assembled::Read(ReadOutcome::Foreign { recovery: None }),
         Classified::Foreign { timer: true } => {
-            let recovery = foreign_timer_recovery(&timer.paths);
+            let timer = ForeignTimer::at(&timer.paths);
             if matches!(job.slot, Slot::Marked(_)) {
-                Assembled::ForeignTimer { recovery }
+                Assembled::ForeignTimer(timer)
             } else {
                 Assembled::Read(ReadOutcome::Foreign {
-                    recovery: Some(recovery),
+                    recovery: Some(timer.into()),
                 })
             }
         }
@@ -202,15 +202,28 @@ pub(super) fn assemble(
     })
 }
 
-/// How to free the timer's name, which a task needs for its schedule.
-pub(super) fn foreign_timer_recovery(paths: &[PathBuf]) -> Recovery {
-    let paths: Vec<String> = paths.iter().map(|path| format!("`{}`", path.display())).collect();
-    let paths = paths.join(" and ");
-    Recovery {
-        note: Some(format!(
-            "{paths} is not goetia's, and a task needs that name for its schedule"
-        )),
-        hint: format!("Remove or rename {paths}, then run the command again"),
+/// A stranger's file at the name of a task's timer.
+pub(super) struct ForeignTimer {
+    /// What is in the way: a sentence without its period.
+    pub(super) note: String,
+    /// How to free the name.
+    pub(super) hint: Hint<'static>,
+}
+
+impl ForeignTimer {
+    pub(super) fn at(paths: &[PathBuf]) -> Self {
+        let paths: Vec<String> = paths.iter().map(|path| format!("`{}`", path.display())).collect();
+        let paths = paths.join(" and ");
+        ForeignTimer {
+            note: format!("{paths} is not goetia's, and a task needs that name for its schedule"),
+            hint: Hint::new(format!("Remove or rename {paths}, then run the command again")),
+        }
+    }
+}
+
+impl From<ForeignTimer> for Recovery {
+    fn from(ForeignTimer { note, hint }: ForeignTimer) -> Self {
+        Recovery { note: Some(note), hint }
     }
 }
 
@@ -221,8 +234,8 @@ pub(super) fn read_in(dirs: super::Dirs, id: &Id) -> Result<ReadOutcome<Plist>> 
     let assembled = assemble(name, locations(name)?, || locations(&timer_label(name))).map_err(single)?;
     Ok(match assembled {
         Assembled::Read(found) => found.named(id, Plist::new),
-        Assembled::ForeignTimer { recovery } => ReadOutcome::Foreign {
-            recovery: Some(recovery),
+        Assembled::ForeignTimer(timer) => ReadOutcome::Foreign {
+            recovery: Some(timer.into()),
         },
         Assembled::Unusable { reason, body } => {
             ReadOutcome::Marked(Plist::new(id.clone(), Err(Arc::new(Error::blob(reason))), body))

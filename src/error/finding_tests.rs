@@ -2,8 +2,8 @@ use super::*;
 
 /// The whole report of each, its hints included.
 #[track_caller]
-fn assert_said(what: AccountFault, source: Option<super::super::BoxError>, said: &str) {
-    let e = Error::AccountLookup { what, source };
+fn assert_said(what: AccountFault, said: &str) {
+    let e = Error::AccountLookup { what };
     assert_eq!(e.report().to_string(), said);
 }
 
@@ -61,10 +61,10 @@ fn a_missing_account_is_said_to_be_missing_here_only_where_it_can_only_be_here()
         (name(r".\ghost"), r"user `.\ghost` was not found on this machine"),
         (name(r"CORP\svc"), r"`CORP\svc` was not found"),
         (name("svc@corp"), "`svc@corp` was not found"),
-        (AccountKey::Uid(7), "no account has uid 7 on this machine"),
+        (AccountKey::Uid(7), "uid 7 was not found on this machine"),
         (
             AccountKey::Sid("S-1-5-21-1".to_string()),
-            "no account has the SID `S-1-5-21-1`",
+            "the SID `S-1-5-21-1` was not found",
         ),
     ] {
         assert_said(
@@ -72,7 +72,6 @@ fn a_missing_account_is_said_to_be_missing_here_only_where_it_can_only_be_here()
                 account: account.clone(),
                 refusal: None,
             },
-            None,
             said,
         );
         // Of a refusal the code alone is said.
@@ -81,7 +80,6 @@ fn a_missing_account_is_said_to_be_missing_here_only_where_it_can_only_be_here()
                 account,
                 refusal: Some(std::io::Error::from_raw_os_error(1332)),
             },
-            None,
             &format!("{said}. (os error 1332)"),
         );
     }
@@ -100,7 +98,8 @@ fn a_lookup_that_says_nothing_of_the_account_says_what_failed() {
             "could not look up the SID `S-1-5-21-1`: denied",
         ),
     ] {
-        assert_said(AccountFault::LookupFailed { account }, Some("denied".into()), said);
+        let source = "denied".into();
+        assert_said(AccountFault::LookupFailed { account, source }, said);
     }
 }
 
@@ -110,9 +109,19 @@ fn a_user_that_is_no_account_is_refused_by_its_form() {
     for (what, said) in [
         (
             AccountFault::NotASid {
-                value: "user.id: x".to_string(),
+                field: Some("user.id"),
+                value: "x".to_string(),
+                source: Some("refused".into()),
             },
-            "`user.id: x` is not a SID",
+            "`user.id: x` is not a SID: refused",
+        ),
+        (
+            AccountFault::NotASid {
+                field: None,
+                value: "[1, 2]".to_string(),
+                source: None,
+            },
+            "`[1, 2]` is not a SID",
         ),
         (
             AccountFault::SidOnUnix { sid: sid() },
@@ -120,26 +129,38 @@ fn a_user_that_is_no_account_is_refused_by_its_form() {
         ),
         (
             AccountFault::UidOnWindows { uid: 7 },
-            "`user.id: 7` is a numeric uid, which names no Windows account. Use `user.name`, or `user.id` with a SID.",
+            "`user.id: 7` is a numeric uid, which names no Windows account. Use `user.name`, or `user.id` with a SID",
         ),
         (
             AccountFault::NotAUser {
-                subject: "`user.name: Users`".to_string(),
+                field: Some("user.name"),
+                value: "Users".to_string(),
                 kind: "a local group",
             },
             "`user.name: Users` is not a user account (it is a local group)",
         ),
         (
+            AccountFault::NotAUser {
+                field: None,
+                value: "Users".to_string(),
+                kind: "a local group",
+            },
+            "account Users is not a user account (it is a local group)",
+        ),
+        (
             AccountFault::UidNotForUnit { uid: 65535 },
             "systemd will not run a unit as uid 65535: it is not a valid uid",
         ),
-        (AccountFault::IdOfNoAccount { id: 7 }, "id 7 names no account"),
+        (
+            AccountFault::IdOfNoAccount { id: 7 },
+            "id 7 names no account: `chown` reads it as \"unchanged\"",
+        ),
         (
             AccountFault::NotAServiceAccount { sid: sid() },
             "`S-1-5-21-1` is not SYSTEM, LocalService or NetworkService",
         ),
     ] {
         assert!(what.missing().is_none(), "{what:?}");
-        assert_said(what, None, said);
+        assert_said(what, said);
     }
 }

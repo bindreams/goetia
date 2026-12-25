@@ -28,6 +28,7 @@ use cosca::stop::SendOutcome;
 
 use super::{AskError, Channels, LogKind, Os, Severity, Spawned};
 use crate::backend::scm::shim::run::logging::Log;
+use crate::error::advised;
 
 /// The message of the usual refused thread: `io::Error::other(NO_THREAD)`.
 pub(crate) const NO_THREAD: &str = "no thread may be made (fake)";
@@ -51,6 +52,8 @@ pub(crate) const APPEND_FAILED: &str = "the append failed (fake)";
 pub(crate) const OPEN_LOG_FAILED: &str = "the log could not be opened (fake)";
 
 pub(crate) const HOLD_FAILED: &str = "the log could not be held (fake)";
+/// What to do about [`HOLD_FAILED`], as the error of a linked default log says it.
+pub(crate) const HOLD_HINT: &str = "Mend the fake";
 
 /// A refused [`Spawned::kill`].
 pub(crate) fn kill_refused() -> cosca::error::Error {
@@ -837,7 +840,7 @@ impl Fake {
         lock(&self.shared.state).append_failures.push(path.to_path_buf());
     }
 
-    /// The next `hold_default` of `path` fails with [`HOLD_FAILED`].
+    /// The next `hold_default` of `path` fails with [`HOLD_FAILED`] and [`HOLD_HINT`].
     pub(crate) fn will_fail_hold(&self, path: &Path) {
         lock(&self.shared.state).hold_failures.push(path.to_path_buf());
     }
@@ -1155,7 +1158,7 @@ impl Channels for Fake {
         match state.hold_failures.iter().position(|failing| failing == path) {
             Some(i) => {
                 state.hold_failures.remove(i);
-                Err(io::Error::other(HOLD_FAILED))
+                Err(advised(io::ErrorKind::Other, HOLD_FAILED, HOLD_HINT))
             }
             None => {
                 if !state.held_defaults.iter().any(|held| held == path) {

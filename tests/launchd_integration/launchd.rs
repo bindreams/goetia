@@ -1789,7 +1789,10 @@ fn install_refuses_a_missing_directory_outside_the_roots_and_makes_nothing(#[fix
     let goetia::Error::DirectoryRefused { why, hints, .. } = &err else {
         panic!("expected a refused directory, got {err:?}");
     };
-    assert!(hints == &["Create it first"] && why.contains("/Library/Logs"), "{why}");
+    assert!(
+        hints == &[goetia::error::Hint::new("Create it first")] && why.contains("/Library/Logs"),
+        "{why}"
+    );
     assert!(!base.exists(), "nothing was made outside the roots");
     assert!(!staging_path(&id).exists(), "a refused install writes no plist");
 }

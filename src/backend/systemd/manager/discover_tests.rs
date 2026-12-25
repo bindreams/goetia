@@ -110,7 +110,7 @@ fn only_a_permission_denial_recommends_elevation() {
         let reason = reason.report().to_string();
         assert!(reason.contains("x.service.d"), "{rendered}: {reason}");
         assert_eq!(
-            recovery,
+            recovery.text(),
             if wants_elevation {
                 "Run the command as root (or under sudo)"
             } else {
@@ -563,7 +563,7 @@ fn a_recovery_names_its_paths_on_one_line() {
     );
     for recovery in [dropin, residue] {
         let note = recovery.note.expect("the paths are what is in the way");
-        assert!(!note.contains('\n') && !recovery.hint.contains('\n'), "{note}");
+        assert!(!note.contains('\n') && !recovery.hint.text().contains('\n'), "{note}");
         assert!(paths.iter().all(|p| note.contains(&*p.to_string_lossy())), "{note}");
     }
 }
@@ -743,7 +743,7 @@ fn the_foreign_timer_recovery_names_the_timer_unit() {
             ),
             hint: "Remove or rename `/etc/systemd/system/x.timer` (`systemctl disable --now x.timer` first, if it is \
                    enabled), run `systemctl daemon-reload`, then run the command again"
-                .to_string(),
+                .into(),
         }
     );
 }
@@ -772,22 +772,27 @@ fn the_residue_recovery_names_the_unit_of_each_link() {
 
     let timer = recovery(vec![link(UnitKind::Timer)]);
     assert_eq!(
-        timer.hint,
+        timer.hint.text(),
         "Run `systemctl disable x.timer` to drop an enablement link, and remove a drop-in directory by hand. Then run \
          `systemctl daemon-reload` and the command again"
     );
     assert!(
         recovery(vec![link(UnitKind::Service)])
             .hint
+            .text()
             .contains("`systemctl disable x.service`")
     );
     assert!(
         recovery(vec![link(UnitKind::Timer), link(UnitKind::Service)])
             .hint
+            .text()
             .contains("`systemctl disable x.service x.timer`")
     );
     assert!(
-        recovery(Vec::new()).hint.contains("`systemctl disable x.service`"),
+        recovery(Vec::new())
+            .hint
+            .text()
+            .contains("`systemctl disable x.service`"),
         "a drop-in alone: the wording a service always had"
     );
     let note = timer.note.expect("the link is what is in the way");

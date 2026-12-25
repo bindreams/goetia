@@ -6,7 +6,8 @@ use std::error::Error as _;
 
 use super::{
     AccountFault, AccountKey, BoxError, Error, Finding, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant,
-    OwnFolderKind, PromptAbsence, PutBackFound, RunReading, SharedError, StartAccount, StartDoubt, VersionReading,
+    OwnFolderKind, PromptAbsence, PutBackFound, RefusalCode, RunReading, SharedError, StartAccount, StartDoubt,
+    VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::manager::{Exit, LogTail};
@@ -19,7 +20,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::Undetermined {
             id: id(),
             reason: Box::new(os("read", "/p", "x")),
-            recovery: String::new(),
+            recovery: String::new().into(),
         },
         Error::WaitTimeout {
             id: id(),
@@ -162,7 +163,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             source: std::io::Error::other("x").into(),
         },
         Error::no_account(AccountKey::Uid(1)),
-        diagnosed(None, not_installed()),
+        diagnosed(RefusalCode::Os(2), not_installed()),
         Error::StartJudgedWithoutBlob {
             id: "x".to_string(),
             judged_as: crate::spec::Protocol::Native,
@@ -496,6 +497,21 @@ fn an_unreadable_stop_action_is_as_indeterminate_as_the_kept_failure_and_is_its_
         in_doubt()
     });
     assert!(matches!(mapped, Error::WaitTimeout { .. }), "{mapped:?}");
+}
+
+/// A hint is held in one form however it was written, so that a writer has one rule for its period.
+#[skuld::test]
+fn a_hint_is_held_without_its_closing_period() {
+    for (given, held) in [
+        ("Mend it", "Mend it"),
+        ("Mend it.", "Mend it"),
+        ("Mend it. Then try again.", "Mend it. Then try again"),
+        ("Mend it (all of it).", "Mend it (all of it)"),
+    ] {
+        assert_eq!(super::Hint::new(given).to_string(), held);
+        assert_eq!(super::Hint::new(given.to_string()).to_string(), held, "owned");
+        assert_eq!(super::Hint::from(given), super::Hint::new(held));
+    }
 }
 
 /// The hints of `e`, as they are printed.
@@ -851,7 +867,7 @@ fn every_variant_written_from_its_pieces_is_classified_and_renders_as_them() {
             id: "x".to_string(),
             account: StartAccount::Manager(boxed(not_installed())),
         },
-        diagnosed(None, not_installed()),
+        diagnosed(RefusalCode::Os(2), not_installed()),
         Error::no_account(AccountKey::Uid(1)),
         Error::WithLogTail {
             log: LogTail::default(),
@@ -1006,8 +1022,7 @@ fn report_of_a_launch_that_never_ran_its_program() {
             LaunchEnd::CannotExecute {
                 path: PathBuf::from("/opt/x"),
             },
-            "launchd cannot run /opt/x: it is missing, not executable, or not a program this Mac can run. After a \
-             `chmod +x`, run `goetia daemon start x` again: launchd does not try again by itself",
+            "launchd cannot run /opt/x: it is missing, not executable, or not a program this Mac can run. Check that the file is there, is executable and is built for this Mac, then run `goetia daemon start x` again: launchd does not try again by itself",
         ),
         (
             LaunchEnd::NoAccount {
@@ -1092,7 +1107,7 @@ fn report_of_a_start_whose_state_is_not_established() {
         }
         .report()
         .to_string(),
-        "`x` may not have started: it was unloaded from launchd during the start, by a `goetia daemon stop` for example"
+        "`x` may not have started: it was unloaded from launchd during the start, by a `goetia daemon stop x` for example"
     );
     for (doubt, said) in [
         (
@@ -1138,7 +1153,7 @@ fn report_of_a_stop_that_cannot_tell_no_process_is_left() {
         Error::StopUnconfirmed {
             id: id(),
             shown: "launchd shows its job with no process and no state".to_string(),
-            hints: vec!["Run `goetia daemon stop x` again".to_string()],
+            hints: vec!["Run `goetia daemon stop x` again".into()],
         }
         .report()
         .to_string(),
@@ -1293,7 +1308,7 @@ fn report_of_a_rejected_password_names_what_works() {
             finding: Finding::AccountNotFound {
                 account: AccountKey::Name("ghost".to_owned()),
             },
-            code: None,
+            code: RefusalCode::Os(1069),
             refusal: Box::new(Error::RawOs {
                 os: std::io::Error::from_raw_os_error(1069),
             }),
@@ -1310,14 +1325,14 @@ fn report_of_a_rejected_password_names_what_works() {
             task,
             "failed to register the task `nightly`: wrong password. The account rejected the password. If the \
              password came from GOETIA_SERVICE_PASSWORD, set the variable to the account's password. Run the command \
-             again to retry this task.",
+             again to retry this task",
         ),
         (
             service,
             "failed to start the service `frpc`: logon failure. The account could not log on: the password may be \
              wrong, or the account may lack the right to log on as a service or be disabled, locked out or expired. \
              A service keeps the password it was installed with: if that is wrong, uninstall the daemon and install \
-             it again with the right one, correcting GOETIA_SERVICE_PASSWORD first if the password came from it.",
+             it again with the right one, correcting GOETIA_SERVICE_PASSWORD first if the password came from it",
         ),
     ] {
         assert_eq!(rejected.report().to_string(), said, "{rejected:?}");
@@ -1446,7 +1461,7 @@ fn report_of_a_refused_directory_names_the_path_and_why() {
     let e = Error::DirectoryRefused {
         path: PathBuf::from("/p"),
         why: "it is not under a root".to_string(),
-        hints: vec!["Create it first".to_string()],
+        hints: vec!["Create it first".into()],
     };
     assert_eq!(
         e.report().to_string(),
@@ -1502,8 +1517,7 @@ fn report_of_an_unsafe_daemon_log_gives_the_route_to_a_path_that_passes() {
     assert_eq!(
         unsafe_log(r"E:\", "bypass access control on", LogRefusal::Volume),
         format!(
-            "refusing to use E:\\: Users can bypass access control on it, {lead} Put `logs:` on a volume that keeps \
-             permissions (NTFS). {tail}"
+            "refusing to use E:\\: Users can bypass access control on it, {lead} Put `logs:` on an NTFS volume, which keeps permissions. {tail}"
         )
     );
 }
@@ -1754,7 +1768,7 @@ fn report_of_an_undetermined_id_names_the_failed_read_and_then_the_remedy() {
     let e = Error::Undetermined {
         id: id(),
         reason: Box::new(os("read", "/p", "denied")),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
     assert_eq!(
         e.report().to_string(),
@@ -1774,7 +1788,7 @@ pub(crate) fn undetermined(recovery: &str) -> Error {
     Error::Undetermined {
         id: id(),
         reason: Box::new(os("read", "/p", "denied")),
-        recovery: recovery.to_string(),
+        recovery: recovery.to_string().into(),
     }
 }
 
@@ -1837,11 +1851,11 @@ fn a_request_in_doubt_takes_a_context_ahead_of_its_note() {
         request: "r".to_string(),
         reached: false,
         note: None,
-        hints: vec!["one".to_string()],
+        hints: vec!["one".into()],
         source: std::io::Error::other("lost").into(),
     };
     let once = e.in_doubt_context("first".to_string(), Vec::new());
-    let twice = once.in_doubt_context("second".to_string(), vec!["two".to_string()]);
+    let twice = once.in_doubt_context("second".to_string(), vec!["two".into()]);
     assert!(twice.is_indeterminate());
     assert!(
         twice
@@ -1873,22 +1887,31 @@ fn report_of_an_unestablished_restart_ends_in_the_refusal() {
 }
 
 #[skuld::test]
-fn report_of_an_account_lookup_ends_in_its_cause_when_it_has_one() {
-    let e = |source: Option<BoxError>| Error::AccountLookup {
+fn an_account_lookup_that_failed_gives_its_cause_as_the_source() {
+    let e = Error::AccountLookup {
         what: AccountFault::LookupFailed {
             account: AccountKey::Name("bob".to_string()),
+            source: std::io::Error::other("EPERM").into(),
         },
-        source,
     };
-    assert_eq!(
-        e(Some(std::io::Error::other("EPERM").into())).report().to_string(),
-        "could not look up user `bob`: EPERM"
-    );
-    assert_eq!(e(None).report().to_string(), "could not look up user `bob`");
+    assert_eq!(e.to_string(), "could not look up user `bob`");
+    assert_eq!(e.report().to_string(), "could not look up user `bob`: EPERM");
+    let source = std::error::Error::source(&e).expect("the lookup's own error");
+    assert_eq!(source.to_string(), "EPERM");
+
+    // The code of this one is in the message.
+    let e = Error::AccountLookup {
+        what: AccountFault::NotFound {
+            account: AccountKey::Name("bob".to_string()),
+            refusal: Some(std::io::Error::from_raw_os_error(1332)),
+        },
+    };
+    assert!(std::error::Error::source(&e).is_none());
+    assert_eq!(e.raw_os_error(), Some(1332));
 }
 
 /// `refusal`, for which goetia found that the program does not exist.
-fn diagnosed(code: Option<Exit>, refusal: Error) -> Error {
+fn diagnosed(code: RefusalCode, refusal: Error) -> Error {
     Error::Diagnosed {
         finding: Finding::ProgramMissing {
             path: PathBuf::from("/opt/x"),
@@ -1908,7 +1931,7 @@ fn a_finding_keeps_the_refusals_code_and_exit_code() {
     };
     for (code, refusal, os_error, said) in [
         (
-            None,
+            RefusalCode::Os(2),
             Error::RawOs {
                 os: std::io::Error::from_raw_os_error(2),
             },
@@ -1916,13 +1939,26 @@ fn a_finding_keeps_the_refusals_code_and_exit_code() {
             "/opt/x does not exist. (os error 2)",
         ),
         (
-            Some(Exit::Code(203)),
+            RefusalCode::Exit(Exit::Code(203)),
             command(),
             None,
             "/opt/x does not exist. (exit code 203)",
         ),
-        (None, command(), None, "/opt/x does not exist"),
-        (None, undetermined("re-run as root"), None, "/opt/x does not exist"),
+        // The shim's code is said, and not one of the OS that the refusal has too.
+        (
+            RefusalCode::Exit(Exit::Code(267)),
+            Error::RawOs {
+                os: std::io::Error::from_raw_os_error(5),
+            },
+            Some(5),
+            "/opt/x does not exist. (exit code 267)",
+        ),
+        (
+            RefusalCode::Exit(Exit::Code(203)),
+            undetermined("re-run as root"),
+            None,
+            "/opt/x does not exist. (exit code 203)",
+        ),
     ] {
         let e = diagnosed(code, refusal);
         assert_eq!(e.report().to_string(), said);
@@ -1965,7 +2001,7 @@ fn an_undetermined_step_chain_gives_up_its_read_and_recovery() {
     };
     let (reason, recovery) = step.into_undetermined().expect("the chain ends in Undetermined");
     assert_eq!(reason.report().to_string(), "check: failed to read /p: denied");
-    assert_eq!(recovery, "re-run as root");
+    assert_eq!(recovery, "re-run as root".into());
 
     let other = Error::Step {
         what: "check".to_string(),
@@ -2025,7 +2061,7 @@ fn the_os_error_is_found_through_every_wrapper() {
     let undetermined = Error::Undetermined {
         id: "x".to_string(),
         reason: Box::new(step(os_code(5))),
-        recovery: String::new(),
+        recovery: String::new().into(),
     };
     assert_eq!(os_code(5).raw_os_error(), Some(5));
     assert_eq!(step(undetermined).raw_os_error(), Some(5));

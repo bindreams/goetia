@@ -25,8 +25,8 @@ pub mod testing;
 mod version_tests;
 
 pub use error::{
-    AccountFault, AccountKey, Error, Finding, KillProgress, LaunchEnd, Reason, Result, RunReading, StartAccount,
-    StartDoubt,
+    AccountFault, AccountKey, Error, Finding, KillProgress, LaunchEnd, Reason, RefusalCode, Result, RunReading,
+    StartAccount, StartDoubt,
 };
 
 /// The running crate version, as declared in `Cargo.toml`.

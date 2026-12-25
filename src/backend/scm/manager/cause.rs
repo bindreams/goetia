@@ -1,17 +1,16 @@
 //! What kept a service from starting.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{ScmSnapshot, ShimAnswer};
 use crate::backend::InstalledService as _;
 use crate::backend::scm::generate;
-use crate::backend::scm::shim::embedded::shim_file;
+use crate::backend::scm::shim::embedded::shim_name;
 use crate::backend::scm::shim::sweep::host_candidates;
 use crate::backend::scm::wait::FailedStart;
 use crate::diagnose::{Cwd, Start, StartCode, diagnose};
 use crate::error::{AccountKey, BoxError, Error, Finding, StartAccount, carried_composite};
-use crate::manager::Exit;
 use crate::manager::budget::Deadline;
 use crate::spec::{DaemonFields, DaemonSpec};
 
@@ -57,7 +56,7 @@ impl Runs {
 
     /// `failed`, the failed start of a service that `answer` judged, with the cause of it where a look finds that before
     /// `deadline`. A logon that Windows refused also calls `refused`, which forgets the prompt's answer for the account and
-    /// gives the account if it does not exist ([`Scm::logon_refused`](super::Scm::logon_refused)).
+    /// gives the account if the lookup found none ([`Scm::logon_refused`](super::Scm::logon_refused)).
     pub(in crate::backend::scm) fn diagnosed(
         &self,
         failed: Error,
@@ -66,11 +65,11 @@ impl Runs {
         refused: impl FnOnce() -> Option<AccountKey>,
     ) -> Error {
         // What `StartServiceW` failed with.
-        let explained = |source: BoxError, missing_account| -> BoxError {
+        let explained = |source: BoxError, find: &dyn Fn(StartCode) -> Option<Finding>| -> BoxError {
             match source.downcast::<io::Error>() {
                 Ok(refusal) => {
                     let code = refusal.raw_os_error().map(StartCode::StartService);
-                    match self.explained(*refusal, code, missing_account, deadline) {
+                    match explained_os(*refusal, code, find) {
                         Ok(diagnosed) => Box::new(diagnosed),
                         Err(refusal) => Box::new(refusal),
                     }
@@ -78,6 +77,7 @@ impl Runs {
                 Err(other) => other,
             }
         };
+        let look = |code| self.cause(code, deadline);
         failed.map_cause(|cause| match cause {
             Error::NotStarted {
                 id,
@@ -87,90 +87,62 @@ impl Runs {
                 account: StartAccount::Manager(match *said {
                     Error::RawOs { os } => {
                         let code = carried_composite::<FailedStart>(&os).and_then(|failed| failed.code(answer.kind));
-                        Box::new(
-                            self.explained(os, code, None, deadline)
-                                .unwrap_or_else(|os| Error::RawOs { os }),
-                        )
+                        Box::new(explained_os(os, code, look).unwrap_or_else(|os| Error::RawOs { os }))
                     }
                     other => Box::new(other),
                 }),
             },
-            Error::ServiceLogonFailed { service, source } => Error::ServiceLogonFailed {
-                service,
-                source: explained(source, refused()),
-            },
+            // The account has been looked up already, so naming it takes none of the start's time.
+            Error::ServiceLogonFailed { service, source } => {
+                let missing = refused().map(|account| Finding::AccountNotFound { account });
+                Error::ServiceLogonFailed {
+                    service,
+                    source: explained(source, &|_| missing.clone()),
+                }
+            }
             Error::Os { what, path, source } => Error::Os {
                 what,
                 path,
-                source: explained(source, None),
+                source: explained(source, &look),
             },
             other => other,
         })
     }
 
-    /// `refusal`, of a start that failed with `code`, as [`Error::Diagnosed`]; as it is where a look finds nothing.
-    fn explained(
-        &self,
-        refusal: io::Error,
-        code: Option<StartCode>,
-        missing_account: Option<AccountKey>,
-        deadline: Deadline,
-    ) -> Result<Error, io::Error> {
-        let Some((finding, code)) = code.and_then(|code| Some((self.cause(code, missing_account, deadline)?, code)))
-        else {
-            return Err(refusal);
-        };
-        Ok(Error::Diagnosed {
-            finding,
-            code: match code {
-                StartCode::Shim(code) => Some(Exit::Code(code as i32)),
-                _ => None,
-            },
-            refusal: Box::new(Error::RawOs { os: refusal }),
-        })
-    }
-
-    /// The cause of a start that failed with `code`, where a look finds it. `missing_account` is the account the service
-    /// runs as, if that does not exist.
-    pub(in crate::backend::scm) fn cause(
-        &self,
-        code: StartCode,
-        missing_account: Option<AccountKey>,
-        deadline: Deadline,
-    ) -> Option<Finding> {
-        // Looked up already, so it takes none of the start's time.
-        if let Some(account) = missing_account {
-            return Some(Finding::AccountNotFound { account });
-        }
-        // The shim's code is about the daemon, and Windows' about the program it starts, which for a hosted daemon is
-        // the shim.
-        let (cwd, programs) = match code {
-            StartCode::Shim(_) => {
-                let Some(Daemon::Hosted(daemon)) = &self.daemon else {
-                    return None;
-                };
-                (daemon.cwd.as_deref(), program_candidates(daemon.command.first()?))
-            }
-            _ => (None, self.image_candidates()),
-        };
-        diagnose(
-            code,
-            Start {
-                missing_account: Box::new(|| None),
-                cwd: Cwd::used(cwd, cwd),
+    /// The cause of a start that failed with `code`, where a look finds it.
+    pub(in crate::backend::scm) fn cause(&self, code: StartCode, deadline: Deadline) -> Option<Finding> {
+        diagnose(code, deadline, |_| {
+            // The shim's code is about the daemon, and Windows' about the program it starts, which for a hosted daemon
+            // is the shim.
+            let (cwd, programs) = match code {
+                StartCode::Shim(_) => {
+                    let Some(Daemon::Hosted(daemon)) = &self.daemon else {
+                        return None;
+                    };
+                    (daemon.cwd.as_deref(), program_candidates(daemon.command.first()?))
+                }
+                _ => (None, self.image_candidates()),
+            };
+            Some(Start {
+                missing_account: None,
+                cwd: Cwd::of(cwd),
                 programs,
-            },
-            deadline,
-        )
+            })
+        })
     }
 
     /// Each file SCM may start for the registered image, where goetia knows which one it was told to start.
     ///
     /// None for an image with a `%` in it: SCM expands variables with the system's environment, and goetia has another.
+    /// None for one that is not a full path: SCM looks for it from another directory than goetia's.
     fn image_candidates(&self) -> Vec<PathBuf> {
         match &self.image {
             Some(image) if !image.contains('%') && self.names_one_program(image) => {
-                host_candidates(image).into_iter().map(PathBuf::from).collect()
+                let candidates = host_candidates(image);
+                if !candidates.iter().all(|path| Path::new(path).is_absolute()) {
+                    return Vec::new();
+                }
+                candidates.into_iter().map(PathBuf::from).collect()
             }
             _ => Vec::new(),
         }
@@ -179,22 +151,33 @@ impl Runs {
     /// Whether the command line `image` says where its program's path ends. One without quotes and with a blank does not:
     /// the blank can be in the path. There the first piece has to be a program goetia knows, the spec's own or a shim.
     ///
-    /// A [`StandaloneShim`](crate::shim::StandaloneShim) can have any name, so a missing one that is registered with
-    /// arguments and no quotes is not found, and the error is Windows' own.
+    /// A [`StandaloneShim`](crate::shim::StandaloneShim) can have any name, so one registered with arguments and no
+    /// quotes is not looked for, and the error is Windows' own.
     fn names_one_program(&self, image: &str) -> bool {
         let image = image.trim();
         let Some((first, _)) = image.split_once([' ', '\t']) else {
             return true;
         };
         let is_the_specs = matches!(&self.daemon, Some(Daemon::Native { program }) if program == first);
-        let is_a_shim = || {
-            first
-                .rsplit(['\\', '/'])
-                .next()
-                .is_some_and(|name| shim_file(name).is_some())
-        };
-        image.starts_with('"') || is_the_specs || is_a_shim()
+        image.starts_with('"') || is_the_specs || shim_name(first).is_some()
     }
+}
+
+/// `refusal`, of a start that failed with `code`, as [`Error::Diagnosed`] with what `find` finds; as it is where that is
+/// nothing.
+fn explained_os(
+    refusal: io::Error,
+    code: Option<StartCode>,
+    find: impl FnOnce(StartCode) -> Option<Finding>,
+) -> Result<Error, io::Error> {
+    let Some((finding, code)) = code.and_then(|code| Some((find(code)?, code))) else {
+        return Err(refusal);
+    };
+    Ok(Error::Diagnosed {
+        finding,
+        code: code.into(),
+        refusal: Box::new(Error::RawOs { os: refusal }),
+    })
 }
 
 /// Each file the shim may start for `program`, a full path as every spec's is.

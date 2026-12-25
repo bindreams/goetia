@@ -48,6 +48,9 @@ mod task_schedule;
 #[cfg(windows)]
 #[path = "scm_integration/tasks.rs"]
 mod tasks;
+#[cfg(windows)]
+#[path = "scm_integration/wait.rs"]
+mod wait;
 
 fn main() {
     // Dispatched before the harness starts, exactly like

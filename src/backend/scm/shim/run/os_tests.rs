@@ -24,10 +24,11 @@ use crate::backend::scm::shim::run::logging::Log;
 use crate::backend::scm::shim::run::os::fake::FakeGuard;
 use crate::backend::scm::shim::run::service::build_command;
 use crate::backend::scm::shim::run::stop_bus::StopPlan;
-use crate::backend::scm::shim::run::test_support::not_found;
+use crate::backend::scm::shim::run::test_support::{assert_one_failure, not_found};
 use crate::backend::scm::sid::sid_display;
 use crate::backend::scm::test_support::{permit_only, withdraw_append};
 use crate::elevation::test_support::process_user_sid;
+use crate::error::log_line;
 
 /// Holds a real daemon and ends it when dropped, so a failing test leaves no sleeper behind. Made
 /// before the spawn it will hold.
@@ -414,7 +415,7 @@ fn append_makes_nothing_of_the_default_log_and_fails_when_it_is_missing(#[fixtur
 }
 
 /// A default log that is another name for a file (a bit-29 tag) is not what the install made: the line is
-/// not written, and the error names the file.
+/// not written, the log is not held, and the error names the file and says what to do.
 #[skuld::test]
 fn append_refuses_a_default_log_that_is_a_link(#[fixture(temp_dir)] dir: &Path) {
     let log = dir.join("x.log");
@@ -424,8 +425,17 @@ fn append_refuses_a_default_log_that_is_a_link(#[fixture(temp_dir)] dir: &Path) 
     let refused = Real::default()
         .append(&log, "the line", LogKind::Default)
         .expect_err("a link");
+    let not_held = Real::default().hold_default(&log).expect_err("a link");
 
-    assert!(refused.to_string().contains(&log.display().to_string()), "{refused}");
+    for error in [refused, not_held] {
+        assert_eq!(
+            log_line("", &error, ""),
+            format!(
+                "{} is a link, which goetia did not make. Delete it, then install the daemon again",
+                log.display()
+            )
+        );
+    }
 }
 
 /// The shim holds its default log from its start: a line is written through that handle, whatever has
@@ -739,7 +749,7 @@ fn open_log_of_an_own_log_makes_no_folder_and_makes_the_file_in_one_that_is_ther
 }
 
 /// A link at the name of a `logs:` of the daemon's own is refused as the default log's is, and nothing is written
-/// through it, for the daemon's output and for the shim's own lines.
+/// through it, for the daemon's output and for the shim's own lines. What the shim says of it ends in what to do.
 #[skuld::test]
 fn an_own_log_that_is_a_link_is_refused_and_nothing_is_written_through_it(#[fixture(temp_dir)] dir: &Path) {
     let target = dir.join("elsewhere.log");
@@ -752,7 +762,17 @@ fn an_own_log_that_is_a_link_is_refused_and_nothing_is_written_through_it(#[fixt
     let appended = Real::default().append(&log, "the line", LogKind::Own);
 
     let refused = opened.expect_err("the daemon's output through a link");
-    assert!(refused.to_string().contains(&log.display().to_string()), "{refused}");
+    let fake = FakeGuard::new();
+    Log::new(fake.channels(), dir.join("logs")).open_failed("svc", &log, &refused);
+    assert_one_failure(
+        &fake.take_failures(),
+        "svc",
+        &format!(
+            "open log file {log}: {log} is a link, which the daemon's log does not follow (this daemon's output will \
+             not be captured; it is still being run). Remove it, then start the daemon again",
+            log = log.display()
+        ),
+    );
     appended.expect_err("a line through a link");
     assert_eq!(
         std::fs::read_to_string(&target).expect("the file the link names"),

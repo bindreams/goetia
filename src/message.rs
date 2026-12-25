@@ -1,7 +1,7 @@
 //! A message goetia writes to stderr for a person: a labelled line, what belongs under it, and hints.
 //!
-//! [`Message`] is composed whole and written with one write, so that what another thread or program writes lands
-//! between two messages and not inside one. It takes its text through a [`Sink`], which escapes it.
+//! [`Message`] is composed whole and written with one `write_all`, so that goetia adds no seam inside a message. It
+//! takes its text through a [`Sink`], which escapes it.
 
 use std::fmt;
 use std::io;
@@ -89,7 +89,7 @@ impl Message {
             hints: Vec::new(),
             ends_a_line: false,
         };
-        hints.iter().fold(message, Message::with_hint)
+        hints.into_iter().fold(message, Message::hint)
     }
 
     /// [`new`](Message::new) of a message made of `pieces`.
@@ -102,8 +102,8 @@ impl Message {
         Message::of(label, &Pieces::new().text(text.into()))
     }
 
-    /// The message after a text that may share its terminal and, if `left_open`, did not end its line.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Where `left_open`, the output shown before this message has not ended its line, and may share the terminal: the
+    /// message starts with a line break.
     pub(crate) fn after_a_line(mut self, left_open: bool) -> Message {
         self.ends_a_line = left_open;
         self
@@ -120,16 +120,15 @@ impl Message {
         self.block.push('\n');
     }
 
-    /// Adds a hint: a sentence of goetia's, on a line of its own after everything else.
-    #[cfg_attr(not(any(feature = "cli", target_os = "linux", windows)), allow(dead_code))]
-    pub(crate) fn hint(self, text: &str) -> Message {
-        self.with_hint(&Hint::new(text))
-    }
-
-    /// [`hint`](Message::hint), and the commands of `hint` under it.
-    fn with_hint(mut self, hint: &Hint) -> Message {
-        let mut lines = sentence(&escape(&hint.text), Voice::Goetia, Voice::Goetia);
-        for command in hint.commands.iter() {
+    /// Adds a hint: a sentence of goetia's, on a line of its own after everything else, and its commands under it.
+    pub(crate) fn hint<'a>(mut self, hint: impl Into<Hint<'a>>) -> Message {
+        let hint = hint.into();
+        let mut lines = sentence(&escape(hint.text()), Voice::Goetia, Voice::Quoted);
+        // The text is held without its period, so a bracket or a quote at its end does not stand for one.
+        if !lines.ends_with(['.', '!', '?', ':']) {
+            lines.push('.');
+        }
+        for command in hint.commands() {
             lines.push('\n');
             lines.push_str(INDENT);
             lines.push_str(&escape(command));
@@ -210,22 +209,22 @@ pub(crate) fn style_notices(styling: impl FnOnce() -> Styling + Send + 'static) 
     NOTICES.set(styling);
 }
 
-/// Whether a notice about to be written to stderr is in colour.
-pub(crate) fn notice_styling() -> Styling {
-    NOTICES.get()
-}
-
-/// Writes `message` to this process's stderr. A failed write is ignored: `eprintln!` would panic on one, and no notice
-/// decides what goetia does.
+/// Writes `message` to this process's stderr, as [`notice_to`] does.
 pub(crate) fn notice(message: &Message) {
-    let _ = write_notice(&mut io::stderr(), notice_styling(), message);
+    notice_to(&mut io::stderr(), message);
 }
 
-/// Writes `message` to `out` with one write.
+/// Writes `message` to `out`, which is this process's stderr or stands for it. A failed write is ignored: `eprintln!`
+/// would panic on one, and no notice decides what goetia does.
+pub(crate) fn notice_to(out: &mut dyn io::Write, message: &Message) {
+    let _ = write_notice(out, NOTICES.get(), message);
+}
+
+/// Writes `message` to `out` with one `write_all`.
 pub(crate) fn write_notice(out: &mut dyn io::Write, styling: Styling, message: &Message) -> io::Result<()> {
     out.write_all(message.compose(styling).as_bytes())
 }
 
 #[cfg(test)]
 #[path = "message_tests.rs"]
-mod message_tests;
+pub(crate) mod message_tests;

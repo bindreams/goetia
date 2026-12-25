@@ -203,10 +203,10 @@ fn read_matches_the_table() {
                 "`{}` is not goetia's, and a task needs that name for its schedule",
                 timer_file.display()
             )),
-            hint: format!(
+            hint: Hint::new(format!(
                 "Remove or rename `{}`, then run the command again",
                 timer_file.display()
-            ),
+            )),
         }
     );
 
@@ -217,6 +217,7 @@ fn read_matches_the_table() {
     assert!(
         recovery
             .hint
+            .text()
             .contains(&*tree.dir(true).join(format!("{}.plist", timer_stem())).to_string_lossy()),
         "{recovery:?}"
     );
@@ -330,7 +331,7 @@ fn a_binary_plist_at_the_timer_path_is_foreign() {
     tree.put(true, &timer_stem(), b"bplist00\x00\x01\x02");
 
     let recovery = foreign(tree.read()).expect("the timer's recovery");
-    assert!(recovery.hint.contains(&timer_stem()), "{recovery:?}");
+    assert!(recovery.hint.text().contains(&timer_stem()), "{recovery:?}");
 
     // `read` and the verbs say it is foreign; `list` must not lose a task goetia installed, so the
     // scan reports it as goetia's and unusable, naming the timer's file.

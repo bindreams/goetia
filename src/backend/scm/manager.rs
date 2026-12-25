@@ -42,8 +42,8 @@
 //! after the disable starts nothing; a disable that lands once an attempt has begun does not stop
 //! it, P23), stops whatever runs, including a start that had already begun, and only
 //! then closes the actor and deletes through a fresh `DELETE` handle. The stop never relies on an earlier observation: it
-//! is sent on a notification and, when SCM rejects it because the state changed, the state is read
-//! again. The service is not marked during the stop, so notifications keep working on it. A failure
+//! is sent on a notification or on the status an arm returns and, when SCM rejects it, the state is
+//! read again. A failure
 //! before the delete leaves the service in place and disabled, and re-running `uninstall` is the
 //! retry. A service that ran a shim file also has that file to clean up: `uninstall` holds the
 //! install lock, holds the host's process before the stop, waits for it after the delete, and then
@@ -165,7 +165,7 @@ use crate::backend::{
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
 use crate::error::{
-    AccountKey, Error, PromptAbsence, Reason, Result, StartAccount, carried_composite, os_error_in, target_failed,
+    AccountKey, Error, Hint, PromptAbsence, Reason, Result, StartAccount, carried_composite, os_error_in, target_failed,
 };
 use crate::manager::budget::{self, Deadline};
 use crate::manager::log_tail::with_log;
@@ -302,7 +302,7 @@ impl Scm {
     }
 
     /// After SCM refused to log on the account of service `id`: forgets the prompt's answer for it
-    /// ([`Self::forget_refused`]), and gives the account if it does not exist. A lookup of the account that has not
+    /// ([`Self::forget_refused`]), and gives the account if the lookup found none. A lookup of the account that has not
     /// answered within [`Budget::DEFAULT`] has failed. The start's own deadline is not its limit: that may be spent,
     /// and a lookup never made would forget the answers of every other account.
     fn logon_refused(&self, id: &Id) -> Option<AccountKey> {
@@ -1204,10 +1204,10 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
         // Request-only: `StartServiceW` and return, arming no wait at
         // all. `Ok(())` then means the request was accepted and nothing
         // more, per the trait doc comment.
-        return super::wait::request_start(actor).map_err(|e| start_refused(id, e));
+        return super::wait::request_start(actor, id).map_err(|e| start_refused(id, e));
     }
     let unreadable = answer.blob_error.clone();
-    let waited = super::wait::start_via_notify(actor, deadline, answer.kind).map_err(|e| {
+    let waited = super::wait::start_via_notify(actor, id, deadline, answer.kind).map_err(|e| {
         let failed = match carried_composite::<FailedStart>(&e) {
             Some(_) => Error::NotStarted {
                 id: id.to_string(),
@@ -1259,12 +1259,12 @@ pub(super) fn stop_on<A: super::wait::ScmActor, P: HeldProcess>(
     end: impl FnOnce(P, Deadline) -> std::result::Result<EndProcessOutcome<P>, ProcessWaitFailure>,
 ) -> Result<()> {
     if !budget.waits() {
-        return super::wait::request_stop(actor).map_err(|e| Error::os(format!("stop `{id}`"), e));
+        return super::wait::request_stop(actor, id).map_err(|e| Error::os(format!("stop `{id}`"), e));
     }
     // Before the STOP: SCM reports `STOPPED` before the process exits, and no pid after it. An
     // expired hold is sent the STOP all the same, and is not a stop: see `stop_and_await_exit`.
     let mut held = hold(deadline)?;
-    let stopped = super::wait::stop_and_await_exit(actor, deadline, &mut held, answer.judges_stop_record(), end)
+    let stopped = super::wait::stop_and_await_exit(actor, id, deadline, &mut held, answer.judges_stop_record(), end)
         .map_err(|e| Error::os(format!("stop `{id}`"), e))
         .and_then(|outcome| match outcome {
             StopAndAwaitExitOutcome::Stopped => Ok(()),
@@ -1888,10 +1888,11 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// `RUNNING`, even for a disable 0.12-0.22 ms after the failure (1 of 8), and the status read right
 /// after the disable returns shows `START_PENDING` or `RUNNING` (P23: the status told all 168
 /// samples apart), which the settle loop waits out and stops. Once the start type is
-/// `SERVICE_DISABLED`, the wait in [`super::wait::settle_and_stop`] sends STOP on a notification. If
+/// `SERVICE_DISABLED`, the wait in [`super::wait::settle_and_stop`] sends STOP to a settled service. If
 /// a start had already begun, the wait lets it finish and then stops it. The service is not marked
 /// for deletion until then, so notifications work on it. With the wait actor closed and no other
-/// handle open, the delete removes the record at once (P12a). `Budget::Unbounded` throughout:
+/// handle open, SCM removes the record shortly after the delete, not necessarily before this returns
+/// (measured: up to 17 ms), so a call right after can still open it. `Budget::Unbounded` throughout:
 /// `uninstall` has no `--timeout`, and bounding the stop would turn a slow-stopping service into a
 /// failed uninstall where today it succeeds.
 ///
@@ -1996,7 +1997,8 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
     mut hold: Option<impl FnMut() -> Result<HoldOutcome<P>>>,
     end: impl FnOnce(P) -> std::result::Result<EndProcessOutcome<P>, ProcessWaitFailure>,
 ) -> Result<HoldOutcome<P>> {
-    // Taken again for each STOP the loop sends, so the one kept is the process that STOP is for.
+    // Taken again for each STOP the loop sends. A later hold that finds none, or is refused, keeps the earlier
+    // process, which may not have exited yet.
     let mut process = HoldOutcome::NoProcess;
     let settled = super::wait::settle_and_stop(actor, Budget::Unbounded.start(), answer.judges_stop_record(), |_| {
         let Some(hold) = hold.as_mut() else {
@@ -2004,11 +2006,11 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
         };
         match hold()? {
             HoldOutcome::Expired { .. } => unreachable!("an unbounded deadline never expires"),
-            held => {
-                process = held;
-                Ok(())
-            }
+            HoldOutcome::NoProcess => {}
+            HoldOutcome::Refused(_) if matches!(process, HoldOutcome::Held(_)) => {}
+            taken => process = taken,
         }
+        Ok(())
     });
     // A failed hold is goetia's own doing, not that of whoever marked the service.
     let settled = match settled {
@@ -2544,7 +2546,7 @@ enum UninstallFailure {
 /// An `uninstall` that failed with `cause`, led by what it left behind, with the retry or the remedy that applies to
 /// that state as hints. None claims a state it is not in.
 fn uninstall_failed(id: &Id, state: &UninstallFailure, cause: Error) -> Error {
-    let again = format!("Run `goetia daemon uninstall {id}` again");
+    let again = || Hint::new(format!("Run `goetia daemon uninstall {id}` again"));
     let kill = format!("If the service does not accept STOP, run `goetia daemon kill {id}`");
     let disabled = |previous| {
         let (was, restore) = previous_start_type(id, previous);
@@ -2560,28 +2562,31 @@ fn uninstall_failed(id: &Id, state: &UninstallFailure, cause: Error) -> Error {
     let (what, hints) = match state {
         UninstallFailure::Untouched => (
             format!("`{id}` was not deleted and nothing about it was changed"),
-            vec![again],
+            vec![again()],
         ),
         UninstallFailure::DisableFailed => (
             format!("`{id}` was not deleted, and its start type may have changed"),
-            vec![again],
+            vec![again()],
         ),
         UninstallFailure::Stop { previous } => {
             let (text, restore) = disabled(*previous);
-            let mut hints = vec![again, format!("{kill} first")];
+            let mut hints = vec![again(), Hint::new(format!("{kill} first"))];
             hints.extend(restore);
             (text, hints)
         }
         UninstallFailure::Delete { previous } => {
             let (was, restore) = previous_start_type(id, *previous);
-            let mut hints = vec![again];
+            let mut hints = vec![again()];
             hints.extend(restore);
             (
                 format!("`{id}` is stopped and disabled, but was not deleted{was}"),
                 hints,
             )
         }
-        UninstallFailure::AlreadyMarked => (marked_by_another("it stops and its last handle closes"), vec![kill]),
+        UninstallFailure::AlreadyMarked => (
+            marked_by_another("it stops and its last handle closes"),
+            vec![kill.into()],
+        ),
         UninstallFailure::HoldFailed { marked, stop, previous } => {
             let (left, restore) = if *marked {
                 (marked_by_another("it stops and its last handle closes"), None)
@@ -2594,14 +2599,17 @@ fn uninstall_failed(id: &Id, state: &UninstallFailure, cause: Error) -> Error {
                 StopSent::UnderWay => "The service was already stopping, so no STOP was sent",
             };
             // `sc.exe stop` of a service already stopping is refused (1061), so it is told to wait.
-            let mut hints = vec![match stop {
+            let mut hints = vec![Hint::new(match stop {
                 StopSent::None | StopSent::Maybe => {
-                    format!("{again}. If it fails the same way, run `sc.exe stop {id}` first")
+                    format!(
+                        "{}. If it fails the same way, run `sc.exe stop {id}` first",
+                        again().text()
+                    )
                 }
                 StopSent::UnderWay => {
                     format!("Wait until the service has stopped, then run `goetia daemon uninstall {id}` again")
                 }
-            }];
+            })];
             hints.extend(restore);
             (
                 format!("{left}. {sent}. The service's process could not be held to wait for its exit"),
@@ -2616,9 +2624,9 @@ fn uninstall_failed(id: &Id, state: &UninstallFailure, cause: Error) -> Error {
             marked: false,
         } => {
             let (text, restore) = disabled(*previous);
-            let mut hints = vec![format!(
+            let mut hints = vec![Hint::new(format!(
                 "If you know that the daemon's processes are gone, run `sc.exe delete {id}`"
-            )];
+            ))];
             hints.extend(restore);
             (
                 format!("{text}. `uninstall` fails the same way while SCM holds the record of this stop"),
@@ -2636,16 +2644,16 @@ fn uninstall_failed(id: &Id, state: &UninstallFailure, cause: Error) -> Error {
 /// The start type `uninstall` found, as a sentence to follow another, and the hint that sets it again; empty when the
 /// type could not be read. A `Disabled` found is not the original: an earlier `uninstall` probably set it, and nothing
 /// records what it replaced.
-fn previous_start_type(id: &Id, previous: Option<ServiceStartType>) -> (String, Option<String>) {
+fn previous_start_type(id: &Id, previous: Option<ServiceStartType>) -> (String, Option<Hint<'static>>) {
     let (name, command) = match previous {
         None => return (String::new(), None),
         Some(ServiceStartType::Disabled) => {
             return (
                 ". Its original start type is unknown, because an earlier `uninstall` probably disabled it".to_string(),
-                Some(format!(
+                Some(Hint::new(format!(
                     "To keep the service, run `goetia daemon enable {id}` or `goetia daemon disable {id}` to set a start \
                      type"
-                )),
+                ))),
             );
         }
         Some(ServiceStartType::AutoStart) => ("automatic", format!("goetia daemon enable {id}")),
@@ -2655,9 +2663,9 @@ fn previous_start_type(id: &Id, previous: Option<ServiceStartType>) -> (String, 
     };
     (
         format!(". Its start type was {name}"),
-        Some(format!(
+        Some(Hint::new(format!(
             "To keep the service, run `{command}` to set its start type again"
-        )),
+        ))),
     )
 }
 
@@ -2771,7 +2779,7 @@ fn undetermined(id: &str, reason: Error, access_denied: bool) -> Error {
     Error::Undetermined {
         id: id.to_string(),
         reason: Box::new(reason),
-        recovery: recovery.to_string(),
+        recovery: recovery.into(),
     }
 }
 
@@ -2935,7 +2943,7 @@ fn unreadable_aggregate(unreadable: Vec<Unreadable>) -> Option<Installed> {
     Some(match count {
         1 => Installed::Undetermined {
             name: Some(first.name),
-            reason: named_unreadable_notice(first.detail, first.recovery.as_deref()),
+            reason: named_unreadable_notice(first.detail, first.recovery),
         },
         _ => Installed::Undetermined {
             name: None,
@@ -2954,7 +2962,7 @@ struct Unreadable {
     detail: Error,
     /// The remedy [`undetermined`] chose from that failure's errno, or `None`
     /// for one that arrived without a conditioned remedy to carry.
-    recovery: Option<String>,
+    recovery: Option<Hint<'static>>,
 }
 
 /// Split the failure [`registry::read_parameters`] returned into the parts an entry standing for
@@ -3002,7 +3010,7 @@ fn unreadable_parts(name: String, e: Error) -> Unreadable {
 /// that `status` does. Elevation offered unconditionally would be useless advice over a corrupt hive.
 /// [`unreadable_notice`]'s hedge is reasoning about a *count* — hundreds of causes, one entry — and
 /// does not reach a count of one.
-fn named_unreadable_notice(detail: Error, recovery: Option<&str>) -> Reason {
+fn named_unreadable_notice(detail: Error, recovery: Option<Hint<'static>>) -> Reason {
     let reason = Reason::around("", detail, ", so whether this service is one of goetia's is unknown");
     match recovery {
         Some(recovery) => reason.with_hint(recovery),

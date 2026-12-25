@@ -322,7 +322,7 @@ pub(crate) fn refuse_logs_in_folder(program_data: &Path, id: &Id, logs: Option<&
                 logs.display(),
                 folder.display()
             ),
-            hints: vec!["Remove `logs:` to use goetia's own log, or name a file elsewhere".to_string()],
+            hints: vec!["Remove `logs:` to use goetia's own log, or name a file elsewhere".into()],
             source: None,
         });
     }

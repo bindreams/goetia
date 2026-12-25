@@ -23,7 +23,7 @@ fn numeric_uid_is_rejected_with_a_hint_naming_the_alternative() {
     let err = resolve(&User::Id(AccountId::Uid(1000))).expect_err("Windows has no UID account mapping");
     assert_eq!(
         err.report().to_string(),
-        "`user.id: 1000` is a numeric uid, which names no Windows account. Use `user.name`, or `user.id` with a SID."
+        "`user.id: 1000` is a numeric uid, which names no Windows account. Use `user.name`, or `user.id` with a SID"
     );
 }
 
@@ -202,7 +202,7 @@ fn a_prompt_that_gives_no_password_is_the_accounts_error() {
     assert_eq!(
         ended(Reply::Failed).report().to_string(),
         "failed to ask for the password of task account `alice`: the console went away. Set GOETIA_SERVICE_PASSWORD \
-         and run the command again."
+         and run the command again"
     );
 }
 
@@ -479,12 +479,12 @@ fn a_well_formed_sid_no_account_has_is_not_found() {
         let err = looked_up.expect_err("no such account");
         assert_eq!(
             err.report().to_string(),
-            "no account has the SID `S-1-5-21-1-2-3-999999`. (os error 1332)"
+            "the SID `S-1-5-21-1-2-3-999999` was not found. (os error 1332)"
         );
     }
 }
 
-/// The name is quoted as it was written: `.\` is not this machine's name, and a backslash then `n` no line feed.
+/// The name is quoted as written: `.\` is not replaced by this machine's name, nor `\n` read as a line feed.
 #[skuld::test]
 fn an_unknown_account_name_is_not_found_with_the_systems_code_alone() {
     for (name, said) in [
@@ -517,18 +517,29 @@ fn a_name_that_is_no_user_account_is_refused() {
     // log on as a service on the whole host. The names that need a password are also pinned in order,
     // through `apply`, in `manager_tests.rs`; `apply` skips the check for `""`, `NT SERVICE\` and
     // `NT AUTHORITY\SYSTEM`, which need none, so they are pinned only here.
-    for name in [
-        "",
-        r"\",
-        r".\",
-        r"NT SERVICE\",
-        "Administrators",
-        "Users",
-        r"NT AUTHORITY\SYSTEM",
+    for (name, said) in [
+        ("", "`user.name: ` is not a user account (it is a domain)"),
+        (r"\", r"`user.name: \` is not a user account (it is a domain)"),
+        (r".\", r"`user.name: .\` is not a user account (it is a domain)"),
+        (
+            r"NT SERVICE\",
+            r"`user.name: NT SERVICE\` is not a user account (it is a well-known group)",
+        ),
+        (
+            "Administrators",
+            "`user.name: Administrators` is not a user account (it is a local group)",
+        ),
+        (
+            "Users",
+            "`user.name: Users` is not a user account (it is a local group)",
+        ),
+        (
+            r"NT AUTHORITY\SYSTEM",
+            r"`user.name: NT AUTHORITY\SYSTEM` is not a user account (it is a well-known group)",
+        ),
     ] {
         let err = require_user_account(name, Some(Written::Name(name))).expect_err(name);
-        assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");
-        assert!(err.to_string().contains(&format!("{name}`")), "`{name}`: {err}");
+        assert_eq!(err.report().to_string(), said, "`{name}`");
     }
 }
 

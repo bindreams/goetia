@@ -100,13 +100,48 @@ fn remedies_join_after_any_sentence_terminator_and_each_after_the_one_before() {
     assert_eq!(text, "it broke. fix it. then retry. or ask? ok");
 }
 
+/// A log line's reader has nothing else, so the line holds the advice too: after the last word, once, each hint a
+/// sentence of its own.
+#[skuld::test]
+fn a_log_line_ends_with_the_hints_of_its_error() {
+    let refused = |hints: &[&'static str]| {
+        crate::error::within(
+            "hold the folder",
+            std::io::Error::other(Error::Invalid {
+                daemon: "x".to_string(),
+                message: "a link is in the way".to_string(),
+                hints: hints.iter().copied().map(Hint::new).collect(),
+                source: None,
+            }),
+        )
+    };
+    let failed = "open the log: hold the folder: `x`: a link is in the way";
+    for (after, hints, line) in [
+        ("", &[][..], failed.to_string()),
+        (" (no output)", &[], format!("{failed} (no output)")),
+        ("", &["Remove it"], format!("{failed}. Remove it")),
+        (
+            ": nothing was started",
+            &["Remove it.", "Install again"],
+            format!("{failed}: nothing was started. Remove it. Install again"),
+        ),
+        (
+            ". Nothing was started.",
+            &["Remove it"],
+            format!("{failed}. Nothing was started. Remove it"),
+        ),
+    ] {
+        assert_eq!(log_line("open the log: ", &refused(hints), after), line);
+    }
+}
+
 /// A child's stderr is the last words before the remedy, so its closing period is the sentence's.
 #[skuld::test]
 fn a_remedy_follows_a_childs_stderr_that_ends_in_a_period_without_doubling_it() {
     let e = Error::Undetermined {
         id: id(),
         reason: Box::new(command("boom.")),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
     let report = e.report().to_string();
     assert!(report.ends_with("boom. re-run as root"), "{report}");
@@ -226,7 +261,7 @@ fn an_error_carried_by_an_io_error_is_written_with_its_remedy_and_stderr() {
             "no such
 service",
         )),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
     let expected = carried.report().to_string();
 

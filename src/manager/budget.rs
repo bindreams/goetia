@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::error::Hint;
 use crate::spec::StopAction;
 
 // Budget ==============================================================================================================
@@ -144,7 +145,7 @@ pub fn timed_out(id: &str, awaited: &'static str, budget: Budget) -> crate::Erro
         note: "The request was not cancelled, so it may still get there".to_string(),
         hints: vec![
             crate::error::status_hint(id),
-            "Wait longer with `--timeout <duration>` or `--no-timeout`".to_string(),
+            "Wait longer with `--timeout <duration>` or `--no-timeout`".into(),
         ],
     }
 }
@@ -173,16 +174,16 @@ pub fn process_timed_out(
         },
         terminate_failed,
         note: "The files it runs stay in use until it exits".to_string(),
-        hints: vec![process_exit_hint(pid, "stop")],
+        hints: vec![process_exit_hint(id, pid, "stop")],
     }
 }
 
 /// The hint of [`process_timed_out`] for a wait of `goetia daemon <subcommand>`.
-pub(crate) fn process_exit_hint(pid: u32, subcommand: &str) -> String {
-    format!(
-        "Wait until process {pid} has exited before you replace the files it runs. To have `{subcommand}` wait longer \
+pub(crate) fn process_exit_hint(id: &str, pid: u32, subcommand: &str) -> Hint<'static> {
+    Hint::new(format!(
+        "Wait until process {pid} has exited before you replace the files it runs. To have `goetia daemon {subcommand} {id}` wait longer \
          next time, pass `--timeout <duration>` or `--no-timeout`"
-    )
+    ))
 }
 
 // Deadline ============================================================================================================
