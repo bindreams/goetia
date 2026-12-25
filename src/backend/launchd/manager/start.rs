@@ -15,7 +15,7 @@
 //! - **The deadline** bounds the waits for a launch: for the `kickstart`'s answer, and for `print` to show something
 //!   that decides. What sends a request is under none of it, the read that decides what to send and a
 //!   [`Launchctl::reload`] with its wait for the old job included: a spent budget still reaches launchd, and never
-//!   leaves the daemon unloaded. A reload that fails after its `bootout` does, and its error says so.
+//!   leaves the daemon unloaded. A reload that fails after its `bootout` can leave it unloaded.
 
 use super::*;
 use crate::backend::launchd::state::{StartVerdict, request_step, start_step};

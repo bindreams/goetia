@@ -1270,7 +1270,7 @@ impl Launchctl {
     /// Boots the job `id` out, waits until it is gone, so that the `bootstrap` does not meet it, and loads it from
     /// `path`. A job already going away is waited out in the same way. Under no deadline, and a failed read of the
     /// wait is made once more: ending early would skip the `bootstrap` and leave the daemon unloaded. A failure
-    /// after the `bootout` does leave it unloaded, and the error says so.
+    /// after the `bootout` can leave it unloaded.
     fn reload(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<()> {
         let issuing = Budget::Unbounded.start();
         let kept = never_expires(self.request_bootout(id, issuing, reservation)?);
@@ -1278,7 +1278,7 @@ impl Launchctl {
             .map(never_expires)
             .and_then(|_| self.load(id, path, reservation))
             .map_err(|source| Error::Step {
-                what: format!("`{id}` was unloaded to start it afresh, and was not loaded again"),
+                what: format!("`{id}` was unloaded to start it afresh, and is not known to be loaded again"),
                 source: Box::new(source),
             })
     }

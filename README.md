@@ -1899,7 +1899,7 @@ task](#stopping-and-killing-a-task)):
   its program or find its account at the last try, boots it out, waits without
   bound until it is gone, and loads it again, so that what launchd records from
   then on is this start's. If loading it again fails, the error says that the
-  daemon is no longer loaded. Under `--timeout 0`, the start does this only for a
+  daemon may not be loaded. Under `--timeout 0`, the start does this only for a
   job that is held back.
 - A `start` of a daemon that is waiting out its `restart-delay` waits for launchd
   to run it, and exits `4` if `--timeout` ends first. `goetia daemon restart` runs

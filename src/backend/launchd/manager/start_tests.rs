@@ -9,7 +9,8 @@ use super::super::manager_tests::{
 };
 use super::*;
 use crate::backend::Backend as _;
-use crate::backend::client::fake::{Entry, Fake, exited, reply};
+use crate::backend::client::ClientError;
+use crate::backend::client::fake::{Entry, Fake, exited, fail, reply};
 use crate::error::{LaunchEnd, StartDoubt};
 
 // Fixtures ============================================================================================================
@@ -596,10 +597,11 @@ fn a_read_that_fails_once_is_made_again() {
     }
 }
 
-/// A failure after the reload's `bootout` says that the daemon is not loaded, over the failure itself.
+/// A failure after the reload's `bootout` says that the daemon is not known to be loaded, over the failure itself.
 fn left_unloaded(e: &Error, cause: fn(&Error) -> bool) -> bool {
     matches!(e, Error::Step { what, source } if cause(source)
-        && what == "`goetia-reaper-probe-never-installed` was unloaded to start it afresh, and was not loaded again")
+        && what == "`goetia-reaper-probe-never-installed` was unloaded to start it afresh, and is not known to be \
+                     loaded again")
 }
 
 #[skuld::test]
@@ -630,7 +632,27 @@ fn a_read_that_fails_in_a_reload_is_made_again_once() {
         ]);
         let e = start(restart, Budget::Unbounded, refused).expect_err("a refused bootstrap");
         assert!(left_unloaded(&e, bootstrap_of), "{restart:?}: {e:?}");
+
+        // launchd may have taken this one, and nothing tells whether it did.
+        let lost = ClientError::MayHaveRun(cosca::error::Error::Containment {
+            detail: "forced".into(),
+            source: None,
+        });
+        let in_doubt = calls([
+            found(),
+            shows([NOT_LOADED]),
+            vec![fail(&["bootstrap"], lost)],
+            shows([UNREADABLE, UNREADABLE]),
+        ]);
+        let e = start(restart, Budget::Unbounded, in_doubt).expect_err("a bootstrap in doubt");
+        assert!(left_unloaded(&e, bootstrap_in_doubt), "{restart:?}: {e:?}");
+        assert!(e.is_indeterminate(), "{restart:?}: {e:?}");
     }
+}
+
+/// A `bootstrap` that may have run.
+fn bootstrap_in_doubt(e: &Error) -> bool {
+    matches!(e, Error::RequestInDoubt { request, .. } if request.starts_with("launchctl bootstrap"))
 }
 
 /// The job is still what it was, so nothing says that it was unloaded.
