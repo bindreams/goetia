@@ -1903,7 +1903,8 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// a start had already begun, the wait lets it finish and then stops it. The service is not marked
 /// for deletion until then, so notifications work on it. With the wait actor closed and no other
 /// handle open, SCM removes the record shortly after the delete, not necessarily before this returns
-/// (measured: up to 17 ms), so a call right after can still open it; an `install` waits for it to go ([`marked`]). `Budget::Unbounded` throughout:
+/// (measured: up to 17 ms), so a call right after can still open it; an `install` waits for it to go
+/// ([`marked`]). `Budget::Unbounded` throughout:
 /// `uninstall` has no `--timeout`, and bounding the stop would turn a slow-stopping service into a
 /// failed uninstall where today it succeeds.
 ///
@@ -1917,7 +1918,8 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// A service someone else already marked for deletion refuses the disable with
 /// `ERROR_SERVICE_MARKED_FOR_DELETE` (1072). Then the delete is skipped and a stopped service is
 /// success; the record goes with the last handle. A 1072 from the delete itself means the same, and
-/// is success too. Measured: SCM answers both with 1072 for a marked service, running or stopped. A service that is gone
+/// is success too. Measured: SCM answers both with 1072 for a marked service, running or stopped.
+/// A service that is gone
 /// (`ERROR_SERVICE_DOES_NOT_EXIST`, 1060) at any of the opens, the disable or the delete is success:
 /// the record is removed, which is what `uninstall` is for. A second `uninstall` racing the first
 /// can meet 1060 at the first open.
