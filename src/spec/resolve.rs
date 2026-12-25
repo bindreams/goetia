@@ -18,7 +18,12 @@
 //! directory, the default one when `cwd` is unset; Windows against
 //! `System32`). Absolutizing it against the manifest's directory before
 //! any backend sees it gives one rule that does not depend on where the
-//! daemon starts.
+//! daemon starts, and `load` reports the rewrite ([`Normalization`]), so
+//! that it is not silent.
+//!
+//! **A bare name is refused** ([`Error::BareCommand`]), not joined: `rclone`
+//! reads as a `PATH` lookup, which goetia does not make, and a join would
+//! quietly mean something else.
 //!
 //! **The dragon is in the default.** A relative path passed as an
 //! *argument* (`command: ["bin/frpc", "-c", "host/frpc.toml"]`) with no
@@ -54,6 +59,7 @@ use super::backend::{BackendKind, Shaped, ShapedSpec};
 use super::field::Field;
 use super::interpolate::{self, Substitution};
 use super::overrides::Supplied;
+use super::program_hints::HintSource;
 use super::raw::RawSpec;
 use super::stop_action::{
     BaseSignal, RawStopAction, RawTimeout, kill_with_timeout, parse_stop_signal, parse_stop_timeout,
@@ -61,8 +67,8 @@ use super::stop_action::{
 use super::user::{AccountId, RawUser, User};
 use super::vars::Vars;
 use super::{
-    DaemonFields, DaemonKind, DaemonSpec, HashSeed, Id, Protocol, Restart, Schedule, ServiceFields, ServiceSpec,
-    StopAction, StopSignal, TaskFields, TaskSpec, Warning, schedule,
+    DaemonFields, DaemonKind, DaemonSpec, HashSeed, Id, Manifest, Normalization, Protocol, Restart, Schedule,
+    ServiceFields, ServiceSpec, StopAction, StopSignal, TaskFields, TaskSpec, Warning, schedule,
 };
 use crate::error::Error;
 
@@ -80,10 +86,10 @@ const MANIFEST_FILE_NAME: &str = "goetia.yaml";
 /// about its native backend (step 5). Only the native backend's merged spec —
 /// substituted, shaped, and completed — becomes the returned `DaemonSpec`.
 /// Relative `command[0]`, `cwd`, and `logs` paths are resolved against
-/// `base_dir` and written back absolute. A valid manifest may still produce
-/// `Warning`s for properties that are accepted but cannot be faithfully
-/// honored by the native backend.
-fn resolve(raw: RawSpec, base_dir: &Path) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+/// `base_dir` and written back absolute; a `command[0]` that is a bare name is
+/// refused. A valid manifest may still produce `Warning`s for properties that
+/// are accepted but cannot be faithfully honored by the native backend.
+fn resolve(raw: RawSpec, base_dir: &Path) -> Result<Manifest, Error> {
     resolve_as(raw, base_dir, BackendKind::native())
 }
 
@@ -92,7 +98,7 @@ fn resolve(raw: RawSpec, base_dir: &Path) -> Result<(DaemonSpec, Vec<Warning>), 
 /// Production's only caller is [`resolve`], with [`BackendKind::native`]. Resolution reads the
 /// host's path style from `std::path`, so a named backend's path style must be the host's
 /// (systemd and launchd on Unix, the SCM on Windows); a test simulates only such a backend, or none.
-fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Result<Manifest, Error> {
     #[cfg(test)]
     assert!(
         native.is_none_or(|b| crate::spec::test_support::HOST_BACKENDS.contains(&b)),
@@ -130,6 +136,8 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
     } else {
         Vars::empty()
     };
+    // For every pass's hints. Made here, before step 5 substitutes `native_merged` in place.
+    let hint_source = HintSource::new(&native_merged, &vars);
 
     // Read once, for every pass: the `H` of a `schedule` is a function of the host.
     let hostname = schedule::this_hostname();
@@ -138,7 +146,15 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
     // on precedence. No `BackendKind` verdict: the base spec is nobody's override.
     let base = raw.without_overrides();
     interpolate::check_spec_grammar(&base)?;
-    resolve_shape(&id, base, base_dir, Substitution::Pending, None, &hostname)?;
+    resolve_shape(&id, base, base_dir, Substitution::Pending, None, &hostname).map_err(|refused| {
+        let err = refused.into();
+        if native_supplied.supplies(&Field::Command(0)) {
+            // Only other hosts would run the base's.
+            err
+        } else {
+            hint_source.add_to(err, base_dir)
+        }
+    })?;
 
     // Step 4: the all-backends sweep, errors only: every backend's merged spec is checked as
     // authored, and `BackendKind::error` judges the fields its override supplied. A non-native
@@ -160,7 +176,14 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
                 .error(&shaped, &supplied, Substitution::Pending)
                 .map_err(Error::from)
         })();
-        sweep.map_err(|e| annotate_sweep_error(e, backend, has_entry))?;
+        sweep.map_err(|e| {
+            let e = annotate_sweep_error(e, backend, has_entry);
+            if Some(backend) == native {
+                hint_source.add_to(e, base_dir)
+            } else {
+                e
+            }
+        })?;
     }
 
     // Step 5: the native pass, the substitution whose result is kept. Authoritative: the
@@ -181,8 +204,15 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
             _ => err,
         }
     };
+    // Read between substitution and resolution: what resolution changes is goetia's doing, and reported.
+    let written = native_merged
+        .command
+        .as_ref()
+        .and_then(|command| command.first())
+        .cloned();
     let (shaped, mut daemon_warnings) =
-        resolve_shape(&id, native_merged, base_dir, Substitution::Done, native, &hostname).map_err(blame)?;
+        resolve_shape(&id, native_merged, base_dir, Substitution::Done, native, &hostname)
+            .map_err(|refused| hint_source.add_to(blame(refused), base_dir))?;
     // `error` reads only `native_supplied` fields (`user`, `stop-action`): it is the backend's verdict on
     // what the override wrote, so it names the backend too, ahead of the `.env` attribution.
     if let Some(b) = native {
@@ -195,13 +225,24 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
     // Step 6: complete.
     let spec = require_complete(shaped, native)?;
     warnings.extend(daemon_warnings);
+    let resolved = &spec.common().command[0];
+    let normalization = written
+        .filter(|written| written != resolved)
+        .map(|written| Normalization {
+            written,
+            resolved: resolved.clone(),
+        });
 
-    Ok((spec, warnings))
+    Ok(Manifest {
+        spec,
+        warnings,
+        normalization,
+    })
 }
 
 /// Read and resolve a manifest from `path`. `path` may name the manifest
 /// file itself, or a directory containing `goetia.yaml`.
-pub fn load(path: &Path) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+pub fn load(path: &Path) -> Result<Manifest, Error> {
     let (file_path, base_dir) = if path.is_dir() {
         (path.join(MANIFEST_FILE_NAME), path.to_path_buf())
     } else {
@@ -234,23 +275,20 @@ fn annotate_sweep_error(err: Error, backend: BackendKind, has_entry: bool) -> Er
     }
 }
 
-/// `backend-specific.<backend>: ` on an `Error::Invalid`, and nothing on any other variant.
-/// Shared by step 4's sweep and step 5's native verdict.
+/// `backend-specific.<backend>: ` in front of a refusal of a value. Shared by step 4's sweep and step 5's native
+/// verdict.
 fn attribute_to(err: Error, backend: BackendKind) -> Error {
-    match err {
-        Error::Invalid {
-            daemon,
-            message,
-            hints,
-            source,
-        } => Error::Invalid {
-            daemon,
-            message: format!("backend-specific.{backend}: {message}"),
-            hints,
-            source,
-        },
-        other => other,
+    led_by(err, &format!("backend-specific.{backend}: "))
+}
+
+/// `err` with `lead` in front of what it says, if it is a refusal of a value ([`Error::Invalid`],
+/// [`Error::BareCommand`]); any other error comes back as it is.
+fn led_by(mut err: Error, lead: &str) -> Error {
+    match &mut err {
+        Error::Invalid { message: led, .. } | Error::BareCommand { lead: led, .. } => led.insert_str(0, lead),
+        _ => {}
     }
+    err
 }
 
 /// Annotation for an error of step 5's substitution, which is always an `Error::Interpolate`: it
@@ -299,25 +337,12 @@ impl Refused {
         }
     }
 
-    /// The error, prefixed "after substituting from .env" iff `.env` supplied some of the text of
+    /// The error, saying "after substituting from .env" iff `.env` supplied some of the text of
     /// the field it is about, so `from_env` ([`interpolate::spec`]'s result) holds it.
     fn attributed(self, from_env: &BTreeSet<Field>) -> Error {
-        match (self.field, *self.err) {
-            (
-                Some(field),
-                Error::Invalid {
-                    daemon,
-                    message,
-                    hints,
-                    source,
-                },
-            ) if from_env.contains(&field) => Error::Invalid {
-                daemon,
-                message: format!("after substituting from .env: {message}"),
-                hints,
-                source,
-            },
-            (_, err) => err,
+        match self.field {
+            Some(field) if from_env.contains(&field) => led_by(*self.err, "after substituting from .env: "),
+            _ => *self.err,
         }
     }
 }
@@ -877,6 +902,17 @@ fn resolve_path_string(
     if substitution.defers(raw) {
         return Ok(raw.to_string());
     }
+    if matches!(field, PathField::Command) && is_bare_everywhere(raw) {
+        return Err(Refused::at(
+            field.field(),
+            Error::BareCommand {
+                daemon: id.as_str().to_string(),
+                program: raw.to_string(),
+                lead: String::new(),
+                hints: Vec::new(),
+            },
+        ));
+    }
     let p = Path::new(raw);
     let join = dir_join(p);
     let joined = if p.is_absolute() {
@@ -929,6 +965,17 @@ fn resolve_path_string(
         native.refuse_path(id, kind, &field.field(), raw, &joined, base_dir)?;
     }
     Ok(joined)
+}
+
+/// Whether `program` is a bare name on every platform: no separator of any of them, and no drive. A manifest is read on
+/// every platform, so only such a name is refused. cosca's `classify` answers for this host alone.
+fn is_bare_everywhere(program: &str) -> bool {
+    // Any one UTF-16 unit before a `:` is a drive to Windows, a letter or not.
+    let has_drive = program
+        .chars()
+        .next()
+        .is_some_and(|unit| unit.len_utf16() == 1 && program[unit.len_utf8()..].starts_with(':'));
+    !program.contains(['/', '\\']) && !has_drive
 }
 
 /// How much of the manifest directory `base_dir` a join with a written path keeps.

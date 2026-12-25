@@ -26,6 +26,9 @@ use goetia::testing::service_fields;
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "cli_dispatch/command_names.rs"]
+mod command_names;
+
 use support::dispatch::{dispatch_get_manager, no_host};
 
 fn main() {
@@ -34,14 +37,16 @@ fn main() {
 
 // Fixtures ============================================================================================================
 
+/// A program path that is absolute on this host, which a manifest keeps as written.
+fn absolute_program() -> String {
+    std::env::temp_dir().join("daemon").to_string_lossy().into_owned()
+}
+
 fn mk(id: &str) -> DaemonSpec {
     ServiceSpec::new(ServiceFields {
         restart: Restart::OnFailure,
         protocol: Protocol::Plain,
-        ..support::base_fields(
-            id,
-            vec![std::env::temp_dir().join("daemon").to_string_lossy().into_owned()],
-        )
+        ..support::base_fields(id, vec![absolute_program()])
     })
     .map(DaemonSpec::from)
     .unwrap()
@@ -59,7 +64,7 @@ fn write_manifest(dir: &Path, yaml: &str) -> PathBuf {
 /// `id` absent from the store: `diff` reports `Outcome::Create`.
 fn absent_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\n"));
     (fake, manifest)
 }
 
@@ -72,7 +77,7 @@ fn update_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     old.restart = Restart::Never;
     let old = ServiceSpec::new(old).map(DaemonSpec::from).unwrap();
     fake.install(&old, false).unwrap();
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\nrestart: on-failure\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\nrestart: on-failure\n"));
     (fake, manifest)
 }
 
@@ -81,7 +86,7 @@ fn update_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
 fn hand_edited_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
     fake.install_then_hand_edit(&mk(id), "# hand-added directive\n");
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\n"));
     (fake, manifest)
 }
 
@@ -89,7 +94,7 @@ fn hand_edited_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
 fn foreign_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
     fake.seed_foreign(id, "not a goetia artifact at all\n");
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\n"));
     (fake, manifest)
 }
 
@@ -98,7 +103,7 @@ fn foreign_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
 fn unusable_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
     fake.seed_unusable(id);
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [daemon]\n"));
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./daemon]\n"));
     (fake, manifest)
 }
 
@@ -108,8 +113,8 @@ fn unusable_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
 /// against the manifest's directory.
 fn up_to_date_fixture(dir: &Path, id: &str) -> (Fake, PathBuf) {
     let fake = Fake::new();
-    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [{id}]\nrestart: on-failure\n"));
-    let (spec, _warnings) = goetia::spec::load(&manifest).expect("load fixture manifest");
+    let manifest = write_manifest(dir, &format!("id: {id}\ncommand: [./{id}]\nrestart: on-failure\n"));
+    let spec = goetia::spec::load(&manifest).expect("load fixture manifest").spec;
     fake.install(&spec, false).expect("seed install");
     (fake, manifest)
 }
@@ -516,7 +521,7 @@ fn installed_ids(fake: &Fake) -> Vec<String> {
 #[skuld::test]
 fn install_of_an_old_format_manifest_installs_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "daemons:\n  frpc:\n    command: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "daemons:\n  frpc:\n    command: [./frpc]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -578,7 +583,7 @@ fn show_from_file_refuses_an_id() {
 #[skuld::test]
 fn install_offers_force_only_for_a_conflict_force_can_resolve() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), &format!("id: frpc\ncommand: ['{}']\n", absolute_program()));
     let args = ["goetia", "daemon", "install", "-f", manifest.to_str().unwrap()];
 
     let fake = Fake::new();
@@ -620,7 +625,7 @@ fn install_offers_force_only_for_a_conflict_force_can_resolve() {
 #[skuld::test]
 fn an_unusable_refusal_without_a_recovery_ends_at_the_reason() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), &format!("id: frpc\ncommand: ['{}']\n", absolute_program()));
     let mgr = FlakyManager {
         recoveryless_unusable: Some("a drop-in could not be read".to_string()),
         ..Default::default()
@@ -644,7 +649,7 @@ fn an_unusable_refusal_without_a_recovery_ends_at_the_reason() {
 #[skuld::test]
 fn diff_offers_force_only_for_a_conflict_force_can_resolve() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let args = ["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()];
 
     let fake = Fake::new();
@@ -684,7 +689,7 @@ fn conflict_exits_five() {
     fake.install_then_hand_edit(&mk("frpc"), "# hand-added directive\n");
 
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
 
     let (code, out, _err) = dispatch_elevated(
         &["goetia", "daemon", "install", "-f", manifest.to_str().unwrap()],
@@ -698,7 +703,7 @@ fn conflict_exits_five() {
 #[skuld::test]
 fn install_start_and_enable_flags_reach_the_manager() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -730,7 +735,7 @@ fn install_start_and_enable_flags_reach_the_manager() {
 #[skuld::test]
 fn install_dry_run_does_not_check_elevation_or_touch_the_manager() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let cli = Cli::try_parse_from([
         "goetia",
         "daemon",
@@ -762,7 +767,7 @@ fn install_dry_run_does_not_check_elevation_or_touch_the_manager() {
 #[skuld::test]
 fn install_without_flags_does_not_start_or_enable() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let fake = Fake::new();
 
     let (code, _out, _err) = dispatch_elevated(
@@ -786,7 +791,7 @@ fn show_from_file_and_from_installed_agree() {
     let dir = tempfile::tempdir().unwrap();
     write_manifest(
         dir.path(),
-        "id: frpc\ncommand: [frpc, -c, frpc.toml]\nrestart: on-failure\n",
+        "id: frpc\ncommand: [./frpc, -c, frpc.toml]\nrestart: on-failure\n",
     );
     let fake = Fake::new();
     let (install_code, _, install_err) = dispatch_elevated(
@@ -822,7 +827,7 @@ fn show_from_file_renders_a_scheduled_task() {
     write_manifest(
         dir.path(),
         "id: nightly
-command: [backup]
+command: [./backup]
 type: task
 schedule: H 3 * * *
 ",
@@ -967,7 +972,7 @@ fn install_applies_the_native_backend_override() {
     let manifest = write_manifest(
         dir.path(),
         &format!(
-            "id: frpc\ncommand: [frpc]\nrestart: never\nbackend-specific:\n  {native}:\n    \
+            "id: frpc\ncommand: [./frpc]\nrestart: never\nbackend-specific:\n  {native}:\n    \
              restart: on-failure\n"
         ),
     );
@@ -1002,16 +1007,16 @@ fn always_survives_install_and_show_on_hosts_that_can_honour_it() {
     let manifests = [
         (
             "literal",
-            format!("id: frpc\ncommand: [frpc]\nrestart: always\nbackend-specific:\n{scm}"),
+            format!("id: frpc\ncommand: [./frpc]\nrestart: always\nbackend-specific:\n{scm}"),
         ),
         (
             "templated",
-            format!("id: frpc\ncommand: [frpc]\nrestart: ${{R}}\nbackend-specific:\n{scm}"),
+            format!("id: frpc\ncommand: [./frpc]\nrestart: ${{R}}\nbackend-specific:\n{scm}"),
         ),
         (
             "native override",
             format!(
-                "id: frpc\ncommand: [frpc]\nrestart: never\nbackend-specific:\n  \
+                "id: frpc\ncommand: [./frpc]\nrestart: never\nbackend-specific:\n  \
                  systemd:\n    restart: always\n  launchd:\n    restart: always\n{scm}"
             ),
         ),
@@ -1057,7 +1062,7 @@ fn changing_only_a_non_native_override_leaves_the_install_up_to_date() {
     let fake = Fake::new();
     let manifest_text = |non_native_delay: &str| {
         format!(
-            "id: frpc\ncommand: [frpc]\nbackend-specific:\n  {native}:\n    restart: on-failure\n  \
+            "id: frpc\ncommand: [./frpc]\nbackend-specific:\n  {native}:\n    restart: on-failure\n  \
              {non_native}:\n    restart-delay: {non_native_delay}\n"
         )
     };
@@ -1091,8 +1096,9 @@ fn changing_the_native_override_is_an_update() {
     let dir = tempfile::tempdir().unwrap();
     let native = goetia::spec::BackendKind::native().expect("native() is Some on every CI platform");
     let fake = Fake::new();
-    let manifest_text =
-        |restart: &str| format!("id: frpc\ncommand: [frpc]\nbackend-specific:\n  {native}:\n    restart: {restart}\n");
+    let manifest_text = |restart: &str| {
+        format!("id: frpc\ncommand: [./frpc]\nbackend-specific:\n  {native}:\n    restart: {restart}\n")
+    };
     let manifest = write_manifest(dir.path(), &manifest_text("on-failure"));
 
     let (first_code, first_out, first_err) = dispatch_elevated(
@@ -1671,7 +1677,7 @@ fn a_service_installed_with_restart_always_stays_operable() {
 
     // `diff -f` with the migrated manifest still shows the installed `always`.
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\nrestart: on-failure\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\nrestart: on-failure\n");
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], &fake);
     assert_eq!(code, 3, "diff: stdout:\n{out}\nstderr:\n{err}");
     assert!(
@@ -1718,7 +1724,7 @@ fn install_exits_one_for_a_foreign_id() {
     fake.seed_foreign("stranger", "not a goetia artifact at all\n");
 
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: stranger\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: stranger\ncommand: [./daemon]\n");
 
     let (code, out, _err) = dispatch_elevated(
         &["goetia", "daemon", "install", "-f", manifest.to_str().unwrap()],
@@ -1735,7 +1741,7 @@ fn install_exits_one_for_a_foreign_id() {
 fn other_daemon_fixture(dir: &Path) -> (Fake, PathBuf) {
     let fake = Fake::new();
     fake.seed_installed_as("FRPC", &mk("frpc"));
-    let manifest = write_manifest(dir, "id: FRPC\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir, &format!("id: FRPC\ncommand: ['{}']\n", absolute_program()));
     (fake, manifest)
 }
 
@@ -1801,7 +1807,7 @@ fn install_dry_run_prints_generator_warnings() {
     let dir = tempfile::tempdir().unwrap();
     write_manifest(
         dir.path(),
-        &format!("id: frpc\ncommand: [frpc]\n{NATIVE_ADVISORY_FIELDS}"),
+        &format!("id: frpc\ncommand: [./frpc]\n{NATIVE_ADVISORY_FIELDS}"),
     );
     let cli = Cli::try_parse_from([
         "goetia",
@@ -1836,7 +1842,7 @@ fn install_dry_run_prints_generator_warnings() {
 #[skuld::test]
 fn dry_run_reports_a_refused_daemon() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\nrestart: always\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\nrestart: always\n");
     let cli = Cli::try_parse_from([
         "goetia",
         "daemon",
@@ -1883,7 +1889,7 @@ fn dry_run_reports_a_refused_daemon() {
 #[skuld::test]
 fn dry_run_of_managed_never_calls_host() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\nprotocol: native\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\nprotocol: native\n");
 
     let (code, out, err) = dispatch_get_manager(
         &[
@@ -1909,7 +1915,7 @@ fn dry_run_of_managed_never_calls_host() {
 #[skuld::test]
 fn dry_run_shows_the_host_preview() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let host = || -> goetia::Result<HostCommand> {
         Ok(HostCommand {
             exe: PathBuf::from(r"C:\hosts\the-host-under-test.exe"),
@@ -1942,7 +1948,7 @@ fn dry_run_shows_the_host_preview() {
 #[skuld::test]
 fn dry_run_reports_a_host_error() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let host = || -> goetia::Result<HostCommand> { Err(goetia::Error::NoShimProvider) };
 
     let (code, out, err) = dispatch_get_manager(
@@ -2051,7 +2057,7 @@ fn diff_reports_not_installed_for_an_id_absent_from_the_manager() {
 #[skuld::test]
 fn install_reports_enable_and_start_failures_and_exits_nonzero() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let mgr = FlakyManager {
         fail_enable_for: Some("frpc".to_string()),
         fail_start_for: Some("frpc".to_string()),
@@ -2127,7 +2133,7 @@ fn an_install_interrupted_at_its_enable_does_not_start() {
     let manifest = write_manifest(
         dir.path(),
         "id: frpc
-command: [frpc]
+command: [./frpc]
 ",
     );
     let mgr = FlakyManager {
@@ -2169,7 +2175,7 @@ stderr:
 #[skuld::test]
 fn install_combines_its_steps_by_precedence() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let frpc = Some("frpc".to_string());
 
     for mgr in [
@@ -2257,7 +2263,7 @@ fn diff_exits_one_for_a_foreign_id() {
     fake.seed_foreign("frpc", "not a goetia artifact at all\n");
 
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
 
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], &fake);
 
@@ -2277,7 +2283,7 @@ fn diff_exits_one_when_the_manager_cannot_answer() {
     };
 
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
 
     let (code, out, err) = dispatch_with(
         &["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()],
@@ -2292,7 +2298,7 @@ fn diff_exits_one_when_the_manager_cannot_answer() {
 /// `diff` over a one-daemon manifest for `frpc`, against `mgr`.
 fn diff_frpc(mgr: &FlakyManager) -> (i32, String, String) {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     dispatch_with(
         &["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()],
         mgr,
@@ -2441,7 +2447,7 @@ fn diff_exits_zero_iff_install_would_report_up_to_date() {
     let check = |fake: &Fake, manifest: &Path, label: &str| -> i32 {
         let (code, out, err) =
             dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], fake);
-        let (spec, _warnings) = goetia::spec::load(manifest).expect("reload fixture manifest");
+        let spec = goetia::spec::load(manifest).expect("reload fixture manifest").spec;
         let install_outcome = fake
             .install(&spec, false)
             .expect("install must not error for a diff fixture");
@@ -2469,7 +2475,7 @@ fn diff_exits_zero_iff_install_would_report_up_to_date() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::new();
     fake.seed_stale(&mk("frpc"), "0.0.0-stale");
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let code = check(&fake, &manifest, "Stale");
     // Pinned exactly, not just `!= 0`: `Stale` is drift like `Create`/
     // `Update`, so it must be 3, not (say) a `Conflict`'s 5 — nothing else
@@ -3223,7 +3229,7 @@ fn uninstall_does_not_report_success_over_a_residual_artifact() {
 #[skuld::test]
 fn install_and_uninstall_agree_about_an_id_with_only_a_residual_artifact() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: leftover\ncommand: [leftover]\n");
+    let manifest = write_manifest(dir.path(), "id: leftover\ncommand: [./leftover]\n");
     let fake = Fake::new();
     fake.seed_residual_artifact("leftover");
 
@@ -3681,7 +3687,7 @@ fn an_id_verb_reports_error_over_indeterminate() {
 #[skuld::test]
 fn install_exits_four_for_an_undetermined_id() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: opaque\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: opaque\ncommand: [./daemon]\n");
     let fake = Fake::new();
     fake.seed_opaque("opaque");
 
@@ -3700,7 +3706,7 @@ fn install_exits_four_for_an_undetermined_id() {
 #[skuld::test]
 fn install_exits_four_when_the_enable_leg_cannot_be_determined() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let mgr = FlakyManager {
         undetermined_enable_for: Some("frpc".to_string()),
         ..Default::default()
@@ -3728,7 +3734,7 @@ fn install_exits_four_when_the_enable_leg_cannot_be_determined() {
 #[skuld::test]
 fn install_exits_four_when_the_start_leg_cannot_be_determined() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let mgr = FlakyManager {
         undetermined_start_for: Some("frpc".to_string()),
         ..Default::default()
@@ -3756,7 +3762,7 @@ fn install_exits_four_when_the_start_leg_cannot_be_determined() {
 #[skuld::test]
 fn install_exits_four_when_the_start_leg_timed_out() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let mgr = FlakyManager {
         wait_timeout_start_for: Some("frpc".to_string()),
         ..Default::default()
@@ -4196,7 +4202,7 @@ fn a_restart_that_waits_never_takes_the_request_only_restart() {
 #[skuld::test]
 fn a_start_in_doubt_exits_4_through_every_verb_that_starts() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let manifest = manifest.to_str().unwrap();
     for (args, disclosed) in [
         (&["goetia", "daemon", "start", "frpc"][..], ""),
@@ -4285,7 +4291,7 @@ fn restart_that_cannot_prepare_sends_nothing() {
 #[skuld::test]
 fn install_start_that_cannot_prepare_installs_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
     // The one `[Install, Start]` reservation fails, because it includes `Start`: an install that
     // reserved for itself first would succeed, and send, before the start's reservation failed.
@@ -4317,7 +4323,7 @@ fn install_start_that_cannot_prepare_installs_nothing() {
 #[skuld::test]
 fn install_without_start_prepares_the_install_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -4377,7 +4383,7 @@ fn restart_prepares_both_legs_under_its_budget() {
 #[skuld::test]
 fn install_start_prepares_one_sequence_for_the_install_and_the_start() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -4413,7 +4419,7 @@ fn install_start_prepares_one_sequence_for_the_install_and_the_start() {
 #[skuld::test]
 fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), &format!("id: frpc\ncommand: ['{}']\n", absolute_program()));
     let manifest = manifest.to_str().unwrap();
     for (args, lead) in [
         (
@@ -4473,7 +4479,7 @@ fn only_the_id_that_did_not_start_has_its_log_printed() {
 #[skuld::test]
 fn install_start_that_times_out_exits_4() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
     fake.seed_start_stalls("frpc");
 
@@ -4500,7 +4506,7 @@ fn install_start_that_times_out_exits_4() {
 #[skuld::test]
 fn install_refuses_a_timeout_without_start() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -4545,7 +4551,7 @@ fn install_refuses_a_timeout_without_start() {
 #[skuld::test]
 fn install_dry_run_ignores_the_wait_flags() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (plain_code, plain_out, _) = dispatch_elevated(
@@ -4588,7 +4594,7 @@ fn install_dry_run_ignores_the_wait_flags() {
 #[skuld::test]
 fn install_dry_run_ignores_a_timeout_without_start() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -4719,7 +4725,7 @@ fn json_returns_its_own_code_when_stdout_accepts_the_document() {
 #[skuld::test]
 fn where_no_manager_can_be_asked_every_verb_that_reaches_it_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let manifest = manifest.to_str().unwrap();
     let fake = || {
         let fake = Fake::new();
@@ -4841,7 +4847,7 @@ const HOSTILE: &str = "a\u{2028}b\u{1b}[31m\u{202e}c";
 #[skuld::test]
 fn human_output_is_escaped_as_a_stream_and_keeps_its_layout() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon, \"a\\u2028b\\u202ec\"]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon, \"a\\u2028b\\u202ec\"]\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "show", "-f", manifest.to_str().unwrap()], &fake);
@@ -4878,7 +4884,7 @@ fn json_output_is_not_wrapped() {
 #[skuld::test]
 fn a_refusal_and_a_conflict_with_a_line_feed_in_what_they_quote_start_no_line() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let manifest = manifest.to_str().unwrap();
     let text = "move it\n[ERROR] forged";
     let escaped = r" it\u{a}[ERROR] forged";
@@ -5045,7 +5051,7 @@ fn a_stale_artifacts_version_is_escaped_in_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::new();
     fake.seed_stale(&mk("frpc"), "1.0\n[ERROR] forged\u{202e}");
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
     let manifest = manifest.to_str().unwrap();
     let escaped = r"(built by goetia 1.0\u{a}[ERROR] forged\u{202e})";
 
@@ -5145,7 +5151,7 @@ fn a_conflict_with_a_hostile_artifact_diff_is_escaped_on_stdout_with_its_lines()
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::new();
     fake.install_then_hand_edit(&mk("frpc"), "# edited\u{1b}[31m\u{202e}\u{2028}x\n# second line\n");
-    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [daemon]\n");
+    let manifest = write_manifest(dir.path(), "id: frpc\ncommand: [./daemon]\n");
 
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], &fake);
 
@@ -5384,7 +5390,7 @@ fn install_start_timeout_on_a_task_is_refused_before_writing() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(
         dir.path(),
-        "id: nightly\ncommand: [backup]\ntype: task\nschedule: 0 3 * * *\n",
+        "id: nightly\ncommand: [./backup]\ntype: task\nschedule: 0 3 * * *\n",
     );
     let fake = Fake::new();
 
@@ -5413,7 +5419,7 @@ fn install_start_of_a_task_without_a_flag_installs_and_requests_the_run() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(
         dir.path(),
-        "id: nightly\ncommand: [backup]\ntype: task\nschedule: 0 3 * * *\n",
+        "id: nightly\ncommand: [./backup]\ntype: task\nschedule: 0 3 * * *\n",
     );
     let fake = Fake::new();
 
@@ -5436,7 +5442,7 @@ fn install_start_of_a_task_without_a_flag_installs_and_requests_the_run() {
 #[skuld::test]
 fn install_enable_on_a_scheduleless_task_is_refused_before_writing() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: nightly\ncommand: [backup]\ntype: task\n");
+    let manifest = write_manifest(dir.path(), "id: nightly\ncommand: [./backup]\ntype: task\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(
@@ -5460,7 +5466,7 @@ fn install_enable_on_a_scheduleless_task_is_refused_before_writing() {
 #[skuld::test]
 fn install_of_a_scheduleless_task_without_enable_is_installed() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = write_manifest(dir.path(), "id: nightly\ncommand: [backup]\ntype: task\n");
+    let manifest = write_manifest(dir.path(), "id: nightly\ncommand: [./backup]\ntype: task\n");
     let fake = Fake::new();
 
     let (code, out, err) = dispatch_elevated(

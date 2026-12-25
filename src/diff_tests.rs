@@ -278,7 +278,7 @@ fn identical_inputs_produce_empty_diff() {
 /// `spec` rendered by [`render_yaml`] and read back as a manifest in `dir`.
 fn resolved_from_rendering(spec: &DaemonSpec, dir: &Path) -> DaemonSpec {
     std::fs::write(dir.join("goetia.yaml"), render_yaml(spec)).expect("the manifest is writable");
-    crate::spec::load(dir).expect("a rendered spec is a manifest").0
+    crate::spec::load(dir).expect("a rendered spec is a manifest").spec
 }
 
 #[skuld::test]
@@ -432,7 +432,9 @@ fn the_rendered_stop_action_reads_back_as_a_manifest_would(#[fixture(temp_dir)] 
         );
         std::fs::write(dir.join("goetia.yaml"), manifest).unwrap();
 
-        let (spec, _) = crate::spec::load(dir).unwrap_or_else(|e| panic!("{rendered}: {e}"));
+        let spec = crate::spec::load(dir)
+            .unwrap_or_else(|e| panic!("{rendered}: {e}"))
+            .spec;
         let DaemonSpec::Service(service) = spec else {
             panic!("a service")
         };
