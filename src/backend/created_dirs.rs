@@ -75,7 +75,7 @@ use walk::{End, RootsRead, Step, Walk, open_beneath, walk};
 
 use super::account::describe_uid;
 use super::{Settle, Standing};
-use crate::error::{AccountFault, Error, Result};
+use crate::error::{AccountFault, Error, Pieces, Result};
 use crate::message::{Label, Message, notice};
 
 // The platform's rename that replaces nothing, with the arguments of `renameat2`.
@@ -741,9 +741,11 @@ fn removal_warning(at: &Path, e: &str, removal: Removal) -> Message {
         Removal::AfterFailure => "which the failed install created",
         Removal::Unplaced => "which the install was making and never put in place",
     };
-    Message::said(
+    Message::of(
         Label::Warning,
-        format!("could not remove {}, {made}: {e}", at.display()),
+        &Pieces::new()
+            .text(format!("could not remove {}, {made}: ", at.display()))
+            .quoted(e),
     )
 }
 

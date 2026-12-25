@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::backend::kill::kill_failed;
 #[cfg(target_os = "macos")]
@@ -9,9 +11,12 @@ use crate::backend::scm::shim::sweep::image_of;
 use crate::backend::systemd::manager::unreadable_last_run;
 use crate::cli::ExitCode;
 use crate::error::error_tests::{exit_status, os};
-use crate::error::{AccountKey, Finding, KillProgress, LaunchEnd, StartAccount, StartDoubt, kill_unconfirmed, within};
+use crate::error::{
+    AccountKey, Finding, KillProgress, LaunchEnd, MissingLogFolder, StartAccount, StartDoubt, kill_unconfirmed, within,
+};
 use crate::manager::{Excerpt, Exit, LogTail, NoLog};
 use crate::message::Styling;
+use crate::spec::Protocol;
 
 fn printed(about: Option<About<'_>>, e: &Error) -> String {
     let mut out = Vec::new();
@@ -48,6 +53,12 @@ fn with_tail(failed: Error) -> Error {
 fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
     let not_running = || Error::NotRunning {
         id: "prometheus".to_string(),
+    };
+    let judged_as = |judged_as| Error::StartJudgedWithoutBlob {
+        id: "prometheus".to_string(),
+        judged_as,
+        blob: Arc::new(os("read", "/blob", "denied")),
+        source: Box::new(os("read", "/p", "denied")),
     };
     vec![
         // Named by a variant.
@@ -117,11 +128,63 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
              Hint: Set GOETIA_SERVICE_PASSWORD and run the command again.",
             ExitCode::Error,
         ),
+        // As an error that was kept.
+        (
+            Error::Kept(Arc::new(not_running())),
+            "Daemon `prometheus` is not running: there is no process to kill.",
+            ExitCode::Error,
+        ),
+        (
+            Error::Kept(Arc::new(os("read", "/p", "denied"))),
+            "Failed to start `prometheus`: failed to read /p: denied",
+            ExitCode::Error,
+        ),
+        (
+            Error::LogFolderMissing(Box::new(MissingLogFolder {
+                daemon: "prometheus".to_string(),
+                log: "/logs/p.log".into(),
+                missing: "/logs".into(),
+                account: "svc".to_string(),
+                statements: vec!["mkdir /logs".to_string()],
+            })),
+            "Daemon `prometheus`: `logs: /logs/p.log` is in a folder that does not exist (/logs), and the shim does not \
+             make it; make it, and each missing folder above it, so that only administrators and svc can change them (a \
+             folder made takes what its parent passes on, and each is judged), or remove `logs:` to use goetia's own \
+             log. To make them, run these lines in an elevated Windows PowerShell, then install again:\n    mkdir /logs",
+            ExitCode::Error,
+        ),
+        // One of the two ways to judge it names the daemon.
+        (
+            judged_as(Protocol::Plain),
+            "`prometheus`'s spec blob could not be read, so the start was judged as a goetia shim's, by the registered \
+             image (failed to read /blob: denied): failed to read /p: denied",
+            ExitCode::Error,
+        ),
+        (
+            judged_as(Protocol::Native),
+            "Failed to start `prometheus`: its spec blob could not be read, so the start was judged as a `protocol: \
+             native` service's (failed to read /blob: denied): failed to read /p: denied",
+            ExitCode::Error,
+        ),
         // Not known to have failed.
         (
             in_doubt("systemctl start prometheus.service"),
             "`prometheus`: `systemctl start prometheus.service` may have started before it failed, so it may or may not \
              have reached the service manager: lost",
+            ExitCode::Indeterminate,
+        ),
+        // Its note is free text.
+        (
+            in_doubt("systemctl daemon-reload")
+                .in_doubt_context("`prometheus` is uninstalled, but the manager may not have reloaded".to_string()),
+            "`systemctl daemon-reload` may have started before it failed, so it may or may not have reached the service \
+             manager: `prometheus` is uninstalled, but the manager may not have reloaded: lost",
+            ExitCode::Indeterminate,
+        ),
+        (
+            in_doubt("systemctl daemon-reload").in_doubt_context("`x` is uninstalled".to_string()),
+            "`prometheus`: `systemctl daemon-reload` may have started before it failed, so it may or may not have \
+             reached the service manager: `x` is uninstalled: lost",
             ExitCode::Indeterminate,
         ),
         (

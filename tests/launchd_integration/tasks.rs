@@ -943,7 +943,7 @@ fn a_scheduled_run_beginning_right_after_ours_is_not_shown(#[fixture(launchd_gro
 #[cfg(feature = "cli")]
 #[skuld::test]
 fn a_scheduled_run_in_flight_is_waited_for_by_run(#[fixture(launchd_group)] _group: &Group) {
-    waits_for_the_launch_that_began_first(false);
+    waits_for_the_launch_that_began_first(false, "always", "\x1b[1m\x1b[36m[INFO]\x1b[0m");
 }
 
 /// The same, where a hold was left pending by hand before: the scheduled launch takes it, so it is started
@@ -954,13 +954,13 @@ fn a_scheduled_run_in_flight_is_waited_for_by_run(#[fixture(launchd_group)] _gro
 fn a_scheduled_launch_that_took_a_stranded_hold_is_resumed_and_waited_for_by_run(
     #[fixture(launchd_group)] _group: &Group,
 ) {
-    waits_for_the_launch_that_began_first(true);
+    waits_for_the_launch_that_began_first(true, "never", "[INFO]");
 }
 
 /// The body of the two tests above: `stranded` is whether a hold is pending when the scheduled launch
-/// begins.
+/// begins. Under `--color <color>`, the label of what goetia says is `label`.
 #[cfg(feature = "cli")]
-fn waits_for_the_launch_that_began_first(stranded: bool) {
+fn waits_for_the_launch_that_began_first(stranded: bool, color: &str, label: &str) {
     let id = support::random_test_id();
     let task_id = id_of(&id);
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1000,7 +1000,7 @@ fn waits_for_the_launch_that_began_first(stranded: bool) {
     );
     let mut child = ChildGuard(
         Command::new(env!("CARGO_BIN_EXE_goetia"))
-            .args(["daemon", "run", id.as_str()])
+            .args(["--color", color, "daemon", "run", id.as_str()])
             .env("PATH", path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1025,7 +1025,7 @@ fn waits_for_the_launch_that_began_first(stranded: bool) {
         .expect("read goetia's stderr");
     assert_eq!(
         note,
-        format!("[INFO] Waiting for a scheduled run of `{id}` to end before starting this one.")
+        format!("{label} Waiting for a scheduled run of `{id}` to end before starting this one.")
     );
     // The scheduled launch is in flight (resumed, where it took a hold) and `run` waits for it: it has not
     // started its own.

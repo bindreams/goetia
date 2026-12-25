@@ -398,7 +398,8 @@ pub(crate) fn unsupported(subcommand: &str) -> Report {
 
 // Rendering ===========================================================================================================
 
-/// Writes each entry of `report.errors` as an `[ERROR]` message, led by its id when it has one.
+/// Writes each entry of `report.errors` as an `[ERROR]` message that names its id, if it has one. An `Error` is led as
+/// `status` leads it ([`print_error`]).
 pub(crate) fn print_errors(report: &Report, err: &mut EscapedStream<'_>) {
     for error in &report.errors {
         let id = error.id.as_deref();
