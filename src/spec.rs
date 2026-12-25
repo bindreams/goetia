@@ -52,7 +52,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::error::Error;
+use crate::error::{Error, Hint};
 
 // Id ==================================================================================================================
 
@@ -96,6 +96,7 @@ impl TryFrom<String> for Id {
             Err(Error::Invalid {
                 daemon: value.clone(),
                 message: format!("id `{value}` does not match the required pattern ^[A-Za-z0-9._-]{{1,80}}$"),
+                hints: Vec::new(),
                 source: None,
             })
         }
@@ -352,6 +353,8 @@ pub enum Protocol {
 pub struct Warning {
     pub id: Option<Id>,
     pub message: String,
+    /// What to do about it.
+    pub hints: Vec<Hint<'static>>,
 }
 
 #[cfg(test)]

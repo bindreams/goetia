@@ -1397,7 +1397,8 @@ fn a_verb_short_of_tasks_sends_nothing_and_never_panics(#[fixture(systemd_group)
                 // goetia's own refusal ([`Error::Reservation`] or [`Error::Spawn`] by their texts), not
                 // `systemd-run` failing to make the scope.
                 Some(1)
-                    if (stderr.contains("no thread or temp file could be made for a request, so none was sent")
+                    if (stderr
+                        .contains("no thread or temporary file could be made for a request, so none was sent")
                         || stderr.contains("failed to run `"))
                         && !stderr.contains("Failed to start transient scope unit") =>
                 {
@@ -1505,13 +1506,13 @@ fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _gr
             ),
         ),
         (
-            "Stopped but failed to restart: ",
+            "The stop succeeded, but the start failed: ",
             cmd::run(goetia, &["daemon", "restart", guard.id()]),
         ),
     ];
     for (lead, run) in failed {
         assert_eq!(run.code, Some(1), "{run}");
-        let header = format!("last lines of the journal for {id}.service since the start:\n");
+        let header = format!("Last lines of the journal for `{id}.service` since the start:\n");
         let (error, block) = run.stderr.split_once(&header).unwrap_or_else(|| panic!("{run}"));
         assert_eq!(
             error,
@@ -2001,8 +2002,11 @@ fn status_of_residue_names_the_leftover_paths(#[fixture(systemd_group)] _group: 
         panic!("residue is foreign, not absent and not undetermined: {err:?}");
     };
     assert!(
-        recovery.contains(&dropin_dir(guard.id()).display().to_string()),
-        "the recovery must name the leftover directory: {recovery}"
+        recovery
+            .note
+            .as_ref()
+            .is_some_and(|note| note.contains(&dropin_dir(guard.id()).display().to_string())),
+        "the recovery must name the leftover directory: {recovery:?}"
     );
 }
 
@@ -2084,7 +2088,7 @@ fn status_reports_undetermined_for_a_dropin_directory_it_cannot_read(#[fixture(s
         "the message must name the path that could not be read: {context}"
     );
     assert!(
-        stdout.contains("re-run as root"),
+        stdout.contains("Run the command as root"),
         "and say what would make it readable: {context}"
     );
     assert!(
@@ -2113,12 +2117,12 @@ fn diff_reports_a_dropin_directory_it_cannot_read_as_indeterminate(#[fixture(sys
 
     // Root would read the drop-in and report a conflict (`5`), so this cannot pass vacuously either.
     assert_eq!(output.status.code(), Some(4), "{context}");
-    assert!(stderr.contains("[ERROR] Cannot determine"), "{context}");
+    assert!(stderr.contains("[ERROR] Cannot tell whether "), "{context}");
     assert!(!stderr.contains("uninstall"), "{context}");
 }
 
 /// The fragment is open, read and decoded, so goetia's ownership of this id is an established fact
-/// — and `Error::Undetermined` ("cannot determine whether daemon `X` is installed") would deny it
+/// — and `Error::Undetermined` ("cannot tell whether `X` is installed") would deny it
 /// about an id goetia just decoded. What the unreadable drop-in directory actually costs is the
 /// ability to report on the id, which is `Outcome::RefuseUnusable`.
 ///
@@ -2178,7 +2182,7 @@ fn diff_refuses_our_own_fragment_with_an_unreadable_dropin(#[fixture(systemd_gro
     assert_eq!(output.status.code(), Some(4), "{context}");
     assert!(stdout.contains("would be refused"), "{context}");
     assert!(
-        !stdout.contains("determine whether daemon") && !stderr.contains("determine whether daemon"),
+        !stdout.contains("tell whether") && !stderr.contains("tell whether"),
         "the fragment was read and its marker decoded, so this id's installation is not in doubt: \
          {context}"
     );
@@ -2210,7 +2214,7 @@ fn status_reports_undetermined_for_a_fragment_it_cannot_read(#[fixture(systemd_g
         stdout.contains(&format!("{}.service", guard.id())),
         "the message must name the path that could not be read: {context}"
     );
-    assert!(stdout.contains("re-run as root"), "{context}");
+    assert!(stdout.contains("Run the command as root"), "{context}");
 }
 
 // Every drop-in systemd reads is drift ================================================================================
@@ -2248,13 +2252,16 @@ fn a_control_dropin_is_drift(#[fixture(systemd_group)] _group: &Group) {
     // forcing would rewrite the fragment, leave this directory, and report the identical conflict
     // next run. The message has to say so and name the directory.
     let recovery = unclearable_recovery
-        .as_deref()
+        .as_ref()
         .unwrap_or_else(|| panic!("`--force` is not the remedy here, got {outcome:?}"));
     assert!(
-        recovery.contains(&dir.display().to_string()),
-        "the operator needs the path to remove: {recovery}"
+        recovery
+            .note
+            .as_ref()
+            .is_some_and(|note| note.contains(&dir.display().to_string())),
+        "the operator needs the path to remove: {recovery:?}"
     );
-    assert!(recovery.contains("daemon-reload"), "{recovery}");
+    assert!(recovery.hint.to_string().contains("daemon-reload"), "{recovery:?}");
 }
 
 /// The occupancy half of the same omission: with the fragment gone, `residue` found nothing under
@@ -2418,11 +2425,12 @@ fn nobody_spec(id: &str, cwd: Option<&Path>, logs: Option<&Path>) -> DaemonSpec 
 
 /// What a refused directory says, and that no unit was written.
 fn refused_directory(err: &goetia::Error, id: &str) -> String {
-    let goetia::Error::DirectoryRefused { why, .. } = err else {
+    let goetia::Error::DirectoryRefused { why, hints, .. } = err else {
         panic!("expected a refused directory, got {err:?}");
     };
     assert!(!unit_path(id).exists(), "a refused install writes no unit");
-    why.clone()
+    let hints: Vec<String> = hints.iter().map(ToString::to_string).collect();
+    format!("{why}. {}", hints.join(". "))
 }
 
 /// The directories an install makes for a daemon that runs as `nobody`: `cwd` is handed to it, and the
@@ -2579,7 +2587,7 @@ fn install_refuses_a_missing_directory_outside_the_roots_and_makes_nothing(#[fix
     let err = Systemd::new().install(&spec, false).expect_err("outside every root");
 
     let why = refused_directory(&err, guard.id());
-    assert!(why.contains("create it first") && why.contains("/var/lib"), "{why}");
+    assert!(why.ends_with(". Create it first") && why.contains("/var/lib"), "{why}");
     assert!(!base.exists(), "nothing was made outside the roots");
 }
 

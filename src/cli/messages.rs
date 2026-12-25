@@ -103,12 +103,17 @@ pub(crate) fn print_labeled(
     id: Option<&str>,
     body: impl FnOnce(&mut Sink) -> fmt::Result,
 ) {
-    let _ = err.write_message(&Message::new(label, |sink| {
+    let _ = err.write_message(&labeled(label, id, body));
+}
+
+/// The message [`print_labeled`] writes.
+pub(crate) fn labeled(label: Label, id: Option<&str>, body: impl FnOnce(&mut Sink) -> fmt::Result) -> Message {
+    Message::new(label, |sink| {
         if let Some(id) = id {
             write!(sink, "`{id}`: ")?;
         }
         body(sink)
-    }));
+    })
 }
 
 /// Writes the report of `e` to `err` as an error, which `about` leads. A log tail `e` carries is under it.

@@ -468,15 +468,15 @@ fn the_opaque_recovery_names_both_causes_and_not_uninstall() {
     };
 
     assert!(
-        recovery.contains("re-run") && recovery.contains("enough privilege"),
-        "recovery must offer re-running with more privilege: {recovery}"
+        recovery.text().contains("Run the command with enough privilege"),
+        "recovery must offer running it with more privilege: {recovery}"
     );
     assert!(
-        recovery.contains("any privilege level"),
+        recovery.text().contains("any privilege level"),
         "recovery must also cover an artifact no privilege level can read: {recovery}"
     );
     assert!(
-        !recovery.contains("uninstall"),
+        !recovery.text().contains("uninstall"),
         "uninstall certifies ownership this read never established: {recovery}"
     );
 }

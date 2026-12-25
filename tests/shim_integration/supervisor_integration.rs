@@ -185,7 +185,8 @@ fn unreadable_blob_logs_to_fallback_path_and_event_log(#[fixture(scm_group)] _gr
         .expect_err("a shim that cannot decode its own metadata blob must fail to start, not hang");
     let text = err.report().to_string();
     assert!(
-        text.contains("failed start") && text.contains("could not be read"),
+        text.contains("spec blob could not be read")
+            && text.contains("did not start: the service stopped with exit code 0 with service-specific code 1"),
         "the start failure does not say the blob could not be read: {text}"
     );
 

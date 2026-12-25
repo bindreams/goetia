@@ -90,6 +90,22 @@ fn hints_come_after_the_block_one_to_a_line() {
     );
 }
 
+/// A hint is a sentence held without its period, so what it ends in does not say that it has one.
+#[skuld::test]
+fn a_hint_gets_its_period_after_a_bracket_or_a_quote() {
+    for (hint, line) in [
+        ("mend it (all of it)", "Mend it (all of it)."),
+        ("write \"x\"", "Write \"x\"."),
+        ("mend it.", "Mend it."),
+        ("run this:", "Run this:"),
+    ] {
+        assert_eq!(
+            message(Label::Error, "it broke").hint(hint).compose(Styling::Plain),
+            format!("[ERROR] It broke.\nHint: {line}\n")
+        );
+    }
+}
+
 #[skuld::test]
 fn the_first_letter_and_the_period() {
     let words = Pieces::new;

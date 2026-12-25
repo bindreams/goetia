@@ -212,20 +212,18 @@ fn locate(dirs: Dirs, id: &str, stem: &str) -> Result<Option<Location>> {
 /// routinely of a stranger's service, since `/Library/LaunchDaemons` holds every vendor's daemons.
 ///
 /// Every failure but `NotFound` lands here: an `EIO` leaves goetia as ignorant of the id as an
-/// `EACCES`. The errno chooses only `recovery`: re-running elevated is advice only a permission
+/// `EACCES`. The errno chooses only `recovery`: running it elevated is advice only a permission
 /// boundary earns.
 fn undetermined(id: &str, op: &str, path: &Path, source: io::Error) -> Error {
     let recovery = if source.kind() == io::ErrorKind::PermissionDenied {
-        "re-run as root (or under sudo): that read is what tells goetia whether anything is \
-         installed at this id"
+        "Run the command as root (or under sudo)"
     } else {
-        "resolve that failure and re-run: that read is what tells goetia whether anything is \
-         installed at this id"
+        "Resolve that failure and run the command again"
     };
     Error::Undetermined {
         id: id.to_string(),
         reason: Box::new(Error::os_at(op, path, source)),
-        recovery: recovery.to_string(),
+        recovery: recovery.into(),
     }
 }
 
@@ -615,7 +613,8 @@ fn undo_write(target: &Path, wrote: &str, previous: Option<&str>) -> Result<()> 
         None => fs::remove_file(target).map_err(|e| Error::os_at("remove", target, e)),
     };
     undone.map_err(|e| Error::Step {
-        what: format!("{} still holds what install wrote", target.display()),
+        what: format!("the plist {} still holds what install wrote", target.display()),
+        hints: Vec::new(),
         source: Box::new(e),
     })
 }
@@ -693,6 +692,7 @@ fn failed(args: &[&str], request: bool, error: ClientError) -> Error {
             // `launchctl` never says when launchd has the request.
             reached: false,
             note: None,
+            hints: Vec::new(),
             source: source.into(),
         }
     } else {
@@ -1279,6 +1279,7 @@ impl Launchctl {
             .and_then(|_| self.load(id, path, reservation))
             .map_err(|source| Error::Step {
                 what: format!("`{id}` was unloaded to start it afresh, and is not known to be loaded again"),
+                hints: Vec::new(),
                 source: Box::new(source),
             })
     }
@@ -1918,9 +1919,9 @@ fn scan_in(dirs: Dirs) -> Scan<Plist> {
                 name: id,
                 reason: Reason::said(reason),
             }),
-            Ok(Assembled::ForeignTimer { recovery }) => reported.push(Installed::OursUnusable {
+            Ok(Assembled::ForeignTimer(timer)) => reported.push(Installed::OursUnusable {
                 name: id,
-                reason: Reason::said(recovery),
+                reason: Reason::said(timer.note).with_hint(timer.hint),
             }),
         }
     }

@@ -341,10 +341,7 @@ fn run(
     // After the `--json` refusal, so that one wins when both apply.
     if matches!(cmd, DaemonCommand::Install(args) if args.wait.was_given() && !args.start && !args.dry_run) {
         print_labeled(err, Label::Error, None, |sink| {
-            sink.write_str(
-                "`--timeout`/`--no-timeout` need `--start`: `daemon install` on its own starts nothing, so there is \
-                 nothing to wait for",
-            )
+            sink.write_str("`--timeout` and `--no-timeout` need `--start`: `daemon install` alone starts nothing")
         });
         return ExitCode::Usage;
     }

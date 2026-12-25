@@ -42,7 +42,10 @@ fn an_embedded_errors_remedy_prints_last_not_inside_the_sentence() {
         assert!(text.ends_with(". re-run as root"), "{text}");
         assert!(text.contains("failed to read /p: denied)"), "{text}");
         assert!(!e.to_string().contains("re-run as root"), "Display drops it: {e}");
-        assert!(e.hints().is_empty(), "the embedding error has no hint of its own");
+        assert!(
+            !e.hints().iter().any(|hint| hint.to_string().contains("re-run as root")),
+            "it is the embedded error's: {e:?}"
+        );
     }
 }
 
@@ -63,7 +66,7 @@ fn a_chain_is_written_without_remedies() {
     let e = undetermined("re-run as root");
     assert_eq!(
         Chain(&e).to_string(),
-        "cannot determine whether daemon `x` is installed: failed to read /p: denied"
+        "cannot tell whether `x` is installed: failed to read /p: denied"
     );
 }
 
@@ -97,13 +100,48 @@ fn remedies_join_after_any_sentence_terminator_and_each_after_the_one_before() {
     assert_eq!(text, "it broke. fix it. then retry. or ask? ok");
 }
 
+/// A log line's reader has nothing else, so the line holds the advice too: after the last word, once, each hint a
+/// sentence of its own.
+#[skuld::test]
+fn a_log_line_ends_with_the_hints_of_its_error() {
+    let refused = |hints: &[&'static str]| {
+        crate::error::within(
+            "hold the folder",
+            std::io::Error::other(Error::Invalid {
+                daemon: "x".to_string(),
+                message: "a link is in the way".to_string(),
+                hints: hints.iter().copied().map(Hint::new).collect(),
+                source: None,
+            }),
+        )
+    };
+    let failed = "open the log: hold the folder: `x`: a link is in the way";
+    for (after, hints, line) in [
+        ("", &[][..], failed.to_string()),
+        (" (no output)", &[], format!("{failed} (no output)")),
+        ("", &["Remove it"], format!("{failed}. Remove it")),
+        (
+            ": nothing was started",
+            &["Remove it.", "Install again"],
+            format!("{failed}: nothing was started. Remove it. Install again"),
+        ),
+        (
+            ". Nothing was started.",
+            &["Remove it"],
+            format!("{failed}. Nothing was started. Remove it"),
+        ),
+    ] {
+        assert_eq!(log_line("open the log: ", &refused(hints), after), line);
+    }
+}
+
 /// A child's stderr is the last words before the remedy, so its closing period is the sentence's.
 #[skuld::test]
 fn a_remedy_follows_a_childs_stderr_that_ends_in_a_period_without_doubling_it() {
     let e = Error::Undetermined {
         id: id(),
         reason: Box::new(command("boom.")),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
     let report = e.report().to_string();
     assert!(report.ends_with("boom. re-run as root"), "{report}");
@@ -117,12 +155,14 @@ fn a_report_escapes_control_and_direction_characters_in_every_link_of_the_chain(
         Error::Invalid {
             daemon: "x".to_string(),
             message: "field `restart` is `a\nb\u{202e}c`".to_string(),
+            hints: Vec::new(),
             source: None,
         },
         Error::os_at("read", PathBuf::from("/a\nb\u{202e}c"), std::io::Error::other("x")),
         os("read", "/p", "cause\u{1b}[0m\u{202e}"),
         Error::Step {
             what: "step\r".to_string(),
+            hints: Vec::new(),
             source: Box::new(os("read", "/p", "denied")),
         },
         undetermined("re-run\u{2028}as root"),
@@ -150,6 +190,7 @@ fn a_report_leaves_a_windows_path_and_a_persian_name_as_written() {
     let name = "می\u{200c}خواهم";
     let e = Error::Step {
         what: format!("cannot start `{name}`"),
+        hints: Vec::new(),
         source: Box::new(os("read", "/p", "denied")),
     };
     assert_eq!(
@@ -182,6 +223,7 @@ fn a_commands_stderr_keeps_its_layout_and_loses_the_rest_of_the_set() {
 fn the_unescaped_report_carries_every_character_as_it_is() {
     let e = Error::Step {
         what: "step\u{202e}".to_string(),
+        hints: Vec::new(),
         source: Box::new(command("a\u{1b}b")),
     };
     assert_eq!(
@@ -219,7 +261,7 @@ fn an_error_carried_by_an_io_error_is_written_with_its_remedy_and_stderr() {
             "no such
 service",
         )),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
     let expected = carried.report().to_string();
 
@@ -335,16 +377,18 @@ fn display_of_a_sentence_variant_and_its_report_agree_on_the_words() {
         let report = e.report().to_string();
         assert!(report.starts_with(&e.to_string()), "{report}");
     }
-    assert_eq!(loaded.report().to_string(), loaded.to_string());
 
-    // With stderr in the embedded error, the report is `Display` with the stderr put in.
+    // With stderr in the embedded error, the report is `Display` with the stderr put in, then its hint.
     let loaded = Error::LoadedStateInDoubt {
         id: id(),
         read_failed: Box::new(command("diagnostic")),
         restore_failed: None,
     };
     let (display, report) = (loaded.to_string(), loaded.report().to_string());
-    assert_eq!(report.replacen(": diagnostic", "", 1), display);
+    assert_eq!(
+        report.replacen(": diagnostic", "", 1),
+        format!("{display}. {}", loaded.hints()[0])
+    );
 }
 
 /// A goetia error holding a `cosca` error prints it as `cosca::error::Report` does.
@@ -435,7 +479,7 @@ fn a_boths_display_is_its_two_halves() {
     };
     assert_eq!(
         both.to_string(),
-        "failed to read /p: first failure; then: cannot determine whether daemon `x` is installed: failed to read /p: denied"
+        "failed to read /p: first failure; then: cannot tell whether `x` is installed: failed to read /p: denied"
     );
     assert!(std::error::Error::source(&both).is_none());
 }

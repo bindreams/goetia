@@ -1134,7 +1134,7 @@ fn an_uncounted_query_whose_output_nothing_could_take_is_never_run() {
             .err()
             .expect(case);
 
-        assert!(e.to_string().contains("no temp file "), "{case}: {e}");
+        assert!(e.to_string().contains("no temporary file "), "{case}: {e}");
         assert!(e.to_string().contains("so it was not run"), "{case}: {e}");
         assert_eq!(test_hook::spawns(), spawns, "{case}: the child was spawned");
         assert!(!marker.exists(), "{case}: the child ran");
@@ -1178,14 +1178,14 @@ fn a_failure_to_make_what_a_spawn_needs_says_it_was_not_run_and_keeps_its_cause(
     let cause = io::Error::from_raw_os_error(libc::EACCES);
     let cause_text = cause.to_string();
 
-    let e = io_of(not_run("temp file")(cause));
+    let e = io_of(not_run("temporary file")(cause));
 
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(e.to_string(), "no temp file could be made, so it was not run");
+    assert_eq!(e.to_string(), "no temporary file could be made, so it was not run");
     assert_eq!(e.source().expect("the cause is the source").to_string(), cause_text);
     assert_eq!(
         crate::error::Error::spawn("cmd", e).report().to_string(),
-        format!("failed to run `cmd`: no temp file could be made, so it was not run: {cause_text}")
+        format!("failed to run `cmd`: no temporary file could be made, so it was not run: {cause_text}")
     );
 }
 

@@ -151,7 +151,7 @@ fn an_undetermined_error_is_not_reported_as_unusable() {
             "/run/systemd/system/frpc.service.d",
             std::io::Error::other("Permission denied"),
         )),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
 
     let report = status_error("frpc", e);
@@ -171,6 +171,7 @@ fn an_undetermined_error_is_not_reported_as_unusable() {
 fn a_step_over_not_installed_is_reported_as_not_installed() {
     let e = Error::Step {
         what: "query the live state".to_string(),
+        hints: Vec::new(),
         source: Box::new(Error::NotInstalled { id: "frpc".to_string() }),
     };
 
@@ -178,7 +179,7 @@ fn a_step_over_not_installed_is_reported_as_not_installed() {
 
     assert_eq!(report.kind, Kind::NotInstalled);
     assert_eq!(
-        report.message, "query the live state: daemon `frpc` is not installed",
+        report.message, "query the live state: `frpc` is not installed",
         "the message is the whole chain"
     );
 }
@@ -317,6 +318,7 @@ fn a_refused_id_is_reported_as_the_id_was_given() {
 fn an_errors_message_in_the_document_is_its_unescaped_chain() {
     let step = || Error::Step {
         what: "step\u{202e}".to_string(),
+        hints: Vec::new(),
         source: Box::new(Error::os_at("read", "/a\nb", std::io::Error::other("x"))),
     };
     assert_eq!(
@@ -329,10 +331,10 @@ fn an_errors_message_in_the_document_is_its_unescaped_chain() {
     );
 }
 
-/// The three places that say `installed but unusable: ` (the document's message, the `[ERROR]` line
-/// and the `[WARNING]` line) take it from the one reason, so they agree, whatever the reason is.
+/// The document's message, the `[ERROR]` line and the `[WARNING]` line of an unusable entry say the same of it,
+/// whatever the reason is.
 #[skuld::test]
-fn every_rendering_of_an_unusable_entry_has_the_same_prefix_and_reason() {
+fn every_rendering_of_an_unusable_entry_says_the_same() {
     use crate::cli::support::{partition_installed, print_unusable_warnings};
     use crate::error::error_tests::os;
     use crate::manager::Installed;
@@ -349,19 +351,19 @@ fn every_rendering_of_an_unusable_entry_has_the_same_prefix_and_reason() {
             reason: reason.clone(),
         }]);
         let report = from_index(&index, &TimeZone::UTC);
-        let message = format!("installed but unusable: {}", reason.unescaped());
-        assert_eq!(report.errors[0].message, message);
+        let said = format!("installed but unusable: {}", reason.unescaped());
+        assert_eq!(report.errors[0].message, said);
 
         let (mut err, mut warn) = (Vec::new(), Vec::new());
         print_errors(&report, &mut EscapedStream::new(&mut err, Styling::Plain));
         print_unusable_warnings(&index.unusable, &mut EscapedStream::new(&mut warn, Styling::Plain));
         assert_eq!(
             String::from_utf8(err).unwrap(),
-            format!("[ERROR] `x`: {message}{period}\n")
+            format!("[ERROR] `x` is {said}{period}\n")
         );
         assert_eq!(
             String::from_utf8(warn).unwrap(),
-            format!("[WARNING] `x`: {message}{period}\n")
+            format!("[WARNING] `x` is {said}{period}\n")
         );
     }
 }

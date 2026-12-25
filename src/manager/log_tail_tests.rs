@@ -22,6 +22,7 @@ fn not_started() -> Error {
 fn a_start_that_did_not_start_carries_the_log() {
     let in_other_words = Error::Step {
         what: "start".to_string(),
+        hints: Vec::new(),
         source: Box::new(not_started()),
     };
     for failed in [not_started(), in_other_words] {

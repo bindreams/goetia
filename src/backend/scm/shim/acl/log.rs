@@ -19,7 +19,7 @@ use super::*;
 use crate::backend::scm::link::{is_link, standard_info};
 use crate::backend::scm::manager::identity;
 use crate::backend::scm::sid::creator_owner;
-use crate::error::{LogRefusal, MissingLogFolder, is_escaped};
+use crate::error::{Hint, LogRefusal, MissingLogFolder, OWN_LOG, is_escaped};
 use crate::spec::Id;
 
 /// `OBJECT_INHERIT_ACE`: the entry is passed on to the files made in the folder it is on.
@@ -33,11 +33,13 @@ const OBJECT_INHERIT_ACE: u8 = 0x01;
 /// refusal names the daemon's account by its SID's name, or by `given_name` (the install's) when the SID has none yet
 /// (a virtual account before its service exists).
 pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> Result<()> {
-    let refuse = |message: String| Error::Invalid {
+    let refuse_with = |message: String, hints: &[&'static str]| Error::Invalid {
         daemon: id.to_string(),
         message,
+        hints: hints.iter().copied().map(Hint::new).collect(),
         source: None,
     };
+    let refuse = |message: String| refuse_with(message, &[]);
     let absolute = std::path::absolute(log).map_err(|e| Error::os_at("make absolute", log, e))?;
     let (Some(folder), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(refuse(format!("`logs: {}` does not name a file", log.display())));
@@ -93,23 +95,27 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
             let shown: Vec<PathBuf> = missing.iter().map(|made| display_path(made)).collect();
             // A statement names a folder as text, in which a path that is not Unicode would name another.
             let Some(folders) = shown.iter().map(|made| made.to_str()).collect::<Option<Vec<&str>>>() else {
-                return refuse(format!(
-                    "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; its path is not \
-                     valid Unicode, so no statement can be printed to make it: name a `logs:` path that is, or remove \
-                     `logs:` to use goetia's own log",
-                    log.display(),
-                    shown[0].display(),
-                ));
+                return refuse_with(
+                    format!(
+                        "`logs: {}` is in a folder that does not exist ({}), and goetia does not make it. Its path is \
+                         not valid Unicode, so no statement can be printed to make it",
+                        log.display(),
+                        shown[0].display(),
+                    ),
+                    &["Name a `logs:` path that is valid Unicode", OWN_LOG],
+                );
             };
             // The report escapes such a character, and pasted, the escape names another folder.
             if folders.iter().any(|made| made.chars().any(is_escaped)) {
-                return refuse(format!(
-                    "`logs: {}` is in a folder that does not exist ({}), and the shim does not make it; its path holds \
-                     a character that is escaped when printed, so no statement can be printed to make it: name a \
-                     `logs:` path that does not, or remove `logs:` to use goetia's own log",
-                    log.display(),
-                    shown[0].display(),
-                ));
+                return refuse_with(
+                    format!(
+                        "`logs: {}` is in a folder that does not exist ({}), and goetia does not make it. Its path \
+                         holds a character that is escaped when printed, so no statement can be printed to make it",
+                        log.display(),
+                        shown[0].display(),
+                    ),
+                    &["Name a `logs:` path with no such character", OWN_LOG],
+                );
             }
             Error::LogFolderMissing(Box::new(MissingLogFolder {
                 daemon: id.to_string(),
@@ -119,18 +125,23 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                 statements: missing_folder_statements(&folders, &sid_display(daemon)),
             }))
         }
-        Missing::DanglingLink(link) => refuse(format!(
-            "`logs: {}` is in a folder that does not exist: {} is a link that leads to nothing, and the shim makes no \
-             folder; remove the link or name another `logs:` path, or remove `logs:` to use goetia's own log",
-            log.display(),
-            display_path(link).display()
-        )),
-        Missing::Root(root) => refuse(format!(
-            "`logs: {}` is on {}, a drive or share that is not there; name a `logs:` path on one that is, or remove \
-             `logs:` to use goetia's own log",
-            log.display(),
-            display_path(root).display()
-        )),
+        Missing::DanglingLink(link) => refuse_with(
+            format!(
+                "`logs: {}` is in a folder that does not exist: {} is a link that leads to nothing, and goetia makes no \
+                 folder",
+                log.display(),
+                display_path(link).display()
+            ),
+            &["Remove the link, or name another `logs:` path", OWN_LOG],
+        ),
+        Missing::Root(root) => refuse_with(
+            format!(
+                "`logs: {}` is on {}, a drive or share that is not there",
+                log.display(),
+                display_path(root).display()
+            ),
+            &["Name a `logs:` path on a drive or share that is there", OWN_LOG],
+        ),
         Missing::NotAFolder(object) => not_a_folder(object),
     };
     let final_folder = match locate(folder)? {
@@ -153,11 +164,13 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
         Some(file) => {
             let info = standard_info(&file).map_err(|e| Error::os_at("read", &absolute, e))?;
             if is_link(&file).map_err(|e| Error::os_at("read the type of", &absolute, e))? {
-                return Err(refuse(format!(
-                    "`logs: {}` is a link, which the daemon's log does not follow; remove it, or name the file the \
-                     log is to be in",
-                    log.display()
-                )));
+                return Err(refuse_with(
+                    format!(
+                        "`logs: {}` is a link, which the daemon's log does not follow",
+                        log.display()
+                    ),
+                    &["Remove it, or name the file the log is to be in"],
+                ));
             }
             if info.Directory {
                 return Err(refuse(format!(
@@ -166,11 +179,14 @@ pub(crate) fn check_log(id: &Id, log: &Path, daemon: &Sid, given_name: &str) -> 
                 )));
             }
             if info.NumberOfLinks > 1 {
-                return Err(refuse(format!(
-                    "`logs: {}` has more than one name (a hard link), so appending to it may change a file that is \
-                     somewhere else; delete the extra names, or name another file",
-                    log.display()
-                )));
+                return Err(refuse_with(
+                    format!(
+                        "`logs: {}` has more than one name (a hard link), so appending to it may change a file that is \
+                         somewhere else",
+                        log.display()
+                    ),
+                    &["Delete the extra names, or name another file"],
+                ));
             }
             chain.push(read_object(&file, display_path(&absolute))?);
         }

@@ -171,7 +171,7 @@ fn a_control_character_in_a_free_text_field_is_refused_on_every_backend() {
                     let context = format!("{c:?} as native `{native}`: {yaml}");
                     let err = resolve_yaml_as(native, yaml).expect_err(&context).to_string();
                     let context = format!("{context}\n{err}");
-                    assert!(err.contains("daemon `frpc`"), "{context}");
+                    assert!(err.contains("`frpc`: "), "{context}");
                     assert!(!err.contains(c), "{context}");
                     match overridden {
                         Some(backend) => {
@@ -877,7 +877,7 @@ fn a_contract_violation_names_the_daemon_once() {
         .report()
         .to_string();
 
-    assert_eq!(printed.matches("daemon `frpc`").count(), 1, "{printed}");
+    assert_eq!(printed.matches("`frpc`").count(), 1, "{printed}");
     assert!(printed.contains("internal error"), "{printed}");
     assert!(printed.contains("field `name`"), "the cause's field is kept: {printed}");
 }
@@ -893,6 +893,7 @@ fn a_contract_violation_from_a_non_rule_error_keeps_it_as_the_source() {
         daemon,
         message,
         source,
+        ..
     } = &err
     else {
         panic!("a contract violation is `Invalid`: {err:?}");
@@ -1012,7 +1013,7 @@ fn an_unknown_restart_policy_names_the_daemon_and_the_valid_values() {
     let err = resolve_yaml(yaml).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "daemon `frpc`: field `restart` is `sometimes`; expected one of `never`, `on-failure`, `always`"
+        "`frpc`: field `restart` is `sometimes`; expected one of `never`, `on-failure`, `always`"
     );
 }
 
@@ -1022,7 +1023,7 @@ fn an_unknown_protocol_names_the_daemon_and_the_valid_values() {
     let err = resolve_yaml(yaml).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "daemon `frpc`: `protocol` must be `plain` or `native`, not `complicated`"
+        "`frpc`: `protocol` must be `plain` or `native`, not `complicated`"
     );
 }
 
@@ -1032,7 +1033,7 @@ fn a_malformed_restart_delay_names_the_daemon_and_shows_an_example() {
     let err = resolve_yaml(yaml).unwrap_err();
     assert_eq!(
         err.report().to_string(),
-        "daemon `frpc`: field `restart-delay` is `not-a-duration`, which is not a duration \
+        "`frpc`: field `restart-delay` is `not-a-duration`, which is not a duration \
          (e.g. `30s`, `1m 30s`): expected number at 0"
     );
     assert!(
@@ -1072,9 +1073,9 @@ fn type_simple_names_protocol_plain() {
     let msg = resolve_yaml("id: frpc\ncommand: [bin/frpc]\ntype: simple\n")
         .unwrap_err()
         .to_string();
-    assert_eq!(msg, format!("daemon `frpc`: {said}"));
+    assert_eq!(msg, format!("`frpc`: {said}"));
     for (backend, msg) in refused_per_backend("id: frpc\ncommand: [bin/frpc]\n", "type: simple") {
-        assert_eq!(msg, format!("daemon `frpc`: backend-specific.{backend}: {said}"));
+        assert_eq!(msg, format!("`frpc`: backend-specific.{backend}: {said}"));
     }
 }
 
@@ -1084,9 +1085,9 @@ fn type_managed_names_protocol_native() {
     let msg = resolve_yaml("id: frpc\ncommand: [bin/frpc]\ntype: managed\n")
         .unwrap_err()
         .to_string();
-    assert_eq!(msg, format!("daemon `frpc`: {said}"));
+    assert_eq!(msg, format!("`frpc`: {said}"));
     for (backend, msg) in refused_per_backend("id: frpc\ncommand: [bin/frpc]\n", "type: managed") {
-        assert_eq!(msg, format!("daemon `frpc`: backend-specific.{backend}: {said}"));
+        assert_eq!(msg, format!("`frpc`: backend-specific.{backend}: {said}"));
     }
 }
 
@@ -1095,10 +1096,7 @@ fn any_other_type_is_named_in_the_refusal() {
     let msg = resolve_yaml("id: frpc\ncommand: [bin/frpc]\ntype: complicated\n")
         .unwrap_err()
         .to_string();
-    assert_eq!(
-        msg,
-        "daemon `frpc`: `type` must be `service` or `task`, not `complicated`"
-    );
+    assert_eq!(msg, "`frpc`: `type` must be `service` or `task`, not `complicated`");
 }
 
 #[skuld::test]
@@ -1108,7 +1106,7 @@ fn type_in_an_override_is_refused() {
         for (backend, msg) in refused_per_backend("id: frpc\ncommand: [bin/frpc]\n", &format!("type: '{value}'")) {
             assert_eq!(
                 msg,
-                format!("daemon `frpc`: backend-specific.{backend}: `type` cannot be set per backend"),
+                format!("`frpc`: backend-specific.{backend}: `type` cannot be set per backend"),
                 "type: {value}"
             );
         }
@@ -1123,7 +1121,7 @@ fn a_type_in_an_override_is_refused_before_an_unreadable_env_file(#[fixture(temp
     let yaml = format!("id: frpc\ncommand: [/bin/frpc]\nbackend-specific:\n  {native}:\n    type: ${{T}}\n");
     assert_eq!(
         resolve(parse_manifest(&yaml), dir).unwrap_err().to_string(),
-        format!("daemon `frpc`: backend-specific.{native}: `type` cannot be set per backend")
+        format!("`frpc`: backend-specific.{native}: `type` cannot be set per backend")
     );
 }
 
@@ -1132,7 +1130,7 @@ fn a_type_in_an_override_is_refused_before_the_base_errors_it_causes() {
     let yaml = "id: frpc\ncommand: [bin/frpc]\nschedule: '0 3 * * *'\nbackend-specific:\n  systemd:\n    type: task\n";
     assert_eq!(
         resolve_yaml(yaml).unwrap_err().to_string(),
-        "daemon `frpc`: backend-specific.systemd: `type` cannot be set per backend"
+        "`frpc`: backend-specific.systemd: `type` cannot be set per backend"
     );
 }
 
@@ -1229,7 +1227,7 @@ backend-specific:
     let msg = resolve_yaml(&yaml).unwrap_err().to_string();
     assert_eq!(
         msg,
-        format!("daemon `nightly`: backend-specific.{non_native}: schedule hour field: `24` is out of range 0-23")
+        format!("`nightly`: backend-specific.{non_native}: schedule hour field: `24` is out of range 0-23")
     );
 }
 
@@ -1249,12 +1247,12 @@ fn each_service_field_on_a_task_is_refused() {
     ] {
         let said = format!("`{field}` applies only to a service; this daemon is `type: task`");
         let msg = resolve_yaml(&format!("{task}{line}\n")).unwrap_err().to_string();
-        assert_eq!(msg, format!("daemon `frpc`: {said}"), "base `{line}`");
+        assert_eq!(msg, format!("`frpc`: {said}"), "base `{line}`");
         // An override of a backend that is not this host's native one is judged too: the sweep runs every backend.
         for (backend, msg) in refused_per_backend(task, line) {
             assert_eq!(
                 msg,
-                format!("daemon `frpc`: backend-specific.{backend}: {said}"),
+                format!("`frpc`: backend-specific.{backend}: {said}"),
                 "`{line}` under {backend}"
             );
         }
@@ -1268,7 +1266,7 @@ fn a_service_field_on_a_task_is_refused_before_its_value_is_judged() {
         .to_string();
     assert_eq!(
         msg,
-        "daemon `frpc`: `restart` applies only to a service; this daemon is `type: task`"
+        "`frpc`: `restart` applies only to a service; this daemon is `type: task`"
     );
 }
 
@@ -1282,11 +1280,11 @@ fn schedule_on_a_service_is_refused() {
         let msg = resolve_yaml(&format!("{service}schedule: '0 3 * * *'\n"))
             .unwrap_err()
             .to_string();
-        assert_eq!(msg, format!("daemon `frpc`: {said}"), "{service}");
+        assert_eq!(msg, format!("`frpc`: {said}"), "{service}");
         for (backend, msg) in refused_per_backend(service, "schedule: '0 3 * * *'") {
             assert_eq!(
                 msg,
-                format!("daemon `frpc`: backend-specific.{backend}: {said}"),
+                format!("`frpc`: backend-specific.{backend}: {said}"),
                 "under {backend}"
             );
         }
@@ -1322,7 +1320,7 @@ fn a_task_whose_type_is_substituted_is_judged_when_the_type_is_known(#[fixture(t
     let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
     assert_eq!(
         msg,
-        "daemon `nightly`: after substituting from .env: `restart` applies only to a service; this daemon is `type: task`"
+        "`nightly`: after substituting from .env: `restart` applies only to a service; this daemon is `type: task`"
     );
 
     write_fixture(
@@ -1333,7 +1331,7 @@ fn a_task_whose_type_is_substituted_is_judged_when_the_type_is_known(#[fixture(t
     let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
     assert_eq!(
         msg,
-        "daemon `nightly`: after substituting from .env: `schedule` applies only to a task; this daemon is `type: service`"
+        "`nightly`: after substituting from .env: `schedule` applies only to a task; this daemon is `type: service`"
     );
 }
 
@@ -1366,7 +1364,7 @@ type: ${{T}}
             )),
         );
         let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
-        assert_eq!(msg, format!("daemon `nightly`: after substituting from .env: {said}"));
+        assert_eq!(msg, format!("`nightly`: after substituting from .env: {said}"));
     }
 }
 
@@ -1376,7 +1374,7 @@ fn a_bad_substituted_type_is_attributed_to_env(#[fixture(temp_dir)] dir: &Path) 
     let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
     assert_eq!(
         msg,
-        format!("daemon `frpc`: after substituting from .env: `type: simple` is now `protocol: plain`; {TYPE_IS_NOW}")
+        format!("`frpc`: after substituting from .env: `type: simple` is now `protocol: plain`; {TYPE_IS_NOW}")
     );
 }
 
@@ -1389,7 +1387,7 @@ fn a_bad_substituted_schedule_is_attributed_to_env(#[fixture(temp_dir)] dir: &Pa
     );
     let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
     assert!(
-        msg.starts_with("daemon `nightly`: after substituting from .env: schedule minute field"),
+        msg.starts_with("`nightly`: after substituting from .env: schedule minute field"),
         "{msg}"
     );
 }
@@ -1399,7 +1397,7 @@ fn bad_schedule_names_the_field() {
     let msg = resolve_yaml("id: nightly\ncommand: [bin/backup]\ntype: task\nschedule: '0 24 * * *'\n")
         .unwrap_err()
         .to_string();
-    assert!(msg.starts_with("daemon `nightly`: schedule hour field"), "{msg}");
+    assert!(msg.starts_with("`nightly`: schedule hour field"), "{msg}");
 }
 
 // Warnings ============================================================================================================
@@ -1699,7 +1697,9 @@ fn huge_restart_delay_saturates_instead_of_overflowing() {
         panic!("expected exactly one warning, got {warnings:?}");
     };
     assert!(
-        warning.message.contains(&format!("round it up to {}s", u64::MAX)),
+        warning
+            .message
+            .contains(&format!("launchd rounds it up to {}s", u64::MAX)),
         "the warning must name the saturated value, not a wrapped one: {}",
         warning.message
     );
@@ -1956,15 +1956,13 @@ fn drive_relative_path_resolves_against_the_drives_current_directory_and_warns()
     );
 
     assert_eq!(warnings.len(), 1);
-    assert!(
-        warnings[0].message.contains("command"),
-        "warning should name the field: {}",
-        warnings[0].message
-    );
-    assert!(
-        warnings[0].message.contains("C:bin/frpc.exe"),
-        "warning should quote the raw path: {}",
-        warnings[0].message
+    assert_eq!(
+        (warnings[0].message.as_str(), warnings[0].hints.as_slice()),
+        (
+            "field `command` is `C:bin/frpc.exe`, a drive-relative path: it depends on the current directory of that \
+             drive, not on the manifest",
+            [r"Write a full path (`C:\bin\frpc.exe`) or a manifest-relative one (`.\bin\frpc.exe`)".into()].as_slice()
+        )
     );
 }
 
@@ -2025,6 +2023,28 @@ fn a_drive_relative_manifest_directory_resolves_and_warns() {
     assert_eq!(warnings.len(), 1);
     // A manifest-level advisory belongs to no daemon.
     assert_eq!(warnings[0].id, None);
+    assert_eq!(
+        (warnings[0].message.as_str(), warnings[0].hints.as_slice()),
+        (
+            "`-f C:proj` is a drive-relative path: it depends on the current directory of that drive",
+            [r"Pass a full path (`C:\repo`) or a `.`-relative one".into()].as_slice()
+        )
+    );
+}
+
+#[skuld::test]
+fn a_current_directory_that_cannot_be_resolved_is_told_with_the_way_around_it(#[fixture(temp_dir)] dir: &Path) {
+    let err = canonicalize_cwd(&dir.join("gone")).expect_err("there is no such directory");
+
+    let said = err.report().to_string();
+    assert!(
+        said.starts_with(
+            "the current directory could not be resolved: it may be unreadable, or on a volume with no drive letter or \
+             mount point: failed to canonicalise "
+        ),
+        "{said}"
+    );
+    assert!(said.ends_with(". Pass `-f` with an absolute path"), "{said}");
 }
 
 #[cfg(windows)]
@@ -2424,7 +2444,7 @@ fn a_shape_error_on_a_field_the_native_override_supplied_carries_the_override_th
     let yaml = format!("id: frpc\ncommand: [/bin/frpc]\nbackend-specific:\n  {native}:\n    name: ${{N}}\n");
     write_fixture(dir, &yaml, Some("N=\"a\tb\"\n"));
     let msg = resolve(parse_manifest(&yaml), dir).unwrap_err().to_string();
-    let prefix = format!("daemon `frpc`: backend-specific.{native}: after substituting from .env: ");
+    let prefix = format!("`frpc`: backend-specific.{native}: after substituting from .env: ");
     let rest = msg
         .strip_prefix(prefix.as_str())
         .unwrap_or_else(|| panic!("no `{prefix}` at the start of {msg}"));
@@ -2620,14 +2640,22 @@ fn native_pass_alone_emits_every_native_advisory() {
     // it may simulate; the Linux and Windows lanes together cover every row.
     let cases = [
         // `warn_on_sub_second_restart_delay`
-        (BackendKind::Launchd, "restart-delay: 500ms", "ThrottleInterval"),
+        (
+            BackendKind::Launchd,
+            "restart-delay: 500ms",
+            "launchd rounds it up to 1s",
+        ),
         // `warn_on_windows_divergences`
-        (BackendKind::Scm, "protocol: native\ncwd: .", "silently unavailable"),
+        (
+            BackendKind::Scm,
+            "protocol: native\ncwd: .",
+            "have no effect on Windows",
+        ),
         // `warn_on_over_long_restart_delay`: the clamp, then the rounding.
         (
             BackendKind::Scm,
             "restart: on-failure\nrestart-delay: 100d",
-            "exceeds the ~49.71 days",
+            "is more than Windows can hold",
         ),
         (
             BackendKind::Scm,
@@ -2918,7 +2946,9 @@ restart-delay: 100d
 ";
     let (_spec, warnings) = resolve_yaml_as(BackendKind::Scm, yaml).expect("resolves, with a warning");
     assert!(
-        warnings.iter().any(|w| w.message.contains("SC_ACTION")),
+        warnings
+            .iter()
+            .any(|w| w.message.contains("is more than Windows can hold")),
         "a simple daemon's restart-delay is an SC_ACTION.Delay now and is clamped like a managed one: {warnings:?}"
     );
 }
@@ -2932,7 +2962,9 @@ fn an_over_long_restart_delay_with_no_type_does_not_warn() {
     let yaml = format!("id: frpc\ncommand: [/bin/frpc]\nrestart-delay: {}s 1ns\n", u64::MAX);
     let (_spec, warnings) = resolve_yaml_as(BackendKind::Scm, &yaml).expect("resolves");
     assert!(
-        !warnings.iter().any(|w| w.message.contains("SC_ACTION")),
+        !warnings
+            .iter()
+            .any(|w| w.message.contains("is more than Windows can hold")),
         "the SCM clamp advisory is unreachable with no `restart:`: {warnings:?}"
     );
 }
@@ -3170,7 +3202,10 @@ restart-delay: 500500us
                 let [divergence, rounding] = warnings.as_slice() else {
                     panic!("scm owes exactly its own two advisories: {warnings:?}");
                 };
-                assert!(divergence.message.contains("silently unavailable"), "{divergence:?}");
+                assert!(
+                    divergence.message.contains("have no effect on Windows"),
+                    "{divergence:?}"
+                );
                 assert!(
                     rounding.message.contains("not a whole number of milliseconds"),
                     "{rounding:?}"
@@ -3192,7 +3227,7 @@ backend-specific:
     let err = resolve_yaml(yaml).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "daemon `frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account"
+        "`frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account"
     );
 }
 
@@ -3241,7 +3276,7 @@ fn a_refused_resolved_path_is_escaped_where_the_error_is_printed() {
         Error::from(check_resolved(&id, PathField::Cwd, "C:", Path::new("/a\nb\u{202e}c"), DirJoin::Not).unwrap_err());
     assert_eq!(
         e.report().to_string(),
-        r"daemon `frpc`: field `cwd` is `C:`, which resolves to `/a\u{a}b\u{202e}c`, which contains a control character, which is forbidden"
+        r"`frpc`: field `cwd` is `C:`, which resolves to `/a\u{a}b\u{202e}c`, which contains a control character, which is forbidden"
     );
 }
 
@@ -3673,8 +3708,7 @@ fn a_timeout_beside_kill_is_refused_for_every_value() {
         let line = format!("stop-action: {{send-signal: kill, timeout: {timeout}}}");
         let msg = resolve_yaml(&format!("{SERVICE}{line}\n")).unwrap_err().to_string();
         assert!(
-            msg.starts_with("daemon `frpc`: `stop-action.timeout`")
-                && msg.contains("cannot go with `send-signal: kill`"),
+            msg.starts_with("`frpc`: `stop-action.timeout`") && msg.contains("cannot go with `send-signal: kill`"),
             "{line}: {msg}"
         );
     }
@@ -3684,9 +3718,7 @@ fn a_timeout_beside_kill_is_refused_for_every_value() {
 fn a_timeout_a_backends_override_puts_beside_kill_is_that_backends_to_refuse() {
     for (backend, msg) in refused_per_backend(&format!("{SERVICE}stop-action: kill\n"), "stop-action: {timeout: 5s}") {
         assert!(
-            msg.starts_with(&format!(
-                "daemon `frpc`: backend-specific.{backend}: `stop-action.timeout`"
-            )),
+            msg.starts_with(&format!("`frpc`: backend-specific.{backend}: `stop-action.timeout`")),
             "{backend}: {msg}"
         );
     }
@@ -3698,7 +3730,7 @@ fn a_bad_signal_or_timeout_names_the_daemon_and_the_field() {
         .unwrap_err()
         .to_string();
     assert!(
-        msg.starts_with("daemon `frpc`: `send-signal` is `sigterrm`; expected "),
+        msg.starts_with("`frpc`: `send-signal` is `sigterrm`; expected "),
         "{msg}"
     );
     for timeout in ["soon", "500ms", "0s", "25h", "30"] {
@@ -3706,7 +3738,7 @@ fn a_bad_signal_or_timeout_names_the_daemon_and_the_field() {
             .unwrap_err()
             .to_string();
         assert!(
-            msg.starts_with("daemon `frpc`: ") && msg.contains("stop-action.timeout"),
+            msg.starts_with("`frpc`: ") && msg.contains("stop-action.timeout"),
             "{timeout}: {msg}"
         );
     }
@@ -3736,7 +3768,7 @@ fn a_backend_refuses_a_signal_it_cannot_send_in_its_own_override_from_any_host()
         assert_eq!(
             msg,
             format!(
-                "daemon `frpc`: backend-specific.{backend}: `send-signal: {written}` is refused on {backend}: {}",
+                "`frpc`: backend-specific.{backend}: `send-signal: {written}` is refused on {backend}: {}",
                 refusal_reason(backend)
             ),
             "{backend}: {signal}"
@@ -3777,7 +3809,7 @@ fn windows_refuses_a_stop_action_on_a_task_in_its_own_override_from_any_host() {
         let yaml = format!("{task}backend-specific:\n  scm:\n    {line}\n");
         let msg = resolve_yaml(&yaml).unwrap_err().to_string();
         assert!(
-            msg.starts_with("daemon `frpc`: backend-specific.scm: `stop-action.")
+            msg.starts_with("`frpc`: backend-specific.scm: `stop-action.")
                 && msg.contains("a task on Windows is stopped by Task Scheduler")
                 && msg.contains("under `backend-specific` for systemd and launchd"),
             "{line}: {msg}"
@@ -3841,7 +3873,7 @@ fn launchd_refuses_a_timeout_over_its_cap_and_no_timeout_in_its_own_override_fro
         let yaml = format!("{SERVICE}backend-specific:\n  launchd:\n    {line}\n");
         let msg = resolve_yaml(&yaml).unwrap_err().to_string();
         assert!(
-            msg.starts_with("daemon `frpc`: backend-specific.launchd: `stop-action.timeout")
+            msg.starts_with("`frpc`: backend-specific.launchd: `stop-action.timeout")
                 && msg.contains("launchd")
                 && msg.contains("60 s")
                 && msg.contains(reason),
@@ -3861,7 +3893,7 @@ fn launchds_cap_is_refused_from_any_host_beside_a_signal_not_yet_substituted() {
             .expect_err("90s is over launchd's cap")
             .to_string();
         assert!(
-            msg.starts_with("daemon `frpc`: backend-specific.launchd: `stop-action.timeout") && msg.contains("60 s"),
+            msg.starts_with("`frpc`: backend-specific.launchd: `stop-action.timeout") && msg.contains("60 s"),
             "{native}: {msg}"
         );
     }
@@ -3946,9 +3978,8 @@ fn an_override_that_sends_kill_and_writes_a_timeout_is_still_refused() {
     let base = format!("{SERVICE}stop-action: {{timeout: 45s}}\n");
     for (backend, msg) in refused_per_backend(&base, "stop-action: {send-signal: kill, timeout: 5s}") {
         assert!(
-            msg.starts_with(&format!(
-                "daemon `frpc`: backend-specific.{backend}: `stop-action.timeout`"
-            )) && msg.contains("cannot go with `send-signal: kill`"),
+            msg.starts_with(&format!("`frpc`: backend-specific.{backend}: `stop-action.timeout`"))
+                && msg.contains("cannot go with `send-signal: kill`"),
             "{backend}: {msg}"
         );
     }
@@ -4121,7 +4152,7 @@ fn a_refusal_of_a_merged_in_leaf_names_the_leaf_the_base_wrote() {
         .to_string();
 
     assert!(
-        msg.starts_with("daemon `frpc`: `stop-action.timeout: null` is refused on launchd"),
+        msg.starts_with("`frpc`: `stop-action.timeout: null` is refused on launchd"),
         "{msg}"
     );
 }

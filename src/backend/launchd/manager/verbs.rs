@@ -35,6 +35,7 @@ pub(super) fn quiet(id: &Id, print: &TaskPrint) -> Result<Quiet> {
         _ => Err(Error::StopUnconfirmed {
             id: id.to_string(),
             shown: print.shown.describe(print.state),
+            hints: Vec::new(),
         }),
     }
 }

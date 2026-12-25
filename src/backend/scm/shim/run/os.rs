@@ -18,7 +18,7 @@ use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 pub(crate) use crate::backend::scm::default_log::LogKind;
 use crate::backend::scm::default_log::{self, AppendOutcome};
 use crate::backend::unreaped::release_unreaped;
-use crate::error::os_error_in;
+use crate::error::{advised, os_error_in};
 
 mod eventlog;
 
@@ -207,10 +207,11 @@ pub(crate) fn spawn_error_code(e: &cosca::error::Error) -> Option<i32> {
 fn open_own(path: &Path) -> io::Result<File> {
     match default_log::open_appending(path, true)? {
         AppendOutcome::Opened(file) => Ok(file),
-        AppendOutcome::Link => Err(io::Error::other(format!(
-            "{} is a link, which the daemon's log does not follow; remove it and start the daemon again",
-            path.display()
-        ))),
+        AppendOutcome::Link => Err(advised(
+            io::ErrorKind::Other,
+            format!("{} is a link, which the daemon's log does not follow", path.display()),
+            "Remove it, then start the daemon again",
+        )),
     }
 }
 
