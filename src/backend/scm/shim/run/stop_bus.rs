@@ -766,6 +766,8 @@ impl Supervisor {
         let mut unasked = None;
         let mut pace = REASK_PACE_FIRST;
         loop {
+            // Before the read, so that a daemon told as never asked was still running once its `timeout` was over.
+            let over = spent();
             if let Some(gone) = self.find_gone(child, id, &mut unreadable_told) {
                 if asking_told {
                     self.log.info(id, EXITED_UNASKED);
@@ -773,7 +775,7 @@ impl Supervisor {
                 return gone.status;
             }
             if let Some(e) = &unasked
-                && spent()
+                && over
             {
                 self.log.failure(id, &never_asked(ask, e));
                 return None;
@@ -804,7 +806,7 @@ impl Supervisor {
                     self.log.failure(id, &could_not_ask(ask, &e));
                     return None;
                 }
-                // Once the `timeout` is over the next turn ends the asking, after its read of the process.
+                // Once the `timeout` is over a next turn ends the asking, after its read of the process.
                 Ask::Again(e) => {
                     if !spent() {
                         if unasked.is_none() {
