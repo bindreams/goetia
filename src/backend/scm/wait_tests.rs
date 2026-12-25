@@ -2349,6 +2349,28 @@ fn a_request_that_windows_refuses_names_the_cause(#[fixture(temp_dir)] dir: &std
     }
 }
 
+/// The account of a refused logon has been looked up already, so naming it takes none of the start's time.
+#[cfg(windows)]
+#[skuld::test]
+fn a_missing_account_is_named_when_the_starts_time_is_spent() {
+    use crate::backend::scm::manager::{shim_answer, start_on};
+    use crate::backend::scm::test_support::blob_of;
+    use crate::error::AccountKey;
+    use crate::spec::Id;
+
+    let id = Id::try_from("frpc").unwrap();
+    let blob = blob_of(Protocol::Native);
+    let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
+    let mut fake = FakeScm::new([]).rejecting_start(1069);
+    let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer).unwrap_err();
+    let spent = Budget::Bounded(Duration::ZERO).start();
+
+    let err = Runs::default().diagnosed(err, &answer, spent, || Some(AccountKey::Name("ghost".to_owned())));
+
+    let said = err.report().to_string();
+    assert!(said.contains("ghost"), "{said}");
+}
+
 /// `StartServiceW` can say itself that the service did not start. A start it refused to try is not that, nor is one
 /// goetia does not wait for.
 #[cfg(windows)]
