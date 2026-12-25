@@ -8,17 +8,15 @@
 //!   written (see `refuse`). A `Create` over a loaded job of the same label boots that job out
 //!   first.
 //! - `start` `launchctl bootstrap`s the plist from wherever it is. A start that waits loads a job again that it finds
-//!   stopped or held back, and waits for the launch of one that launchd is about to launch by itself. It
-//!   `launchctl kickstart`s a `restart: never` daemon, which has no `KeepAlive`/`RunAtLoad` to launch it at the load.
-//!   Under a budget that waits, `launchctl print` then says how the launch went (see `start`), and the kickstart asks
-//!   for the pid (`-p`). A `-p` of a job with respawn history blocks on launchd's respawn
-//!   throttle: `ThrottleInterval`, which goetia writes from `spec.restart_delay` when `restart` is not `never`, and
-//!   about 10s by default. A reload drops it. A start that waits kicks only a job it has just loaded, so its `-p` does
-//!   not meet the throttle: only the plain `kickstart` of `--timeout 0` does. A wait that outlasts the budget is a
-//!   `WaitTimeout`, and the request then stands. A `kickstart`'s `launchctl` is ended only once one `launchctl print`
-//!   shows launchd holding the start (`Evidence`): ended before launchd has the request, the start is lost. On any
-//!   doubt, including a `print` that fails, is cut or outlasts `HELD_READ_BOUND`, it is left running. The budget bounds
-//!   the waits for a launch and nothing else: every `launchctl` call that issues the request runs to completion.
+//!   stopped or held back, and waits for the launch of one that launchd is about to launch by itself. It `launchctl
+//!   kickstart`s a `restart: never` daemon, which has no `KeepAlive`/`RunAtLoad` to launch it at the load. Under a
+//!   budget that waits, `launchctl print` then says how the launch went (see `start`), and the kickstart asks for the
+//!   pid (`-p`). A start that waits sends `-p` only to a job it has just loaded, which has no respawn throttle to block
+//!   on. A wait that outlasts the budget is a `WaitTimeout`, and the request then stands. A `kickstart`'s `launchctl`
+//!   is ended only once one `launchctl print` shows launchd holding the start (`Evidence`): ended before launchd has
+//!   the request, the start is lost. On any doubt, including a `print` that fails, is cut or outlasts
+//!   `HELD_READ_BOUND`, it is left running. The budget bounds the waits for a launch and nothing else: every
+//!   `launchctl` call that issues the request runs to completion.
 //! - `stop` `launchctl bootout`s the job, from whichever directory it was loaded, and waits for it to
 //!   be removed (see "Waits for a job's removal").
 //! - `enable` moves the plist from [`STAGING_DIR`] into [`ENABLED_DIR`] (`/Library/LaunchDaemons`).
@@ -1050,8 +1048,7 @@ impl Launchctl {
         Ok(gone.map(|_| ()))
     }
 
-    /// [`Self::bootout`]'s request, without the wait, for which it answers the files. `Ok(None)` iff `deadline`
-    /// expired.
+    /// [`Self::bootout`]'s request alone; returns the files its wait needs. `Ok(None)` iff `deadline` expired.
     fn request_bootout(&self, id: &str, deadline: Deadline, reservation: &mut Reservation) -> Result<Option<Kept>> {
         let kept = reservation
             .keep(Role::COUNTED_FILES)
@@ -1217,8 +1214,8 @@ impl Launchctl {
     /// a task do first. A job being torn down (after a `stop` that timed out, or another program's
     /// `launchctl bootout`) answers for the label and would pass for a loaded job, so `bootstrap` would
     /// be skipped and the job gone once it exits: it is waited out, then loaded. That wait is part of
-    /// sending the request, so it is under no budget. A read that fails, of either, is made once more. What the read
-    /// showed of a job that is loaded is handed back, for the caller to decide from.
+    /// sending the request, so it is under no budget. A failed read, the first or the wait's, is made once more. What
+    /// the read showed of a job that is loaded is handed back, for the caller to decide from.
     ///
     /// Draws a kept call's files (the read and the wait share them), the `bootstrap`, and, where that is
     /// refused, one more kept call's.
@@ -1360,15 +1357,16 @@ const TASK_DISABLE_REQUESTS: usize = 1;
 /// Most `launchctl` calls per verb, reads included: each draws its role's temp files from the same
 /// reservation. A service's `install` adds two `is_loaded`s. The `print` after an expired `kickstart` is not
 /// counted: the verb ends there, in place of its last read. A wait ([`Launchctl::wait_print`]) is one call however
-/// many reads it makes: one after each `bootout`, and each of `start`'s.
+/// many reads it makes.
 const SERVICE_INSTALL_CALLS: usize = SERVICE_INSTALL_REQUESTS + 2 + 1;
 /// A task's longest `install`: the two reads of which labels launchd holds, the timer's `bootout` and
 /// its wait, the read that checks the job is idle, the job's `bootout` and its wait, and both
 /// `bootstrap`s. A `Create` is shorter: the same two reads, and the two `bootout`s with their waits.
 const TASK_INSTALL_CALLS: usize = 2 + (1 + 1) + 1 + (1 + 1) + 2;
 const INSTALL_CALLS: usize = max(SERVICE_INSTALL_CALLS, TASK_INSTALL_CALLS);
-/// The same `start`: the read that finds it loaded, and the wait where that does not decide; the reload (the `bootout`
-/// and its wait, the `bootstrap`, one more read); a read and a wait again; the `kickstart`, and the wait after it.
+/// The `start` of [`SERVICE_START_REQUESTS`]: the read that finds the job loaded, and the wait where that does not
+/// decide; the reload (the `bootout` and its wait, the `bootstrap`, one more read); a read and a wait again; the
+/// `kickstart`, and the wait after it.
 const SERVICE_START_CALLS: usize = 1 + 1 + 4 + (1 + 1) + (1 + 1);
 /// The first pass of a task's `run`: the load (a kept read and wait, the `bootstrap`, one more read), the
 /// `debug`, the `kickstart -p`, the `procinfo`, and the `SIGCONT`.

@@ -1706,8 +1706,8 @@ impl fmt::Display for LaunchEnd {
 /// Why [`Error::StartUnconfirmed`] is open.
 #[derive(Debug)]
 pub enum StartDoubt {
-    /// The launch ended with launchd's exit code 78, which one leaves whose interpreter or `cwd` is missing, and which
-    /// a program can exit with too.
+    /// The launch ended with exit code 78: launchd's code for a missing interpreter or `cwd`, which a program can also
+    /// exit with.
     ExitCode78,
     /// The manager's record of the launch cannot be read, for this reason.
     Unreadable(Box<Error>),
