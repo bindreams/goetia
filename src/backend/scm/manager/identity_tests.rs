@@ -523,7 +523,7 @@ fn a_name_that_is_no_user_account_is_refused() {
         (r".\", r"`user.name: .\` is not a user account (it is a domain)"),
         (
             r"NT SERVICE\",
-            r"`user.name: NT SERVICE\` is not a user account (it is a domain)",
+            r"`user.name: NT SERVICE\` is not a user account (it is a well-known group)",
         ),
         (
             "Administrators",
