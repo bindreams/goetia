@@ -204,7 +204,7 @@ pub(crate) enum AskReply {
     Untold,
     /// `NotSent`: an `Unassessable`. The daemon has exited with this code while the waiter's report of it lags.
     FoundExited(i32),
-    /// `NotYet`: an `Unsupported` with no source, as for the next three.
+    /// `NotYet`: an `Unsupported` with no source, as for every `NotYet*` variant.
     NotYet,
     /// The daemon exits meanwhile with this code.
     NotYetAndExits(i32),

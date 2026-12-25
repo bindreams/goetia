@@ -125,7 +125,8 @@ fn run_service(id: &str, log: Arc<Log>, real: Arc<Real>) {
         &supervisor,
         id,
         || report_running(&log, id, status_handle),
-        // Nothing is reported while an ask itself is being made, which is given 20 s at most (`ASK_CAP`).
+        // Nothing is reported while an ask is being made. cosca's proxy has 20 s at most to answer (`ASK_CAP`); its start
+        // and its end come on top.
         |event| {
             let status = stop_report(event, blob.spec.stop_action(), &mut progress);
             report_stopping(&log, id, status_handle, &status);
@@ -747,7 +748,7 @@ fn stdio_set<T, E: std::error::Error + 'static>(log: &Log, id: &str, assigned: R
 }
 
 /// Build the (unspawned) command for `spec`: argv, cwd, env, Job Object
-/// containment, the stop settings `plan` decides ([`StopPlan::spawn_setup`]), and stdout+stderr merged into the
+/// containment, the cooperative stop `plan` asks with ([`StopPlan::ask_with`]), and stdout+stderr merged into the
 /// daemon's log file, which `os` opens. `log`
 /// names that file when the spec does not, and reports a failed open or redirect.
 ///
@@ -762,12 +763,10 @@ pub(crate) fn build_command(spec: &DaemonSpec, plan: StopPlan, os: &dyn Os, log:
     // Best effort, so a daemon no Job Object contains is spawned and then refused by `require_job_object`,
     // which records the incomplete stop. The strongest request would fail the spawn instead.
     cmd.contain_with(ContainMode::BestEffort);
-    let setup = plan.spawn_setup();
-    if let Some(own_group) = setup.process_group {
-        cmd.new_process_group(own_group);
-    }
-    match setup.ask_with {
+    match plan.ask_with() {
         Some(AskWith::Console(event)) => {
+            // A child that leads a process group starts with Ctrl+C ignored.
+            cmd.new_process_group(false);
             cmd.graceful_stop(move |target| cosca::stop::send_console_event_via_proxy(target, event));
         }
         Some(AskWith::CloseWindows) => {

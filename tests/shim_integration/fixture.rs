@@ -92,8 +92,8 @@ pub fn run_uninitialised_host_if_requested() {
 /// The port a `hung-proxy` host's proxy reports to, which the proxy inherits from the host.
 const HUNG_PROXY_PORT: &str = "GOETIA_TEST_HUNG_PROXY_PORT";
 
-/// What a host's own `main` can do to the proxy, since it runs from the top in every copy. In a `hung-proxy` host this
-/// sets the port and returns; in the copy that cosca starts as its proxy it reports in and never answers.
+/// In a `hung-proxy` host this sets the port and returns. In the copy that cosca starts as its proxy, which runs `main`
+/// from the top, it reports in and never answers.
 pub fn hang_if_a_hung_hosts_proxy() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(HOST) && args.get(2).map(String::as_str) == Some("hung-proxy") {

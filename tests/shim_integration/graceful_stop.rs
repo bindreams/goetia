@@ -534,6 +534,52 @@ fn a_gui_program_is_ended_at_once_without_being_asked(#[fixture(scm_group)] _gro
     stopped.log_timing("goetia-stop-gui");
 }
 
+/// cosca cannot read whether a 32-bit program has finished starting, so one that never has a console is asked again
+/// until its `timeout` is over. `ping` runs until it is ended.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
+fn a_32_bit_program_with_no_console_is_asked_again_until_its_timeout_is_over(#[fixture(scm_group)] _group: &Group) {
+    let timeout = Duration::from_secs(3);
+    let setup = Setup {
+        timeout: Some(timeout),
+        stop_at_once: true,
+        ..Setup::asked_by(StopSignal::CtrlC)
+    };
+    let id = support::random_test_id();
+    let windows = std::env::var("SystemRoot").expect("SystemRoot");
+    // Held until the service has stopped: the service runs it.
+    let exe = WorldReadableExe::of(Path::new(&format!(r"{windows}\SysWOW64\PING.EXE")), &id);
+    make_gui(Path::new(&exe.path_str()));
+
+    let stopped = run_to_stop(Run {
+        mgr: &manager(),
+        how: StopBy::Goetia,
+        setup,
+        logs: LogDir::new(),
+        program: Program::Other([&exe.path_str(), "-t", "127.0.0.1"].map(str::to_string).to_vec()),
+        user: User::Root,
+        id,
+    });
+
+    let log = std::fs::read_to_string(stopped.logs.path_for(&stopped.id)).expect("read the daemon's log");
+    for told in [
+        "the daemon could not be asked to exit, and may still be starting: ",
+        "the daemon was never asked to exit: ",
+    ] {
+        let line = format!("goetia-shim[{}]: {told}", stopped.id);
+        assert!(
+            log.lines().any(|l| l.starts_with(&line)),
+            "the log has no {told:?}:\n{log}"
+        );
+    }
+    assert!(
+        stopped.stop_took >= timeout,
+        "the daemon was ended after {:?}, before its timeout of {timeout:?}",
+        stopped.stop_took
+    );
+    stopped.assert_clean_and_gone();
+    stopped.log_timing("goetia-stop-32-bit-gui");
+}
+
 /// Makes the program at `path` a GUI one: the `Subsystem` field of its PE header, which is all that tells the two apart.
 fn make_gui(path: &Path) {
     const CONSOLE: u8 = 3;
@@ -712,23 +758,25 @@ fn wm_close_asks_the_window_of_a_launchers_worker(#[fixture(scm_group)] _group: 
     );
 }
 
-/// Nothing to ask: a window that is never shown is not posted to, and a console program has none of its own. The daemon
-/// is ended at once, and the log says that it was not asked.
+/// Nothing to ask: a window that is never shown is not posted to, and a console program has none of its own. The shim
+/// looks again until the `timeout` is over and then ends the daemon, and the log says both.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
-fn wm_close_ends_a_daemon_that_shows_no_window_at_once(#[fixture(scm_group)] _group: &Group) {
-    let timeout = Duration::from_secs(30);
+fn wm_close_looks_for_a_window_until_the_timeout_is_over(#[fixture(scm_group)] _group: &Group) {
+    let timeout = Duration::from_secs(1);
     /// What a copy of this binary at this path is run as.
     type ProgramOf = fn(String) -> Program;
     let programs: [(&str, ProgramOf); 2] = [("hidden", |exe| gui(exe, "hidden")), ("console", Program::Catcher)];
     for (name, program) in programs {
         stop_by_wm_close(name, timeout, false, program, |stopped, log| {
             assert_eq!(stopped.record(), Vec::<String>::new(), "it was sent something");
-            assert!(
-                log.iter()
-                    .any(|line| line.starts_with("the stop could not ask the daemon to exit: ")),
-                "{log:#?}"
-            );
-            assert!(stopped.stop_took < timeout, "the stop took {:?}", stopped.stop_took);
+            for told in [
+                "the daemon shows no window to send WM_CLOSE to: ",
+                "the daemon was never asked to exit: it showed no window before its timeout was over",
+            ] {
+                let times = log.iter().filter(|line| line.starts_with(told)).count();
+                assert_eq!(times, 1, "{told:?} is told once: {log:#?}");
+            }
+            assert!(stopped.stop_took >= timeout, "ended after {:?}", stopped.stop_took);
         });
     }
 }
