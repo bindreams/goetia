@@ -135,13 +135,10 @@ impl<'de> Visitor<'de> for EnvVisitor {
     where
         A: MapAccess<'de>,
     {
-        let mut env = BTreeMap::new();
-        // Folded key -> first-seen original case, so a repeat and a case collision differ in message.
-        let mut seen: BTreeMap<String, String> = BTreeMap::new();
+        let mut env: BTreeMap<String, String> = BTreeMap::new();
 
         while let Some(key) = map.next_key::<String>()? {
-            let folded = key.to_lowercase();
-            if let Some(first) = seen.get(&folded) {
+            if let Some(first) = env.keys().find(|first| same_env_name(first, &key)) {
                 return Err(if *first == key {
                     de::Error::custom(format!("duplicate env key `{key}`"))
                 } else {
@@ -152,12 +149,37 @@ impl<'de> Visitor<'de> for EnvVisitor {
                 });
             }
             let value = map.next_value::<String>()?;
-            seen.insert(folded, key.clone());
             env.insert(key, value);
         }
 
         Ok(env)
     }
+}
+
+/// Whether Windows holds one variable for the names `a` and `b`. Asked of Windows, whose case table is not Unicode's:
+/// it keeps `ſ` and `S` apart, and `ς` and `Σ`.
+#[cfg(windows)]
+pub(super) fn same_env_name(a: &str, b: &str) -> bool {
+    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+
+    let [a, b] = [a, b].map(|name| name.encode_utf16().collect::<Vec<u16>>());
+    let length = |name: &[u16]| i32::try_from(name.len()).expect("an env name is shorter than 2^31 units");
+    // SAFETY: each pointer is to as many units as its length says, and both live across the call.
+    let result = unsafe { CompareStringOrdinal(a.as_ptr(), length(&a), b.as_ptr(), length(&b), 1) };
+    assert!(
+        result != 0,
+        "comparing two env names failed: {}",
+        std::io::Error::last_os_error()
+    );
+    result == CSTR_EQUAL
+}
+
+/// Off Windows, by Unicode's lower case: Windows's table is not at hand, and nothing Windows reads is installed from
+/// here. For a few letters outside ASCII the two disagree, so a pair refused here can be accepted on Windows (`ß`,
+/// `ẞ`), or the other way round (`ΟΔΟΣ`, `οδοσ`).
+#[cfg(not(windows))]
+pub(super) fn same_env_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 #[cfg(test)]

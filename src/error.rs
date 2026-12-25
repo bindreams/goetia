@@ -523,6 +523,18 @@ pub enum Error {
         source: Option<SharedError>,
     },
 
+    /// A manifest's `command[0]` is a bare name, which a spawn looks up in `PATH`. goetia does not look it up, and does
+    /// not join it to the manifest's directory.
+    #[error("{}", bare_command_message(daemon, program, lead))]
+    BareCommand {
+        daemon: String,
+        program: String,
+        /// What leads the message: the block and `.env` the name came from. Empty for the base's own text.
+        lead: String,
+        /// Where a program of that name is.
+        hints: Vec<Hint<'static>>,
+    },
+
     /// A Windows daemon's own `logs:` path is in a folder that does not exist, and the shim does not make it.
     /// Boxed, so that the error stays small: see `clippy::result_large_err`.
     #[error("{}", log_folder_missing(.0))]
@@ -1040,6 +1052,7 @@ impl Error {
             | Error::Interpolate { .. }
             | Error::Yaml(_)
             | Error::Invalid { .. }
+            | Error::BareCommand { .. }
             | Error::LogFolderMissing(_)
             | Error::Blob { .. }
             | Error::NotInstalled { .. }
@@ -1186,7 +1199,8 @@ impl Error {
             | Error::Step { hints, .. }
             | Error::DirectoryRefused { hints, .. }
             | Error::RunUnrecorded { hints, .. }
-            | Error::Invalid { hints, .. } => hints.clone(),
+            | Error::Invalid { hints, .. }
+            | Error::BareCommand { hints, .. } => hints.clone(),
             Error::ConcurrentChange { .. } | Error::TaskContradiction { .. } => {
                 vec![Hint::new("Run the command again")]
             }
@@ -1416,6 +1430,8 @@ impl Error {
             | Error::ServiceImageUnreadable { name: named, .. }
             | Error::Invalid { daemon: named, .. } => named == id,
             Error::LogFolderMissing(missing) => missing.daemon == id,
+            // Its text is led by the daemon only where it names a block or `.env`.
+            Error::BareCommand { daemon, lead, .. } => daemon == id && !lead.is_empty(),
             Error::StartJudgedWithoutBlob {
                 id: named, judged_as, ..
             } => match judged_as {
@@ -1582,6 +1598,7 @@ impl Error {
             | Error::ShimLockForeign { .. }
             | Error::ShimLockDenied { .. }
             | Error::Invalid { .. }
+            | Error::BareCommand { .. }
             | Error::Blob { .. }
             | Error::NotInstalled { .. }
             | Error::Foreign { .. }
@@ -2268,6 +2285,15 @@ fn kill_unconfirmed_message(pid: u32, progress: KillProgress) -> String {
 /// [`Error::Both`]'s message: `first; then: then`, each written as any error is.
 fn both_message<'a>(first: &'a Error, then: &'a Error) -> Pieces<'a> {
     Pieces::new().cause(first).text("; then: ").cause(then)
+}
+
+/// [`Error::BareCommand`]'s message. With no lead, it has no daemon either.
+fn bare_command_message(daemon: &str, program: &str, lead: &str) -> String {
+    let lead = match lead {
+        "" => String::new(),
+        lead => format!("`{daemon}`: {lead}"),
+    };
+    format!("{lead}cannot resolve command[0] (`{program}`): PATH lookup is not allowed")
 }
 
 /// [`Error::LogFolderMissing`]'s message.

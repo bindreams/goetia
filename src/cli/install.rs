@@ -11,7 +11,7 @@ use clap::Args as ClapArgs;
 
 use super::ExitCode;
 use super::interactive::InteractiveArgs;
-use super::messages::{About, Verb, print_error};
+use super::messages::{About, Verb, print_error, print_labeled};
 use super::refusal::{Lines, Mood, NotRefused};
 use super::support::{load_and_warn, print_line, require_elevation};
 use super::wait::{NOT_FOR_A_TASK, WaitArgs};
@@ -20,8 +20,9 @@ use crate::decide::Outcome;
 use crate::error::{EscapedStream, Result};
 use crate::manager::flow::NOTHING_TO_ARM;
 use crate::manager::{Budget, ServiceManager, Step};
+use crate::message::Label;
 use crate::shim::HostCommand;
-use crate::spec::{AccountId, DaemonSpec, Id, User};
+use crate::spec::{AccountId, DaemonSpec, Id, Normalization, User};
 
 #[derive(ClapArgs, Debug)]
 pub struct Args {
@@ -59,13 +60,20 @@ pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut EscapedStream<'_>,
 ) -> ExitCode {
-    let spec = match load_and_warn(&args.file, err) {
-        Ok(spec) => spec,
+    let manifest = match load_and_warn(&args.file, err) {
+        Ok(manifest) => manifest,
         Err(e) => {
             print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
+    // Said by `install` alone, of every run that resolves the path, one that changes nothing included.
+    if let Some(Normalization { written, resolved }) = &manifest.normalization {
+        print_labeled(err, Label::Info, None, |sink| {
+            write!(sink, "normalized command[0] from \"{written}\" to \"{resolved}\"")
+        });
+    }
+    let spec = manifest.spec;
 
     if args.dry_run {
         let _ = writeln!(out, "# {}", spec.common().id);

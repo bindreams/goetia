@@ -24,7 +24,31 @@ fn parse_manifest(yaml: &str) -> RawSpec {
 }
 
 fn resolve_yaml(yaml: &str) -> Result<(DaemonSpec, Vec<Warning>), Error> {
-    resolve(parse_manifest(yaml), &base_dir())
+    resolved_parts(parse_manifest(yaml), &base_dir())
+}
+
+/// A [`Manifest`] without its normalization, for the tests that do not read it.
+fn parts(manifest: Result<Manifest, Error>) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+    manifest.map(|manifest| (manifest.spec, manifest.warnings))
+}
+
+/// [`resolve`]'s [`parts`].
+fn resolved_parts(raw: RawSpec, base_dir: &Path) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+    parts(resolve(raw, base_dir))
+}
+
+/// [`resolve_as`]'s [`parts`].
+fn resolved_parts_as(
+    raw: RawSpec,
+    base_dir: &Path,
+    native: Option<BackendKind>,
+) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+    parts(resolve_as(raw, base_dir, native))
+}
+
+/// [`load`]'s [`parts`].
+fn loaded_parts(path: &Path) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+    parts(load(path))
 }
 
 // Id ==================================================================================================================
@@ -234,7 +258,7 @@ fn a_control_character_that_arrives_through_env_substitution_is_refused_before_a
                     let context = format!("{env_file:?} in `{field}` ({fragment:?}) as native `{native}`");
                     let overridden = format!("{base}backend-specific:\n  {native}:\n{indented}");
 
-                    let msg = resolve_as(parse_manifest(&plain), dir, Some(native))
+                    let msg = resolved_parts_as(parse_manifest(&plain), dir, Some(native))
                         .expect_err(&context)
                         .to_string();
                     assert!(msg.contains("after substituting from .env"), "{context}: {msg}");
@@ -245,7 +269,7 @@ fn a_control_character_that_arrives_through_env_substitution_is_refused_before_a
                         "no override wrote it, {context}: {msg}"
                     );
 
-                    let msg = resolve_as(parse_manifest(&overridden), dir, Some(native))
+                    let msg = resolved_parts_as(parse_manifest(&overridden), dir, Some(native))
                         .expect_err(&context)
                         .to_string();
                     let blamed = format!("backend-specific.{native}: after substituting from .env: {predicate}");
@@ -267,7 +291,7 @@ fn a_newline_cannot_arrive_through_env_substitution(#[fixture(temp_dir)] dir: &P
         write_fixture(dir, yaml, Some(env_file));
         for &native in HOST_BACKENDS {
             let context = format!("{env_file:?} as native `{native}`");
-            let err = resolve_as(parse_manifest(yaml), dir, Some(native)).expect_err(&context);
+            let err = resolved_parts_as(parse_manifest(yaml), dir, Some(native)).expect_err(&context);
             assert!(matches!(err, Error::EnvFile { .. }), "{context}: {err:?}");
         }
     }
@@ -360,7 +384,7 @@ fn a_manifest_directory_that_is_not_valid_utf8_is_refused_by_the_field_joined_to
     use std::os::unix::ffi::OsStrExt;
 
     let dir = PathBuf::from(OsStr::from_bytes(b"/base/\xff"));
-    let msg = resolve(parse_manifest("id: frpc\ncommand: [bin/frpc]\n"), &dir)
+    let msg = resolved_parts(parse_manifest("id: frpc\ncommand: [bin/frpc]\n"), &dir)
         .unwrap_err()
         .to_string();
     assert!(
@@ -378,7 +402,7 @@ fn a_non_utf8_manifest_directory_is_fine_when_every_path_is_absolute() {
 
     let dir = PathBuf::from(OsStr::from_bytes(b"/srv/caf\xe9/"));
     let yaml = "id: frpc\ncommand: [/opt/frpc]\ncwd: /opt\nlogs: /var/log/frpc.log\n";
-    let (spec, _) = resolve(parse_manifest(yaml), &dir).expect("no field is joined to the directory");
+    let (spec, _) = resolved_parts(parse_manifest(yaml), &dir).expect("no field is joined to the directory");
     assert_eq!(spec.common().cwd, Some(PathBuf::from("/opt")));
 }
 
@@ -391,7 +415,7 @@ fn a_manifest_directory_with_a_newline_is_refused_by_the_field_joined_to_it() {
         (format!("command: ['{abs}']\ncwd: data"), "cwd"),
         (format!("command: ['{abs}']\nlogs: data"), "logs"),
     ] {
-        let msg = resolve(parse_manifest(&format!("id: frpc\n{extra}\n")), &dir)
+        let msg = resolved_parts(parse_manifest(&format!("id: frpc\n{extra}\n")), &dir)
             .unwrap_err()
             .to_string();
         assert!(
@@ -416,7 +440,7 @@ fn a_resolution_error_is_reported_in_field_order() {
         (format!("command: ['{abs}']\ncwd: data\nlogs: \"a\\nb\""), "cwd"),
     ];
     for (body, field) in cases {
-        let msg = resolve(parse_manifest(&format!("id: frpc\n{body}\n")), &dir)
+        let msg = resolved_parts(parse_manifest(&format!("id: frpc\n{body}\n")), &dir)
             .unwrap_err()
             .to_string();
         assert!(
@@ -430,7 +454,7 @@ fn a_resolution_error_is_reported_in_field_order() {
 fn a_rule_error_is_reported_before_a_later_fields_resolution_error() {
     let dir = base_dir().join("a\nb");
     let abs = base_dir().join("frpc").to_string_lossy().into_owned();
-    let msg = resolve(
+    let msg = resolved_parts(
         parse_manifest(&format!("id: frpc\ncommand: ['{abs}']\ncwd: \"c\\nd\"\nlogs: data\n")),
         &dir,
     )
@@ -447,7 +471,7 @@ fn a_bad_id_is_reported_first_whatever_the_manifest_directory() {
         ("${X}", "a daemon id cannot be interpolated"),
         ("\"a\\nb\"", "does not match the required pattern"),
     ] {
-        let msg = resolve(parse_manifest(&format!("id: {id}\ncommand: [bin/frpc]\n")), &dir)
+        let msg = resolved_parts(parse_manifest(&format!("id: {id}\ncommand: [bin/frpc]\n")), &dir)
             .unwrap_err()
             .to_string();
         assert!(msg.contains(expected), "id {id}: {msg}");
@@ -526,11 +550,11 @@ fn a_resolved_drive_relative_defect_names_the_resolution_and_blames_env_only_whe
 fn a_drive_root_cwd_resolves() {
     let abs = base_dir().join("frpc").to_string_lossy().into_owned();
     let written = format!("id: frpc\ncommand: ['{abs}']\ncwd: 'C:\\'\n");
-    let (spec, _) = resolve(parse_manifest(&written), &base_dir()).expect("`C:\\` resolves");
+    let (spec, _) = resolved_parts(parse_manifest(&written), &base_dir()).expect("`C:\\` resolves");
     assert_eq!(spec.common().cwd, Some(PathBuf::from(r"C:\")));
 
     let dotted = "id: frpc\ncommand: [bin/frpc.exe]\ncwd: .\n";
-    let (spec, _) = resolve(parse_manifest(dotted), Path::new(r"C:\")).expect("`.` in `C:\\` resolves");
+    let (spec, _) = resolved_parts(parse_manifest(dotted), Path::new(r"C:\")).expect("`.` in `C:\\` resolves");
     assert_eq!(spec.common().cwd, Some(PathBuf::from(r"C:\")));
 }
 
@@ -559,7 +583,7 @@ fn non_utf8_dir() -> PathBuf {
 fn a_path_with_an_escaped_dollar_is_judged_against_the_manifest_directory() {
     let abs = base_dir().join("frpc").to_string_lossy().into_owned();
     for dir in [non_utf8_dir(), base_dir().join("a\nb")] {
-        let msg = resolve(
+        let msg = resolved_parts(
             parse_manifest(&format!("id: frpc\ncommand: ['{abs}']\ncwd: 'data/$$x'\n")),
             &dir,
         )
@@ -576,7 +600,7 @@ fn a_path_with_an_escaped_dollar_is_judged_against_the_manifest_directory() {
 fn a_manifest_directory_defect_is_not_blamed_on_the_env_file() {
     let abs = base_dir().join("frpc").to_string_lossy().into_owned();
     let dir = base_dir().join("a\nb");
-    let msg = resolve(
+    let msg = resolved_parts(
         parse_manifest(&format!("id: frpc\ncommand: ['{abs}']\ncwd: 'data/$$x'\n")),
         &dir,
     )
@@ -608,7 +632,7 @@ protocol: 'plain$$'
 #[skuld::test]
 fn a_defect_in_a_value_a_reference_supplied_is_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
     write_fixture(dir, "id: frpc\nprotocol: ${T}\n", Some("T=plain$\n"));
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(
         msg.contains("after substituting from .env: `protocol` must be `plain` or `native`, not `plain$`"),
         "{msg}"
@@ -619,7 +643,7 @@ fn a_defect_in_a_value_a_reference_supplied_is_attributed_to_env(#[fixture(temp_
 fn a_defect_in_a_field_no_reference_touched_is_not_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
     // `name` is substituted; the `protocol` defect is in a field that holds only a `$$` escape.
     write_fixture(dir, "id: frpc\nname: ${N}\nprotocol: 'plain$$'\n", Some("N=frpc\n"));
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(msg.contains("not `plain$`"), "{msg}");
     assert!(!msg.contains(".env"), "{msg}");
 }
@@ -627,7 +651,7 @@ fn a_defect_in_a_field_no_reference_touched_is_not_attributed_to_env(#[fixture(t
 #[skuld::test]
 fn a_defect_in_a_default_is_not_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
     write_fixture(dir, "id: frpc\nrestart: ${R:-sometimes}\n", None);
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(msg.contains("field `restart` is `sometimes`"), "{msg}");
     assert!(!msg.contains(".env"), "{msg}");
 }
@@ -640,7 +664,7 @@ fn an_empty_env_value_is_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
         &format!("id: frpc\ncommand: ['{abs}']\ncwd: ${{D}}\n"),
         Some("D=\n"),
     );
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(
         msg.contains("after substituting from .env: field `cwd` must not be empty"),
         "{msg}"
@@ -650,7 +674,7 @@ fn an_empty_env_value_is_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
 #[skuld::test]
 fn a_default_that_replaces_an_empty_env_value_is_not_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
     write_fixture(dir, "id: frpc\nrestart: ${R:-sometimes}\n", Some("R=\n"));
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(msg.contains("field `restart` is `sometimes`"), "{msg}");
     assert!(!msg.contains(".env"), "{msg}");
 }
@@ -658,7 +682,7 @@ fn a_default_that_replaces_an_empty_env_value_is_not_attributed_to_env(#[fixture
 #[skuld::test]
 fn a_defect_in_a_value_that_overrides_a_default_is_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
     write_fixture(dir, "id: frpc\nrestart: ${R:-never}\n", Some("R=sometimes\n"));
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(
         msg.contains("after substituting from .env: field `restart` is `sometimes`"),
         "{msg}"
@@ -669,7 +693,7 @@ fn a_defect_in_a_value_that_overrides_a_default_is_attributed_to_env(#[fixture(t
 #[skuld::test]
 fn a_defect_in_a_value_equal_to_its_reference_is_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
     write_fixture(dir, "id: frpc\nprotocol: ${T}\n", Some("T=${T}\n"));
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(
         msg.contains("after substituting from .env: `protocol` must be `plain` or `native`, not `${T}`"),
         "{msg}"
@@ -680,7 +704,7 @@ fn a_defect_in_a_value_equal_to_its_reference_is_attributed_to_env(#[fixture(tem
 #[skuld::test]
 fn a_defect_in_a_default_followed_by_an_escape_is_not_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
     write_fixture(dir, "id: frpc\nprotocol: '${T:-plain}$$'\n", None);
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(msg.contains("not `plain$`"), "{msg}");
     assert!(!msg.contains(".env"), "{msg}");
 }
@@ -690,7 +714,7 @@ fn a_defect_in_a_default_followed_by_an_escape_is_not_attributed_to_env(#[fixtur
 fn a_user_name_from_env_is_attributed_to_the_override_and_to_env(#[fixture(temp_dir)] dir: &Path) {
     let yaml = "id: frpc\ncommand: [/bin/frpc]\nbackend-specific:\n  systemd:\n    user: ${U}\n";
     write_fixture(dir, yaml, Some("U=LocalService\n"));
-    let msg = resolve_as(parse_manifest(yaml), dir, Some(BackendKind::Systemd))
+    let msg = resolved_parts_as(parse_manifest(yaml), dir, Some(BackendKind::Systemd))
         .unwrap_err()
         .to_string();
     assert!(
@@ -704,7 +728,7 @@ fn a_user_name_from_env_is_attributed_to_the_override_and_to_env(#[fixture(temp_
 #[skuld::test]
 fn a_user_name_written_out_is_attributed_to_the_override_alone() {
     let yaml = "id: frpc\ncommand: [/bin/frpc]\nbackend-specific:\n  systemd:\n    user: LocalService\n";
-    let msg = resolve_as(parse_manifest(yaml), &base_dir(), Some(BackendKind::Systemd))
+    let msg = resolved_parts_as(parse_manifest(yaml), &base_dir(), Some(BackendKind::Systemd))
         .unwrap_err()
         .to_string();
     assert!(msg.contains("backend-specific.systemd"), "{msg}");
@@ -718,7 +742,7 @@ fn a_manifest_directory_defect_under_a_substituted_path_is_attributed_to_the_dir
     let dir = base_dir().join("a\u{FFFE}b");
     let abs = base_dir().join("frpc").to_string_lossy().into_owned();
     let yaml = format!("id: frpc\ncommand: ['{abs}']\ncwd: ${{D:-bin}}\n");
-    let msg = resolve(parse_manifest(&yaml), &dir).unwrap_err().to_string();
+    let msg = resolved_parts(parse_manifest(&yaml), &dir).unwrap_err().to_string();
     assert!(msg.contains("which resolves under the manifest directory to"), "{msg}");
     assert!(!msg.contains(".env") && !msg.contains("substituting"), "{msg}");
 }
@@ -768,7 +792,7 @@ fn a_root_relative_path_uses_only_the_directorys_drive() {
     // `C:\base\a<newline>b` joined with `\data` is `C:\data`: nothing of the directory survives.
     let dir = base_dir().join("a\nb");
     let yaml = "id: frpc\ncommand: ['C:\\bin\\x.exe']\ncwd: '\\data'\n";
-    let (spec, _) = resolve(parse_manifest(yaml), &dir).expect("the directory does not appear in the result");
+    let (spec, _) = resolved_parts(parse_manifest(yaml), &dir).expect("the directory does not appear in the result");
     assert_eq!(spec.common().cwd, Some(PathBuf::from(r"C:\data")));
 }
 
@@ -795,7 +819,7 @@ fn a_share_defect_a_root_relative_path_keeps_is_not_blamed_on_env_but_one_beside
     // End to end. No `$` in the manifest, so `.env` is never read from the share.
     let dir = PathBuf::from("\\\\server\\sh\u{FFFE}re\\app");
     let yaml = "id: frpc\ncommand: ['C:\\bin\\x.exe']\ncwd: '\\data'\n";
-    let msg = resolve_as(parse_manifest(yaml), &dir, Some(BackendKind::Scm))
+    let msg = resolved_parts_as(parse_manifest(yaml), &dir, Some(BackendKind::Scm))
         .unwrap_err()
         .to_string();
     assert!(msg.contains("the manifest directory's drive or share"), "{msg}");
@@ -850,7 +874,7 @@ fn a_manifest_directory_is_joined_whole_to_a_relative_path_only() {
 #[cfg(windows)]
 #[skuld::test]
 fn a_drive_root_manifest_directory_joins_cleanly() {
-    let (spec, _) = resolve(parse_manifest("id: frpc\ncommand: [bin/frpc.exe]\n"), Path::new(r"C:\"))
+    let (spec, _) = resolved_parts(parse_manifest("id: frpc\ncommand: [bin/frpc.exe]\n"), Path::new(r"C:\"))
         .expect("`C:\\` joined with `bin` is `C:\\bin`");
     assert_eq!(spec.common().command[0], r"C:\bin\frpc.exe");
 }
@@ -912,7 +936,7 @@ fn a_manifest_directory_ending_in_a_backslash_is_accepted() {
     let dir = PathBuf::from("/base/a\\");
     // Not as a systemd host: it refuses a backslash in the executable path.
     let yaml = "id: frpc\ncommand: [bin/frpc]\ncwd: .\n";
-    let (spec, _) = resolve_as(parse_manifest(yaml), &dir, Some(BackendKind::Launchd)).expect("resolves");
+    let (spec, _) = resolved_parts_as(parse_manifest(yaml), &dir, Some(BackendKind::Launchd)).expect("resolves");
     assert_eq!(spec.common().cwd, Some(dir));
 }
 
@@ -1120,7 +1144,7 @@ fn a_type_in_an_override_is_refused_before_an_unreadable_env_file(#[fixture(temp
     let native = BackendKind::native().expect("native() is Some on every CI platform");
     let yaml = format!("id: frpc\ncommand: [/bin/frpc]\nbackend-specific:\n  {native}:\n    type: ${{T}}\n");
     assert_eq!(
-        resolve(parse_manifest(&yaml), dir).unwrap_err().to_string(),
+        resolved_parts(parse_manifest(&yaml), dir).unwrap_err().to_string(),
         format!("`frpc`: backend-specific.{native}: `type` cannot be set per backend")
     );
 }
@@ -1298,7 +1322,7 @@ fn schedule_substitutes_like_restart(#[fixture(temp_dir)] dir: &Path) {
         "id: nightly\ncommand: [/bin/backup]\ntype: task\nschedule: ${WHEN}\n",
         Some("WHEN=30 3 * * *\n"),
     );
-    let (spec, _) = load(&dir.join("goetia.yaml")).expect("resolves");
+    let (spec, _) = loaded_parts(&dir.join("goetia.yaml")).expect("resolves");
     assert_eq!(task_fields(spec).schedule.unwrap().text(), "30 3 * * *");
 }
 
@@ -1309,7 +1333,7 @@ fn a_task_whose_type_is_substituted_is_judged_when_the_type_is_known(#[fixture(t
         "id: nightly\ncommand: [/bin/backup]\ntype: ${T}\nschedule: ${WHEN}\n",
         Some("T=task\nWHEN=30 3 * * *\n"),
     );
-    let (spec, _) = load(&dir.join("goetia.yaml")).expect("resolves");
+    let (spec, _) = loaded_parts(&dir.join("goetia.yaml")).expect("resolves");
     assert_eq!(task_fields(spec).schedule.unwrap().text(), "30 3 * * *");
 
     write_fixture(
@@ -1317,7 +1341,7 @@ fn a_task_whose_type_is_substituted_is_judged_when_the_type_is_known(#[fixture(t
         "id: nightly\ncommand: [/bin/backup]\ntype: ${T}\nrestart: always\n",
         Some("T=task\n"),
     );
-    let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
+    let msg = loaded_parts(&dir.join("goetia.yaml")).unwrap_err().to_string();
     assert_eq!(
         msg,
         "`nightly`: after substituting from .env: `restart` applies only to a service; this daemon is `type: task`"
@@ -1328,7 +1352,7 @@ fn a_task_whose_type_is_substituted_is_judged_when_the_type_is_known(#[fixture(t
         "id: nightly\ncommand: [/bin/backup]\ntype: ${T}\nschedule: '30 3 * * *'\n",
         Some("T=service\n"),
     );
-    let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
+    let msg = loaded_parts(&dir.join("goetia.yaml")).unwrap_err().to_string();
     assert_eq!(
         msg,
         "`nightly`: after substituting from .env: `schedule` applies only to a task; this daemon is `type: service`"
@@ -1363,7 +1387,7 @@ type: ${{T}}
 "
             )),
         );
-        let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
+        let msg = loaded_parts(&dir.join("goetia.yaml")).unwrap_err().to_string();
         assert_eq!(msg, format!("`nightly`: after substituting from .env: {said}"));
     }
 }
@@ -1371,7 +1395,7 @@ type: ${{T}}
 #[skuld::test]
 fn a_bad_substituted_type_is_attributed_to_env(#[fixture(temp_dir)] dir: &Path) {
     write_fixture(dir, "id: frpc\ncommand: [/bin/frpc]\ntype: ${T}\n", Some("T=simple\n"));
-    let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
+    let msg = loaded_parts(&dir.join("goetia.yaml")).unwrap_err().to_string();
     assert_eq!(
         msg,
         format!("`frpc`: after substituting from .env: `type: simple` is now `protocol: plain`; {TYPE_IS_NOW}")
@@ -1385,7 +1409,7 @@ fn a_bad_substituted_schedule_is_attributed_to_env(#[fixture(temp_dir)] dir: &Pa
         "id: nightly\ncommand: [/bin/backup]\ntype: task\nschedule: ${WHEN}\n",
         Some("WHEN=61 * * * *\n"),
     );
-    let msg = load(&dir.join("goetia.yaml")).unwrap_err().to_string();
+    let msg = loaded_parts(&dir.join("goetia.yaml")).unwrap_err().to_string();
     assert!(
         msg.starts_with("`nightly`: after substituting from .env: schedule minute field"),
         "{msg}"
@@ -1503,8 +1527,8 @@ restart: ${R}
 "#;
     write_fixture(dir, yaml, Some("R=always\n"));
     for &native in HOST_BACKENDS {
-        let (spec, _warnings) =
-            resolve_as(parse_manifest(yaml), dir, Some(native)).unwrap_or_else(|e| panic!("native {native}: {e}"));
+        let (spec, _warnings) = resolved_parts_as(parse_manifest(yaml), dir, Some(native))
+            .unwrap_or_else(|e| panic!("native {native}: {e}"));
         assert_eq!(service_fields(spec.clone()).restart, Restart::Always, "native {native}");
     }
 }
@@ -1577,14 +1601,14 @@ fn a_whole_second_restart_delay_still_does_not_warn() {
     assert!(warnings.is_empty());
 }
 
-// load() ==============================================================================================================
+// loaded_parts() ======================================================================================================
 
 #[skuld::test]
 fn load_reads_a_file_path(#[fixture(temp_dir)] dir: &Path) {
     let manifest_path = dir.join("goetia.yaml");
     std::fs::write(&manifest_path, "id: frpc\ncommand: [bin/frpc]\n").unwrap();
 
-    let (spec, _warnings) = load(&manifest_path).expect("file path should load");
+    let (spec, _warnings) = loaded_parts(&manifest_path).expect("file path should load");
     assert_eq!(spec.common().id.as_str(), "frpc");
     // Relative paths resolve against the manifest's own directory, not the
     // process's current directory.
@@ -1596,7 +1620,7 @@ fn load_reads_a_file_path(#[fixture(temp_dir)] dir: &Path) {
 fn load_reads_a_directory_containing_goetia_yaml(#[fixture(temp_dir)] dir: &Path) {
     std::fs::write(dir.join("goetia.yaml"), "id: frpc\ncommand: [bin/frpc]\n").unwrap();
 
-    let (spec, _warnings) = load(dir).expect("directory should load");
+    let (spec, _warnings) = loaded_parts(dir).expect("directory should load");
     assert_eq!(spec.common().id.as_str(), "frpc");
 }
 
@@ -1604,7 +1628,7 @@ fn load_reads_a_directory_containing_goetia_yaml(#[fixture(temp_dir)] dir: &Path
 fn load_reports_io_error_for_missing_path(#[fixture(temp_dir)] dir: &Path) {
     let missing = dir.join("does-not-exist.yaml");
 
-    let err = load(&missing).unwrap_err();
+    let err = loaded_parts(&missing).unwrap_err();
     assert!(matches!(err, Error::Os { .. }), "expected an Os error, got: {err:?}");
 }
 
@@ -1717,7 +1741,7 @@ fn relative_base_dir_still_yields_absolute_paths() {
     // Same invariant as `resolve`'s absolutize step: every emitted path must
     // come out absolute even when `base_dir` (e.g. `-f .`) is not.
     let yaml = "id: frpc\ncommand: [bin/frpc]\ncwd: .\nlogs: logs/frpc.log\n";
-    let (spec, _) = resolve(parse_manifest(yaml), Path::new(".")).expect("resolves");
+    let (spec, _) = resolved_parts(parse_manifest(yaml), Path::new(".")).expect("resolves");
 
     // Assert *which* directory was used, not merely that some absolute one
     // was: an `absolutize` that ignored its argument and returned a constant
@@ -1804,7 +1828,7 @@ fn normalize_preserves_parent_dir_components() {
     // `drive_relative_resolution_collapses_dot_dot_the_windows_way` below.
     let yaml = "id: frpc\ncommand: [bin/frpc]\ncwd: ../sibling\n";
     // No backend named: systemd refuses a `..`, and the property is not systemd's.
-    let (spec, _) = resolve_as(parse_manifest(yaml), &base_dir(), None).expect("resolves");
+    let (spec, _) = resolved_parts_as(parse_manifest(yaml), &base_dir(), None).expect("resolves");
     let cwd = spec.common().cwd.as_deref().expect("cwd is set");
 
     assert!(
@@ -1887,7 +1911,7 @@ fn accepts_a_whitespace_only_cwd() {
     // must not be rejected here.
     let yaml = "id: frpc\ncommand: [/bin/frpc]\ncwd: \"  \"\n";
     // No backend named: systemd refuses a path that ends in whitespace.
-    let (spec, _warnings) = resolve_as(parse_manifest(yaml), &base_dir(), None)
+    let (spec, _warnings) = resolved_parts_as(parse_manifest(yaml), &base_dir(), None)
         .expect("a whitespace-only path is not empty and has no unsafe default");
     assert_eq!(spec.common().cwd, Some(base_dir().join("  ")));
 }
@@ -1946,7 +1970,7 @@ fn drive_relative_path_resolves_against_the_drives_current_directory_and_warns()
     // there, so a result that differs from `base_dir().join("bin/frpc.exe")`
     // is safe to read as "anchored to the process's cwd, not the manifest".
     let yaml = "id: frpc\ncommand: [\"C:bin/frpc.exe\"]\n";
-    let (spec, warnings) = resolve(parse_manifest(yaml), &base_dir()).expect("drive-relative command resolves");
+    let (spec, warnings) = resolved_parts(parse_manifest(yaml), &base_dir()).expect("drive-relative command resolves");
 
     assert!(Path::new(&spec.common().command[0]).is_absolute());
     assert_ne!(
@@ -1973,7 +1997,7 @@ fn a_colon_bearing_name_is_an_ordinary_relative_filename() {
     // `C:bin/frpc.exe` is nothing but a relative path with an odd name —
     // joined against `base_dir` exactly like any other, with no warning.
     let yaml = "id: frpc\ncommand: [\"C:bin/frpc.exe\"]\n";
-    let (spec, warnings) = resolve(parse_manifest(yaml), &base_dir()).expect("resolves as an ordinary filename");
+    let (spec, warnings) = resolved_parts(parse_manifest(yaml), &base_dir()).expect("resolves as an ordinary filename");
     assert_eq!(
         spec.common().command[0],
         base_dir().join("C:bin/frpc.exe").to_string_lossy()
@@ -1987,7 +2011,7 @@ fn a_manifest_relative_path_beside_a_drive_relative_one_still_anchors_to_the_man
     // Pins that the fallback fires per path and does not capture the
     // ordinary relative `cwd` sitting next to a drive-relative `command`.
     let yaml = "id: frpc\ncommand: [\"C:bin/frpc.exe\"]\ncwd: data\n";
-    let (spec, _warnings) = resolve(parse_manifest(yaml), &base_dir()).expect("resolves");
+    let (spec, _warnings) = resolved_parts(parse_manifest(yaml), &base_dir()).expect("resolves");
     assert_eq!(spec.common().cwd, Some(base_dir().join("data")));
 }
 
@@ -2002,7 +2026,7 @@ fn drive_relative_resolution_collapses_dot_dot_the_windows_way() {
     let yaml = r"id: frpc
 command: ['C:a\..\b']
 ";
-    let (spec, warnings) = resolve(parse_manifest(yaml), &base_dir()).expect("drive-relative path resolves");
+    let (spec, warnings) = resolved_parts(parse_manifest(yaml), &base_dir()).expect("drive-relative path resolves");
     let resolved = Path::new(&spec.common().command[0]);
 
     assert!(
@@ -2019,7 +2043,7 @@ command: ['C:a\..\b']
 #[skuld::test]
 fn a_drive_relative_manifest_directory_resolves_and_warns() {
     let yaml = "id: frpc\ncommand: [bin/frpc.exe]\n";
-    let (_spec, warnings) = resolve(parse_manifest(yaml), Path::new("C:proj")).expect("-f C:proj resolves");
+    let (_spec, warnings) = resolved_parts(parse_manifest(yaml), Path::new("C:proj")).expect("-f C:proj resolves");
     assert_eq!(warnings.len(), 1);
     // A manifest-level advisory belongs to no daemon.
     assert_eq!(warnings[0].id, None);
@@ -2085,7 +2109,7 @@ fn a_verbatim_disk_prefix_resolves_unchanged_because_it_carries_an_implicit_root
     let yaml = r"id: frpc
 command: ['\\?\C:']
 ";
-    let (spec, warnings) = resolve(parse_manifest(yaml), &base_dir())
+    let (spec, warnings) = resolved_parts(parse_manifest(yaml), &base_dir())
         .expect("a VerbatimDisk prefix carries an implicit root and resolves");
     assert_eq!(
         spec.common().command[0],
@@ -2123,7 +2147,7 @@ fn a_dollar_inside_a_substituted_value_survives_resolve_unchanged(#[fixture(temp
         Some("SECRET=abc$def\n"),
     );
     let manifest = dir.join("goetia.yaml");
-    let (spec, _warnings) = load(&manifest).expect("a literal `$` in a .env value is legal");
+    let (spec, _warnings) = loaded_parts(&manifest).expect("a literal `$` in a .env value is legal");
     assert_eq!(spec.common().env.get("PASSWORD").map(String::as_str), Some("abc$def"));
 }
 
@@ -2155,7 +2179,7 @@ fn resolve_reads_the_env_file_beside_its_base_dir(#[fixture(temp_dir)] dir: &Pat
     );
     let yaml = "id: frpc\nname: ${NAME}\ncommand: [/bin/frpc]\n";
 
-    let (spec, _warnings) = resolve(parse_manifest(yaml), dir).expect("manifest should resolve");
+    let (spec, _warnings) = resolved_parts(parse_manifest(yaml), dir).expect("manifest should resolve");
     assert_eq!(spec.common().name, "Frpc Tunnel");
 }
 
@@ -2169,7 +2193,7 @@ fn resolve_does_not_read_the_env_file_when_the_manifest_has_no_dollar(#[fixture(
     std::fs::create_dir(dir.join(".env")).expect("fixture directory should be creatable");
     let yaml = "id: frpc\ncommand: [/bin/frpc]\n";
 
-    let (spec, _warnings) = resolve(parse_manifest(yaml), dir).expect("a dollarless manifest should resolve");
+    let (spec, _warnings) = resolved_parts(parse_manifest(yaml), dir).expect("a dollarless manifest should resolve");
     assert_eq!(spec.common().id.as_str(), "frpc");
 }
 
@@ -2181,7 +2205,7 @@ fn load_substitutes_from_the_env_file_beside_the_manifest(#[fixture(temp_dir)] d
         Some("NAME=Frpc Tunnel\n"),
     );
 
-    let (spec, _warnings) = load(&dir.join("goetia.yaml")).expect("manifest should load");
+    let (spec, _warnings) = loaded_parts(&dir.join("goetia.yaml")).expect("manifest should load");
     assert_eq!(spec.common().name, "Frpc Tunnel");
 }
 
@@ -2195,7 +2219,7 @@ fn load_substitutes_when_the_path_names_a_directory(#[fixture(temp_dir)] dir: &P
         Some("NAME=Frpc Tunnel\n"),
     );
 
-    let (spec, _warnings) = load(dir).expect("directory should load");
+    let (spec, _warnings) = loaded_parts(dir).expect("directory should load");
     assert_eq!(spec.common().name, "Frpc Tunnel");
 }
 
@@ -2207,7 +2231,7 @@ fn load_reports_an_unset_variable_naming_it(#[fixture(temp_dir)] dir: &Path) {
         Some("OTHER=1\n"),
     );
 
-    let err = load(dir).unwrap_err();
+    let err = loaded_parts(dir).unwrap_err();
     assert!(
         matches!(err, Error::Interpolate { .. }),
         "expected Interpolate, got: {err:?}"
@@ -2226,7 +2250,7 @@ fn load_does_not_read_the_env_file_when_the_manifest_has_no_dollar(#[fixture(tem
     write_fixture(dir, "id: frpc\ncommand: [/bin/frpc]\n", None);
     std::fs::create_dir(dir.join(".env")).expect("fixture directory should be creatable");
 
-    let (spec, _warnings) = load(dir).expect("a dollarless manifest should not read .env");
+    let (spec, _warnings) = loaded_parts(dir).expect("a dollarless manifest should not read .env");
     assert_eq!(spec.common().id.as_str(), "frpc");
 }
 
@@ -2240,13 +2264,13 @@ fn an_unreadable_env_file_fails_only_a_manifest_whose_native_spec_needs_it(#[fix
         "id: frpc\ncommand: [/bin/frpc]\nrestart-delay: ${{DELAY}}\n\
          backend-specific:\n  {native}:\n    restart-delay: 1s\n"
     );
-    let (spec, warnings) = resolve(parse_manifest(&overridden), dir)
+    let (spec, warnings) = resolved_parts(parse_manifest(&overridden), dir)
         .expect("an unreadable `.env` must not fail a manifest whose native spec has no `$`");
     assert_eq!(service_fields(spec.clone()).restart_delay, Some(Duration::from_secs(1)));
     assert!(warnings.is_empty(), "{warnings:?}");
 
     let bare = "id: frpc\ncommand: [/bin/frpc]\nrestart-delay: ${DELAY}\n";
-    let err = resolve(parse_manifest(bare), dir).unwrap_err();
+    let err = resolved_parts(parse_manifest(bare), dir).unwrap_err();
     assert!(matches!(err, Error::Os { .. }), "expected Os, got: {err:?}");
 }
 
@@ -2259,7 +2283,7 @@ fn load_reads_the_env_file_for_an_escaped_dollar_only(#[fixture(temp_dir)] dir: 
     write_fixture(dir, "id: frpc\ncommand: [/bin/frpc, $$ARGS]\n", None);
     std::fs::create_dir(dir.join(".env")).expect("fixture directory should be creatable");
 
-    let err = load(dir).unwrap_err();
+    let err = loaded_parts(dir).unwrap_err();
     assert!(matches!(err, Error::Os { .. }), "expected Os, got: {err:?}");
 }
 
@@ -2274,7 +2298,7 @@ fn a_dollar_in_a_comment_is_ignored(#[fixture(temp_dir)] dir: &Path) {
     );
     std::fs::create_dir(dir.join(".env")).expect("fixture directory should be creatable");
 
-    let (spec, _warnings) = load(dir).expect("a commented-out reference should not read .env");
+    let (spec, _warnings) = loaded_parts(dir).expect("a commented-out reference should not read .env");
     assert_eq!(spec.common().id.as_str(), "frpc");
 }
 
@@ -2289,7 +2313,7 @@ fn load_preserves_authored_scalar_text_alongside_interpolation(#[fixture(temp_di
     write_fixture(dir, yaml, Some("TOKEN=s3cret\n"));
 
     // No backend named: systemd refuses the key `1.50`, which no systemd unit can carry.
-    let (spec, _warnings) = resolve_as(parse_manifest(yaml), dir, None).expect("manifest should load");
+    let (spec, _warnings) = resolved_parts_as(parse_manifest(yaml), dir, None).expect("manifest should load");
     let env = &spec.common().env;
     assert_eq!(spec.common().name, "+5");
     assert_eq!(env["A"], "0.10");
@@ -2324,8 +2348,8 @@ fn load_reports_original_positions(#[fixture(temp_dir)] dir: &Path) {
         Some("NAME=x\n"),
     );
 
-    let plain_err = load(&plain).unwrap_err().to_string();
-    let interpolated_err = load(&interpolated).unwrap_err().to_string();
+    let plain_err = loaded_parts(&plain).unwrap_err().to_string();
+    let interpolated_err = loaded_parts(&interpolated).unwrap_err().to_string();
 
     assert!(plain_err.contains("bogus"), "should name the field: {plain_err}");
     assert!(plain_err.contains("line 4"), "should name the line: {plain_err}");
@@ -2347,7 +2371,7 @@ fn interpolated_values_pass_through_the_injection_gate(#[fixture(temp_dir)] dir:
         let body = format!("{}{fragment}", base_command_for(leaf));
         write_fixture(dir, &format!("id: frpc\n{body}"), Some("EVIL='evil\u{1b}[2Jclear'\n"));
 
-        let err = load(dir).unwrap_err();
+        let err = loaded_parts(dir).unwrap_err();
         assert!(
             matches!(err, Error::Invalid { .. }),
             "{leaf}: expected Invalid, got: {err:?}"
@@ -2382,7 +2406,7 @@ fn an_interpolated_value_cannot_create_a_field() {
     // `resolve` runs the injection gate once, on the merged native spec.
     // Its own substitution pass is a no-op here: `evil` holds no `$`, so it
     // is left untouched and the injection gate is what actually rejects it.
-    let err = resolve(raw, &base_dir()).unwrap_err();
+    let err = resolved_parts(raw, &base_dir()).unwrap_err();
     assert!(
         err.to_string().contains("control character"),
         "expected the control-character gate, got: {err}"
@@ -2416,7 +2440,7 @@ fn user_rejected_by(backend: BackendKind) -> &'static str {
 /// `resolve`, with `native` named rather than detected. Only a backend in [`HOST_BACKENDS`], whose
 /// path style is this host's, may be named.
 fn resolve_yaml_as(native: BackendKind, yaml: &str) -> Result<(DaemonSpec, Vec<Warning>), Error> {
-    resolve_as(parse_manifest(yaml), &base_dir(), Some(native))
+    resolved_parts_as(parse_manifest(yaml), &base_dir(), Some(native))
 }
 
 #[skuld::test]
@@ -2430,7 +2454,7 @@ fn a_value_that_only_substitution_made_invalid_says_so(#[fixture(temp_dir)] dir:
         "id: frpc\ncommand: [/bin/frpc]\nname: ${N}\n",
         Some("N=\"a\tb\"\n"),
     );
-    let err = load(&dir.join("goetia.yaml")).unwrap_err();
+    let err = loaded_parts(&dir.join("goetia.yaml")).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("after substituting from .env"), "{msg}");
     assert!(msg.contains("control character"), "{msg}");
@@ -2443,7 +2467,7 @@ fn a_shape_error_on_a_field_the_native_override_supplied_carries_the_override_th
     let native = BackendKind::native().expect("native() is Some on every CI platform");
     let yaml = format!("id: frpc\ncommand: [/bin/frpc]\nbackend-specific:\n  {native}:\n    name: ${{N}}\n");
     write_fixture(dir, &yaml, Some("N=\"a\tb\"\n"));
-    let msg = resolve(parse_manifest(&yaml), dir).unwrap_err().to_string();
+    let msg = resolved_parts(parse_manifest(&yaml), dir).unwrap_err().to_string();
     let prefix = format!("`frpc`: backend-specific.{native}: after substituting from .env: ");
     let rest = msg
         .strip_prefix(prefix.as_str())
@@ -2466,7 +2490,7 @@ fn a_templated_user_is_judged_under_the_native_backend_and_nowhere_else(#[fixtur
     write_fixture(dir, yaml, Some("ACCT=NT AUTHORITY\\SYSTEM\n"));
 
     for &native in HOST_BACKENDS {
-        let result = resolve_as(parse_manifest(yaml), dir, Some(native));
+        let result = resolved_parts_as(parse_manifest(yaml), dir, Some(native));
         if native == BackendKind::Scm {
             // Neither `${ACCT}` is substituted, so neither is judged, and `.env` is not read at all.
             result.expect("a template under a non-native backend is unresolvable, and so unchecked");
@@ -2588,6 +2612,70 @@ fn a_base_spec_error_is_not_attributed_to_a_backend() {
     );
 }
 
+/// [`Error::names_daemon`] says of the refusal what its text shows.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn the_refusal_of_a_bare_name_names_the_daemon_where_it_names_a_block_or_the_env_file(#[fixture(temp_dir)] dir: &Path) {
+    let native = BackendKind::native().expect("this host has a backend");
+    std::fs::write(dir.join(".env"), "PROG=rclone\n").unwrap();
+    let block = format!(
+        "id: frpc\ncommand: ['{}']\nbackend-specific:\n  {native}:\n    command: [rclone]\n",
+        program("frpc")
+    );
+    for (yaml, named) in [
+        ("id: frpc\ncommand: [rclone]\n", false),
+        (block.as_str(), true),
+        ("id: frpc\ncommand: ['${PROG}']\n", true),
+    ] {
+        let err = resolved_parts(parse_manifest(yaml), dir).unwrap_err();
+        assert!(matches!(err, Error::BareCommand { .. }), "{err}");
+        assert_eq!(err.names_daemon("frpc"), named, "{err}");
+        assert_eq!(err.to_string().contains("`frpc`"), named, "{err}");
+    }
+}
+
+/// A manifest is read on every platform.
+#[skuld::test]
+fn only_a_name_that_is_bare_on_every_platform_is_refused() {
+    let manifests = |name: &str| {
+        let base = format!("id: frpc\ncommand: ['{name}']\n");
+        let overridden = BackendKind::ALL.map(|backend| {
+            format!(
+                "id: frpc\ncommand: ['{}']\nbackend-specific:\n  {backend}:\n    command: ['{name}']\n",
+                program("frpc")
+            )
+        });
+        std::iter::once(base).chain(overridden)
+    };
+    for (name, bare) in [
+        ("rclone", true),
+        ("rclone.exe", true),
+        (".", true),
+        ("..", true),
+        ("rclone/", false),
+        ("./rclone", false),
+        (r"C:\x\frpc.exe", false),
+        (r"bin\frpc", false),
+        ("C:tool", false),
+        // A drive need not be a letter.
+        ("1:tool", false),
+    ] {
+        for yaml in manifests(name) {
+            let refusal = resolve_yaml(&yaml).err().map(|e| e.to_string());
+            if bare {
+                let refusal = refusal.unwrap_or_else(|| panic!("not refused: {yaml}"));
+                assert!(refusal.contains("PATH lookup is not allowed"), "{yaml}{refusal}");
+            } else if let Some(refusal) = refusal {
+                // systemd takes no backslash in a program's path, and no slash at its end.
+                let to_systemd = cfg!(target_os = "linux") || yaml.contains("systemd:");
+                let not_systemds = name.contains('\\') || name.ends_with('/');
+                assert!(to_systemd && not_systemds, "{yaml}{refusal}");
+                assert!(!refusal.contains("PATH lookup is not allowed"), "{yaml}{refusal}");
+            }
+        }
+    }
+}
+
 #[skuld::test]
 fn windows_style_absolute_paths_in_an_scm_override_are_accepted_on_any_host() {
     let yaml = "id: frpc\ncommand: [/bin/frpc]\nbackend-specific:\n  scm:\n    \
@@ -2603,7 +2691,7 @@ fn a_base_drive_relative_path_warns_once() {
     // advisory fires only where `std::path::absolute` leaves a path
     // relative, a Windows prefix-without-root property.
     let yaml = "id: frpc\ncommand: [\"C:bin/frpc.exe\"]\n";
-    let (_spec, warnings) = resolve(parse_manifest(yaml), &base_dir()).expect("resolves");
+    let (_spec, warnings) = resolved_parts(parse_manifest(yaml), &base_dir()).expect("resolves");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
 
@@ -2689,13 +2777,13 @@ fn a_templated_base_field_keeps_the_native_advisories_it_had_as_a_literal(#[fixt
     };
     let owed = [(BackendKind::Launchd, 1), (BackendKind::Scm, 2)];
     for (native, expected) in owed.into_iter().filter(|(native, _)| HOST_BACKENDS.contains(native)) {
-        let (_spec, from_literal) = resolve_as(
+        let (_spec, from_literal) = resolved_parts_as(
             parse_manifest(&fields("native", "on-failure", "500500us")),
             dir,
             Some(native),
         )
         .expect("resolves, with advisories");
-        let (_spec, from_env) = resolve_as(
+        let (_spec, from_env) = resolved_parts_as(
             parse_manifest(&fields("${KIND}", "${RESTART}", "${DELAY}")),
             dir,
             Some(native),
@@ -2753,13 +2841,13 @@ fn a_host_with_no_native_backend_resolves_the_base_spec_alone() {
     let yaml = "id: frpc\ncommand: [/bin/frpc]\nname: base\nbackend-specific:\n  \
                 systemd:\n    name: from-systemd\n  launchd:\n    name: from-launchd\n  \
                 scm:\n    name: from-scm\n";
-    let (spec, _warnings) = resolve_as(parse_manifest(yaml), &base_dir(), None).expect("resolves");
+    let (spec, _warnings) = resolved_parts_as(parse_manifest(yaml), &base_dir(), None).expect("resolves");
     assert_eq!(spec.common().name, "base");
 
     // No backend is native, so no backend's advisories are this host's to give.
     let advisory = "id: frpc\ncommand: [/bin/frpc]\ncwd: .\nprotocol: native\n\
                     restart: on-failure\nrestart-delay: 60d\n";
-    let (_spec, warnings) = resolve_as(parse_manifest(advisory), &base_dir(), None).expect("resolves");
+    let (_spec, warnings) = resolved_parts_as(parse_manifest(advisory), &base_dir(), None).expect("resolves");
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
@@ -2774,7 +2862,7 @@ fn a_missing_command_with_no_native_backend_names_no_backend() {
         "id: frpc\nbackend-specific:\n  systemd:\n    command: [/bin/frpc]\n".to_string(),
     ];
     for yaml in manifests {
-        let err = resolve_as(parse_manifest(&yaml), &base_dir(), None).unwrap_err();
+        let err = resolved_parts_as(parse_manifest(&yaml), &base_dir(), None).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("command must not be empty"), "{msg}");
         assert!(
@@ -2973,7 +3061,7 @@ fn an_over_long_restart_delay_with_no_type_does_not_warn() {
 #[skuld::test]
 fn a_templated_drive_relative_path_warns_once_quoting_the_substituted_path(#[fixture(temp_dir)] dir: &Path) {
     write_fixture(dir, "id: frpc\ncommand: [\"C:${SUB}\"]\n", Some("SUB=bin/frpc.exe\n"));
-    let (_spec, warnings) = load(&dir.join("goetia.yaml")).expect("resolves");
+    let (_spec, warnings) = loaded_parts(&dir.join("goetia.yaml")).expect("resolves");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
         warnings[0].message.contains("C:bin/frpc.exe"),
@@ -3010,7 +3098,7 @@ fn a_bare_dollar_in_an_env_value_survives_a_substituted_pass(#[fixture(temp_dir)
         "id: frpc\ncommand: [/bin/frpc]\nenv:\n  X: ${S}\n",
         Some("S=ab$cd\n"),
     );
-    let (spec, _warnings) = load(&dir.join("goetia.yaml")).expect("resolves");
+    let (spec, _warnings) = loaded_parts(&dir.join("goetia.yaml")).expect("resolves");
     assert_eq!(spec.common().env["X"], "ab$cd");
 }
 
@@ -3035,7 +3123,7 @@ fn a_templated_restart_resolves(#[fixture(temp_dir)] dir: &Path) {
         "id: frpc\ncommand: [/bin/frpc]\nrestart: ${R}\n",
         Some("R=on-failure\n"),
     );
-    let (spec, _warnings) = load(&dir.join("goetia.yaml")).expect("resolves");
+    let (spec, _warnings) = loaded_parts(&dir.join("goetia.yaml")).expect("resolves");
     assert_eq!(service_fields(spec.clone()).restart, Restart::OnFailure);
 }
 
@@ -3046,7 +3134,7 @@ fn a_templated_protocol_resolves(#[fixture(temp_dir)] dir: &Path) {
         "id: frpc\ncommand: [/bin/frpc]\nprotocol: ${T}\n",
         Some("T=native\n"),
     );
-    let (spec, _warnings) = load(&dir.join("goetia.yaml")).expect("resolves");
+    let (spec, _warnings) = loaded_parts(&dir.join("goetia.yaml")).expect("resolves");
     assert_eq!(service_fields(spec.clone()).protocol, Protocol::Native);
 }
 
@@ -3057,7 +3145,7 @@ fn a_templated_restart_delay_resolves(#[fixture(temp_dir)] dir: &Path) {
         "id: frpc\ncommand: [/bin/frpc]\nrestart-delay: ${D}\n",
         Some("D=2s\n"),
     );
-    let (spec, _warnings) = load(&dir.join("goetia.yaml")).expect("resolves");
+    let (spec, _warnings) = loaded_parts(&dir.join("goetia.yaml")).expect("resolves");
     assert_eq!(service_fields(spec.clone()).restart_delay, Some(Duration::from_secs(2)));
 }
 
@@ -3066,7 +3154,7 @@ fn a_templated_restart_in_the_native_override_resolves(#[fixture(temp_dir)] dir:
     let native = BackendKind::native().expect("native() is Some on every CI platform");
     let yaml = format!("id: frpc\ncommand: [/bin/frpc]\nbackend-specific:\n  {native}:\n    restart: ${{R}}\n");
     write_fixture(dir, &yaml, Some("R=on-failure\n"));
-    let (spec, _warnings) = load(&dir.join("goetia.yaml")).expect("resolves");
+    let (spec, _warnings) = loaded_parts(&dir.join("goetia.yaml")).expect("resolves");
     assert_eq!(service_fields(spec.clone()).restart, Restart::OnFailure);
 }
 
@@ -3106,7 +3194,7 @@ fn a_variable_used_only_in_a_non_native_override_does_not_read_the_env_file(#[fi
     write_fixture(dir, &yaml, None);
     std::fs::create_dir(dir.join(".env")).expect("fixture directory should be creatable");
     let (spec, _warnings) =
-        load(&dir.join("goetia.yaml")).expect("must not read .env for a value it will never substitute");
+        loaded_parts(&dir.join("goetia.yaml")).expect("must not read .env for a value it will never substitute");
     assert_eq!(spec.common().id.as_str(), "frpc");
 }
 
@@ -3264,7 +3352,8 @@ fn an_scm_host_accepts_every_value_a_systemd_host_refuses() {
     ];
     for (extra, dir) in cases {
         let yaml = format!("{base}{extra}\n");
-        resolve_as(parse_manifest(&yaml), &dir, Some(BackendKind::Scm)).unwrap_or_else(|e| panic!("{extra}: {e}"));
+        resolved_parts_as(parse_manifest(&yaml), &dir, Some(BackendKind::Scm))
+            .unwrap_or_else(|e| panic!("{extra}: {e}"));
     }
 }
 
@@ -3414,14 +3503,14 @@ backend-specific:
         let dir = base_dir().join("..").join("x");
         for field in ["cwd", "logs"] {
             let yaml = systemd_manifest(&format!("{field}: sub"));
-            let msg = resolve_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
+            let msg = resolved_parts_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
                 .expect_err(field)
                 .to_string();
             assert!(
                 msg.contains("`-f`") && msg.contains("`..`") && msg.contains(&format!("`{field}`")),
                 "{field}: {msg}"
             );
-            resolve_as(parse_manifest(&yaml), &dir, Some(BackendKind::Launchd))
+            resolved_parts_as(parse_manifest(&yaml), &dir, Some(BackendKind::Launchd))
                 .unwrap_or_else(|e| panic!("{field}: {e}"));
         }
 
@@ -3429,7 +3518,7 @@ backend-specific:
         // manifest directory's.
         for dir in [base_dir(), dir] {
             let yaml = systemd_manifest("cwd: ../y");
-            let msg = resolve_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
+            let msg = resolved_parts_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
                 .unwrap_err()
                 .to_string();
             assert!(msg.contains("`cwd`") && !msg.contains("`-f`"), "{msg}");
@@ -3448,7 +3537,7 @@ backend-specific:
     #[skuld::test]
     fn a_leading_parent_dir_of_a_relative_manifest_directory_is_accepted_by_a_systemd_host() {
         let yaml = systemd_manifest("cwd: .");
-        let (spec, _) = resolve_as(parse_manifest(&yaml), Path::new("../app"), Some(BackendKind::Systemd))
+        let (spec, _) = resolved_parts_as(parse_manifest(&yaml), Path::new("../app"), Some(BackendKind::Systemd))
             .expect("`-f ../app` resolves without a `..`");
         let expected = canonical_cwd().parent().expect("parent").join("app");
         assert_eq!(spec.common().cwd, Some(expected));
@@ -3457,14 +3546,14 @@ backend-specific:
     #[skuld::test]
     fn a_parent_dir_after_a_named_component_of_dash_f_is_refused_by_a_systemd_host_naming_dash_f() {
         let yaml = systemd_manifest("cwd: .");
-        let msg = resolve_as(parse_manifest(&yaml), Path::new("a/../b"), Some(BackendKind::Systemd))
+        let msg = resolved_parts_as(parse_manifest(&yaml), Path::new("a/../b"), Some(BackendKind::Systemd))
             .unwrap_err()
             .to_string();
         assert!(
             msg.contains("`-f") && msg.contains("`cwd`") && msg.contains("`..`"),
             "{msg}"
         );
-        resolve_as(parse_manifest(&yaml), Path::new("a/../b"), Some(BackendKind::Launchd))
+        resolved_parts_as(parse_manifest(&yaml), Path::new("a/../b"), Some(BackendKind::Launchd))
             .expect("only systemd refuses");
     }
 
@@ -3481,7 +3570,7 @@ backend-specific:
     command: [bin/frpc]
 ",
         ] {
-            let msg = resolve_as(parse_manifest(yaml), &dir, Some(BackendKind::Systemd))
+            let msg = resolved_parts_as(parse_manifest(yaml), &dir, Some(BackendKind::Systemd))
                 .expect_err(yaml)
                 .to_string();
             assert!(
@@ -3496,13 +3585,13 @@ backend-specific:
         let yaml = "id: frpc
 command: [bin/frpc]
 ";
-        resolve_as(parse_manifest(yaml), &dir, Some(BackendKind::Launchd)).expect("only systemd refuses");
+        resolved_parts_as(parse_manifest(yaml), &dir, Some(BackendKind::Launchd)).expect("only systemd refuses");
     }
 
     #[skuld::test]
     fn a_backslash_the_field_wrote_in_a_relative_command_zero_is_the_fields() {
         let yaml = systemd_manifest(r"command: ['bin\frpc']");
-        let msg = resolve_as(parse_manifest(&yaml), &abs("base"), Some(BackendKind::Systemd))
+        let msg = resolved_parts_as(parse_manifest(&yaml), &abs("base"), Some(BackendKind::Systemd))
             .unwrap_err()
             .to_string();
         assert!(msg.contains("`command[0]`") && !msg.contains("`-f "), "{msg}");
@@ -3536,11 +3625,11 @@ command: [bin/frpc]
         let yaml = "id: frpc\ncommand: ['/opt/a\\b']\ntype: ${T}\nschedule: '0 3 * * *'\n";
 
         write_fixture(dir, yaml, Some("T=task\n"));
-        let (spec, _) = resolve_as(parse_manifest(yaml), dir, Some(BackendKind::Systemd)).expect("a task");
+        let (spec, _) = resolved_parts_as(parse_manifest(yaml), dir, Some(BackendKind::Systemd)).expect("a task");
         assert_eq!(spec.common().command, ["/opt/a\\b"]);
 
         write_fixture(dir, yaml, Some("T=simple\n"));
-        let msg = resolve_as(parse_manifest(yaml), dir, Some(BackendKind::Systemd))
+        let msg = resolved_parts_as(parse_manifest(yaml), dir, Some(BackendKind::Systemd))
             .unwrap_err()
             .to_string();
         assert!(msg.contains("`type: simple` is now `protocol: plain`"), "{msg}");
@@ -3552,7 +3641,7 @@ command: [bin/frpc]
         let dir = abs("a ");
         for field in ["cwd", "logs"] {
             let yaml = systemd_manifest(&format!("{field}: ."));
-            let msg = resolve_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
+            let msg = resolved_parts_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
                 .expect_err(field)
                 .to_string();
             assert!(
@@ -3568,7 +3657,7 @@ command: [bin/frpc]
         let dir = base_dir().join("..").join("x");
         let cwd = abs("base/../x/y").display().to_string();
         let yaml = systemd_manifest(&format!("cwd: '{cwd}'"));
-        let msg = resolve_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
+        let msg = resolved_parts_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
             .unwrap_err()
             .to_string();
         assert!(msg.contains("`cwd`") && !msg.contains("`-f "), "{msg}");
@@ -3576,7 +3665,7 @@ command: [bin/frpc]
         // Absolute with only the directory's prefix, whose whitespace is the directory's text too.
         let dir = abs("a ");
         let yaml = systemd_manifest(&format!("cwd: '{}'", abs("a ").display()));
-        let msg = resolve_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
+        let msg = resolved_parts_as(parse_manifest(&yaml), &dir, Some(BackendKind::Systemd))
             .unwrap_err()
             .to_string();
         assert!(msg.contains("WorkingDirectory=") && !msg.contains("`-f "), "{msg}");
@@ -3586,7 +3675,7 @@ command: [bin/frpc]
     fn only_the_defect_the_field_did_not_write_is_dash_fs() {
         // `-f` holds a backslash; the field wrote only a trailing space.
         let yaml = systemd_manifest("command: ['bin/frpc ']");
-        let msg = resolve_as(parse_manifest(&yaml), &abs(r"a\b"), Some(BackendKind::Systemd))
+        let msg = resolved_parts_as(parse_manifest(&yaml), &abs(r"a\b"), Some(BackendKind::Systemd))
             .unwrap_err()
             .to_string();
         assert!(
@@ -3597,7 +3686,7 @@ command: [bin/frpc]
 
         // `-f` holds a `..`; the field wrote only a leading space.
         let yaml = systemd_manifest("cwd: ' x'");
-        let msg = resolve_as(parse_manifest(&yaml), Path::new("a/../b"), Some(BackendKind::Systemd))
+        let msg = resolved_parts_as(parse_manifest(&yaml), Path::new("a/../b"), Some(BackendKind::Systemd))
             .unwrap_err()
             .to_string();
         assert!(
@@ -3996,7 +4085,7 @@ fn a_substituted_kill_in_an_override_does_not_inherit_the_bases_timeout(#[fixtur
         ),
         Some("S=kill\n"),
     );
-    let (spec, _) = load(dir).unwrap();
+    let (spec, _) = loaded_parts(dir).unwrap();
     let DaemonSpec::Service(service) = spec else {
         panic!("a service")
     };
@@ -4042,7 +4131,7 @@ fn a_substituted_kill_does_not_hand_its_null_timeout_to_another_signal(#[fixture
         for (manifest, env) in cases {
             let yaml = format!("{SERVICE}{}", manifest.replace("NATIVE", &native.to_string()));
             write_fixture(dir, &yaml, Some(env));
-            let (spec, _) = resolve_as(parse_manifest(&yaml), dir, Some(native))
+            let (spec, _) = resolved_parts_as(parse_manifest(&yaml), dir, Some(native))
                 .unwrap_or_else(|e| panic!("{native}: {manifest}: {e}"));
             let DaemonSpec::Service(service) = spec else {
                 panic!("a service")
@@ -4083,7 +4172,7 @@ fn a_base_signal_that_does_not_parse_once_substituted_is_refused_naming_the_valu
             );
             write_fixture(dir, &yaml, Some("B=bogus\nT=30s\n"));
 
-            let refused = resolve_as(parse_manifest(&yaml), dir, Some(native))
+            let refused = resolved_parts_as(parse_manifest(&yaml), dir, Some(native))
                 .expect_err(&format!("{native}: {beside}: a base signal that is not one is refused"))
                 .to_string();
 
@@ -4104,7 +4193,7 @@ fn a_base_signal_that_a_default_makes_invalid_is_refused_without_blaming_env(#[f
         );
         write_fixture(dir, &yaml, Some("OTHER=1\n"));
 
-        let refused = resolve_as(parse_manifest(&yaml), dir, Some(native))
+        let refused = resolved_parts_as(parse_manifest(&yaml), dir, Some(native))
             .expect_err("a base signal that is not one is refused")
             .to_string();
 
@@ -4128,7 +4217,7 @@ fn a_base_signal_that_does_not_substitute_does_not_hand_its_null_timeout_to_anot
         write_fixture(dir, &yaml, Some("OTHER=1\n"));
 
         let (spec, _) =
-            resolve_as(parse_manifest(&yaml), dir, Some(native)).unwrap_or_else(|e| panic!("{native}: {e}"));
+            resolved_parts_as(parse_manifest(&yaml), dir, Some(native)).unwrap_or_else(|e| panic!("{native}: {e}"));
 
         let DaemonSpec::Service(service) = spec else {
             panic!("a service")
@@ -4164,7 +4253,7 @@ fn stop_action_leaves_take_a_substitution(#[fixture(temp_dir)] dir: &Path) {
         "id: frpc\ncommand: ['/bin/frpc']\nstop-action: {send-signal: '${S}', timeout: '${T:-40s}'}\n",
         Some("S=terminate\n"),
     );
-    let (spec, _) = load(dir).unwrap();
+    let (spec, _) = loaded_parts(dir).unwrap();
     let DaemonSpec::Service(service) = spec else {
         panic!("a service")
     };
@@ -4184,7 +4273,7 @@ fn a_substituted_timeout_beside_a_substituted_kill_is_refused_once_both_are_know
         "id: frpc\ncommand: ['/bin/frpc']\nstop-action: {send-signal: '${S}', timeout: '${T}'}\n",
         Some("S=kill\nT=5s\n"),
     );
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(
         msg.contains("after substituting from .env: `stop-action.timeout`") && msg.contains("send-signal: kill"),
         "{msg}"
@@ -4198,7 +4287,7 @@ fn a_bad_substituted_signal_is_attributed_to_env(#[fixture(temp_dir)] dir: &Path
         "id: frpc\ncommand: ['/bin/frpc']\nstop-action: '${S}'\n",
         Some("S=sigterrm\n"),
     );
-    let msg = load(dir).unwrap_err().to_string();
+    let msg = loaded_parts(dir).unwrap_err().to_string();
     assert!(
         msg.contains("after substituting from .env: `send-signal` is `sigterrm`"),
         "{msg}"

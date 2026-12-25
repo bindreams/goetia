@@ -385,10 +385,11 @@ Exactly three forms are accepted:
 **Every other `$` is an error.** A `$` not immediately followed by `{` or by
 another `$` is rejected, naming its byte offset — a typo like `$HOME` cannot
 silently become the literal text `$HOME` in a generated service artifact.
-This is one of three places a manifest that was previously accepted can now
+This is one of four places a manifest that was previously accepted can now
 fail — the others are
-[an explicit `null`](#an-explicit-null-is-not-a-way-to-unset-a-field) and
-[an `env` key written twice](#an-env-key-may-not-repeat):
+[an explicit `null`](#an-explicit-null-is-not-a-way-to-unset-a-field),
+[an `env` key written twice](#an-env-key-may-not-repeat) and
+[a bare name in `command[0]`](#paths-in-command):
 **a literal `$` must be written `$$`**, so a `command` argument written
 `$ARGS` becomes `$$ARGS`. Text that already looked like a reference breaks
 differently but needs the same fix: a literal `${A}` now fails with
@@ -559,43 +560,88 @@ The rejection exists because YAML's `null` was not reaching the manifest as
 An `env` key that repeats, or that differs from another only in case, is
 rejected rather than silently keeping one of the two. Case counts because
 Windows looks an environment variable up case-insensitively, so
-`{Path: a, PATH: b}` would reach the daemon as one variable.
+`{Path: a, PATH: b}` would reach the daemon as one variable. On Windows, Windows
+decides which names differ only in case; elsewhere Unicode's lower case does.
+They disagree on a few letters outside ASCII, such as `ß` and `ẞ`, so one host
+can refuse a pair of such names that another accepts.
+
+A `backend-specific:` block may write a base key again: its value wins. In `scm:`
+it wins over the same name in another case too.
 
 ## Paths in `command`
 
-`command[0]` is resolved against the manifest's directory and written back
-absolute, before any backend sees it.
+`command[0]` is the program. goetia writes it into the installed service as a
+full path, and does not search `PATH` for it:
 
-`command[1..]` is not. `execve`, `posix_spawn` and `CreateProcess` all take
-an argument vector as opaque bytes — no launcher on any platform resolves a
-path _inside_ an argument. A relative path in `command[1..]` is therefore
-resolved by the program being launched, against whatever working directory
-that program sees at the time; goetia has no say in it.
+| `command[0]`                            | What goetia does                                                     |
+| --------------------------------------- | -------------------------------------------------------------------- |
+| A full path: `/usr/bin/rclone`          | Uses it as written.                                                  |
+| A relative path: `bin/frpc`, `./rclone` | Resolves it against the manifest's directory, and `install` says so. |
+| A bare name: `rclone`, `rclone.exe`     | Refuses the manifest, in `install`, `diff` and `show -f`.            |
 
-`command[0]` is different because, unlike an argument, it is a field with a
-defined role, and the three platforms disagree about that role for a
-relative value. systemd requires "either an absolute path to an executable
-or a simple file name without any slashes", resolving a bare name against a
-fixed compile-time search path and **never** against `WorkingDirectory=` —
-so a manifest's `bin/frpc` is rejected outright there. A Windows service has
-no working directory of its own at all, and resolves a relative binary
-against `System32`. launchd does neither: it resolves `ProgramArguments[0]`
-against the job's working directory, which is emitted only when `cwd` is
-set, so a relative binary there silently resolves against the default rather
-than being refused. Absolutizing `command[0]` against the manifest's
-directory collapses those three disagreeing rules into one that always
-holds.
+`install` prints an `[INFO]` line on every run that resolves a path, `--dry-run`
+and a run that changes nothing included:
 
-**The dragon is in the default.** Because only `command[0]` is absolutized,
-a manifest that passes a relative path as an _argument_ —
-`command: ["bin/frpc", "-c", "host/frpc.toml"]` — and does not set `cwd`
-inherits whatever working directory the platform defaults to. systemd
+```console
+$ goetia daemon install -f /etc/manifests/service
+[INFO] Normalized command[0] from "bin/frpc" to "/etc/manifests/service/bin/frpc"
+service: up to date
+```
+
+A bare name is one with no `/`, no `\` and no drive (`C:`). One manifest is read
+on every platform, so a name is refused only where every platform would take it
+for a bare one. On Windows, `\tool` and `C:tool` are relative paths: `install`
+resolves them and says so.
+
+The refusal says where a program of that name is, if this host finds one:
+
+```console
+$ goetia daemon install -f /etc/manifests/service
+[ERROR] Cannot resolve command[0] (`rclone`): PATH lookup is not allowed.
+Hint: `rclone` is found in the manifest directory; write `./rclone` to use a relative path.
+Hint: `rclone` is found on PATH as `/opt/homebrew/bin/rclone`; use absolute path to skip lookup.
+```
+
+The `PATH` searched is the one the manifest's `env` sets for this platform, its
+`backend-specific:` block included and `${VAR}` substituted from `.env`, and
+otherwise the one goetia runs with, which under `sudo` is usually not yours. A
+value that cannot be substituted counts as empty. On Windows the system folders
+(`System32`, then the Windows directory) are searched before `PATH`, as Windows
+does, so the hint can name a program in one of them.
+
+A bare name under `backend-specific:` is refused on every host, with hints only
+on the platform it is for.
+
+`install` does not check that the program exists: a start that fails for lack of
+it names it.
+
+`command[1..]` is left as written. `execve`, `posix_spawn` and `CreateProcess`
+all take an argument vector as opaque bytes, and no launcher on any platform
+resolves a path _inside_ an argument. A relative path in `command[1..]` is
+resolved by the program being launched, against whatever working directory that
+program sees at the time.
+
+`command[0]` is different because it is a field with a defined role, and the
+three platforms disagree about that role for a relative value. systemd requires
+"either an absolute path to an executable or a simple file name without any
+slashes", resolving a bare name against a fixed compile-time search path and
+**never** against `WorkingDirectory=`, so a manifest's `bin/frpc` is rejected
+outright there. A Windows service has no working directory of its own at all,
+and resolves a relative binary against `System32`. launchd resolves
+`ProgramArguments[0]` against the job's working directory, which is emitted only
+when `cwd` is set, so a relative binary there silently resolves against the
+default. A full path means the same on all three.
+
+**The dragon is in the default.** A manifest that passes a relative path as an
+_argument_ (`command: ["bin/frpc", "-c", "host/frpc.toml"]`) and does not set
+`cwd` inherits whatever working directory the platform defaults to. systemd
 documents that default, for system instances, as the **root directory**:
 `-c host/frpc.toml` then resolves against `/`, and the daemon starts, cannot
-find its own config, and exits with no indication that a working directory
-was ever the problem. Set `cwd`, or write the argument absolute.
+find its own config, and exits with no indication that a working directory was
+ever the problem. Set `cwd`, or write the argument absolute.
 
-(`cwd` and `logs` are resolved against the manifest's directory too.)
+A relative `cwd` or `logs` is resolved against the manifest's directory too,
+without a message.
 
 ## Directories: `install` makes them under system roots
 
