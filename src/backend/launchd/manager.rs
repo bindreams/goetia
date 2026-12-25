@@ -745,6 +745,11 @@ const HELD_READ_BOUND: Duration = Duration::from_secs(5);
 /// of state: each read asks launchd, and the wait ends on its answer.
 const UNLOAD_POLL: Duration = Duration::from_millis(50);
 
+/// [`UNLOAD_POLL`], or what is left of `deadline` if that is less.
+fn pause(deadline: Deadline) -> Duration {
+    deadline.remaining().map_or(UNLOAD_POLL, |left| left.min(UNLOAD_POLL))
+}
+
 /// Exit codes `launchctl` uses for "no such job": 3 ("no such process") and 113 ("could not find
 /// specified service").
 fn is_not_found(code: Option<i32>) -> bool {
@@ -795,9 +800,20 @@ enum Until<'a> {
     /// `procinfo` does not name is a stranger's: `print` is stale, and the wait goes on. `held` is
     /// `None` for a process that was gone before it could be held.
     Recorded { pid: u32, held: Option<&'a Process> },
+    /// `print` answers, whatever it shows.
+    Answered,
     /// `print` shows what a start that waits can decide from: [`state::start_step`] has another step than to read
     /// again.
     StartDecided { asked: LastRequest, restart: Restart },
+}
+
+/// What a read that fails does to a [`Launchctl::wait_print`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FailedRead {
+    /// It ends the wait.
+    Ends,
+    /// It is made once more: only two in a row end the wait.
+    Repeats,
 }
 
 impl Until<'_> {
@@ -806,7 +822,7 @@ impl Until<'_> {
     fn reached(self, printed: &Printed, names: impl FnOnce(u32) -> Result<bool>) -> Result<bool> {
         Ok(match (self, printed) {
             // Not found: not loaded, so no process and no start.
-            (_, Printed::Absent) => true,
+            (_, Printed::Absent) | (Until::Answered, _) => true,
             (Until::Unloaded, Printed::Present(_)) => false,
             (Until::StartDecided { asked, restart }, Printed::Present(capture)) => {
                 capture.complete && state::start_step(printed.job(), asked, restart) != StartStep::ReadAgain
@@ -1025,6 +1041,16 @@ impl Launchctl {
     ///
     /// [`ServiceManager::stop`]: crate::manager::ServiceManager::stop
     fn bootout(&self, id: &str, deadline: Deadline, reservation: &mut Reservation) -> Result<Option<()>> {
+        let Some(kept) = self.request_bootout(id, deadline, reservation)? else {
+            return Ok(None);
+        };
+        let gone = self.wait_print(id, deadline, &kept, Until::Unloaded, FailedRead::Ends)?;
+        Ok(gone.map(|_| ()))
+    }
+
+    /// [`Self::bootout`]'s request, without the wait, for which it answers the files. `Ok(None)` iff `deadline`
+    /// expired.
+    fn request_bootout(&self, id: &str, deadline: Deadline, reservation: &mut Reservation) -> Result<Option<Kept>> {
         let kept = reservation
             .keep(Role::COUNTED_FILES)
             .map_err(|source| Error::Reservation { id: None, source })?;
@@ -1037,7 +1063,7 @@ impl Launchctl {
         if !(status.success() || is_not_found(status.code())) {
             return Err(command_failed(&args, status, &capture.stderr));
         }
-        Ok(self.wait_print(id, deadline, &kept, Until::Unloaded)?.map(|_| ()))
+        Ok(Some(kept))
     }
 
     /// Reads `print` of `id` until it shows `until`, and answers that read. `Ok(None)` iff `deadline` expired
@@ -1046,12 +1072,21 @@ impl Launchctl {
     /// Every read re-checks the real condition; [`UNLOAD_POLL`] only paces them. How many reads the
     /// wait takes is not known when the verb reserves (a job's exit, a start launchd has accepted), so
     /// the wait is one call, its files taken once by the caller as `kept`: no read can fail for want of
-    /// a file once the request is out. A read that fails is an `Err`, never a condition reached.
+    /// a file once the request is out. A read that fails is never a condition reached: `failed` says whether the
+    /// first is an `Err`, or the second in a row.
     ///
     /// A deadline already spent still gets one last read, under [`HELD_READ_BOUND`] (`print` answers
     /// in milliseconds), so a condition reached in the last interval is reported; no read is made
     /// under a spent deadline, which would be killed at once.
-    fn wait_print(&self, id: &str, deadline: Deadline, kept: &Kept, until: Until<'_>) -> Result<Option<Printed>> {
+    fn wait_print(
+        &self,
+        id: &str,
+        deadline: Deadline,
+        kept: &Kept,
+        until: Until<'_>,
+        failed: FailedRead,
+    ) -> Result<Option<Printed>> {
+        let mut last_failed = false;
         loop {
             let spent = deadline.expired();
             let read_deadline = if spent {
@@ -1059,15 +1094,24 @@ impl Launchctl {
             } else {
                 deadline
             };
-            match self.print(id, read_deadline, Role::Query, &mut reread(id, kept)?)? {
+            let read = self.print(id, read_deadline, Role::Query, &mut reread(id, kept)?);
+            let repeats = read.is_err() && failed == FailedRead::Repeats && !last_failed;
+            last_failed = read.is_err();
+            if repeats {
+                if spent {
+                    return Ok(None);
+                }
+                std::thread::sleep(pause(deadline));
+                continue;
+            }
+            match read? {
                 Some(printed) if until.reached(&printed, |pid| self.names_launch_again(id, pid, kept))? => {
                     return Ok(Some(printed));
                 }
                 Some(_) if !spent => {}
                 Some(_) | None => return Ok(None),
             }
-            let pause = deadline.remaining().map_or(UNLOAD_POLL, |left| left.min(UNLOAD_POLL));
-            std::thread::sleep(pause);
+            std::thread::sleep(pause(deadline));
         }
     }
 
@@ -1193,7 +1237,7 @@ impl Launchctl {
             Printed::Present(capture) => {
                 debug_assert!(capture.complete, "a read under an unbounded deadline is whole");
                 if state::tearing_down(&String::from_utf8_lossy(&capture.stdout)) {
-                    never_expires(self.wait_print(id, issuing, &kept, Until::Unloaded)?);
+                    never_expires(self.wait_print(id, issuing, &kept, Until::Unloaded, FailedRead::Ends)?);
                     false
                 } else {
                     true
@@ -1218,7 +1262,8 @@ impl Launchctl {
     /// with the old job still loaded, the `bootstrap` unsent and the daemon left unloaded.
     fn reload(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<()> {
         let issuing = Budget::Unbounded.start();
-        never_expires(self.bootout(id, issuing, reservation)?);
+        let kept = never_expires(self.request_bootout(id, issuing, reservation)?);
+        never_expires(self.wait_print(id, issuing, &kept, Until::Unloaded, FailedRead::Repeats)?);
         never_expires(self.bootstrap(path, issuing, reservation)?);
         Ok(())
     }

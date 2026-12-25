@@ -12,7 +12,7 @@ use std::io;
 
 use cosca::Process;
 
-use super::{Launchctl, Until};
+use super::{FailedRead, Launchctl, Until};
 use crate::backend::bounded::{Kept, Reservation, Role};
 use crate::backend::kill::Waited;
 use crate::backend::kill::process::{Reports, Signalling};
@@ -61,7 +61,13 @@ impl Reports for JobKill<'_> {
     fn await_recorded(&mut self, pid: u32, held: Option<&Process>, deadline: Deadline) -> io::Result<Waited> {
         match self
             .launchctl
-            .wait_print(self.id, deadline, &self.kept, Until::Recorded { pid, held })
+            .wait_print(
+                self.id,
+                deadline,
+                &self.kept,
+                Until::Recorded { pid, held },
+                FailedRead::Ends,
+            )
             .map_err(io::Error::other)?
         {
             Some(_) => Ok(Waited::Confirmed),

@@ -298,10 +298,10 @@ pub(crate) enum StartVerdict {
     /// launchd has the request, and the start does not wait for more.
     Requested,
     NotStarted(LaunchEnd),
-    /// Neither is known. `ended` is the end of the launch, where that is what leaves it open.
-    Unconfirmed {
-        ended: Option<Exit>,
-    },
+    /// Neither is known: the launch ended with [`CANNOT_RUN`].
+    ExitCode78,
+    /// Neither is known, from what `print` shows.
+    NoState,
 }
 
 /// How a launch ends that could not run the program, for a missing interpreter or `cwd` among others: `xpcproxy`
@@ -328,20 +328,16 @@ const CANNOT_RUN: Exit = Exit::Code(78);
 ///   is made at most once.
 pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, ReadAgain, Reload};
-    use StartVerdict::{NotStarted, Started, Unconfirmed};
+    use StartVerdict::{ExitCode78, NoState, NotStarted, Started};
     let evidence = evidence_after(&job);
     match (asked, job) {
         (_, PrintedJob::Running) => Done(Started),
         (LastRequest::Nothing, PrintedJob::Launching { .. }) => ReadAgain,
         (LastRequest::Nothing, _) => Reload,
-        (_, PrintedJob::TearingDown | PrintedJob::Absent) => Done(Unconfirmed { ended: None }),
-        (_, PrintedJob::HeldBack(held)) => Done(held.launch_end().map_or(Unconfirmed { ended: None }, NotStarted)),
+        (_, PrintedJob::TearingDown | PrintedJob::Absent) => Done(NoState),
+        (_, PrintedJob::HeldBack(held)) => Done(held.launch_end().map_or(NoState, NotStarted)),
         (_, PrintedJob::Launching { ended: Some(end) } | PrintedJob::NoProcess { ended: Some(end), .. }) => {
-            Done(if end == CANNOT_RUN {
-                Unconfirmed { ended: Some(end) }
-            } else {
-                Started
-            })
+            Done(if end == CANNOT_RUN { ExitCode78 } else { Started })
         }
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart == Restart::Never => Kick(evidence),
         (_, PrintedJob::Launching { .. } | PrintedJob::NoProcess { .. }) => ReadAgain,
@@ -352,12 +348,12 @@ pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) 
 /// the one a load makes, and it loads a job again only where a `kickstart` could start nothing.
 pub(crate) fn request_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, Reload};
-    use StartVerdict::{Requested, Unconfirmed};
+    use StartVerdict::{NoState, Requested};
     let evidence = evidence_after(&job);
     match (asked, job) {
         (LastRequest::Kickstart, _) | (_, PrintedJob::Running | PrintedJob::Launching { .. }) => Done(Requested),
         (LastRequest::Nothing, PrintedJob::TearingDown | PrintedJob::Absent | PrintedJob::HeldBack(_)) => Reload,
-        (LastRequest::Load, PrintedJob::TearingDown) => Done(Unconfirmed { ended: None }),
+        (LastRequest::Load, PrintedJob::TearingDown) => Done(NoState),
         (LastRequest::Load, PrintedJob::HeldBack(_)) => Done(Requested),
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart != Restart::Never => Done(Requested),
         (_, PrintedJob::NoProcess { .. } | PrintedJob::Absent) => Kick(evidence),

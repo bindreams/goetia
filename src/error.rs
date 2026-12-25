@@ -34,7 +34,7 @@ pub(crate) use within::{kill_unconfirmed, target_failed, unread_after_open_refus
 
 use report::Report;
 
-use crate::manager::{Exit, LogTail};
+use crate::manager::LogTail;
 
 /// What a variant's `#[source]` holds when the cause is another library's error.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -157,11 +157,10 @@ pub enum Error {
     WithLogTail { log: LogTail, failed: Box<Error> },
 
     /// The manager accepted a start, but what it reported afterwards, before the deadline,
-    /// establishes neither that the program ran nor that it did not. `ended` is how the launch ended, where that is
-    /// what leaves it open: launchd's exit code 78, which a launch leaves whose interpreter or `cwd` is missing,
-    /// and which a program can exit with too. Indeterminate, unlike [`NotStarted`](Error::NotStarted).
-    #[error("`{id}` may not have started: {}", start_unconfirmed(.ended.as_ref()))]
-    StartUnconfirmed { id: String, ended: Option<Exit> },
+    /// establishes neither that the program ran nor that it did not, for the reason in `doubt`. Indeterminate, unlike
+    /// [`NotStarted`](Error::NotStarted).
+    #[error("{}", Written(self))]
+    StartUnconfirmed { id: String, doubt: StartDoubt },
 
     /// A launchd task's `stop` read its job with no process, and in a state that does not say it is idle
     /// (a state goetia does not know, no `state` line), or could not read it whole: that no process
@@ -1253,6 +1252,7 @@ impl Error {
             }
             Error::OutputAlsoFailed { id, shown, .. } => Some(output_also_failed_message(id, shown)),
             Error::NotStarted { id, account } => Some(not_started_message(id, account)),
+            Error::StartUnconfirmed { id, doubt } => Some(start_unconfirmed_message(id, doubt)),
             Error::WithLogTail { failed, .. } => Some(Pieces::new().cause(&**failed)),
             Error::RawOs { os } => Some(raw_os_message(os)),
             Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
@@ -1279,7 +1279,6 @@ impl Error {
             | Error::ConcurrentChange { .. }
             | Error::QuarantineStranded { .. }
             | Error::AmbiguousInstall { .. }
-            | Error::StartUnconfirmed { .. }
             | Error::StopUnconfirmed { .. }
             | Error::KillUnconfirmed { .. }
             | Error::LoadedJob { .. }
@@ -1705,13 +1704,29 @@ impl fmt::Display for LaunchEnd {
 }
 
 /// Why [`Error::StartUnconfirmed`] is open.
-fn start_unconfirmed(ended: Option<&Exit>) -> String {
-    match ended {
-        Some(end) => format!(
-            "its launch ended with {end}, which launchd also leaves when it cannot run the program (a missing \
-             interpreter or `cwd`)"
+#[derive(Debug)]
+pub enum StartDoubt {
+    /// The launch ended with launchd's exit code 78, which one leaves whose interpreter or `cwd` is missing, and which
+    /// a program can exit with too.
+    ExitCode78,
+    /// The manager's record of the launch cannot be read, for this reason.
+    Unreadable(Box<Error>),
+    /// What the manager shows is no state that says so.
+    NoState,
+}
+
+/// [`Error::StartUnconfirmed`]'s message.
+fn start_unconfirmed_message<'a>(id: &str, doubt: &'a StartDoubt) -> Pieces<'a> {
+    let message = Pieces::new().text(format!("`{id}` may not have started: "));
+    match doubt {
+        StartDoubt::ExitCode78 => message.text(
+            "its launch ended with exit code 78, which launchd also leaves when it cannot run the program (a missing \
+             interpreter or `cwd`)",
         ),
-        None => "the manager accepted the start, but its state is not established".to_string(),
+        StartDoubt::Unreadable(read_failed) => message
+            .text("the manager accepted the start, but its state cannot be read: ")
+            .cause(&**read_failed),
+        StartDoubt::NoState => message.text("the manager accepted the start, but its state is not established"),
     }
 }
 

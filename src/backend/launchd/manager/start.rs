@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::backend::launchd::state::{StartVerdict, request_step, start_step};
+use crate::error::StartDoubt;
 use crate::manager::log_tail::with_log;
 use crate::manager::{Excerpt, LogTail, NoLog};
 
@@ -52,10 +53,8 @@ impl Launchd {
         };
         match start.run(reservation)? {
             StartVerdict::Started | StartVerdict::Requested => Ok(()),
-            StartVerdict::Unconfirmed { ended } => Err(Error::StartUnconfirmed {
-                id: id.to_string(),
-                ended,
-            }),
+            StartVerdict::ExitCode78 => Err(unconfirmed(&id, StartDoubt::ExitCode78)),
+            StartVerdict::NoState => Err(unconfirmed(&id, StartDoubt::NoState)),
             StartVerdict::NotStarted(end) => {
                 let failed = Error::NotStarted {
                     id: id.to_string(),
@@ -64,6 +63,13 @@ impl Launchd {
                 Err(with_log(failed, || LogTail(vec![Excerpt::NoLog(NoLog::BeforeProgram)])))
             }
         }
+    }
+}
+
+fn unconfirmed(id: &Id, doubt: StartDoubt) -> Error {
+    Error::StartUnconfirmed {
+        id: id.to_string(),
+        doubt,
     }
 }
 
@@ -102,10 +108,7 @@ impl Start<'_> {
     /// The first read after a load, or of a job found loaded. It decides what to send, so it is under no deadline.
     fn first_read(&self, asked: LastRequest, reservation: &mut Reservation) -> Result<StartStep> {
         let unbounded = Budget::Unbounded.start();
-        let printed = self
-            .launchctl
-            .print(self.id.as_str(), unbounded, Role::Query, reservation)?;
-        let job = never_expires(printed).job();
+        let job = never_expires(self.read(unbounded, Until::Answered, asked, reservation)?).job();
         Ok(if self.budget.waits() {
             start_step(job, asked, self.restart)
         } else {
@@ -116,15 +119,35 @@ impl Start<'_> {
     /// Reads the job until `print` shows more than that its launch goes on, or the deadline.
     fn read_until_decided(&self, asked: LastRequest, reservation: &mut Reservation) -> Result<StartStep> {
         let restart = self.restart;
+        let printed = self
+            .read(
+                self.deadline,
+                Until::StartDecided { asked, restart },
+                asked,
+                reservation,
+            )?
+            .ok_or_else(|| self.timed_out())?;
+        Ok(start_step(printed.job(), asked, restart))
+    }
+
+    /// Reads the job `until` that, or `deadline` (`Ok(None)`). Two failures in a row are the read's own error before the
+    /// start has asked for anything, and leave it open whether the job runs after that.
+    fn read(
+        &self,
+        deadline: Deadline,
+        until: Until<'_>,
+        asked: LastRequest,
+        reservation: &mut Reservation,
+    ) -> Result<Option<Printed>> {
         let kept = reservation
             .keep(Role::COUNTED_FILES)
             .map_err(|source| Error::Reservation { id: None, source })?;
-        let until = Until::StartDecided { asked, restart };
-        let printed = self
-            .launchctl
-            .wait_print(self.id.as_str(), self.deadline, &kept, until)?
-            .ok_or_else(|| self.timed_out())?;
-        Ok(start_step(printed.job(), asked, restart))
+        self.launchctl
+            .wait_print(self.id.as_str(), deadline, &kept, until, FailedRead::Repeats)
+            .map_err(|e| match asked {
+                LastRequest::Nothing => e,
+                LastRequest::Load | LastRequest::Kickstart => unconfirmed(self.id, StartDoubt::Unreadable(Box::new(e))),
+            })
     }
 
     fn timed_out(&self) -> Error {

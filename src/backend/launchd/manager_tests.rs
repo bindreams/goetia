@@ -2467,7 +2467,7 @@ fn waiting_over(
     let kept = reservation(0, 1)
         .keep(Role::COUNTED_FILES)
         .expect("keep a call's files");
-    let result = launchctl.wait_print(never_installed().as_str(), deadline, &kept, until);
+    let result = launchctl.wait_print(never_installed().as_str(), deadline, &kept, until, FailedRead::Ends);
     (result.map(|reached| reached.map(|_| ())), script)
 }
 

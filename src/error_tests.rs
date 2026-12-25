@@ -6,10 +6,10 @@ use std::error::Error as _;
 
 use super::{
     BoxError, Error, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant, OwnFolderKind, PromptAbsence,
-    PutBackFound, RunReading, SharedError, StartAccount, VersionReading,
+    PutBackFound, RunReading, SharedError, StartAccount, StartDoubt, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
-use crate::manager::{Exit, LogTail};
+use crate::manager::LogTail;
 use crate::spec::DaemonKind;
 
 #[skuld::test]
@@ -58,7 +58,10 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             path: PathBuf::new(),
             found: Occupant::File,
         },
-        Error::StartUnconfirmed { id: id(), ended: None },
+        Error::StartUnconfirmed {
+            id: id(),
+            doubt: StartDoubt::NoState,
+        },
         Error::StopUnconfirmed {
             id: id(),
             shown: String::new(),
@@ -1053,13 +1056,30 @@ fn a_log_tail_changes_nothing_of_the_failure_it_is_added_to() {
 #[skuld::test]
 fn report_of_a_start_whose_state_is_not_established() {
     assert_eq!(
-        Error::StartUnconfirmed { id: id(), ended: None }.report().to_string(),
+        Error::StartUnconfirmed {
+            id: id(),
+            doubt: StartDoubt::NoState
+        }
+        .report()
+        .to_string(),
         "`x` may not have started: the manager accepted the start, but its state is not established"
     );
     let cannot_tell = Error::StartUnconfirmed {
         id: id(),
-        ended: Some(Exit::Code(78)),
+        doubt: StartDoubt::ExitCode78,
     };
+    let unreadable = Error::StartUnconfirmed {
+        id: id(),
+        doubt: StartDoubt::Unreadable(Box::new(Error::RawOs {
+            os: std::io::Error::from_raw_os_error(2),
+        })),
+    };
+    let report = unreadable.report().to_string();
+    assert!(
+        report.starts_with("`x` may not have started: the manager accepted the start, but its state cannot be read: "),
+        "{report}"
+    );
+    assert!(unreadable.is_indeterminate());
     assert_eq!(
         cannot_tell.report().to_string(),
         "`x` may not have started: its launch ended with exit code 78, which launchd also leaves when it cannot run \

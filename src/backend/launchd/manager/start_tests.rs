@@ -10,8 +10,7 @@ use super::super::manager_tests::{
 use super::*;
 use crate::backend::Backend as _;
 use crate::backend::client::fake::{Entry, Fake, exited, reply};
-use crate::error::LaunchEnd;
-use crate::manager::Exit;
+use crate::error::{LaunchEnd, StartDoubt};
 
 // Fixtures ============================================================================================================
 
@@ -125,14 +124,20 @@ fn no_account(e: &Error) -> bool {
 }
 
 fn unconfirmed(e: &Error) -> bool {
-    matches!(e, Error::StartUnconfirmed { ended: None, .. })
+    matches!(
+        e,
+        Error::StartUnconfirmed {
+            doubt: StartDoubt::NoState,
+            ..
+        }
+    )
 }
 
 fn unconfirmed_78(e: &Error) -> bool {
     matches!(
         e,
         Error::StartUnconfirmed {
-            ended: Some(Exit::Code(78)),
+            doubt: StartDoubt::ExitCode78,
             ..
         }
     )
@@ -140,6 +145,11 @@ fn unconfirmed_78(e: &Error) -> bool {
 
 fn timed_out(e: &Error) -> bool {
     matches!(e, Error::WaitTimeout { awaited: "running", .. })
+}
+
+/// The failure of a `print` itself.
+fn read_of(e: &Error) -> bool {
+    matches!(e, Error::Command { command, .. } if command.starts_with("launchctl print"))
 }
 
 // A job found loaded ==================================================================================================
@@ -360,13 +370,82 @@ fn a_job_that_another_program_loaded_first_is_not_loaded_again() {
     assert_ends(result, "loaded by another program", no_program);
 }
 
+/// A `print` can fail and answer the next time. Each table fails one read of the two the start makes there.
 #[skuld::test]
-fn a_read_that_fails_is_the_starts_failure() {
-    let read_of = |e: &Error| matches!(e, Error::Command { command, .. } if command.starts_with("launchctl print"));
-    let first = calls([finds_it_loaded(), shows([UNREADABLE])]);
-    assert_ends(start(Restart::Never, Budget::Unbounded, first), "the first", read_of);
-    let later = calls([loads(), launches(Restart::Never), shows([UNREADABLE])]);
-    assert_ends(start(Restart::Never, Budget::Unbounded, later), "a later one", read_of);
+fn a_read_that_fails_once_is_made_again() {
+    for restart in RESTARTS {
+        let paths = [
+            (
+                "a job found loaded",
+                calls([finds_it_loaded(), shows([UNREADABLE, RUNNING])]),
+            ),
+            (
+                "after the request",
+                calls([loads(), launches(restart), shows([UNREADABLE, RUNNING])]),
+            ),
+            (
+                "not in a row",
+                calls([
+                    loads(),
+                    launches(restart),
+                    shows([UNREADABLE, LAUNCHING, UNREADABLE, LAUNCHING, UNREADABLE, RUNNING]),
+                ]),
+            ),
+        ];
+        for (what, calls) in paths {
+            let started = start(restart, Budget::Unbounded, calls);
+            assert!(started.is_ok(), "{restart:?}, {what}: {started:?}");
+        }
+    }
+}
+
+/// The wait for the old job to go is one of a job that nothing has loaded yet, so what ends it is the read's own error.
+#[skuld::test]
+fn a_read_that_fails_in_a_reload_is_made_again_once() {
+    let boots_out = || vec![answer("bootout", DONE)];
+    let found = || calls([finds_it_loaded(), shows([EXITED_3]), boots_out()]);
+    for restart in RESTARTS {
+        let goes_on = calls([
+            found(),
+            shows([UNREADABLE, SIGTERMED, UNREADABLE, NOT_LOADED]),
+            vec![answer("bootstrap", DONE)],
+            launches(restart),
+            shows([RUNNING]),
+        ]);
+        let started = start(restart, Budget::Unbounded, goes_on);
+        assert!(started.is_ok(), "{restart:?}: {started:?}");
+
+        let ends = calls([found(), shows([UNREADABLE, UNREADABLE])]);
+        assert_ends(
+            start(restart, Budget::Unbounded, ends),
+            &format!("{restart:?}"),
+            read_of,
+        );
+    }
+}
+
+/// `--no-timeout` too: nothing else would end it.
+#[skuld::test]
+fn two_reads_in_a_row_that_fail_end_the_start() {
+    for budget in [Budget::Unbounded, Budget::DEFAULT] {
+        for restart in RESTARTS {
+            let found = calls([finds_it_loaded(), shows([UNREADABLE, UNREADABLE])]);
+            assert_ends(start(restart, budget, found), "nothing asked", read_of);
+
+            for (what, asked) in [
+                ("loaded", loads()),
+                ("asked for", calls([loads(), launches(restart)])),
+                ("launching", calls([loads(), launches(restart), shows([LAUNCHING])])),
+            ] {
+                let calls = calls([asked, shows([UNREADABLE, UNREADABLE])]);
+                assert_ends(
+                    start(restart, budget, calls),
+                    &format!("{restart:?}, {what}"),
+                    |e| matches!(e, Error::StartUnconfirmed { doubt: StartDoubt::Unreadable(cause), .. } if read_of(cause)),
+                );
+            }
+        }
+    }
 }
 
 // The deadline ========================================================================================================
@@ -386,6 +465,10 @@ fn a_start_past_its_deadline_is_a_wait_timeout() {
         let cut_short = calls([first(), vec![reply(&["print"], Finished::Expired)]]);
         let what = format!("{restart:?}, no read");
         assert_ends(start(restart, SPENT, cut_short), &what, timed_out);
+
+        let failed = calls([first(), shows([UNREADABLE])]);
+        let what = format!("{restart:?}, one read that failed");
+        assert_ends(start(restart, SPENT, failed), &what, timed_out);
     }
     let found = calls([finds_it_loaded(), shows([LAUNCHING, LAUNCHING])]);
     assert_ends(start(Restart::Never, SPENT, found), "a launch found", timed_out);

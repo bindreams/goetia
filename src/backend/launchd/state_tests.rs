@@ -677,7 +677,7 @@ fn account() -> PenaltyBox {
 }
 
 fn unconfirmed() -> StartStep {
-    StartStep::Done(StartVerdict::Unconfirmed { ended: None })
+    StartStep::Done(StartVerdict::NoState)
 }
 
 /// The steps a start that waits can take, row by row: what `print` shows, and the step before the start has asked for
@@ -688,11 +688,7 @@ fn a_start_that_waits_decides_from_what_print_shows() {
     use StartStep::{Done, ReadAgain, Reload};
     let started = || Done(StartVerdict::Started);
     let not_started = |end| Done(StartVerdict::NotStarted(end));
-    let cannot_run = || {
-        Done(StartVerdict::Unconfirmed {
-            ended: Some(Exit::Code(78)),
-        })
-    };
+    let cannot_run = || Done(StartVerdict::ExitCode78);
     let launching = |ended| Launching { ended };
     let no_process = |ended, stopped| NoProcess { ended, stopped };
 
