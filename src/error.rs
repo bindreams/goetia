@@ -689,6 +689,12 @@ pub enum Error {
     #[error("`{id}` is running as a {old}, and changing it to a {} removes it first", old.other())]
     RetypeRunning { id: String, old: crate::spec::DaemonKind },
 
+    /// `install`, or its preview, of an id whose Windows service was deleted and whose record Windows still keeps:
+    /// `kept_by` is what keeps it. A service that has not stopped is refused at once; for a handle, `install` waited
+    /// first. Determinate: goetia registered and removed nothing, and the old service goes when what keeps it ends.
+    #[error("{}", marked_for_deletion(id, *kept_by))]
+    MarkedForDeletion { id: String, kept_by: RecordHolder },
+
     /// An install that changes the account a task runs as registers the task again (an update would
     /// leave it unreadable by the new account), which removes the old registration first, and so it
     /// refuses while a run of the task is alive (whether or not its records are held too). Determinate: the old
@@ -1067,6 +1073,7 @@ impl Error {
             | Error::AlreadyRunning { .. }
             | Error::StillRunning { .. }
             | Error::RetypeRunning { .. }
+            | Error::MarkedForDeletion { .. }
             | Error::AccountChangeRunning { .. }
             | Error::AccountChangeHeld { .. }
             | Error::RunRecordsHeld { .. }
@@ -1230,6 +1237,12 @@ impl Error {
             Error::RetypeRunning { id, .. } | Error::AccountChangeRunning { id } => {
                 vec![Hint::new(stop_then_install(id))]
             }
+            Error::MarkedForDeletion { id, kept_by } => vec![match kept_by {
+                RecordHolder::Service => Hint::new(stop_then_install(id)),
+                RecordHolder::Handle => {
+                    Hint::new("Close the Services console or any other tool that watches services, then install again")
+                }
+            }],
             Error::AccountChangeHeld { .. } | Error::RunRecordsHeld { .. } => {
                 vec![Hint::new("Wait for that to end, then install again")]
             }
@@ -1413,6 +1426,7 @@ impl Error {
             | Error::AlreadyRunning { id: named, .. }
             | Error::StillRunning { id: named, .. }
             | Error::RetypeRunning { id: named, .. }
+            | Error::MarkedForDeletion { id: named, .. }
             | Error::AccountChangeRunning { id: named, .. }
             | Error::AccountChangeHeld { id: named, .. }
             | Error::RunRecordsHeld { id: named, .. }
@@ -1612,6 +1626,7 @@ impl Error {
             | Error::AlreadyRunning { .. }
             | Error::StillRunning { .. }
             | Error::RetypeRunning { .. }
+            | Error::MarkedForDeletion { .. }
             | Error::AccountChangeRunning { .. }
             | Error::AccountChangeHeld { .. }
             | Error::RunRecordsHeld { .. }
@@ -2545,6 +2560,28 @@ fn loaded_job(id: &str, kind: crate::spec::DaemonKind) -> String {
         crate::spec::DaemonKind::Task => format!(
             "`{id}` has a run in flight, and launchd cannot replace its plist under one. The installed plists are \
              unchanged"
+        ),
+    }
+}
+
+/// What keeps the record of a deleted Windows service: see [`Error::MarkedForDeletion`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordHolder {
+    /// The service itself, which has not stopped.
+    Service,
+    /// A handle to the stopped service, open in some program for as long as `install` waited
+    /// ([`Budget::DEFAULT_WAIT`](crate::manager::Budget::DEFAULT_WAIT)).
+    Handle,
+}
+
+/// The message of [`Error::MarkedForDeletion`].
+fn marked_for_deletion(id: &str, kept_by: RecordHolder) -> String {
+    match kept_by {
+        RecordHolder::Service => format!("`{id}` is being deleted and goes once it stops"),
+        RecordHolder::Handle => format!(
+            "the deleted Windows service `{id}` was still held open by a program after {}; nothing was installed or \
+             removed",
+            humantime::format_duration(crate::manager::Budget::DEFAULT_WAIT)
         ),
     }
 }

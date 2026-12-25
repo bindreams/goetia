@@ -45,6 +45,14 @@ pub(crate) trait InstalledService {
     fn stop_action(&self) -> std::result::Result<StopAction, &Arc<Error>> {
         self.blob().map(|blob| *blob.spec.stop_action())
     }
+
+    /// The daemon whose service this is, when it is not [`Self::id`]'s: a manager that matches ids
+    /// case-insensitively finds `frpc`'s service for `FRPC`. `None` for metadata that does not decode, as the marker
+    /// alone makes the service this id's.
+    fn other_daemon(&self) -> Option<&Id> {
+        let installed = &self.blob().ok()?.spec.common().id;
+        (installed != self.id()).then_some(installed)
+    }
 }
 
 /// One platform's primitives. See the module doc.
@@ -76,9 +84,9 @@ pub(crate) trait Backend {
     /// `reservation` is the install's own, which a backend may keep an answer in for the steps that
     /// follow (systemd's version gate). `writes` says whether the install would write the definition,
     /// from a read of what is installed made when it is called, outside the scope: a backend calls it
-    /// only when it must know before taking the scope (SCM, to ask for a password before the install
-    /// lock), since it costs that read. A change racing the install can make the read under the scope
-    /// find otherwise.
+    /// only when it must know before taking the scope (SCM, to learn whether to wait for a deleted
+    /// service, and to ask for a password before the install lock), since it costs that read. A
+    /// change racing the install can make the read under the scope find otherwise.
     fn begin_install(
         &self,
         spec: &DaemonSpec,
@@ -121,9 +129,10 @@ pub(crate) trait Backend {
 
     /// What is at `spec`'s id, as an install of `spec` must judge it: [`Self::read`] unless a store
     /// that cannot be read matters less to this install than to a verb. SCM holds an id in two
-    /// stores, and a machine whose Task Scheduler is unusable still installs a new service. Called
-    /// only by [`flow::install`] and [`flow::preview`], beside [`Self::render_for_install`], whose
-    /// install-only pattern it follows.
+    /// stores: a machine whose Task Scheduler is unusable still installs a new service, and SCM answers
+    /// for a deleted, stopped service, which an install takes for absent. Called only by
+    /// [`flow::install`] and [`flow::preview`], beside [`Self::render_for_install`], whose install-only
+    /// pattern it follows.
     fn read_for_install(&self, spec: &DaemonSpec) -> Result<ReadOutcome<Self::Snapshot>> {
         self.read(&spec.common().id)
     }

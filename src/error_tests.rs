@@ -124,6 +124,10 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             id: id(),
             old: crate::spec::DaemonKind::Task,
         },
+        Error::MarkedForDeletion {
+            id: id(),
+            kept_by: crate::error::RecordHolder::Handle,
+        },
         Error::AccountChangeRunning { id: id() },
         Error::AccountChangeHeld {
             id: id(),
@@ -2364,6 +2368,23 @@ fn error_messages_and_exit_class() {
                 old: crate::spec::DaemonKind::Task,
             },
             "`nightly` is running as a task, and changing it to a service removes it first",
+            false,
+        ),
+        (
+            Error::MarkedForDeletion {
+                id: id(),
+                kept_by: crate::error::RecordHolder::Service,
+            },
+            "`nightly` is being deleted and goes once it stops",
+            false,
+        ),
+        (
+            Error::MarkedForDeletion {
+                id: id(),
+                kept_by: crate::error::RecordHolder::Handle,
+            },
+            "the deleted Windows service `nightly` was still held open by a program after 10s; nothing was installed \
+             or removed",
             false,
         ),
         (
