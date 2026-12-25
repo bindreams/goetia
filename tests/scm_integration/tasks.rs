@@ -343,7 +343,7 @@ pub(crate) fn assert_places_nothing(calls: &[&str]) {
 }
 
 /// Both a service and a task of goetia's are at the id. The task's install removes the service, whose record another
-/// program keeps, and finds the task that was there: it does not wait for a record that it left itself.
+/// program keeps, and then has the older task to change: it does not wait for a record that it left itself.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_task_install_does_not_wait_for_the_service_that_it_removed(#[fixture(scm_group)] _group: &Group) {
     let mgr = support::stock_shim_manager();
@@ -351,7 +351,8 @@ fn a_task_install_does_not_wait_for_the_service_that_it_removed(#[fixture(scm_gr
     let id = &guard.id;
     let task = task_as(id, User::Root, Some(SCHEDULE));
     let name = format!(r"\Goetia\{id}");
-    mgr.install(&task, false).expect("install the task");
+    mgr.install(&task_as(id, User::Root, Some("15 4 * * *")), false)
+        .expect("install the older task");
     let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &name, "/xml"]).expect_ok();
     mgr.uninstall(id, RunInFlight::Stop).expect("uninstall the task");
     mgr.install(&service_as(id, Protocol::Native), false)
@@ -371,7 +372,8 @@ fn a_task_install_does_not_wait_for_the_service_that_it_removed(#[fixture(scm_gr
     let installed = mgr.install(&task, false);
 
     kept.query_status().expect("the handle keeps the record");
-    installed.unwrap_or_else(|e| panic!("install the task: {}", e.report()));
+    let installed = installed.unwrap_or_else(|e| panic!("install the task: {}", e.report()));
+    assert!(matches!(installed, Outcome::Update { .. }), "{installed:?}");
     assert!(task_exists(id), "the task is there");
 }
 
