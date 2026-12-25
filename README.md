@@ -2117,7 +2117,7 @@ type is unknown. `goetia daemon install` over a service that a failed
 `uninstall` left disabled keeps it disabled, so `start` fails with 1058 until
 `enable` or `disable` sets a start type. A service that does not accept a stop
 needs `goetia daemon kill <id>` first; `sc.exe stop` fails the same way. A
-service someone else already marked for deletion is not disabled; if it will not
+service already marked for deletion is not disabled; if it will not
 stop, the error says so, and it is removed once it stops and its last handle
 closes. SCM can refuse to watch a service marked for deletion (measured: a
 re-arm that excludes `STOPPED`, on a `STOPPED` service), so `start`, `stop`,
@@ -2295,8 +2295,8 @@ does not start. A `stop` with `--timeout 0`, and the stop of
 `goetia daemon uninstall` stops the service first and refuses to
 delete it over the record, the same way and on a re-run too, while the record
 stands: it leaves the service stopped, disabled and not deleted, and says so.
-It has no option that deletes over the record; if you know the tree is gone,
-`sc.exe delete <id>` removes the service. Nothing else guards
+`goetia daemon uninstall --no-stop <id>` deletes it all the same, and leaves
+whatever of the command still runs. Nothing else guards
 against a possible survivor: a later `start`, `restart` or `sc start` launches a
 second copy beside it. `goetia daemon status` and `list` show such a service as `stopped`, and so they
 do one waiting out its `restart-delay`.
@@ -2581,8 +2581,8 @@ manager. It reads the installed artifact, so it works where the manifest is gone
 `uninstall` then removes the definition and everything that would start another run, sends nothing to a run in
 flight and waits for nothing of it. The caller may be the run itself, or a process it started. With several ids,
 `--no-stop` applies to each. With no run in flight it is a plain `uninstall`: it does all that `uninstall` does,
-so nothing is left behind for want of a run.
-On Windows `--no-stop` is built for a task and not yet for a service: a service refuses it, and nothing is changed.
+so nothing is left behind for want of a run. The one exception is a stopped Windows service whose command may still be
+running (see **Windows service** below).
 
 What is left while the run lives is the manager's to report, and goetia reports it as it is.
 
@@ -2729,6 +2729,25 @@ own exit and shows in no listing.
   install goes on.
 - `uninstall` needs elevation whatever account the task runs as. The flag was measured with a task that runs as
   SYSTEM only; the other accounts were not measured.
+
+**Windows service.** `uninstall --no-stop` of a service that has not stopped disables it, so neither SCM nor a `start`
+runs it again, and deletes it without sending a STOP. SCM keeps the service, marked for deletion, until it stops, and
+then removes it.
+
+- Until the service stops, `status` and `list` show it running and disabled, and an `install` of the id is refused.
+- `stop`, `kill` and `uninstall` without the flag work on it and end the run, which finishes the removal.
+- `start` fails with Windows' error 1058, though the service runs. `restart` stops the run, which finishes the removal,
+  and then fails, since nothing is left to start.
+- A stopped service whose shim recorded that the command may still be running is deleted too, and what still runs is
+  left. `uninstall` without the flag refuses it.
+- `uninstall --no-stop` does not wait for the machine-wide install lock while the service runs, so a program can run it
+  from its own shutdown, also when another `uninstall` is what stops the service. That `uninstall` then finishes the
+  removal. For a stopped service `--no-stop` takes the lock to remove the shim file.
+- The shim file of a `protocol: plain` service stays while the run uses it. An `uninstall` without the flag that
+  ends the run removes it. Once the run has ended by itself, an `uninstall` of the id removes it, and so does the next
+  `install` of a `protocol: plain` service.
+- The daemon's log files stay, as after any `uninstall`.
+- `uninstall` needs elevation, also when the service itself runs it. A service that runs as `LocalSystem` has it.
 
 ## Exit codes
 

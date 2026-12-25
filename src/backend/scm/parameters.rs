@@ -96,6 +96,15 @@ pub enum RegistryReadOutcome<T> {
     Read(T),
 }
 
+/// The `ImagePath` in a service's registry key: the command line SCM starts for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredImage {
+    pub command_line: String,
+    /// Whether SCM has marked the service for deletion. Nothing starts it again, and its record outlives it until its
+    /// last handle closes.
+    pub marked: bool,
+}
+
 /// The contents of a `Parameters` key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Parameters {

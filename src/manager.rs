@@ -85,9 +85,9 @@ pub trait ServiceManager {
     /// original manifest. `in_flight` is what it does with a run in flight:
     /// [`RunInFlight::Stop`] stops it first, and [`RunInFlight::Leave`] sends it nothing and waits for
     /// nothing of it (`goetia daemon uninstall --no-stop`). The definition and everything that would
-    /// start another run are removed either way. With no run in flight the two do the same, so a run
-    /// is never left for want of one. Which backends honour `Leave`, and what each leaves while the
-    /// run lives, is the README's "Uninstalling a daemon".
+    /// start another run are removed either way. With no run in flight the two do the same, except for a
+    /// stopped Windows service (below). Which backends honour `Leave`, and what each leaves while the run lives, is the
+    /// README's "Uninstalling a daemon".
     ///
     /// **systemd**: a run still in its start job gets a stand-in unit under `/run/systemd/system` (see
     /// `generate::standin`) so the reload does not end it; any other run is left as is. A foreign file at the
@@ -104,8 +104,13 @@ pub trait ServiceManager {
     /// **Windows task**: the task is disabled and deleted with no listing, hold or stop of a run. A run still
     /// going keeps its run records, the removal's marker and the shim file it uses until an `uninstall` or
     /// `install` of the id after it has ended, and an `install` of the id meanwhile (a task or a service) is
-    /// refused with [`Error::RunRecordsHeld`], registering nothing. A Windows service refuses `Leave`, with nothing
-    /// changed.
+    /// refused with [`Error::RunRecordsHeld`], registering nothing.
+    ///
+    /// **Windows service**: a service that has not stopped is disabled and deleted with no STOP. SCM keeps it, marked
+    /// for deletion, until it stops. Until then it reads as running and disabled, and an `install` of the id is
+    /// refused with [`Error::MarkedForDeletion`]. Its shim file is left for a later sweep. A stopped service whose shim
+    /// recorded that the command may still be running is deleted under `Leave`, and what still runs is left. `Stop`
+    /// refuses it.
     ///
     /// On Windows a `protocol: plain` service leaves shim files behind (see
     /// `EmbeddedStockShim`), and this removes the ones no other
