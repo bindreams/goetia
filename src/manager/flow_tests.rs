@@ -1520,6 +1520,30 @@ fn a_run_whose_marker_is_missing_is_a_note_and_its_real_exit() {
     assert!(!err.contains("nobody's"), "{err}");
 }
 
+/// A terminal shows both streams, so a line the output left open is ended before the error is returned.
+#[skuld::test]
+fn a_run_that_fails_ends_the_line_its_output_left_open() {
+    for (written, said) in [("progress 50%", "\n"), ("done\n", ""), ("", "")] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new();
+        fake.install(&a_task("nightly"), false).unwrap();
+        fake.seed_run_writes("nightly", &dir.path().join("job.log"), written);
+        fake.seed_run_wait_fails("nightly", || Error::RunUnrecorded {
+            id: "nightly".to_string(),
+            reason: "no record (seeded)".to_string(),
+            hints: Vec::new(),
+            source: None,
+        });
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let result = run_with(&fake, &Id::try_from("nightly").unwrap(), &mut out, &mut err);
+
+        assert!(matches!(result, Err(Error::RunUnrecorded { .. })), "{result:?}");
+        assert_eq!(String::from_utf8(out).unwrap(), written);
+        assert_eq!(String::from_utf8(err).unwrap(), said, "{written:?}");
+    }
+}
+
 /// The wait found no exit: its error is the result, and no note about a marker comes beside it.
 #[skuld::test]
 fn a_run_whose_exit_is_not_recorded_shows_no_marker_note() {

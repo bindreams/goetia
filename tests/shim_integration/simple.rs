@@ -164,8 +164,7 @@ fn uninstall_leaves_nothing(#[fixture(scm_group)] _group: &Group) {
 
     mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
 
-    let query = support::cmd::run("sc.exe", &["query", &id]);
-    assert!(!query.ok(), "service should no longer exist:\n{query}");
+    support::scm_wait::wait_for_record_gone(&id);
 
     let installed = mgr.list().expect("list");
     assert!(

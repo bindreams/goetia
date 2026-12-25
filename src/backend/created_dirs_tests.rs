@@ -1749,12 +1749,12 @@ fn a_directory_that_could_not_be_removed_is_described_by_how_it_was_made() {
 
     assert_eq!(
         undone,
-        "[WARNING] Could not remove /var/lib/app, which the failed install created: it holds a file.\n"
+        "[WARNING] Could not remove /var/lib/app, which the failed install created: it holds a file\n"
     );
     assert!(unplaced.contains("never put in place"), "{unplaced}");
     assert!(!unplaced.contains("failed install"), "{unplaced}");
     assert!(
-        unplaced.contains("/var/lib/app") && unplaced.ends_with("it holds a file.\n"),
+        unplaced.contains("/var/lib/app") && unplaced.ends_with("it holds a file\n"),
         "{unplaced}"
     );
 }
@@ -1770,7 +1770,7 @@ fn a_warning_escapes_the_paths_it_names() {
     assert_eq!(
         warning,
         format!(
-            "[WARNING] Could not remove {}, which the failed install created: it is in use.\n",
+            "[WARNING] Could not remove {}, which the failed install created: it is in use\n",
             r"/var/lib/a\u{a}error: b\u{1b}[2J"
         )
     );

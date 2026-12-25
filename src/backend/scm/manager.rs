@@ -42,8 +42,8 @@
 //! after the disable starts nothing; a disable that lands once an attempt has begun does not stop
 //! it, P23), stops whatever runs, including a start that had already begun, and only
 //! then closes the actor and deletes through a fresh `DELETE` handle. The stop never relies on an earlier observation: it
-//! is sent on a notification and, when SCM rejects it because the state changed, the state is read
-//! again. The service is not marked during the stop, so notifications keep working on it. A failure
+//! is sent on a notification or on the status an arm returns and, when SCM rejects it, the state is
+//! read again. A failure
 //! before the delete leaves the service in place and disabled, and re-running `uninstall` is the
 //! retry. A service that ran a shim file also has that file to clean up: `uninstall` holds the
 //! install lock, holds the host's process before the stop, waits for it after the delete, and then
@@ -1888,10 +1888,11 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// `RUNNING`, even for a disable 0.12-0.22 ms after the failure (1 of 8), and the status read right
 /// after the disable returns shows `START_PENDING` or `RUNNING` (P23: the status told all 168
 /// samples apart), which the settle loop waits out and stops. Once the start type is
-/// `SERVICE_DISABLED`, the wait in [`super::wait::settle_and_stop`] sends STOP on a notification. If
+/// `SERVICE_DISABLED`, the wait in [`super::wait::settle_and_stop`] sends STOP to a settled service. If
 /// a start had already begun, the wait lets it finish and then stops it. The service is not marked
 /// for deletion until then, so notifications work on it. With the wait actor closed and no other
-/// handle open, the delete removes the record at once (P12a). `Budget::Unbounded` throughout:
+/// handle open, SCM removes the record shortly after the delete, not necessarily before this returns
+/// (measured: up to 17 ms), so a call right after can still open it. `Budget::Unbounded` throughout:
 /// `uninstall` has no `--timeout`, and bounding the stop would turn a slow-stopping service into a
 /// failed uninstall where today it succeeds.
 ///
@@ -1996,7 +1997,8 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
     mut hold: Option<impl FnMut() -> Result<HoldOutcome<P>>>,
     end: impl FnOnce(P) -> std::result::Result<EndProcessOutcome<P>, ProcessWaitFailure>,
 ) -> Result<HoldOutcome<P>> {
-    // Taken again for each STOP the loop sends, so the one kept is the process that STOP is for.
+    // Taken again for each STOP the loop sends. A later hold that finds none, or is refused, keeps the earlier
+    // process, which may not have exited yet.
     let mut process = HoldOutcome::NoProcess;
     let settled = super::wait::settle_and_stop(actor, Budget::Unbounded.start(), answer.judges_stop_record(), |_| {
         let Some(hold) = hold.as_mut() else {
@@ -2004,11 +2006,11 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
         };
         match hold()? {
             HoldOutcome::Expired { .. } => unreachable!("an unbounded deadline never expires"),
-            held => {
-                process = held;
-                Ok(())
-            }
+            HoldOutcome::NoProcess => {}
+            HoldOutcome::Refused(_) if matches!(process, HoldOutcome::Held(_)) => {}
+            taken => process = taken,
         }
+        Ok(())
     });
     // A failed hold is goetia's own doing, not that of whoever marked the service.
     let settled = match settled {

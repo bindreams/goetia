@@ -341,7 +341,7 @@ fn every_rendering_of_an_unusable_entry_says_the_same() {
 
     let reasons = [
         (Reason::said("damaged"), "."),
-        // The library's words are its own.
+        // A text ending in the OS's words, or already in a period, gets none added.
         (Reason::failed(os("read", "/p", "denied")), ""),
         (Reason::around("scan (", os("read", "/p", "denied"), ")."), ""),
     ];

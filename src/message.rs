@@ -1,7 +1,7 @@
 //! A message goetia writes to stderr for a person: a labelled line, what belongs under it, and hints.
 //!
-//! [`Message`] is composed whole and written with one write, so that what another thread or program writes lands
-//! between two messages and not inside one. It takes its text through a [`Sink`], which escapes it.
+//! [`Message`] is composed whole and written with one `write_all`, so that goetia adds no seam inside a message. It
+//! takes its text through a [`Sink`], which escapes it.
 
 use std::fmt;
 use std::io;
@@ -102,8 +102,8 @@ impl Message {
         Message::of(label, &Pieces::new().text(text.into()))
     }
 
-    /// The message after a text that may share its terminal and, if `left_open`, did not end its line.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Where `left_open`, the output shown before this message has not ended its line, and may share the terminal: the
+    /// message starts with a line break.
     pub(crate) fn after_a_line(mut self, left_open: bool) -> Message {
         self.ends_a_line = left_open;
         self
@@ -210,22 +210,22 @@ pub(crate) fn style_notices(styling: impl FnOnce() -> Styling + Send + 'static) 
     NOTICES.set(styling);
 }
 
-/// Whether a notice about to be written to stderr is in colour.
-pub(crate) fn notice_styling() -> Styling {
-    NOTICES.get()
-}
-
-/// Writes `message` to this process's stderr. A failed write is ignored: `eprintln!` would panic on one, and no notice
-/// decides what goetia does.
+/// Writes `message` to this process's stderr, as [`notice_to`] does.
 pub(crate) fn notice(message: &Message) {
-    let _ = write_notice(&mut io::stderr(), notice_styling(), message);
+    notice_to(&mut io::stderr(), message);
 }
 
-/// Writes `message` to `out` with one write.
+/// Writes `message` to `out`, which is this process's stderr or stands for it. A failed write is ignored: `eprintln!`
+/// would panic on one, and no notice decides what goetia does.
+pub(crate) fn notice_to(out: &mut dyn io::Write, message: &Message) {
+    let _ = write_notice(out, NOTICES.get(), message);
+}
+
+/// Writes `message` to `out` with one `write_all`.
 pub(crate) fn write_notice(out: &mut dyn io::Write, styling: Styling, message: &Message) -> io::Result<()> {
     out.write_all(message.compose(styling).as_bytes())
 }
 
 #[cfg(test)]
 #[path = "message_tests.rs"]
-mod message_tests;
+pub(crate) mod message_tests;

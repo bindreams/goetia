@@ -81,8 +81,8 @@ impl<'a> About<'a> {
         }
     }
 
-    /// Writes what goes before the text of `e`, so that the line names the daemon once, claims a failure only where
-    /// one is established, and names the flag whose step it is.
+    /// Writes what goes before the text of `e`: `failed to <verb>` where `e` neither names the daemon nor leaves the
+    /// outcome open; else the flag of an `install` step, and the daemon's name where `e` lacks it.
     fn write_lead(&self, e: &Error, sink: &mut Sink) -> fmt::Result {
         let About { id, verb, flag } = self;
         let named = e.names_daemon(id);

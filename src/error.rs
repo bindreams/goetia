@@ -1381,8 +1381,9 @@ impl Error {
     /// Whether what [`report`](Error::report) writes up to its first `; then: ` names the daemon `id` as goetia names
     /// one, so that a line which says so too would name it twice. A variant that quotes something else (an account, a
     /// unit, a command) does not name a daemon, whatever that is called: only the free text of [`Os`](Error::Os) and
-    /// [`Step`](Error::Step), and of a context an OS failure is told in, is searched for the id. What a child, the OS
-    /// or a log says, and the [`hints`](Error::hints), never count.
+    /// [`Step`](Error::Step), of the note of a [`RequestInDoubt`](Error::RequestInDoubt), and of a context an OS
+    /// failure is told in, is searched for the id. What a child, the OS or a log says, and the
+    /// [`hints`](Error::hints), never count.
     ///
     /// Exhaustive on purpose, like [`is_indeterminate`](Error::is_indeterminate).
     #[cfg(feature = "cli")]
@@ -1434,6 +1435,7 @@ impl Error {
                 crate::spec::Protocol::Native => false,
             },
             Error::Os { what, .. } | Error::Step { what, .. } => report::quotes(what, id),
+            Error::RequestInDoubt { note, .. } => note.as_deref().is_some_and(|note| report::quotes(note, id)),
             Error::Kept(kept) => return kept.names_daemon(id),
             Error::Both { first, .. } => return first.names_daemon(id),
             Error::WithLogTail { failed, .. } => return failed.names_daemon(id),
@@ -1479,7 +1481,6 @@ impl Error {
             | Error::Interpolate { .. }
             | Error::Yaml(_)
             | Error::Blob { .. }
-            | Error::RequestInDoubt { .. }
             | Error::NoManager { .. }
             | Error::ElevationRequired { .. }
             | Error::UnsupportedPlatform { .. }
@@ -1759,8 +1760,8 @@ impl Error {
     }
 }
 
-/// One thing to do about an [`Error`]: a sentence, and the commands it names, if it says to run some. `Display` writes
-/// each command on a line of its own, indented.
+/// One thing to do about an [`Error`], and the commands it names, if it says to run some. `Display` writes the text as
+/// held, which may lack a capital or a period, and each command on a line of its own, indented.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hint<'a> {
     pub(crate) text: Cow<'a, str>,

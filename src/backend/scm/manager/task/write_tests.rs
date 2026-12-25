@@ -3796,8 +3796,8 @@ fn enable_of_a_task_still_shown_that_task_scheduler_calls_missing_fails() {
     fake.finish();
 }
 
-/// Under the marker ([`UNFINISHED_CHANGE`](crate::backend::scm::runs::UNFINISHED_CHANGE)) `enable` and `disable` refuse before the password is asked for, send
-/// nothing to Task Scheduler and leave the marker.
+/// Under the marker (`UNFINISHED_CHANGE`) `enable` and `disable` refuse before the password is asked for, send nothing to
+/// Task Scheduler and leave the marker.
 fn arming_is_refused_while_the_marker_stands(armed: bool) {
     let spec = task_spec(Some("30 3 * * *"));
     let (_dir, runs) = made_records();
