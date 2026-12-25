@@ -43,6 +43,7 @@ const ASK_UNASSESSABLE: &str = "whether the event was sent is unknown (fake)";
 const ASK_NOT_YET: &str = "the daemon has no console yet (fake)";
 const ASK_NO_CONSOLE: &str = "the daemon finished starting without a console (fake)";
 const ASK_UNTOLD: &str = "whether the daemon has finished starting is unknown (fake)";
+const ASK_OUT_OF_TIME: &str = "the bound had passed before the proxy was started";
 const ASK_READ_FAILED: &str = "the read of its start-up state failed (fake)";
 const ASK_FOUND_EXITED: &str = "the daemon had exited when cosca looked (fake)";
 const ASK_BESIDE_SENT: &str = "a check after the send failed (fake)";
@@ -104,6 +105,14 @@ pub(crate) fn ask_no_console() -> cosca::error::Error {
 pub(crate) fn ask_untold() -> cosca::error::Error {
     let read = cosca::error::Error::Io(io::Error::other(ASK_READ_FAILED));
     ask_unsupported(ASK_UNTOLD, Some(read))
+}
+
+pub(crate) fn ask_out_of_time() -> cosca::error::Error {
+    cosca::error::Error::TimedOut {
+        detail: ASK_OUT_OF_TIME.to_owned(),
+        members: Vec::new(),
+        source: None,
+    }
 }
 
 pub(crate) fn ask_beside_sent() -> cosca::error::Error {
@@ -202,6 +211,8 @@ pub(crate) enum AskReply {
     NoConsole,
     /// `NotSent`: an `Unsupported` whose source is a failed read of the daemon.
     Untold,
+    /// `NotSent`: a `TimedOut`, the call's bound having passed before its proxy was started.
+    OutOfTime,
     /// `NotSent`: an `Unassessable`. The daemon has exited with this code while the waiter's report of it lags.
     FoundExited(i32),
     /// `NotYet`: an `Unsupported` with no source, as for every `NotYet*` variant.
@@ -597,6 +608,8 @@ impl Spawned for Instance {
     fn send_kill_tree(&self) -> Result<(), cosca::error::Error> {
         self.count(Op::SendKillTree);
         self.record(ProcessCall::SendKillTree);
+        // By the time a tree is killed the waiter's report has come in, so a supervisor that never read the process ends.
+        self.proc.release_report();
         let reply = lock(&self.proc.state).send_kill_tree_replies.pop_front();
         self.kill_with("send_kill_tree", tree_kill_refused, reply)
     }
@@ -636,6 +649,7 @@ impl Spawned for Instance {
             AskReply::Io => (ask_io(), SendOutcome::NotSent),
             AskReply::NoConsole => (ask_no_console(), SendOutcome::NotSent),
             AskReply::Untold => (ask_untold(), SendOutcome::NotSent),
+            AskReply::OutOfTime => (ask_out_of_time(), SendOutcome::NotSent),
             AskReply::FoundExited(_) => {
                 let detail = ASK_FOUND_EXITED.to_owned();
                 let found = cosca::error::Error::Unassessable { detail, source: None };

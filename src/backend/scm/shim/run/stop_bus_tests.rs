@@ -7,8 +7,8 @@ use std::sync::mpsc;
 use super::*;
 use crate::backend::scm::shim::run::os::fake::{
     AskReply, Fake, FakeGuard, FakeProcess, KillReply, Op, ProcessCall, TreeWaitReply, WaitReply, WaiterEnd,
-    ask_beside_sent, ask_io, ask_may_have_started, ask_no_console, ask_not_yet, ask_unassessable, ask_untold,
-    tree_kill_refused, try_wait_failed, wait_failed, wait_failed_with_code, wait_tree_failed,
+    ask_beside_sent, ask_io, ask_may_have_started, ask_no_console, ask_not_yet, ask_out_of_time, ask_unassessable,
+    ask_untold, tree_kill_refused, try_wait_failed, wait_failed, wait_failed_with_code, wait_tree_failed,
 };
 use crate::backend::scm::shim::run::test_support::{
     assert_failures, assert_one_failure, began, fallback_refused_failure, supervisor, tree_refused_failure,
@@ -1890,6 +1890,27 @@ fn a_daemon_that_exited_while_it_was_asked_again_is_not_asked_a_third_time() {
     assert_eq!(fake.take_failures(), Vec::<String>::new());
 }
 
+/// The process is read before a daemon is told as never asked, too: one that exited by itself as its `timeout` ran out
+/// keeps its exit status, and is no failure.
+#[skuld::test]
+fn a_daemon_that_exited_as_the_timeout_ran_out_is_told_as_an_exit() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::NotYetAndExitedUnreported(3));
+
+    let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::ZERO)));
+
+    let WaitOutcome::Stopping(RootExit::Status(status)) = outcome else {
+        panic!("the exit's status was not kept");
+    };
+    assert_eq!(status.code(), Some(3));
+    assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    assert_eq!(
+        fake.take_infos(),
+        [format!("{}0s to exit", asking_prefix("Ctrl+C")), exited_unasked_line()]
+    );
+}
+
 /// An exit that cannot be read is told once for the stop, not once for every ask.
 #[skuld::test]
 fn an_exit_that_cannot_be_read_is_told_once_however_often_the_daemon_is_asked() {
@@ -2083,6 +2104,50 @@ fn an_ask_that_is_not_yet_possible_with_the_timeout_spent_is_not_asked_again() {
         [format!("{}0s to exit", asking_prefix("Ctrl+C"))],
         "a timeout that is spent leaves nothing to give"
     );
+}
+
+/// The same where the `timeout` runs out between the shim's check and cosca's: cosca then starts no proxy and says so.
+#[skuld::test]
+fn an_ask_that_the_spent_timeout_kept_from_being_made_is_told_as_never_asked() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::OutOfTime);
+
+    let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::ZERO)));
+
+    assert!(matches!(outcome, WaitOutcome::Stopping { .. }));
+    assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
+    assert_failures(
+        &fake.take_failures(),
+        ID,
+        &failure_line(format!(
+            "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked",
+            Chain(&ask_out_of_time())
+        )),
+    );
+    assert_eq!(fake.take_warnings(), Vec::<String>::new());
+    let _ = fake.take_infos();
+}
+
+/// Why the daemon was never asked is what the first ask answered, which says what to write in the manifest. A later ask
+/// that the end of the `timeout` kept from being made does not take its place.
+#[skuld::test]
+fn a_daemon_that_was_never_asked_is_told_with_the_first_answer() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::Untold).asking_always(AskReply::OutOfTime);
+
+    let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::from_millis(60))));
+
+    assert!(matches!(outcome, WaitOutcome::Stopping { .. }));
+    assert_failures(
+        &fake.take_failures(),
+        ID,
+        &failure_line(format!(
+            "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked{NO_CONSOLE_REMEDY}",
+            Chain(&ask_untold())
+        )),
+    );
+    let _ = fake.take_warnings();
+    let _ = fake.take_infos();
 }
 
 /// A `timeout` that runs out while the daemon is being asked again ends the asking, and the teardown follows. The

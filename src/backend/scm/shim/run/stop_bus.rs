@@ -734,9 +734,10 @@ impl Supervisor {
 
     /// Ask the daemon's tree to exit, then wait for the whole tree to exit within what is left of `timeout`.
     ///
-    /// The daemon's exit is read before every ask ([`Supervisor::find_gone`]: the process itself, or the waiter's
-    /// report when that read fails): one that has exited is neither asked (again) nor waited for. The first ask is
-    /// told in the log before it is made, so that the line comes before whatever the daemon does in answer.
+    /// The daemon's exit is read before every ask, and before the end of the asking ([`Supervisor::find_gone`]: the
+    /// process itself, or the waiter's report when that read fails): one that has exited is neither asked (again) nor
+    /// waited for. The first ask is told in the log before it is made, so that the line comes before whatever the daemon
+    /// does in answer.
     ///
     /// The wait for an ask's answer is bounded by what is left of `timeout`, and by [`ASK_CAP`]. A tree is waited for after any answer that
     /// may mean `ask` was sent, whether or not the root has exited since: a launcher that was sent it can leave a worker
@@ -759,15 +760,25 @@ impl Supervisor {
             mut unreadable_told,
         } = saw;
         let left = || timeout.map(|t| t.saturating_sub(seen.elapsed()));
+        let spent = || timeout.is_some_and(|t| seen.elapsed() >= t);
         let mut asking_told = false;
-        let mut told = false;
+        // The first answer to ask again on. A later one can be only that the `timeout` left no time to ask.
+        let mut unasked = None;
         let mut pace = REASK_PACE_FIRST;
         loop {
+            // Before the read, so that a daemon told as never asked was still running once its `timeout` was over.
+            let over = spent();
             if let Some(gone) = self.find_gone(child, id, &mut unreadable_told) {
                 if asking_told {
                     self.log.info(id, EXITED_UNASKED);
                 }
                 return gone.status;
+            }
+            if let Some(e) = &unasked
+                && over
+            {
+                self.log.failure(id, &never_asked(ask, e));
+                return None;
             }
             if !asking_told {
                 asking_told = true;
@@ -795,29 +806,26 @@ impl Supervisor {
                     self.log.failure(id, &could_not_ask(ask, &e));
                     return None;
                 }
+                // Once the `timeout` is over a next turn ends the asking, after its read of the process.
                 Ask::Again(e) => {
-                    if timeout.is_some_and(|t| seen.elapsed() >= t) {
-                        self.log.failure(id, &never_asked(ask, &e));
-                        return None;
-                    }
-                    if !told {
-                        told = true;
-                        self.log.warning(id, &not_asked_yet(ask, &e));
-                    }
-                    if self.bus.exited_within(left().map_or(pace, |left| left.min(pace))) {
-                        // A wait that failed is reported the same way, and told by its own failure line.
-                        if self.bus.exit_report().1.is_none() {
-                            self.log.info(id, EXITED_UNASKED);
+                    if !spent() {
+                        if unasked.is_none() {
+                            self.log.warning(id, &not_asked_yet(ask, &e));
                         }
-                        return None;
+                        if self.bus.exited_within(left().map_or(pace, |left| left.min(pace))) {
+                            // A wait that failed is reported the same way, and told by its own failure line.
+                            if self.bus.exit_report().1.is_none() {
+                                self.log.info(id, EXITED_UNASKED);
+                            }
+                            return None;
+                        }
+                        pace = grown_pace(pace);
+                        // Asked again after this pause, so the stop is still going on.
+                        if !spent() {
+                            on_progress();
+                        }
                     }
-                    pace = grown_pace(pace);
-                    if timeout.is_some_and(|t| seen.elapsed() >= t) {
-                        self.log.failure(id, &never_asked(ask, &e));
-                        return None;
-                    }
-                    // Asked again after this pause, so the stop is still going on.
-                    on_progress();
+                    unasked.get_or_insert(e);
                 }
             }
         }
@@ -928,10 +936,12 @@ fn judge_outcome(answer: Result<(), AskError>) -> Ask {
 }
 
 /// Whether the error of an ask that was not sent is one that a later ask can be without, though cosca's outcome does
-/// not say so. It is read from whether the `Unsupported` has a source, which means the opposite for the two asks.
+/// not say so. Of an `Unsupported` it is read from whether that has a source, which means the opposite for the two asks.
 fn asking_again_can_help(ask: AskWith, e: &cosca::error::Error) -> bool {
-    use cosca::error::Error::Unsupported;
+    use cosca::error::Error::{TimedOut, Unsupported};
     match ask {
+        // The ask's bound had passed before cosca started its proxy. The loop ends there if it was the `timeout`.
+        AskWith::Console(_) if matches!(e, TimedOut { .. }) => true,
         // The source is the failed read of whether the daemon has finished starting. A 32-bit daemon right after its
         // start answers it, a 64-bit one in the middle of its exit can, and a 32-bit program with no console always does.
         AskWith::Console(_) => matches!(e, Unsupported { source: Some(_), .. }),
