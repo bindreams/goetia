@@ -16,6 +16,7 @@ use crate::manager::budget::Deadline;
 /// Whether the service `id`, which SCM has open, is one an install finds installed: `false` for one that is `marked`
 /// for deletion and stopped, which is as good as gone. A marked one in any other state is
 /// [`Error::MarkedForDeletion`]: its record stays until it stops. `state` is read only for a marked service.
+#[allow(dead_code)]
 pub(super) fn stands(id: &str, marked: bool, state: impl FnOnce() -> Result<ServiceState>) -> Result<bool> {
     if !marked {
         return Ok(true);
@@ -79,6 +80,34 @@ fn create_once_gone<T>(
         }
     }
 }
+
+#[derive(Debug)]
+#[allow(dead_code)]
+pub(super) enum Record<S> {
+    Absent,
+    Dead,
+    Standing { service: S, marked: bool },
+}
+
+#[allow(dead_code)]
+impl<S> Record<S> {
+    fn of(service: S, _marked: bool, _state: impl FnOnce(&S) -> Result<ServiceState>) -> Result<Self> {
+        Ok(Record::Standing { service, marked: false })
+    }
+}
+
+#[allow(dead_code)]
+fn clear_once_gone<S>(
+    _id: &str,
+    mut look: impl FnMut() -> Result<Record<S>>,
+    _waiting: impl FnOnce(),
+    _again: impl FnMut() -> bool,
+) -> Result<bool> {
+    look().map(|_| true)
+}
+
+#[allow(dead_code)]
+fn say_waiting(_id: &str, _out: &mut impl std::io::Write) {}
 
 #[cfg(test)]
 #[path = "marked_tests.rs"]

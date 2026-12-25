@@ -16,24 +16,36 @@ const ALL_STATES: [ServiceState; 7] = [
 
 #[skuld::test]
 fn a_service_that_is_not_marked_stands_and_its_state_is_not_read() {
-    let stands = stands("x", false, || panic!("the state was read"));
+    let record = Record::of(7, false, |_| panic!("the state was read"));
 
-    assert!(stands.expect("a service nothing deleted"));
+    assert!(
+        matches!(
+            record,
+            Ok(Record::Standing {
+                service: 7,
+                marked: false
+            })
+        ),
+        "{record:?}"
+    );
 }
 
 #[skuld::test]
-fn a_marked_service_is_gone_once_it_is_stopped_and_refuses_an_install_until_then() {
+fn a_marked_service_is_dead_once_it_is_stopped() {
     for state in ALL_STATES {
-        let answer = stands("x", true, || Ok(state));
+        let record = Record::of(7, true, |_| Ok(state));
 
         match state {
-            ServiceState::Stopped => assert!(!answer.expect("a stopped service is no failure")),
+            ServiceState::Stopped => assert!(matches!(record, Ok(Record::Dead)), "{record:?}"),
             _ => assert!(
                 matches!(
-                    &answer,
-                    Err(Error::MarkedForDeletion { id, kept_by: RecordHolder::Service }) if id == "x"
+                    record,
+                    Ok(Record::Standing {
+                        service: 7,
+                        marked: true
+                    })
                 ),
-                "{state:?}: {answer:?}"
+                "{state:?}: {record:?}"
             ),
         }
     }
@@ -41,9 +53,94 @@ fn a_marked_service_is_gone_once_it_is_stopped_and_refuses_an_install_until_then
 
 #[skuld::test]
 fn a_marked_service_whose_state_cannot_be_read_is_neither_there_nor_gone() {
-    let answer = stands("x", true, || Err(Error::blob("unreadable")));
+    let record = Record::of(7, true, |_| Err(Error::blob("unreadable")));
 
-    assert!(matches!(answer, Err(Error::Blob { .. })), "{answer:?}");
+    assert!(matches!(record, Err(Error::Blob { .. })), "{record:?}");
+}
+
+/// What [`clear_once_gone`] makes of `looks` that find these in turn, and of `again` that gives these; with how often
+/// it said that it waits. An answer not stated fails the test, and so does one not used.
+fn waited(looks: Vec<Result<Record<()>>>, again: Vec<bool>) -> (Result<bool>, usize) {
+    let (mut looks, mut again) = (looks.into_iter(), again.into_iter());
+    let mut said = 0;
+    let clear = clear_once_gone(
+        "x",
+        || looks.next().expect("a stated look"),
+        || said += 1,
+        || again.next().expect("a stated `again`"),
+    );
+    assert_eq!((looks.count(), again.count()), (0, 0), "answers that were not used");
+    (clear, said)
+}
+
+const STANDING: Record<()> = Record::Standing {
+    service: (),
+    marked: false,
+};
+
+#[skuld::test]
+fn an_id_with_no_service_is_clear_at_once() {
+    let (clear, said) = waited(vec![Ok(Record::Absent)], vec![]);
+
+    assert_eq!((clear.expect("nothing failed"), said), (true, 0));
+}
+
+/// The id is read again: what was read before the wait may be old.
+#[skuld::test]
+fn a_dead_service_is_waited_for_and_then_the_id_is_read_again() {
+    let looks = vec![Ok(Record::Dead), Ok(Record::Dead), Ok(Record::Absent)];
+
+    let (clear, said) = waited(looks, vec![true, true]);
+
+    assert_eq!((clear.expect("nothing failed"), said), (false, 1));
+}
+
+#[skuld::test]
+fn a_dead_service_that_stays_until_the_limit_is_an_error() {
+    let (clear, said) = waited(vec![Ok(Record::Dead), Ok(Record::Dead)], vec![true, false]);
+
+    assert!(
+        matches!(
+            &clear,
+            Err(Error::MarkedForDeletion { id, kept_by: RecordHolder::Handle }) if id == "x"
+        ),
+        "{clear:?}"
+    );
+    assert_eq!(said, 1);
+}
+
+#[skuld::test]
+fn a_look_that_fails_ends_the_wait() {
+    let failed = || Err(Error::blob("unreadable"));
+
+    let (first, _) = waited(vec![failed()], vec![]);
+    let (later, _) = waited(vec![Ok(Record::Dead), failed()], vec![true]);
+
+    assert!(matches!(first, Err(Error::Blob { .. })), "{first:?}");
+    assert!(matches!(later, Err(Error::Blob { .. })), "{later:?}");
+}
+
+#[skuld::test]
+fn a_service_that_stands_is_not_waited_for_but_read_again() {
+    let (first, said_first) = waited(vec![Ok(STANDING)], vec![]);
+    let (later, said_later) = waited(vec![Ok(Record::Dead), Ok(STANDING)], vec![true]);
+
+    assert_eq!((first.expect("nothing failed"), said_first), (false, 0));
+    assert_eq!((later.expect("nothing failed"), said_later), (false, 1));
+}
+
+#[skuld::test]
+fn the_wait_names_the_old_service_and_ignores_a_closed_stderr() {
+    let mut out = Vec::new();
+
+    say_waiting("x", &mut out);
+    // No room: every write fails.
+    say_waiting("x", &mut [0u8; 0].as_mut_slice());
+
+    assert_eq!(
+        String::from_utf8(out).expect("text"),
+        "waiting for Windows to finish removing the old service `x`\n"
+    );
 }
 
 fn refused(code: u32) -> windows_service::Result<u32> {
