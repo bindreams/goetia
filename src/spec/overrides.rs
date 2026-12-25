@@ -35,7 +35,7 @@ use serde::{Deserialize, Deserializer};
 
 use super::BackendKind;
 use super::field::Field;
-use super::raw::{EnvVisitor, RawSpec};
+use super::raw::{EnvVisitor, RawSpec, windows_env_name};
 use super::stop_action::{RawStopAction, deserialize_stop_action};
 use super::user::{RawUser, deserialize_user};
 
@@ -190,9 +190,9 @@ impl RawSpec {
         let mut env = self.env.clone();
         if let Some(ovr_env) = &ovr.env {
             if backend == BackendKind::Scm {
-                // Windows holds one variable for names that differ only in case: `raw.rs`'s folding.
-                let replaced: BTreeSet<String> = ovr_env.keys().map(|name| name.to_lowercase()).collect();
-                env.retain(|name, _| !replaced.contains(&name.to_lowercase()));
+                // Windows holds one variable for names that differ only in case.
+                let replaced: BTreeSet<String> = ovr_env.keys().map(|name| windows_env_name(name)).collect();
+                env.retain(|name, _| !replaced.contains(&windows_env_name(name)));
             }
             env.extend(ovr_env.iter().map(|(k, v)| (k.clone(), v.clone())));
         }

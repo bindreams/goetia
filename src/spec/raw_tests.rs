@@ -1,4 +1,4 @@
-use super::RawSpec;
+use super::{RawSpec, windows_env_name};
 
 fn parse(yaml: &str) -> Result<RawSpec, yaml_serde::Error> {
     RawSpec::parse(yaml)
@@ -359,6 +359,34 @@ env:
 ";
     let spec = parse(yaml).expect("distinct keys should parse");
     assert_eq!(spec.env.len(), 4);
+}
+
+/// Pairs of names, and whether Windows holds one variable for both.
+const ENV_NAMES: [(&str, &str, bool); 6] = [
+    ("Path", "PATH", true),
+    ("straße", "STRAẞE", false),
+    ("straße", "STRASSE", false),
+    ("ΟΔΟΣ", "οδος", true),
+    ("οδοσ", "οδος", true),
+    ("Ä", "ä", true),
+];
+
+#[skuld::test]
+fn env_names_are_compared_as_windows_compares_them() {
+    for (a, b, same) in ENV_NAMES {
+        assert_eq!(windows_env_name(a) == windows_env_name(b), same, "{a} {b}");
+    }
+}
+
+/// `Command` keys its variables with Windows's own comparison.
+#[cfg(windows)]
+#[skuld::test]
+fn windows_compares_the_env_names_so() {
+    for (a, b, same) in ENV_NAMES {
+        let mut command = std::process::Command::new("unused");
+        command.env(a, "1").env(b, "2");
+        assert_eq!(command.get_envs().count() == 1, same, "{a} {b}");
+    }
 }
 
 #[skuld::test]
