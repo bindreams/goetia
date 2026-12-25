@@ -618,7 +618,7 @@ fn a_left_request_whose_tree_kill_fails_says_so() {
         "{warning}"
     );
     assert!(
-        !warning.ends_with("failed: \n"),
+        warning.contains("is not supported on"),
         "the tree's failure is named: {warning}"
     );
 }

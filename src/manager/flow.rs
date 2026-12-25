@@ -15,7 +15,7 @@ use crate::backend::{
 use crate::decide::{self, ExternalConfig, Outcome, Ownership};
 use crate::error::{Error, Reason, Result};
 use crate::manager::{Budget, Exit, Installed, State, Status, Step, output};
-use crate::message::{Message, notice_styling, write_notice};
+use crate::message::{Message, notice_to};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
 // Ownership ===========================================================================================================
@@ -318,10 +318,10 @@ impl<S> Plan<S> {
     }
 }
 
-/// Writes `warning`, if any, to `err`. A failed write is ignored: it fails nothing the install does.
+/// Writes `warning`, if any, to `err`.
 fn warn(warning: Option<Message>, err: &mut dyn Write) {
     if let Some(warning) = warning {
-        let _ = write_notice(err, notice_styling(), &warning);
+        notice_to(err, &warning);
     }
 }
 

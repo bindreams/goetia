@@ -677,7 +677,7 @@ fn a_run_in_flight_is_waited_for_and_the_run_starts_over() {
     assert_eq!(run.wait().expect("the exit"), Exit::Code(0));
 }
 
-/// A note that cannot be written does not end the run: it is a warning, and the wait goes on.
+/// A notice that cannot be written does not end the run.
 #[skuld::test]
 fn a_note_that_cannot_be_written_does_not_end_the_run() {
     let mut scheduled = Held::new(0);

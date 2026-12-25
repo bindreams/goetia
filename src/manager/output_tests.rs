@@ -252,7 +252,10 @@ fn a_truncated_file_is_noted_and_read_from_its_start() {
 #[skuld::test]
 fn a_notice_after_an_open_line_of_the_log_starts_a_line_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
-    for (name, marker, head) in [("plain.log", None, ""), ("marked.log", Some(marker("ours")), "goetia-run ours\n")] {
+    for (name, marker, head) in [
+        ("plain.log", None, ""),
+        ("marked.log", Some(marker("ours")), "goetia-run ours\n"),
+    ] {
         let path = dir.path().join(name);
         append(&path, &format!("{head}progress 50%"));
         let mut streaming = Streaming::start(OutputSource::LogFile {
@@ -271,6 +274,28 @@ fn a_notice_after_an_open_line_of_the_log_starts_a_line_of_its_own() {
         streaming.shows("progress 50%c\n");
         streaming.ends().unwrap();
     }
+}
+
+/// The first notice ended the open line, so the second needs no line break, until the output leaves one open again.
+#[skuld::test]
+fn an_open_line_is_ended_once() {
+    let (mut shown, mut said) = (Vec::new(), Vec::new());
+    let mut out = RunOutput::new(&mut shown);
+    let notice = |text: &str| Message::said(Label::Info, text);
+
+    show(&mut out, b"done\n").unwrap();
+    note(&mut out, &mut said, notice("one"));
+    show(&mut out, b"50%").unwrap();
+    note(&mut out, &mut said, notice("two"));
+    note(&mut out, &mut said, notice("three"));
+    show(&mut out, b"60%").unwrap();
+    note(&mut out, &mut said, notice("four"));
+
+    assert_eq!(
+        String::from_utf8(said).unwrap(),
+        "[INFO] One.\n\n[INFO] Two.\n[INFO] Three.\n\n[INFO] Four.\n"
+    );
+    assert_eq!(shown, b"done\n50%60%");
 }
 
 #[skuld::test]
@@ -353,7 +378,7 @@ fn marked(path: PathBuf, offset: u64, inv: &str) -> OutputSource {
 fn no_marker_note(path: &Path) -> String {
     format!(
         "[INFO] The output of this run is not shown: its marker line is not in {}. The run ended before it wrote that \
-         line, or the file was emptied or replaced.\n",
+         line, or the file was emptied or replaced after the run began.\n",
         path.display()
     )
 }

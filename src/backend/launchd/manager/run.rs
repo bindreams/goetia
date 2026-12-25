@@ -83,7 +83,7 @@ use crate::backend::launchd::state::{Evidence, Launch, Then, exit_of, launch_of,
 use crate::backend::{OutputSource, RunHandle};
 use crate::error::{Error, Result, StartDoubt};
 use crate::manager::{Budget, Exit, Step, flow, output};
-use crate::message::{Label, Message, notice_styling, write_notice};
+use crate::message::{Label, Message, notice_to};
 use crate::spec::Id;
 
 /// A run of a task that [`Launchd::begin_task_run`] resumed: the process it is, watched.
@@ -356,8 +356,7 @@ impl Attempt<'_> {
     /// interrupt. `None`: it has ended, and another pass is to be made.
     fn wait_for_exit(&mut self, registered: Registered) -> Result<Option<Run>> {
         let id = self.id;
-        // The run does not depend on it, so a failed write is ignored.
-        let _ = write_notice(self.err, notice_styling(), &waiting_notice(id));
+        notice_to(self.err, &waiting_notice(id));
         match registered.exit().map_err(|e| stranded_hold(id, e))? {
             Woke::Interrupted(interrupts) => Err(stranded_hold(
                 id,

@@ -85,7 +85,7 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
 }
 
 /// What an uninstall says on stderr when its removal of the run records has to wait, each time the path it
-/// waits for changes: the manager has no channel for a notice, so it is said as its warnings are.
+/// waits for changes: the manager has no channel for a notice, so it goes to stderr.
 fn waiting_for_records(waits_for: &Path, kind: PauseKind) {
     notice(&wait_note(waits_for, kind));
 }

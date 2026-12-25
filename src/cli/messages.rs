@@ -81,8 +81,8 @@ impl<'a> About<'a> {
         }
     }
 
-    /// Writes what goes before the text of `e`, so that the line names the daemon once, claims a failure only where
-    /// one is established, and names the flag whose step it is.
+    /// Writes what goes before the text of `e`: `failed to <verb>` where `e` neither names the daemon nor leaves the
+    /// outcome open; else the flag of an `install` step, and the daemon's name where `e` lacks it.
     fn write_lead(&self, e: &Error, sink: &mut Sink) -> fmt::Result {
         let About { id, verb, flag } = self;
         let named = e.names_daemon(id);
@@ -111,8 +111,13 @@ pub(crate) fn print_labeled(
     }));
 }
 
-/// Writes the report of `e` to `err` as an error, which `about` leads. A log tail `e` carries is under it.
+/// Writes [`error_message`] to `err`.
 pub(crate) fn print_error(err: &mut EscapedStream<'_>, about: Option<About<'_>>, e: &Error) {
+    let _ = err.write_message(&error_message(about, e));
+}
+
+/// The report of `e` as an error, which `about` leads. A log tail `e` carries is under it.
+pub(crate) fn error_message(about: Option<About<'_>>, e: &Error) -> Message {
     let mut message = Message::new(Label::Error, |sink| {
         if let Some(about) = about {
             about.write_lead(e, sink)?;
@@ -122,7 +127,7 @@ pub(crate) fn print_error(err: &mut EscapedStream<'_>, about: Option<About<'_>>,
     if let Some(log) = e.log_tail() {
         push_log_tail(&mut message, log);
     }
-    let _ = err.write_message(&message);
+    message
 }
 
 #[cfg(test)]

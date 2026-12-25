@@ -862,7 +862,12 @@ fn a_marker_journalled_before_the_starting_entry_is_found() {
     let mut out = Vec::new();
 
     output
-        .stream(&mut out, &mut Vec::new(), &ended, &AtomicBool::new(true))
+        .stream(
+            &mut RunOutput::new(&mut out),
+            &mut Vec::new(),
+            &ended,
+            &AtomicBool::new(true),
+        )
         .expect("the stream");
 
     assert_eq!(String::from_utf8(out).unwrap(), "out\n");
@@ -888,7 +893,12 @@ fn an_empty_journal_is_followed_for_the_output_from_its_start() {
     drop(end);
 
     output
-        .stream(&mut Vec::new(), &mut Vec::new(), &ended, &AtomicBool::new(true))
+        .stream(
+            &mut RunOutput::new(&mut Vec::new()),
+            &mut Vec::new(),
+            &ended,
+            &AtomicBool::new(true),
+        )
         .expect("the stream");
 
     assert_eq!(journal.followed()[1], (stdout_query("x.service"), None));
@@ -933,7 +943,12 @@ fn streamed(output: JournalOutput, exit_recorded: bool) -> (Result<()>, Vec<u8>,
     let (end, ended) = crossbeam_channel::bounded::<()>(0);
     drop(end);
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let result = output.stream(&mut out, &mut err, &ended, &AtomicBool::new(exit_recorded));
+    let result = output.stream(
+        &mut RunOutput::new(&mut out),
+        &mut err,
+        &ended,
+        &AtomicBool::new(exit_recorded),
+    );
     (result, out, String::from_utf8(err).unwrap())
 }
 
@@ -1225,9 +1240,9 @@ fn no_marker_after_the_end_is_a_note_and_nothing_else() {
     assert_eq!(
         said,
         "[INFO] The output of this run is not shown: its marker line is not in the journal.\n\
-         Hint: On systemd 255.0, update to 255.1 or newer.\n\
-         Hint: Journald drops lines above its rate limit: to lift it for the whole host, set `RateLimitBurst=0` under \
-         `[Journal]` in a journald.conf.d drop-in and restart systemd-journald.\n"
+         Hint: On systemd 255.0, `journalctl` can skip that line: update to 255.1 or newer.\n\
+         Hint: Journald drops a unit's lines above its rate limit: to lift it for the whole host, set \
+         `RateLimitBurst=0` under `[Journal]` in a journald.conf.d drop-in and restart systemd-journald.\n"
     );
     assert_eq!(
         journal.syncs(),
@@ -1452,8 +1467,12 @@ fn a_failed_write_ends_the_stream_with_nothing_more_read() {
     let (end, ended) = crossbeam_channel::bounded::<()>(0);
     drop(end);
 
-    let result =
-        output_over(Arc::new(journal.clone())).stream(&mut Refuses, &mut Vec::new(), &ended, &AtomicBool::new(true));
+    let result = output_over(Arc::new(journal.clone())).stream(
+        &mut RunOutput::new(&mut Refuses),
+        &mut Vec::new(),
+        &ended,
+        &AtomicBool::new(true),
+    );
 
     let e = result.expect_err("the line was refused");
     assert!(e.report().to_string().contains("sink refused"), "{}", e.report());
