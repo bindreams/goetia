@@ -1262,7 +1262,24 @@ fn report_of_a_rejected_password_names_what_works() {
         service: "frpc".to_owned(),
         source: source("logon failure"),
     };
+    let no_account = Error::ServiceLogonFailed {
+        service: "frpc".to_owned(),
+        source: Box::new(Error::Diagnosed {
+            finding: Finding::AccountNotFound {
+                account: AccountKey::Name("ghost".to_owned()),
+            },
+            code: None,
+            refusal: Box::new(Error::RawOs {
+                os: std::io::Error::from_raw_os_error(1069),
+            }),
+        }),
+    };
     for (rejected, said) in [
+        (
+            no_account,
+            "failed to start the service `frpc`: user `ghost` was not found on this machine. (os error 1069). If the \
+             account was deleted, create it and install the daemon again, or give the daemon another `user:`",
+        ),
         (
             task,
             "failed to register the task `nightly`: wrong password. The account rejected the password. If the \

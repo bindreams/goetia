@@ -94,6 +94,7 @@
 //! reach `CreateServiceW`/`ChangeServiceConfigW` for one that needs none —
 //! Windows rejects a password outright for those accounts.
 
+mod cause;
 pub(in crate::backend::scm) mod identity;
 pub(in crate::backend::scm) mod registry;
 mod service_log;
@@ -125,6 +126,7 @@ use windows_sys::Win32::System::Services::{
 };
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
+pub(super) use self::cause::Runs;
 use self::identity::{Answer, DaemonAccount};
 use self::registry::RegistryReadOutcome;
 use self::service_log::LogMark;
@@ -159,10 +161,14 @@ use crate::backend::{
 };
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{Error, PromptAbsence, Reason, Result, StartAccount, carried_composite, os_error_in, target_failed};
+use crate::diagnose::StartCode;
+use crate::error::{
+    AccountKey, BoxError, Error, Finding, PromptAbsence, Reason, Result, StartAccount, carried_composite, os_error_in,
+    target_failed,
+};
 use crate::manager::budget::{self, Deadline};
 use crate::manager::log_tail::with_log;
-use crate::manager::{Budget, DaemonStatus, Installed, RunInFlight, State, Status, Step};
+use crate::manager::{Budget, DaemonStatus, Exit, Installed, RunInFlight, State, Status, Step};
 use crate::shim::HostCommand;
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, Protocol, User};
 
@@ -292,6 +298,18 @@ impl Scm {
                 None => prompt.forget_every(),
             }
         }
+    }
+
+    /// After SCM refused to log on the account of service `id`: forgets the prompt's answer for it
+    /// ([`Self::forget_refused`]), and gives the account if it does not exist.
+    fn logon_refused(&self, id: &Id) -> Option<AccountKey> {
+        let account = configured_account_sid(id);
+        let missing = match &account {
+            Err(Error::AccountLookup { what, .. }) => what.missing().cloned(),
+            _ => None,
+        };
+        self.forget_refused(|| identity::known_account(account));
+        missing
     }
 
     /// Asks the prompt for the password of the account a hosted install of `spec` as `desired` registers, before the
@@ -716,11 +734,12 @@ impl Scm {
             .waits()
             .then(|| LogMark::of_service(snapshot.id().as_str(), snapshot.blob().ok(), program_data(), deadline));
         let answer = runs_a_shim(&snapshot);
+        let runs = Runs::of(&snapshot);
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
             .map_err(|e| Error::os(format!("open `{id}` to start it"), e))?;
-        start_on(&mut actor, &id, budget, deadline, &answer, || {
-            self.forget_refused(|| configured_account_sid(&id))
+        start_on(&mut actor, &id, budget, deadline, &answer, &runs, || {
+            self.logon_refused(&id)
         })
         .map_err(|failed| match mark {
             Some(mark) => with_log(failed, || mark.since(deadline)),
@@ -732,10 +751,11 @@ impl Scm {
     /// `ERROR_SERVICE_ALREADY_RUNNING` is a refusal here, since a `type:
     /// simple` service reads `RUNNING` until its shim has taken the stop.
     fn service_request_start_after_stop(&self, snapshot: ScmSnapshot) -> Result<()> {
+        let runs = Runs::of(&snapshot);
         let id = snapshot.into_id();
         let mut actor = super::wait::SystemScmActor::open(id.as_str())
             .map_err(|e| Error::os(format!("open `{id}` to start it"), e))?;
-        start_after_stop_on(&mut actor, &id, || self.forget_refused(|| configured_account_sid(&id)))
+        start_after_stop_on(&mut actor, &id, &runs, || self.logon_refused(&id))
     }
 
     /// With a wait, holds the service's process before the STOP, and once SCM reports the service
@@ -1150,30 +1170,37 @@ pub(crate) fn read_spec_blob(id: &str) -> Result<Option<Blob>> {
 /// The wait of `start` once SCM is open: a request alone without a budget to wait with, otherwise
 /// [`start_via_notify`](super::wait::start_via_notify) in the vocabulary `answer` ([`runs_a_shim`])
 /// gives it. A start SCM refuses because the account cannot log on is [`Error::ServiceLogonFailed`], after
-/// `refused`, which forgets the prompt's answer for the account ([`Scm::forget_refused`]). A service that stopped
-/// before it ran, or whose start SCM tried and failed, is [`Error::NotStarted`] over what SCM says ([`FailedStart`]).
+/// `refused`, which forgets the prompt's answer for the account and gives the account if there is none
+/// ([`Scm::logon_refused`]). A service that stopped before it ran, or whose start SCM tried and failed, is
+/// [`Error::NotStarted`] over what SCM says ([`FailedStart`]). `runs` is looked at for the cause of either.
 pub(super) fn start_on<A: super::wait::ScmActor>(
     actor: &mut A,
     id: &Id,
     budget: Budget,
     deadline: Deadline,
     answer: &ShimAnswer,
-    refused: impl FnOnce(),
+    runs: &Runs,
+    refused: impl FnOnce() -> Option<AccountKey>,
 ) -> Result<()> {
     if !budget.waits() {
         // Request-only: `StartServiceW` and return, arming no wait at
         // all. `Ok(())` then means the request was accepted and nothing
         // more, per the trait doc comment.
-        return super::wait::request_start(actor).map_err(|e| start_refused(id, e, refused));
+        return super::wait::request_start(actor).map_err(|e| start_refused(id, e, runs, refused));
     }
     let unreadable = answer.blob_error.clone();
     let waited = super::wait::start_via_notify(actor, deadline, answer.kind).map_err(|e| {
-        let failed = match carried_composite::<FailedStart>(&e) {
-            Some(_) => Error::NotStarted {
+        let failed = match carried_composite::<FailedStart>(&e).map(|failed| failed.code(answer.kind)) {
+            Some(code) => Error::NotStarted {
                 id: id.to_string(),
-                account: StartAccount::Manager(Box::new(Error::RawOs { os: e })),
+                account: StartAccount::Manager(Box::new(
+                    match code.and_then(|code| Some((runs.cause(code, None)?, code))) {
+                        Some((finding, code)) => diagnosed(finding, code, e),
+                        None => Error::RawOs { os: e },
+                    },
+                )),
             },
-            None => start_refused(id, e, refused),
+            None => start_refused(id, e, runs, refused),
         };
         failed_start(id, failed, answer.kind, unreadable.clone())
     })?;
@@ -1193,21 +1220,42 @@ pub(super) fn start_on<A: super::wait::ScmActor>(
 pub(super) fn start_after_stop_on<A: super::wait::ScmActor>(
     actor: &mut A,
     id: &Id,
-    refused: impl FnOnce(),
+    runs: &Runs,
+    refused: impl FnOnce() -> Option<AccountKey>,
 ) -> Result<()> {
-    super::wait::request_start_after_stop(actor).map_err(|e| start_refused(id, e, refused))
+    super::wait::request_start_after_stop(actor).map_err(|e| start_refused(id, e, runs, refused))
 }
 
 /// `e`, a failed start of `id`, as goetia's error. A logon refusal also calls `refused` ([`start_on`]).
-fn start_refused(id: &Id, e: std::io::Error, refused: impl FnOnce()) -> Error {
-    if e.raw_os_error() == Some(ERROR_SERVICE_LOGON_FAILED as i32) {
-        refused();
-        Error::ServiceLogonFailed {
+fn start_refused(id: &Id, e: std::io::Error, runs: &Runs, refused: impl FnOnce() -> Option<AccountKey>) -> Error {
+    let code = e.raw_os_error();
+    let logon = code == Some(ERROR_SERVICE_LOGON_FAILED as i32);
+    let missing_account = logon.then(refused).flatten();
+    let cause = code
+        .map(StartCode::StartService)
+        .and_then(|code| Some((runs.cause(code, missing_account)?, code)));
+    let source: BoxError = match cause {
+        Some((finding, code)) => Box::new(diagnosed(finding, code, e)),
+        None => Box::new(e),
+    };
+    match logon {
+        true => Error::ServiceLogonFailed {
             service: id.to_string(),
-            source: Box::new(e),
-        }
-    } else {
-        Error::os(format!("start `{id}`"), e)
+            source,
+        },
+        false => Error::os(format!("start `{id}`"), source),
+    }
+}
+
+/// `e`, a start that failed with `code`, with the cause of it.
+fn diagnosed(finding: Finding, code: StartCode, e: std::io::Error) -> Error {
+    Error::Diagnosed {
+        finding,
+        code: match code {
+            StartCode::Shim(code) => Some(Exit::Code(code as i32)),
+            _ => None,
+        },
+        refusal: Box::new(Error::RawOs { os: e }),
     }
 }
 
@@ -1370,14 +1418,13 @@ fn registered_account_sid(cfg: &ServiceConfig) -> Result<Option<Sid>> {
     identity::known_account(identity::service_account_sid(registered_account(cfg).as_deref(), None))
 }
 
-/// [`registered_account_sid`] of service `id` as SCM has it configured now. Its `None` (a deleted account) names no
-/// account that refused, so [`Scm::forget_refused`] forgets every answer.
-fn configured_account_sid(id: &Id) -> Result<Option<Sid>> {
+/// The SID of the account service `id` is configured for now. An account that does not exist is an error that says so.
+fn configured_account_sid(id: &Id) -> Result<Sid> {
     let (_scm, service) = open_existing(id, "read the account of", ServiceAccess::QUERY_CONFIG)?;
     let cfg = service
         .query_config()
         .map_err(|e| to_error(&format!("query configuration for `{id}`"), e))?;
-    registered_account_sid(&cfg)
+    identity::service_account_sid(registered_account(&cfg).as_deref(), None)
 }
 
 fn read_failure_actions(service: &Service, name: &str) -> Result<Option<GenFailureActions>> {

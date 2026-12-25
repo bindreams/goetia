@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use crate::backend::scm::exit_status::{ERROR_SERVICE_DOES_NOT_EXIST, RecordedExit, SHIM_REFUSED};
 use crate::backend::scm::kill::HoldOutcome;
+use crate::diagnose::StartCode;
 use crate::error::{Composite, Pieces, carried_composite, carry, terminating_failed};
 use crate::manager::budget::Deadline;
 
@@ -822,10 +823,21 @@ impl std::error::Error for IncompleteStop {}
 /// daemon may still be running.
 #[derive(Debug)]
 pub(crate) enum FailedStart {
-    /// The service was left `STOPPED` before it reached `RUNNING`: what SCM recorded.
-    Stopped(String),
+    /// The service was left `STOPPED` before it reached `RUNNING`: what SCM recorded, and what that means.
+    Stopped { exit: RecordedExit, means: StoppedStart },
     /// SCM tried the start: what `StartServiceW` failed with ([`START_FAILURES`]).
     Attempt(io::Error),
+}
+
+/// What the record of a service that stopped before it ran means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoppedStart {
+    /// No shim connected to SCM.
+    NeverConnected,
+    /// The shim refused to start the daemon.
+    Refused,
+    /// The recorded code says why: the shim's, or the service's own.
+    Code,
 }
 
 /// What `StartServiceW` fails with once SCM has tried to start the service. Any other code keeps its own error: most
@@ -839,8 +851,21 @@ pub(crate) enum FailedStart {
 const START_FAILURES: [i32; 5] = [2, 3, 216, 1053, 1054];
 
 impl FailedStart {
-    fn stopped(reason: String) -> io::Error {
-        carry(io::ErrorKind::Other, FailedStart::Stopped(reason))
+    fn stopped(exit: RecordedExit, means: StoppedStart) -> io::Error {
+        carry(io::ErrorKind::Other, FailedStart::Stopped { exit, means })
+    }
+
+    /// The code that says why a service of `kind` did not start. A code that a service gave which is its own program
+    /// means whatever that program says.
+    pub(crate) fn code(&self, kind: ShimKind) -> Option<StartCode> {
+        match self {
+            FailedStart::Stopped {
+                exit,
+                means: StoppedStart::Code,
+            } if kind == ShimKind::Shim => Some(StartCode::Shim(exit.win32)),
+            FailedStart::Stopped { .. } => None,
+            FailedStart::Attempt(e) => e.raw_os_error().map(StartCode::StartService),
+        }
     }
 
     /// `e`, which `StartServiceW` failed with, as an `Attempt` where it is one.
@@ -856,7 +881,17 @@ impl FailedStart {
 impl Composite for FailedStart {
     fn pieces(&self) -> Pieces<'_> {
         match self {
-            FailedStart::Stopped(reason) => Pieces::new().text(reason.as_str()),
+            FailedStart::Stopped { exit, means } => Pieces::new().text(match means {
+                StoppedStart::NeverConnected => {
+                    "service stopped before reaching Running (failed start): the shim never connected to SCM, so no daemon ran".to_string()
+                }
+                StoppedStart::Refused => format!(
+                    "service stopped with goetia-shim's refusal record (Win32 0, service-specific {SHIM_REFUSED}; failed start): the shim refused to start the daemon, so no daemon ran; see the shim's log"
+                ),
+                StoppedStart::Code => {
+                    format!("service stopped before reaching Running (failed start): it recorded {exit}")
+                }
+            }),
             FailedStart::Attempt(e) => Pieces::new().cause(e),
         }
     }
@@ -1154,15 +1189,11 @@ fn stopped_before_running(
             // no shim connected to SCM. Must precede `daemon_ran`, which `(0, 0)` would satisfy.
             let failed_scm_start = joined_a_start && (exit.win32, exit.specific) == (0, 0) && wait_hint != 0;
             if failed_scm_start {
-                return Err(FailedStart::stopped(
-                    "service stopped before reaching Running (failed start): the shim never connected to SCM, so no daemon ran".to_string(),
-                ));
+                return Err(FailedStart::stopped(exit, StoppedStart::NeverConnected));
             }
             // The shim's `(0, SHIM_REFUSED)` says it started no daemon, though its Win32 code is 0.
             if exit.is_refusal() {
-                return Err(FailedStart::stopped(format!(
-                    "service stopped with goetia-shim's refusal record (Win32 0, service-specific {SHIM_REFUSED}; failed start): the shim refused to start the daemon, so no daemon ran; see the shim's log"
-                )));
+                return Err(FailedStart::stopped(exit, StoppedStart::Refused));
             }
             // `daemon_ran` is safe here: a host that exits before it connects also records `(0, 0)`
             // with a wait hint (P25 c/d); that is either our own start failing with `StartServiceW`
@@ -1176,9 +1207,7 @@ fn stopped_before_running(
         // means it ran: only the shim's records identify a failed start.
         ShimKind::NotShim | ShimKind::Unknown => {}
     }
-    Err(FailedStart::stopped(format!(
-        "service stopped before reaching Running (failed start): it recorded {exit}"
-    )))
+    Err(FailedStart::stopped(exit, StoppedStart::Code))
 }
 
 /// Issue the start request and return, waiting for nothing — the

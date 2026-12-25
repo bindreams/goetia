@@ -154,7 +154,8 @@ pub enum Error {
 
     /// `refusal`, a manager's refusal to start a program, for which goetia then found the reason, `finding`. The message is
     /// the finding and the code of the refusal, and not its text, which [`report`](Error::report) leaves out too. `code`
-    /// is how the program ended, where `refusal` does not hold it itself. Determinate, as the refusal is.
+    /// is how the manager says the program ended; without one, the code is the OS error that `refusal` carries.
+    /// Determinate, as the refusal is.
     #[error("{}", Written(self))]
     Diagnosed {
         finding: Finding,
@@ -1204,6 +1205,9 @@ impl Error {
                 "The account rejected the password. If the password came from GOETIA_SERVICE_PASSWORD, set the \
                  variable to the account's password. Run the command again to retry this task.",
             )],
+            Error::ServiceLogonFailed { source, .. } if has_no_account(&**source) => vec![Hint::new(
+                "If the account was deleted, create it and install the daemon again, or give the daemon another `user:`",
+            )],
             Error::ServiceLogonFailed { .. } => vec![Hint::new(
                 "The account could not log on: the password may be wrong, or the account may lack the right to log \
                  on as a service or be disabled, locked out or expired. A service keeps the password it was installed \
@@ -1980,6 +1984,17 @@ fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
 fn diagnosed_message<'a>(finding: &'a Finding, code: Option<Exit>, refusal: &'a Error) -> Pieces<'a> {
     let code = code.map(|exit| exit.to_string()).or_else(|| finding::os_code(refusal));
     finding::coded(finding.pieces(), code).hidden(refusal)
+}
+
+/// Whether `refusal`, of a logon, was found to be for an account that does not exist.
+fn has_no_account(refusal: &report::Dyn) -> bool {
+    matches!(
+        refusal.downcast_ref::<Error>(),
+        Some(Error::Diagnosed {
+            finding: Finding::AccountNotFound { .. },
+            ..
+        })
+    )
 }
 
 /// What a version source reported.

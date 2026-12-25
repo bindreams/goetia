@@ -7,9 +7,6 @@
 //! No finding is false: each thing a look can see stops a start on its own. A file that changed after the refusal is
 //! either as it should be now, which finds nothing, or is described as it now is.
 
-// Each platform asks for its own manager's codes; the tests ask for all.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,6 +19,8 @@ use crate::manager::Exit;
 mod platform;
 
 /// The code a service manager gave for a start that failed.
+// Each platform makes its own manager's, and the tests make all.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StartCode {
     /// How systemd says the main process of the start ended.
