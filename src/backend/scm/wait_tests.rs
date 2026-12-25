@@ -4104,7 +4104,11 @@ fn a_stop_judges_the_incomplete_stop_record_of_every_service_not_known_to_run_no
         match (what, result) {
             ("not a shim", Ok(())) => {}
             ("not a shim", Err(e)) => panic!("a service known not to run a shim was judged: {}", e.report()),
-            (_, Err(e)) => assert!(e.report().to_string().contains("`(0, 1003)`"), "{what}: {}", e.report()),
+            (_, Err(e)) => assert!(
+                e.report().to_string().contains("(SCM recorded (0, 1003))"),
+                "{what}: {}",
+                e.report()
+            ),
             (_, Ok(())) => panic!("{what}: an incomplete stop was a stop"),
         }
     }

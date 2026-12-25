@@ -742,7 +742,7 @@ fn a_missing_folder_whose_path_is_not_unicode_is_refused_with_no_statement(#[fix
     let unpaired = std::ffi::OsString::from_wide(&[u16::from(b'x'), 0xD800]);
     let log = root.join(unpaired).join("app.log");
 
-    let said = invalid_refusal(&log);
+    let said = missing_refusal(&log);
 
     assert!(
         said.ends_with(

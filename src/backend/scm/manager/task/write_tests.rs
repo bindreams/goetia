@@ -1416,14 +1416,16 @@ fn a_failure_after_the_delete_names_enable_only_where_there_is_a_schedule_to_arm
             )
             .unwrap_err();
 
-        let Error::Step { what, .. } = &failed else {
-            panic!("a failure after the delete is told as what it left: {failed:?}")
-        };
         assert_eq!(
-            what.contains("goetia daemon enable"),
-            names_enable,
-            "a schedule to arm: {names_enable}: {what}"
+            failed.to_string(),
+            "`nightly` is not installed: its old task was removed, and installing it as another account failed"
         );
+        let hint = if names_enable {
+            "Install again, then run `goetia daemon enable nightly`: the old task was armed"
+        } else {
+            "Install again"
+        };
+        assert_eq!(failed.hints(), [Hint::new(hint)], "a schedule to arm: {names_enable}");
         fake.finish();
     }
 }
@@ -2820,7 +2822,7 @@ fn a_raced_create_and_a_raced_update_are_raced() {
 
 /// What a write says when Task Scheduler answers an update of a task it still shows, unchanged, that there is none.
 const LISTED_BUT_MISSING: &str = "Task Scheduler shows the task `\\Goetia\\nightly`, but says it does not exist when asked \
-                                  to update it";
+                                  to update it. Run the command again";
 
 /// Task Scheduler refuses a registration because a task is there to a create, or gone to an update. The next read
 /// is to show that change: if it shows what goetia read before, the write fails, for another turn would get the same
@@ -2840,7 +2842,7 @@ fn a_refused_registration_is_raced_only_if_the_next_read_differs() {
     .clone();
     assert_ne!(changed, read, "the change is made");
     let missing_but_there = "Task Scheduler says there is no task `\\Goetia\\nightly`, but says there is one when asked \
-                             to create it";
+                             to create it. Run the command again";
     // (case, the snapshot written over, what the next read finds, the error; `None` for `Raced`)
     let cases = [
         ("a create, still no task", None, None, Some(missing_but_there)),

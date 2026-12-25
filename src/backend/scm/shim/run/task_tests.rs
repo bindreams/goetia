@@ -669,8 +669,8 @@ fn shim_refused_by_the_marker_of_a_refused_change_logs_it() {
 }
 
 /// The pin's refusal at the first step, whatever its cause, ends the shim with the OS error it met or none,
-/// and the line names the records.
-fn pin_failure_starts_no_program(run: &Run) -> u32 {
+/// and the line names the records and ends in `advice`.
+fn pin_failure_starts_no_program(run: &Run, advice: &str) -> u32 {
     let code = run.run();
 
     let failures = run.fake.take_failures();
@@ -680,7 +680,7 @@ fn pin_failure_starts_no_program(run: &Run) -> u32 {
                 "goetia-shim[{ID}]: hold the run records {}: ",
                 run.records_dir().display()
             ))
-            && failures[0].ends_with(": no program was started"),
+            && failures[0].ends_with(&format!(": no program was started{advice}")),
         "{failures:?}"
     );
     assert_eq!(run.api.calls(), vec![], "Task Scheduler was asked");
@@ -708,7 +708,7 @@ fn a_pin_that_is_denied_starts_no_program() {
     let stranger_only = Descriptor::from_sddl(&format!("D:P(A;;FA;;;{A_STRANGER})")).unwrap();
     set_dacl(&stranger_only, &run.records_dir()).unwrap();
 
-    let code = pin_failure_starts_no_program(&run);
+    let code = pin_failure_starts_no_program(&run, "");
 
     assert_eq!(code, ERROR_ACCESS_DENIED);
 }
@@ -718,7 +718,7 @@ fn a_pin_in_a_directory_that_is_gone_starts_no_program() {
     let run = Run::unread();
     std::fs::remove_dir(run.records_dir()).unwrap();
 
-    let code = pin_failure_starts_no_program(&run);
+    let code = pin_failure_starts_no_program(&run, "");
 
     assert_eq!(code, ERROR_FILE_NOT_FOUND);
 }
@@ -729,7 +729,7 @@ fn a_pin_in_a_directory_that_is_a_link_starts_no_program() {
     let target = tempfile::tempdir().unwrap();
     make_mount_point(&run.records_dir(), target.path());
 
-    let code = pin_failure_starts_no_program(&run);
+    let code = pin_failure_starts_no_program(&run, ". Uninstall the task, which removes the link");
 
     assert_eq!(code, Reported::shim_failure(None).process_exit_code() as u32);
     assert_eq!(

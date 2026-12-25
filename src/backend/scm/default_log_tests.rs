@@ -375,7 +375,7 @@ fn a_directory_at_the_log_s_name_is_refused_as_a_directory() {
     assert_eq!(
         refused,
         format!(
-            "use the default log: {} is a directory, which goetia did not make. Remove it, then install the daemon again",
+            "failed to use the default log: {} is a directory, which goetia did not make. Remove it, then install the daemon again",
             log.display()
         )
     );
@@ -400,7 +400,7 @@ fn a_link_to_a_directory_at_the_log_s_name_is_refused_as_a_link() {
     assert_eq!(
         refused,
         format!(
-            "use the default log: {} is a link, which goetia did not make. Delete it, then install the daemon again",
+            "failed to use the default log: {} is a link, which goetia did not make. Delete it, then install the daemon again",
             log.display()
         )
     );
@@ -518,7 +518,7 @@ fn a_log_that_is_being_deleted_while_a_run_writes_it_is_refused_with_the_way_out
     assert_eq!(
         refused,
         format!(
-            "use the default log: {} is being deleted while a run of the daemon, or a program reading the log, still \
+            "failed to use the default log: {} is being deleted while a run of the daemon, or a program reading the log, still \
              has it open. End that, then install the daemon again",
             log.display()
         )

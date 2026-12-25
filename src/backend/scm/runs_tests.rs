@@ -762,7 +762,7 @@ fn a_pin_or_hold_taken_after_the_removal_began_backs_off_and_leaves_no_file() {
         assert_eq!(refused.kind(), io::ErrorKind::ResourceBusy);
         assert_eq!(
             Error::os("pin", refused).report().to_string(),
-            "pin: the run records of `frpc` are closed to a new pin: an install or uninstall of it is under way or did \
+            "failed to pin: the run records of `frpc` are closed to a new pin: an install or uninstall of it is under way or did \
              not finish. If nothing is doing that now, install again with `--force`, or run `goetia daemon uninstall \
              frpc`"
         );

@@ -2947,7 +2947,9 @@ restart-delay: 100d
 ";
     let (_spec, warnings) = resolve_yaml_as(BackendKind::Scm, yaml).expect("resolves, with a warning");
     assert!(
-        warnings.iter().any(|w| w.message.contains("SC_ACTION")),
+        warnings
+            .iter()
+            .any(|w| w.message.contains("is more than Windows can hold")),
         "a simple daemon's restart-delay is an SC_ACTION.Delay now and is clamped like a managed one: {warnings:?}"
     );
 }
@@ -2961,7 +2963,9 @@ fn an_over_long_restart_delay_with_no_type_does_not_warn() {
     let yaml = format!("id: frpc\ncommand: [/bin/frpc]\nrestart-delay: {}s 1ns\n", u64::MAX);
     let (_spec, warnings) = resolve_yaml_as(BackendKind::Scm, &yaml).expect("resolves");
     assert!(
-        !warnings.iter().any(|w| w.message.contains("SC_ACTION")),
+        !warnings
+            .iter()
+            .any(|w| w.message.contains("is more than Windows can hold")),
         "the SCM clamp advisory is unreachable with no `restart:`: {warnings:?}"
     );
 }
