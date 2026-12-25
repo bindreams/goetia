@@ -625,7 +625,7 @@ fn a_failed_read_after_a_refused_open_is_the_reads_class_and_tells_the_open() {
     let read = Error::Undetermined {
         id: ID.to_string(),
         reason: Box::new(Error::os("read", io::Error::other("manager read failed"))),
-        recovery: "re-run".to_string(),
+        recovery: "re-run".into(),
     };
     let mut target = Scripted::new([Some(100)], [Open::Fails])
         .failing_read(2)
@@ -637,7 +637,7 @@ fn a_failed_read_after_a_refused_open_is_the_reads_class_and_tells_the_open() {
     assert_eq!(
         failed.report().to_string(),
         "failed to kill `frpc`: the process (pid 100) could not be opened (access denied), and the re-read of \
-         what runs the daemon failed: cannot determine whether daemon `frpc` is installed: failed to read: \
+         what runs the daemon failed: cannot tell whether `frpc` is installed: failed to read: \
          manager read failed. re-run"
     );
 }
@@ -655,7 +655,7 @@ fn a_carried_error_inside_the_refused_open_keeps_its_stderr_and_remedy() {
 service"
                 .to_string(),
         }),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
     let mut target = Scripted::new([Some(100)], [Open::FailsCarrying(open)]).failing_read(2);
 
@@ -1150,10 +1150,10 @@ fn a_wrapped_error_before_the_signal_is_the_cause_of_the_failed_kill() {
 
     let failed = kill_failed("x", not_signalled(7, wrapped));
 
-    let Error::Step { what: kill, source } = &failed else {
+    let Error::Step { what: kill, source, .. } = &failed else {
         panic!("a step: {failed:?}");
     };
-    let Error::Step { what, source } = &**source else {
+    let Error::Step { what, source, .. } = &**source else {
         panic!("a step under the kill: {failed:?}");
     };
     assert_eq!(kill, "failed to kill `x`");

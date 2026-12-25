@@ -397,6 +397,7 @@ fn refuse_unrepresentable(common: &DaemonFields, kind: DaemonKind, id: &Identity
         Some(message) => Err(Error::Invalid {
             daemon: common.id.to_string(),
             message,
+            hints: Vec::new(),
             source: None,
         }),
         None => Ok(()),

@@ -44,7 +44,7 @@ pub(crate) struct Sink<'a> {
     /// What the lines after the first begin with.
     indent: &'static str,
     /// Where the hints go instead of after the text.
-    hints: Option<Vec<String>>,
+    hints: Option<Vec<Hint<'static>>>,
 }
 
 /// Whose words a text is.
@@ -68,7 +68,7 @@ struct FirstLine {
 pub(crate) struct Line {
     pub(crate) text: String,
     /// Each once, and not escaped.
-    pub(crate) hints: Vec<String>,
+    pub(crate) hints: Vec<Hint<'static>>,
     /// Whose words the first line begins with.
     pub(crate) first: Voice,
     /// Whose words the first line ends with.
@@ -176,6 +176,18 @@ impl Sink<'_> {
         self.write_str(join)?;
         self.write_str(remedy)
     }
+
+    /// Writes `hint` after what is written so far, its commands on lines of their own: at the start of a line if
+    /// `after_commands`, which are the last line written, else as [`write_remedy`](Self::write_remedy) does.
+    fn write_hint(&mut self, hint: &Hint, after_commands: bool) -> fmt::Result {
+        if after_commands {
+            self.out.write_str("\n")?;
+            self.write_str(hint.text())?;
+        } else {
+            self.write_remedy(hint.text())?;
+        }
+        super::statement_lines(hint.commands()).write(self, &mut Vec::new())
+    }
 }
 
 impl fmt::Write for Sink<'_> {
@@ -200,6 +212,20 @@ impl fmt::Display for Chain<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_chain(self.0, &mut Sink::without_stderr(f), &mut Vec::new())
     }
+}
+
+/// A line for a log about `error`: `before`, the error as [`Chain`] writes it, `after`, and then its hints, since the line
+/// is all its reader has. The log escapes it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn log_line<'a>(before: impl Into<Cow<'a, str>>, error: &'a Dyn, after: impl Into<Cow<'a, str>>) -> String {
+    let mut line = String::new();
+    Pieces::new()
+        .text(before)
+        .cause(error)
+        .text(after)
+        .write_to(&mut Sink::without_stderr(&mut line))
+        .expect("writing to a String cannot fail");
+    line
 }
 
 pub(super) type Dyn = dyn std::error::Error + 'static;
@@ -330,8 +356,9 @@ pub(super) enum Shape<'a> {
 pub(super) struct Node<'a> {
     /// The error itself, as it is after [`parts`] has looked through what carries it.
     pub(super) error: &'a Dyn,
-    /// The goetia error this is, which knows its hints and its stderr.
+    /// The goetia error this is, which knows its stderr.
     pub(super) ours: Option<&'a Error>,
+    pub(super) hints: Vec<Hint<'a>>,
     pub(super) shape: Shape<'a>,
     pub(super) source: Option<&'a Dyn>,
 }
@@ -389,6 +416,7 @@ pub(super) fn parts<'a>(e: &'a Dyn) -> Node<'a> {
         Seen::Composite(composite) => Node {
             error: composite,
             ours: None,
+            hints: composite.hints(),
             shape: Shape::Pieces(composite.pieces()),
             source: composite.source(),
         },
@@ -397,6 +425,7 @@ pub(super) fn parts<'a>(e: &'a Dyn) -> Node<'a> {
             Node {
                 error,
                 ours: Some(ours),
+                hints: ours.hints(),
                 shape: ours.pieces().map_or(Shape::Own, Shape::Pieces),
                 source: error.source(),
             }
@@ -404,6 +433,7 @@ pub(super) fn parts<'a>(e: &'a Dyn) -> Node<'a> {
         Seen::Other(error) => Node {
             error,
             ours: None,
+            hints: Vec::new(),
             shape: if error.is::<cosca::error::Error>() {
                 Shape::Cosca
             } else {
@@ -425,7 +455,7 @@ pub(super) fn parts<'a>(e: &'a Dyn) -> Node<'a> {
 /// walk shows only the first member of a list and never a `cleanup`.
 pub(super) fn write_chain<'a>(e: &'a Dyn, out: &mut Sink, hints: &mut Vec<Hint<'a>>) -> fmt::Result {
     let node = parts(e);
-    for hint in node.ours.map(Error::hints).unwrap_or_default() {
+    for hint in node.hints {
         if !hints.contains(&hint) {
             hints.push(hint);
         }
@@ -494,14 +524,20 @@ pub(crate) fn os_error_in(e: &Dyn) -> Option<i32> {
     find(e, &|e| e.downcast_ref::<std::io::Error>()?.raw_os_error())
 }
 
-/// Hands `hints` to a sink that takes them, and writes each with [`Sink::write_remedy`] to one that does not.
-fn write_hints(out: &mut Sink, hints: &[Hint]) -> fmt::Result {
-    for hint in hints.iter().map(Hint::to_string) {
-        match &mut out.hints {
-            Some(taken) if taken.contains(&hint) => {}
-            Some(taken) => taken.push(hint),
-            None => out.write_remedy(&hint)?,
+/// Hands `hints` to a sink that takes them, and writes each with [`Sink::write_hint`] to one that does not.
+pub(super) fn write_hints(out: &mut Sink, hints: &[Hint]) -> fmt::Result {
+    if let Some(taken) = &mut out.hints {
+        for hint in hints {
+            if !taken.contains(hint) {
+                taken.push(hint.owned());
+            }
         }
+        return Ok(());
+    }
+    let mut after_commands = false;
+    for hint in hints {
+        out.write_hint(hint, after_commands)?;
+        after_commands = !hint.commands().is_empty();
     }
     Ok(())
 }

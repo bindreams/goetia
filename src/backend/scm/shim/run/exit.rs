@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use crate::backend::scm::exit_status::Reported;
-use crate::error::Chain;
+use crate::error::log_line;
 
 use super::logging::Log;
 use super::service::TABLE_NAME;
@@ -86,7 +86,10 @@ fn end_failure_in(run: Option<&Run>, code: i32, e: &std::io::Error) {
 }
 
 fn end_failure(log: &Log, id: &str, code: i32, e: &std::io::Error) {
-    log.failure(id, &format!("end the shim's process with code {code}: {}", Chain(e)));
+    log.failure(
+        id,
+        &log_line(format!("end the shim's process with code {code}: "), e, ""),
+    );
 }
 
 /// The main thread's end, once the dispatcher has returned: [`end_process`] with what the service

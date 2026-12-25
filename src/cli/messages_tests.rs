@@ -28,6 +28,7 @@ fn printed(about: Option<About<'_>>, e: &Error) -> String {
 fn step(what: &str, source: Error) -> Error {
     Error::Step {
         what: what.to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     }
 }
@@ -37,6 +38,7 @@ fn in_doubt(request: &str) -> Error {
         request: request.to_string(),
         reached: false,
         note: None,
+        hints: Vec::new(),
         source: "lost".into(),
     }
 }
@@ -65,7 +67,7 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
         // Named by a variant.
         (
             not_running(),
-            "Daemon `prometheus` is not running: there is no process to kill.",
+            "`prometheus` is not running: there is no process to kill.",
             ExitCode::Error,
         ),
         (
@@ -79,7 +81,7 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
         // The same variant about another daemon.
         (
             Error::NotRunning { id: "x".to_string() },
-            "Failed to start `prometheus`: daemon `x` is not running: there is no process to kill.",
+            "Failed to start `prometheus`: `x` is not running: there is no process to kill.",
             ExitCode::Error,
         ),
         // By free text.
@@ -100,7 +102,7 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
         ),
         (
             step("the start was refused", not_running()),
-            "The start was refused: daemon `prometheus` is not running: there is no process to kill.",
+            "The start was refused: `prometheus` is not running: there is no process to kill.",
             ExitCode::Error,
         ),
         // In a context an OS failure is told in.
@@ -132,7 +134,7 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
         // As an error that was kept.
         (
             Error::Kept(Arc::new(not_running())),
-            "Daemon `prometheus` is not running: there is no process to kill.",
+            "`prometheus` is not running: there is no process to kill.",
             ExitCode::Error,
         ),
         (
@@ -148,10 +150,9 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
                 account: "svc".to_string(),
                 statements: vec!["mkdir /logs".to_string()],
             })),
-            "Daemon `prometheus`: `logs: /logs/p.log` is in a folder that does not exist (/logs), and the shim does not \
-             make it; make it, and each missing folder above it, so that only administrators and svc can change them (a \
-             folder made takes what its parent passes on, and each is judged), or remove `logs:` to use goetia's own \
-             log. To make them, run these lines in an elevated Windows PowerShell, then install again:\n    mkdir /logs",
+            "`logs: /logs/p.log` of `prometheus` is in a folder that does not exist (/logs), and goetia does not make \
+             it.\nHint: Make it so that only administrators and svc can change it. Run these lines in an elevated \
+             Windows PowerShell, then install again:\n    mkdir /logs\nHint: Or remove `logs:` to use goetia's own log.",
             ExitCode::Error,
         ),
         // One of the two ways to judge it names the daemon.
@@ -176,14 +177,16 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
         ),
         // Its note is free text.
         (
-            in_doubt("systemctl daemon-reload")
-                .in_doubt_context("`prometheus` is uninstalled, but the manager may not have reloaded".to_string()),
+            in_doubt("systemctl daemon-reload").in_doubt_context(
+                "`prometheus` is uninstalled, but the manager may not have reloaded".to_string(),
+                Vec::new(),
+            ),
             "`systemctl daemon-reload` may have started before it failed, so it may or may not have reached the service \
              manager: `prometheus` is uninstalled, but the manager may not have reloaded: lost",
             ExitCode::Indeterminate,
         ),
         (
-            in_doubt("systemctl daemon-reload").in_doubt_context("`x` is uninstalled".to_string()),
+            in_doubt("systemctl daemon-reload").in_doubt_context("`x` is uninstalled".to_string(), Vec::new()),
             "`prometheus`: `systemctl daemon-reload` may have started before it failed, so it may or may not have \
              reached the service manager: `x` is uninstalled: lost",
             ExitCode::Indeterminate,
@@ -203,8 +206,8 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
                 first: Box::new(os("read", "/p", "denied")),
                 then: Box::new(not_running()),
             },
-            "Failed to start `prometheus`: failed to read /p: denied; then: daemon `prometheus` is not running: there is \
-             no process to kill.",
+            "Failed to start `prometheus`: failed to read /p: denied; then: `prometheus` is not running: there is no \
+             process to kill.",
             ExitCode::Error,
         ),
         (
@@ -212,18 +215,18 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
                 first: Box::new(not_running()),
                 then: Box::new(os("read", "/p", "denied")),
             },
-            "Daemon `prometheus` is not running: there is no process to kill; then: failed to read /p: denied",
+            "`prometheus` is not running: there is no process to kill; then: failed to read /p: denied",
             ExitCode::Error,
         ),
         // What is under the line does not name it in the line.
         (
             with_tail(os("read", "/p", "denied")),
-            "Failed to start `prometheus`: failed to read /p: denied\n    goetia keeps no log of `prometheus`",
+            "Failed to start `prometheus`: failed to read /p: denied\n    Goetia keeps no log of `prometheus`",
             ExitCode::Error,
         ),
         (
             with_tail(not_running()),
-            "Daemon `prometheus` is not running: there is no process to kill.\n    goetia keeps no log of `prometheus`",
+            "`prometheus` is not running: there is no process to kill.\n    Goetia keeps no log of `prometheus`",
             ExitCode::Error,
         ),
     ]
@@ -367,8 +370,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
         ),
         (
             unconfirmed("prometheus", StartDoubt::Unloaded),
-            "`prometheus` may not have started: it was unloaded from launchd during the start, by a `goetia daemon \
-             stop` for example.",
+            "`prometheus` may not have started: it was unloaded from launchd during the start, by a `goetia daemon stop prometheus` for example.",
             ExitCode::Indeterminate,
         ),
         (
@@ -404,8 +406,10 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
             never_ran(LaunchEnd::CannotExecute {
                 path: "/opt/a\nb".into(),
             }),
-            "`prometheus` did not start: launchd cannot run /opt/a\\u{a}b: it is missing or not executable.\n    \
-             launchd keeps no output of a launch whose program did not run",
+            "`prometheus` did not start: launchd cannot run /opt/a\\u{a}b: it is missing, not executable, or not a \
+             program this Mac can run.\n    \
+             Launchd keeps no output of a launch whose program did not run\n\
+             Hint: Check that the file is there, is executable and is built for this Mac, then run `goetia daemon start prometheus` again: launchd does not try again by itself.",
             ExitCode::Error,
         ),
         // The account has the daemon's name.
@@ -414,7 +418,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
                 name: "prometheus".to_string(),
             }),
             "`prometheus` did not start: the account `prometheus` does not exist.\n    \
-             launchd keeps no output of a launch whose program did not run",
+             Launchd keeps no output of a launch whose program did not run",
             ExitCode::Error,
         ),
     ]
@@ -468,6 +472,12 @@ fn an_error_about_no_daemon_is_its_own_text() {
     );
 }
 
+#[cfg(unix)]
+#[path = "messages_tests/commands.rs"]
+mod commands;
+#[path = "messages_tests/wording.rs"]
+mod wording;
+
 #[skuld::test]
 fn exit_codes_are_those_of_the_error() {
     for (e, _, code) in failed_starts() {
@@ -486,7 +496,7 @@ fn install_says_which_step_failed() {
     let open = || in_doubt("launchctl enable x");
     let doubt = "`launchctl enable x` may have started before it failed, so it may or may not have reached the service \
                  manager: lost";
-    let changed_text = "`x` changed after goetia read it, so goetia did nothing further: re-run the command.";
+    let changed_text = "`x` changed after goetia read it, so goetia did nothing further.\nHint: Run the command again.";
     for (verb, flag, e, line) in [
         (
             Verb::Enable,
@@ -545,16 +555,19 @@ fn a_remedy_is_a_hint_and_report_keeps_it_inline() {
     let undetermined = || Error::Undetermined {
         id: "x".to_string(),
         reason: Box::new(os("read", "/p", "denied")),
-        recovery: "re-run as root".to_string(),
+        recovery: "Run the command as root".into(),
     };
-    let text = "cannot determine whether daemon `x` is installed: failed to read /p: denied";
-    assert_eq!(undetermined().report().to_string(), format!("{text}. re-run as root"));
+    let text = "cannot tell whether `x` is installed: failed to read /p: denied";
+    assert_eq!(
+        undetermined().report().to_string(),
+        format!("{text}. Run the command as root")
+    );
 
     let about = About::new("x", Verb::Start);
-    let line = "[ERROR] Cannot determine whether daemon `x` is installed: failed to read /p: denied\n";
+    let line = "[ERROR] Cannot tell whether `x` is installed: failed to read /p: denied\n";
     assert_eq!(
         printed(Some(about), &undetermined()),
-        format!("{line}Hint: Re-run as root.\n")
+        format!("{line}Hint: Run the command as root.\n")
     );
     let twice = Error::Both {
         first: Box::new(with_tail(undetermined())),
@@ -563,7 +576,7 @@ fn a_remedy_is_a_hint_and_report_keeps_it_inline() {
     assert_eq!(
         printed(Some(about), &twice),
         format!(
-            "[ERROR] C{0}; then: c{0}\n    goetia keeps no log of `prometheus`\nHint: Re-run as root.\n",
+            "[ERROR] C{0}; then: c{0}\n    Goetia keeps no log of `prometheus`\nHint: Run the command as root.\n",
             &text[1..]
         )
     );
@@ -617,7 +630,7 @@ fn an_error_that_names_the_daemon_reads_as_a_statement() {
         "[ERROR] Could not read which program the service `frpc` runs, from SCM or from its registry key: its \
          registry key: failed to open the key: denied; then: SCM: failed to query the service: denied\n\
          Hint: An administrator must make each named service's registry key readable, or let SCM query it \
-         (`SERVICE_QUERY_CONFIG`)\n"
+         (`SERVICE_QUERY_CONFIG`).\n"
     );
 }
 
@@ -646,10 +659,7 @@ fn a_systemd_step_reads_as_a_statement() {
     let e = unreadable_last_run();
     let printed = printed(Some(About::new("x", Verb::Status)), &e);
     assert!(
-        printed.starts_with(
-            "[ERROR] Could not read the last run of `x` from the system journal (run as root or a member of \
-             `systemd-journal`): "
-        ),
+        printed.starts_with("[ERROR] Could not read the last run of `x` from the system journal: "),
         "{printed}"
     );
 }

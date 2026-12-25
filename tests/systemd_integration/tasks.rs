@@ -1406,7 +1406,7 @@ stderr:
         "{context}"
     );
     assert!(
-        stderr.contains("run as root or a member of `systemd-journal`"),
+        stderr.contains("Hint: Run the command as root or as a member of `systemd-journal`."),
         "{context}"
     );
     assert!(!stdout.contains("idle"), "a status was printed: {context}");

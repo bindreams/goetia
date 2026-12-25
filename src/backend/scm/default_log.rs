@@ -28,7 +28,7 @@ use super::folder::logs_folder;
 use super::link::{is_link, standard_info};
 use super::shim::acl::{DEFAULT_LOG_ACCESS, Descriptor, ObjectId, index_at, object_id};
 use super::sid::{Sid, distinct};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, advised};
 use crate::spec::Id;
 
 pub(crate) fn path_in(logs: &Path, id: &str) -> PathBuf {
@@ -244,20 +244,25 @@ fn make_error(path: &Path, e: io::Error) -> Error {
 
 /// What [`ensure`] refuses of what `at` says is at `path`, if it refuses it.
 fn refusal_at(path: &Path, at: AtName) -> Option<Error> {
-    let said = match at {
-        AtName::Directory => format!(
-            "{} is a directory, which goetia did not make; remove it and install the daemon again",
-            path.display()
+    let (said, hint) = match at {
+        AtName::Directory => (
+            format!("{} is a directory, which goetia did not make", path.display()),
+            "Remove it, then install the daemon again",
         ),
         AtName::Link => return Some(Error::os("use the default log", link_error(path))),
-        AtName::DeletePending => format!(
-            "{} is being deleted while something still has it open (a run of the daemon, or a program reading the \
-             log); end that, then install the daemon again",
-            path.display()
+        AtName::DeletePending => (
+            format!(
+                "{} is being deleted while a run of the daemon, or a program reading the log, still has it open",
+                path.display()
+            ),
+            "End that, then install the daemon again",
         ),
         AtName::Other => return None,
     };
-    Some(Error::os("use the default log", io::Error::other(said)))
+    Some(Error::os(
+        "use the default log",
+        advised(io::ErrorKind::Other, said, hint),
+    ))
 }
 
 /// Read-only: what [`ensure`] would refuse of `id`'s default log (a directory, a link, a pending delete), with
@@ -313,10 +318,11 @@ pub(crate) fn refuse_logs_in_folder(program_data: &Path, id: &Id, logs: Option<&
         return Err(Error::Invalid {
             daemon: id.to_string(),
             message: format!(
-                "`logs: {}` is inside goetia's own log folder {}; remove `logs:` to use the default log, or name a file elsewhere",
+                "`logs: {}` is inside goetia's own log folder {}",
                 logs.display(),
                 folder.display()
             ),
+            hints: vec!["Remove `logs:` to use goetia's own log, or name a file elsewhere".into()],
             source: None,
         });
     }
@@ -440,10 +446,11 @@ pub(crate) fn open_for_reading(path: &Path) -> io::Result<Option<LogFile<ObjectI
 
 /// The refusal of a default log that is a link, which goetia did not make: the install's and the shim's.
 fn link_error(path: &Path) -> io::Error {
-    io::Error::other(format!(
-        "{} is a link, which goetia did not make; delete it and install the daemon again",
-        path.display()
-    ))
+    advised(
+        io::ErrorKind::Other,
+        format!("{} is a link, which goetia did not make", path.display()),
+        "Delete it, then install the daemon again",
+    )
 }
 
 #[cfg(test)]

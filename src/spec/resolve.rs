@@ -241,10 +241,12 @@ fn attribute_to(err: Error, backend: BackendKind) -> Error {
         Error::Invalid {
             daemon,
             message,
+            hints,
             source,
         } => Error::Invalid {
             daemon,
             message: format!("backend-specific.{backend}: {message}"),
+            hints,
             source,
         },
         other => other,
@@ -276,37 +278,43 @@ pub(super) struct Refused {
     /// The field the error is about. `None` for a defect no field's text is to blame for: the
     /// manifest directory's.
     pub(super) field: Option<Field>,
-    err: Error,
+    /// Boxed, as the field beside it makes a `Result` of this too large otherwise.
+    err: Box<Error>,
 }
 
 impl Refused {
     pub(super) fn at(field: Field, err: Error) -> Self {
         Refused {
             field: Some(field),
-            err,
+            err: Box::new(err),
         }
     }
 
     /// An error that carries its own blame, and that no field's text is to blame for in the merged
     /// spec: the manifest directory's (`-f`), or a value the override replaced.
     pub(super) fn unattributed(err: Error) -> Self {
-        Refused { field: None, err }
+        Refused {
+            field: None,
+            err: Box::new(err),
+        }
     }
 
     /// The error, prefixed "after substituting from .env" iff `.env` supplied some of the text of
     /// the field it is about, so `from_env` ([`interpolate::spec`]'s result) holds it.
     fn attributed(self, from_env: &BTreeSet<Field>) -> Error {
-        match (self.field, self.err) {
+        match (self.field, *self.err) {
             (
                 Some(field),
                 Error::Invalid {
                     daemon,
                     message,
+                    hints,
                     source,
                 },
             ) if from_env.contains(&field) => Error::Invalid {
                 daemon,
                 message: format!("after substituting from .env: {message}"),
+                hints,
                 source,
             },
             (_, err) => err,
@@ -316,7 +324,7 @@ impl Refused {
 
 impl From<Refused> for Error {
     fn from(refused: Refused) -> Self {
-        refused.err
+        *refused.err
     }
 }
 
@@ -515,10 +523,12 @@ fn refused_in_the_base(refused: Refused, from_env: bool) -> Refused {
         Error::Invalid {
             daemon,
             message,
+            hints,
             source,
         } => Refused::unattributed(Error::Invalid {
             daemon,
             message: format!("in the base, whose `send-signal` the override replaced: {message}"),
+            hints,
             source,
         }),
         other => Refused::unattributed(other),
@@ -689,10 +699,14 @@ fn contract_violation_text(message: &str, rule: Option<&str>) -> String {
 fn contract_violation_from(id: &Id, message: &str, cause: Error) -> Error {
     match cause {
         Error::Invalid {
-            message: rule, source, ..
+            message: rule,
+            hints,
+            source,
+            ..
         } => Error::Invalid {
             daemon: id.as_str().to_string(),
             message: contract_violation_text(message, Some(&rule)),
+            hints,
             source,
         },
         other => invalid_from(id, &contract_violation_text(message, None), other),
@@ -895,11 +909,12 @@ fn resolve_path_string(
             warnings.push(Warning {
                 id: Some(id.clone()),
                 message: format!(
-                    "field `{name}` is `{raw}`, a drive-relative path; it is anchored to the \
-                     current directory on that drive in whichever process runs goetia, not to \
-                     the manifest directory. Write a full path (e.g. `C:\\bin\\frpc.exe`) or a \
-                     manifest-relative one (e.g. `.\\bin\\frpc.exe`) instead."
+                    "field `{name}` is `{raw}`, a drive-relative path: it depends on the current directory of that \
+                     drive, not on the manifest"
                 ),
+                hints: vec![
+                    r"Write a full path (`C:\bin\frpc.exe`) or a manifest-relative one (`.\bin\frpc.exe`)".into(),
+                ],
             });
         }
         resolved
@@ -1050,12 +1065,10 @@ fn absolutize(dir: &Path, warnings: &mut Vec<Warning>) -> Result<PathBuf, Error>
             warnings.push(Warning {
                 id: None,
                 message: format!(
-                    "manifest directory `-f {}` is a drive-relative path; it is anchored to the \
-                     current directory on that drive in whichever process runs goetia, not to a \
-                     fixed location. Pass a full path (e.g. `C:\\repo`) or a `.`-relative one to \
-                     `-f` instead.",
+                    "`-f {}` is a drive-relative path: it depends on the current directory of that drive",
                     dir.display()
                 ),
+                hints: vec![r"Pass a full path (`C:\repo`) or a `.`-relative one".into()],
             });
         }
         resolved
@@ -1081,9 +1094,11 @@ fn absolutize(dir: &Path, warnings: &mut Vec<Warning>) -> Result<PathBuf, Error>
 /// `std::env::current_dir`, so do not put it in the message below.
 fn canonicalize_cwd(cwd: &Path) -> Result<PathBuf, Error> {
     let canonical = fs::canonicalize(cwd).map_err(|source| Error::Step {
-        what: "the current directory could not be canonicalised; it may be unreadable, or on a volume with no drive \
-               letter or mount point. Pass `-f` with an absolute path to skip resolving it"
-            .to_string(),
+        what:
+            "the current directory could not be resolved: it may be unreadable, or on a volume with no drive letter or \
+               mount point"
+                .to_string(),
+        hints: vec!["Pass `-f` with an absolute path".into()],
         source: Box::new(Error::os_at("canonicalise", cwd, source)),
     })?;
     Ok(strip_verbatim_prefix(canonical))
@@ -1509,6 +1524,7 @@ pub(crate) fn invalid(id: &Id, message: &str) -> Error {
     Error::Invalid {
         daemon: id.as_str().to_string(),
         message: message.to_string(),
+        hints: Vec::new(),
         source: None,
     }
 }
@@ -1519,6 +1535,7 @@ pub(super) fn invalid_from(id: &Id, message: &str, source: impl std::error::Erro
     Error::Invalid {
         daemon: id.as_str().to_string(),
         message: message.to_string(),
+        hints: Vec::new(),
         source: Some(std::sync::Arc::new(source)),
     }
 }

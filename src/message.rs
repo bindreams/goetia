@@ -11,7 +11,7 @@ use anstyle::{AnsiColor, Style};
 
 #[cfg(feature = "cli")]
 use crate::error::escape_keeping_layout;
-use crate::error::{Line, Pieces, Sink, Voice, escape};
+use crate::error::{Hint, Line, Pieces, Sink, Voice, escape};
 
 /// Whether a stream is written in colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +62,7 @@ pub(crate) struct Message {
     body: String,
     /// Whole lines, indented, between the body and the hints.
     block: String,
-    /// Each one line.
+    /// Each one line, and its commands under it, indented.
     hints: Vec<String>,
     /// Whether what was written before it left its line open.
     ends_a_line: bool,
@@ -89,7 +89,7 @@ impl Message {
             hints: Vec::new(),
             ends_a_line: false,
         };
-        hints.iter().fold(message, |message, hint| message.hint(hint))
+        hints.into_iter().fold(message, Message::hint)
     }
 
     /// [`new`](Message::new) of a message made of `pieces`.
@@ -120,9 +120,20 @@ impl Message {
         self.block.push('\n');
     }
 
-    /// Adds a hint: a sentence of goetia's, on a line of its own after everything else.
-    pub(crate) fn hint(mut self, text: &str) -> Message {
-        self.hints.push(sentence(&escape(text), Voice::Goetia, Voice::Goetia));
+    /// Adds a hint: a sentence of goetia's, on a line of its own after everything else, and its commands under it.
+    pub(crate) fn hint<'a>(mut self, hint: impl Into<Hint<'a>>) -> Message {
+        let hint = hint.into();
+        let mut lines = sentence(&escape(hint.text()), Voice::Goetia, Voice::Quoted);
+        // The text is held without its period, so a bracket or a quote at its end does not stand for one.
+        if !lines.ends_with(['.', '!', '?', ':']) {
+            lines.push('.');
+        }
+        for command in hint.commands() {
+            lines.push('\n');
+            lines.push_str(INDENT);
+            lines.push_str(&escape(command));
+        }
+        self.hints.push(lines);
         self
     }
 

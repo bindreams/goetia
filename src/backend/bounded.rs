@@ -235,8 +235,8 @@ impl Ready {
             Role::AnnouncedRequest(_) => {
                 Ready::Listener(reservation.listener().map_err(not_run("thread to read its output"))?)
             }
-            _ if role.files() > 0 => Ready::File(reservation.file().map_err(not_run("temp file for its output"))?),
-            _ => Ready::File(spares::make_file().map_err(not_run("temp file for its output"))?),
+            _ if role.files() > 0 => Ready::File(reservation.file().map_err(not_run("temporary file for its output"))?),
+            _ => Ready::File(spares::make_file().map_err(not_run("temporary file for its output"))?),
         })
     }
 

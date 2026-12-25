@@ -75,7 +75,7 @@ use walk::{End, RootsRead, Step, Walk, open_beneath, walk};
 
 use super::account::describe_uid;
 use super::{Settle, Standing};
-use crate::error::{AccountFault, Error, Pieces, Result};
+use crate::error::{AccountFault, Error, Hint, Pieces, Result};
 use crate::message::{Label, Message, notice};
 
 // The platform's rename that replaces nothing, with the arguments of `renameat2`.
@@ -221,6 +221,18 @@ fn fd_of<'a>(made: &'a [Made], parent: &'a Parent) -> Option<BorrowedFd<'a>> {
     }
 }
 
+fn refused(path: &Path, why: impl Into<String>, hint: Option<&str>) -> Error {
+    Error::DirectoryRefused {
+        path: path.to_path_buf(),
+        why: why.into(),
+        hints: hint.map(|hint| Hint::new(hint.to_owned())).into_iter().collect(),
+    }
+}
+
+const CREATE_IT: &str = "Create it first";
+const ONE_SPELLING: &str = "Use one spelling";
+const ONE_OWNER: &str = "Use one owner, or keep the two paths apart";
+
 /// Where a directory is made, for what is said of it, from one reading of the roots: those that exist,
 /// and a clause for each that could not be read, which is not among them.
 fn roots_text(read: &RootsRead) -> String {
@@ -276,19 +288,14 @@ impl CreatedDirs {
                         io::Error::from(*errno),
                     ));
                 }
-                return Err(Error::DirectoryRefused {
-                    path: dir.to_path_buf(),
-                    why: format!(
-                        "it does not exist and is not under {}; create it first",
-                        roots_text(&read)
-                    ),
-                });
+                return Err(refused(
+                    dir,
+                    format!("it does not exist and is not under {}", roots_text(&read)),
+                    Some(CREATE_IT),
+                ));
             }
             if let Some(why) = found.trail.iter().find_map(account_can_change) {
-                return Err(Error::DirectoryRefused {
-                    path: dir.to_path_buf(),
-                    why,
-                });
+                return Err(refused(dir, why, Some(CREATE_IT)));
             }
         }
         Ok(Plan { found })
@@ -402,12 +409,12 @@ impl CreatedDirs {
         match mkdirat(parent_fd, name, PRIVATE) {
             Ok(()) => {}
             Err(Errno::EEXIST) => {
-                return Err(Error::DirectoryRefused {
-                    path: path.to_path_buf(),
-                    why: "it is the same directory as one this install made for another path of the spec, under \
-                          another spelling (a file system that ignores case): use one spelling"
-                        .to_string(),
-                });
+                return Err(refused(
+                    path,
+                    "it is the directory another path of the spec names under another spelling (a file system that \
+                     ignores case)",
+                    Some(ONE_SPELLING),
+                ));
             }
             Err(e) => {
                 return Err(os_while_making("create directory", path, &self.at(above).join(name), e));
@@ -465,15 +472,16 @@ impl CreatedDirs {
     fn reach(&mut self, dir: usize, path: &Path, hand_to: Option<Owner>) -> Result<usize> {
         let made = &mut self.made[dir];
         match (hand_to, made.hand) {
-            (None, Some(owner)) => Err(Error::DirectoryRefused {
-                path: path.to_path_buf(),
-                why: format!(
+            (None, Some(owner)) => Err(refused(
+                path,
+                format!(
                     "it is, or lies in, {}, which another path of the spec hands to {}, and this path is not handed \
-                     to an account: keep the two paths apart",
+                     to an account",
                     made.path.display(),
                     describe_uid(owner.uid.as_raw())
                 ),
-            }),
+                Some("Keep the two paths apart"),
+            )),
             (None, None) => {
                 made.passed = true;
                 Ok(dir)
@@ -489,30 +497,31 @@ impl CreatedDirs {
         match ours.hand {
             // Every plan of one install names one account.
             Some(first) if first != owner => {
-                return Err(Error::DirectoryRefused {
-                    path: path.to_path_buf(),
-                    why: format!(
-                        "it is, or lies above, a directory this install made for another path of the spec, which is \
-                         to be handed to {}, and this path is to be handed to {}: one directory has one owner",
+                return Err(refused(
+                    path,
+                    format!(
+                        "it is, or lies above, a directory another path of the spec hands to {}, and this path is to \
+                         be handed to {}",
                         describe_uid(first.uid.as_raw()),
                         describe_uid(owner.uid.as_raw())
                     ),
-                });
+                    Some(ONE_OWNER),
+                ));
             }
             Some(_) => {}
             // A plan that hands nothing over is not this one's to hand over: that directory is root's, and
             // a path that is to be the account's cannot be it or hold it. One that hands over is, unless a
             // plan that hands nothing over has passed through it since.
             None if ours.plan_owner.is_none() || ours.passed => {
-                return Err(Error::DirectoryRefused {
-                    path: path.to_path_buf(),
-                    why: format!(
+                return Err(refused(
+                    path,
+                    format!(
                         "it is, or lies above, a directory that another path of the spec, which is not handed to an \
-                         account, made or passes through, and this path is to be handed to {}: keep the two paths \
-                         apart",
+                         account, made or passes through, and this path is to be handed to {}",
                         describe_uid(owner.uid.as_raw())
                     ),
-                });
+                    Some(ONE_OWNER),
+                ));
             }
             None => ours.hand = Some(owner),
         }
@@ -528,17 +537,15 @@ impl CreatedDirs {
                 continue;
             };
             rename_new(dir.as_fd(), &made.name, dir.as_fd(), &to).map_err(|e| match e {
-                Errno::EEXIST => Error::DirectoryRefused {
-                    path: made.path.clone(),
-                    why: self.taken_why(dir, &to),
-                },
-                Errno::EINVAL | Errno::ENOSYS | Errno::ENOTSUP => Error::DirectoryRefused {
-                    path: made.path.clone(),
-                    why: format!(
-                        "the file system it is on cannot rename a directory without replacing what is at the name \
-                         ({e}), which goetia needs to make it appear only in its final state"
-                    ),
-                },
+                Errno::EEXIST => {
+                    let (why, hint) = self.taken_why(dir, &to);
+                    refused(&made.path, why, Some(hint))
+                }
+                Errno::EINVAL | Errno::ENOSYS | Errno::ENOTSUP => refused(
+                    &made.path,
+                    format!("the file system cannot rename a directory without replacing what is there ({e})"),
+                    None,
+                ),
                 e => os_while_making("put in place", &made.path, &self.at(index), e),
             })?;
             let made = &mut self.made[index];
@@ -548,15 +555,23 @@ impl CreatedDirs {
         Ok(())
     }
 
-    /// Why `name` in `dir` is taken: by a directory this install made (the spec names one directory
-    /// twice, under two spellings, on a file system that ignores case), or by something that appeared
+    /// Why `name` in `dir` is taken, and the hint for it: by a directory this install made (the spec
+    /// names one directory twice, under two spellings, on a file system that ignores case), or by something that appeared
     /// while the install ran, which is left as it is and is said for what it is: only a root-owned
     /// directory is one that running the install again uses.
-    fn taken_why(&self, dir: &OwnedFd, name: &OsStr) -> String {
+    fn taken_why(&self, dir: &OwnedFd, name: &OsStr) -> (String, &'static str) {
         const APPEARED: &str = "it appeared while the install ran, and is left as it is";
-        let Ok(taken) = fstatat(dir.as_fd(), name, AtFlags::AT_SYMLINK_NOFOLLOW) else {
-            // It is gone again, or cannot be read: what it was is not known.
-            return format!("{APPEARED}; run the install again to read it again");
+        const REMOVE_IT: &str = "Remove it, then run the install again";
+        const AGAIN: &str = "Run the install again";
+        let taken = match fstatat(dir.as_fd(), name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Ok(taken) => taken,
+            Err(Errno::ENOENT) => {
+                return (
+                    "it appeared while the install ran, and is gone again".to_string(),
+                    AGAIN,
+                );
+            }
+            Err(e) => return (format!("{APPEARED}. What it is could not be read ({e})"), AGAIN),
         };
         let ours = self
             .made
@@ -564,29 +579,25 @@ impl CreatedDirs {
             .filter_map(|made| made.held.as_ref())
             .any(|held| (held.dev, held.ino) == (taken.st_dev, taken.st_ino));
         if ours {
-            return "two paths in the spec name the same directory, under two spellings (a file system that \
-             ignores case): use one spelling"
-                .to_string();
+            return (
+                "two paths in the spec name the same directory, under two spellings (a file system that ignores case)"
+                    .to_string(),
+                ONE_SPELLING,
+            );
         }
         match SFlag::from_bits_truncate(taken.st_mode) & SFlag::S_IFMT {
-            SFlag::S_IFDIR if taken.st_uid == 0 => format!("{APPEARED}; running the install again uses it"),
-            SFlag::S_IFDIR => format!(
-                "{APPEARED}; it is a directory owned by uid {}, not root, and root does not create inside what \
-                 an account owns, so the install cannot use it: remove it, then run the install again",
-                taken.st_uid
+            SFlag::S_IFDIR if taken.st_uid == 0 => (APPEARED.to_string(), "Run the install again, which uses it"),
+            SFlag::S_IFDIR => (
+                format!(
+                    "{APPEARED}. It is a directory owned by uid {}, not root, and root does not create inside what an \
+                     account owns",
+                    taken.st_uid
+                ),
+                REMOVE_IT,
             ),
-            SFlag::S_IFLNK => format!(
-                "{APPEARED}; it is a symlink, which the install cannot use in place of the directory it made: \
-                 remove it, then run the install again"
-            ),
-            SFlag::S_IFREG => format!(
-                "{APPEARED}; it is a file, which the install cannot use as a directory: remove it, then run the \
-                 install again"
-            ),
-            _ => format!(
-                "{APPEARED}; it is not a directory, so the install cannot use it: remove it, then run the \
-                 install again"
-            ),
+            SFlag::S_IFLNK => (format!("{APPEARED}. It is a symlink"), REMOVE_IT),
+            SFlag::S_IFREG => (format!("{APPEARED}. It is a file"), REMOVE_IT),
+            _ => (format!("{APPEARED}. It is not a directory"), REMOVE_IT),
         }
     }
 
@@ -599,10 +610,7 @@ impl CreatedDirs {
             .as_ref()
             .expect("a directory is judged through the descriptor it was opened by");
         let empty = is_empty(&held.dir).map_err(|e| os_while_making("read", &made.path, &at, e))?;
-        judge(stat, empty).map_err(|why| Error::DirectoryRefused {
-            path: made.path.clone(),
-            why: format!("{why} {}", while_making(&at)),
-        })?;
+        judge(stat, empty).map_err(|why| refused(&made.path, format!("{why} {}", while_making(&at)), None))?;
         fchmod(&held.dir, Mode::from_bits_truncate(0o755)).map_err(|e| os_while_making("chmod", &made.path, &at, e))?;
         Ok(())
     }
@@ -711,14 +719,14 @@ fn account_can_change(step: &Step) -> Option<String> {
     if let Some(uid) = step.owner_who_can_replace() {
         return Some(format!(
             "the symlink {} is owned by uid {uid}, not root, and is in a directory that others can write, where \
-             the sticky bit lets its owner replace it with one that leads anywhere; create it first",
+             the sticky bit lets its owner replace it with one that leads anywhere",
             step.at.display(),
         ));
     }
     (!step.is_link() && step.stat.st_uid != 0).then(|| {
         format!(
             "the directory {} is owned by uid {}, not root, and root does not create inside what an account \
-             can change; create it first",
+             can change",
             step.at.display(),
             step.stat.st_uid
         )

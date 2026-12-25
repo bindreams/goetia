@@ -102,12 +102,19 @@ fn each_backend_emits_only_its_own_warnings() {
     let mut launchd_warnings = Vec::new();
     BackendKind::Launchd.warn(&spec, &mut launchd_warnings);
     assert_eq!(launchd_warnings.len(), 1, "launchd: {launchd_warnings:?}");
-    assert!(launchd_warnings[0].message.contains("not a whole number of seconds"));
+    assert_eq!(
+        launchd_warnings[0].message,
+        "restart-delay 500ms is not a whole number of seconds; launchd rounds it up to 1s"
+    );
 
     let mut scm_warnings = Vec::new();
     BackendKind::Scm.warn(&spec, &mut scm_warnings);
     assert_eq!(scm_warnings.len(), 1, "scm: {scm_warnings:?}");
-    assert!(scm_warnings[0].message.contains("System32"));
+    assert_eq!(
+        scm_warnings[0].message,
+        "`cwd` and `logs` have no effect on Windows with `protocol: native`, and relative paths in arguments resolve \
+         against System32"
+    );
 
     let mut systemd_warnings = Vec::new();
     BackendKind::Systemd.warn(&spec, &mut systemd_warnings);
@@ -127,10 +134,9 @@ fn an_over_long_delay_warns_from_the_scm_arm() {
     let [warning] = warnings.as_slice() else {
         panic!("expected exactly one warning, got {warnings:?}");
     };
-    assert!(
-        warning.message.contains("restart-delay"),
-        "warning should name the field: {}",
-        warning.message
+    assert_eq!(
+        warning.message,
+        "restart-delay 4294967.296s is more than Windows can hold; it is shortened to 4294967.295s"
     );
 }
 
@@ -172,10 +178,9 @@ fn a_sub_millisecond_delay_warns_from_the_scm_arm_with_the_rounded_value() {
     let [warning] = warnings.as_slice() else {
         panic!("expected exactly one warning, got {warnings:?}");
     };
-    assert!(
-        warning.message.contains("restart-delay") && warning.message.contains("2ms"),
-        "warning should name the field and the rounded value: {}",
-        warning.message
+    assert_eq!(
+        warning.message,
+        "restart-delay 1.5ms is not a whole number of milliseconds; Windows rounds it up to 2ms"
     );
 }
 
@@ -202,7 +207,7 @@ fn the_sub_millisecond_advisory_is_silent_when_nothing_is_rounded_or_nothing_res
     let mut warnings = Vec::new();
     BackendKind::Scm.warn(&over_long, &mut warnings);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].message.contains("clamped"), "{warnings:?}");
+    assert!(warnings[0].message.contains("shortened"), "{warnings:?}");
 }
 
 // `windows_only_account` ==============================================================================================

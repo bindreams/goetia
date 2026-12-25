@@ -91,10 +91,15 @@ fn leftovers(dir: &Path) -> Vec<String> {
     names
 }
 
-/// The text of a refusal, which the tests read for what it names.
-fn refusal(err: &Error) -> String {
+/// The reason of a refusal with its hint after it, which the tests read for what they name.
+pub(super) fn refusal(err: &Error) -> String {
     match err {
-        Error::DirectoryRefused { why, .. } => why.clone(),
+        Error::DirectoryRefused { why, hints, .. } => {
+            let sentences: Vec<&str> = std::iter::once(why.as_str())
+                .chain(hints.iter().map(Hint::text))
+                .collect();
+            sentences.join(". ")
+        }
         other => panic!("expected a refused directory, got {other:?}"),
     }
 }
@@ -259,7 +264,7 @@ fn create_refuses_a_missing_directory_outside_the_roots_naming_the_path_and_the_
     let err = dirs.create(&wanted, None).expect_err("outside every root");
 
     let why = refusal(&err);
-    assert!(why.contains("create it first"), "{why}");
+    assert!(why.ends_with(". Create it first"), "{why}");
     assert!(why.contains(layout.system().to_str().unwrap()), "{why}");
     assert!(
         matches!(&err, Error::DirectoryRefused { path, .. } if *path == wanted),
@@ -280,7 +285,7 @@ fn create_refuses_a_missing_directory_when_no_root_exists(#[fixture(root_dirs)] 
         .create(&layout.base().join("no-such-root/a"), None)
         .expect_err("a root that is missing holds nothing");
 
-    assert!(refusal(&err).contains("create it first"));
+    assert!(refusal(&err).ends_with(". Create it first"));
     assert!(!layout.base().join("no-such-root").exists());
 }
 
@@ -293,7 +298,7 @@ fn create_decides_under_a_root_on_the_resolved_path_not_the_text(#[fixture(root_
 
     let leaving = layout.system().join("../outside/new");
     let err = dirs.create(&leaving, None).expect_err("`..` leaves the root");
-    assert!(refusal(&err).contains("create it first"));
+    assert!(refusal(&err).ends_with(". Create it first"));
     assert!(!layout.outside().join("new").exists());
 
     let staying = layout.outside().join("../system/new");
@@ -362,7 +367,7 @@ fn create_follows_a_root_owned_link_into_a_root_and_judges_the_target_not_the_na
     let err = dirs
         .create(&layout.system().join("out/not-made"), None)
         .expect_err("the link leads out of the root");
-    assert!(refusal(&err).contains("create it first"));
+    assert!(refusal(&err).ends_with(". Create it first"));
     assert!(!layout.outside().join("not-made").exists());
 }
 
@@ -379,8 +384,14 @@ fn create_refuses_a_missing_component_below_a_directory_an_account_owns(#[fixtur
         .expect_err("root does not create inside a directory an account owns");
 
     let why = refusal(&err);
-    assert!(why.contains(&format!("uid {STRANGER}")), "{why}");
-    assert!(why.contains(owned.to_str().unwrap()), "{why}");
+    assert_eq!(
+        why,
+        format!(
+            "the directory {} is owned by uid {STRANGER}, not root, and root does not create inside what an account can \
+             change. Create it first",
+            owned.display()
+        )
+    );
     assert!(!owned.join("new").exists());
 }
 
@@ -426,7 +437,9 @@ fn create_refuses_to_make_below_a_symlink_an_account_owns_in_a_sticky_directory_
 
         let why = refusal(&err);
         assert!(
-            why.contains(link.to_str().unwrap()) && why.contains(&format!("uid {STRANGER}")),
+            why.contains(link.to_str().unwrap())
+                && why.contains(&format!("uid {STRANGER}"))
+                && why.ends_with(". Create it first"),
             "{writable:o}: {why}"
         );
         assert!(!real.join("new").exists());
@@ -557,7 +570,7 @@ fn create_skips_a_root_below_a_regular_file(#[fixture(root_dirs)] _root: &()) {
     let err = CreatedDirs::under(vec![broken])
         .create(&held, None)
         .expect_err("no root holds it");
-    assert!(refusal(&err).contains("create it first"), "{err:?}");
+    assert!(refusal(&err).ends_with(". Create it first"), "{err:?}");
 }
 
 /// A root that cannot be read for a reason other than being absent (here `EACCES`) is not skipped. The
@@ -688,7 +701,7 @@ fn create_skips_a_root_that_does_not_exist(#[fixture(root_dirs)] _root: &()) {
     let err = CreatedDirs::under(vec![nowhere])
         .create(&layout.system().join("b"), None)
         .expect_err("no root holds it");
-    assert!(refusal(&err).contains("create it first"), "{err:?}");
+    assert!(refusal(&err).ends_with(". Create it first"), "{err:?}");
 }
 
 #[skuld::test(labels = [ELEVATED])]
@@ -776,18 +789,19 @@ fn make_refuses_what_appeared_at_the_final_name_after_the_walk_and_leaves_it_as_
         assert!(why.contains("appeared while the install ran"), "{kind}: {err:?}");
         // Only a root-owned directory is one the install uses when it is run again.
         assert_eq!(
-            why.contains("running the install again uses it"),
+            why.ends_with(". Run the install again, which uses it"),
             kind == "a root-owned directory",
             "{kind}: {err:?}"
         );
         let says = match kind {
-            "a stranger's directory" => "owned by uid 4242",
-            "a file" => "a file",
-            "a symlink to a directory" => "a symlink",
+            "a stranger's directory" => "It is a directory owned by uid 4242",
+            "a file" => "It is a file",
+            "a symlink to a directory" => "It is a symlink",
             _ => "uses it",
         };
         assert!(
-            why.contains(says) && why.contains("cannot use") == (kind != "a root-owned directory"),
+            why.contains(says)
+                && why.ends_with(". Remove it, then run the install again") == (kind != "a root-owned directory"),
             "{kind}: {err:?}"
         );
         drop(dirs);
@@ -804,6 +818,29 @@ fn make_refuses_what_appeared_at_the_final_name_after_the_walk_and_leaves_it_as_
         if kind == "a stranger's directory" {
             assert_eq!(owner_of(&raced), (STRANGER, STRANGER));
         }
+    }
+}
+
+/// What took the name may be gone or unreadable by the time it is looked at, which is no failure of the rename: the
+/// refusal says which it was, and the OS's error where there was one.
+#[skuld::test]
+fn what_took_a_name_and_cannot_be_looked_at_is_said() {
+    let layout = Layout::new();
+    let parent = OwnedFd::from(fs::File::open(layout.system()).unwrap());
+    let too_long = "x".repeat(5000);
+
+    for (name, why) in [
+        ("gone", "it appeared while the install ran, and is gone again"),
+        (
+            &too_long,
+            "it appeared while the install ran, and is left as it is. What it is could not be read (ENAMETOOLONG: \
+             File name too long)",
+        ),
+    ] {
+        assert_eq!(
+            layout.dirs().taken_why(&parent, OsStr::new(name)),
+            (why.to_string(), "Run the install again"),
+        );
     }
 }
 
@@ -848,9 +885,10 @@ fn make_says_two_paths_name_the_same_directory_when_the_name_taken_is_one_it_mad
 
     let err = dirs.place().expect_err("the first tree is at the name");
 
+    let why = refusal(&err);
     assert!(
-        refusal(&err).contains("two paths in the spec name the same directory"),
-        "{err:?}"
+        why.contains("two paths in the spec name the same directory") && why.ends_with(". Use one spelling"),
+        "{why}"
     );
 }
 
@@ -934,7 +972,7 @@ fn a_made_directory_that_is_not_roots_is_refused_and_removed_with_the_rest(#[fix
     let err = result.expect_err("the directory belongs to another uid");
     assert!(refusal(&err).contains(&format!("uid {STRANGER}")), "{err:?}");
     // It names the path the spec wrote, and says where the directory was while it was judged.
-    let Error::DirectoryRefused { path, why } = &err else {
+    let Error::DirectoryRefused { path, why, .. } = &err else {
         unreachable!("`refusal` read it")
     };
     assert_eq!(path, &parent.join("new"));
@@ -1138,7 +1176,7 @@ fn a_directory_an_earlier_plan_hands_over_stays_the_owners_when_a_later_plan_han
 fn assert_roles(why: &str, handed_refused: bool, handed: &Path) {
     if handed_refused {
         assert!(
-            why.contains(
+            why.starts_with(
                 "it is, or lies above, a directory that another path of the spec, which is not handed to an \
                  account, made or passes through, and this path is to be handed to "
             ),
@@ -1147,11 +1185,11 @@ fn assert_roles(why: &str, handed_refused: bool, handed: &Path) {
     } else {
         let named = format!(
             "it is, or lies in, {}, which another path of the spec hands to {}, and this path is not handed to an \
-             account: keep",
+             account",
             handed.display(),
             describe_uid(STRANGER)
         );
-        assert!(why.contains(&named), "{why}");
+        assert_eq!(why, named);
     }
 }
 
@@ -1181,7 +1219,7 @@ fn a_plan_that_hands_nothing_over_and_one_that_hands_a_directory_over_may_not_sh
                 .make(plans)
                 .expect_err("one directory cannot be root's and the account's");
 
-            let Error::DirectoryRefused { path, why } = &err else {
+            let Error::DirectoryRefused { path, why, .. } = &err else {
                 panic!("{kept} {kept_first}: {err:?}")
             };
             let second = if kept_first { "a" } else { kept };
@@ -1233,7 +1271,7 @@ fn a_directory_a_plan_hands_over_is_refused_when_one_that_hands_nothing_over_pas
                 .make(ordered)
                 .expect_err("`a/b` cannot be root's for one path and the account's for another");
 
-            let Error::DirectoryRefused { path, why } = &err else {
+            let Error::DirectoryRefused { path, why, .. } = &err else {
                 panic!("{kept} {order:?}: {err:?}")
             };
             // Only `kept` and the plan of `a/b` conflict; the one that comes second is refused.
@@ -1496,7 +1534,9 @@ fn a_later_plan_that_hands_a_made_directory_to_another_owner_is_an_error(#[fixtu
 
     let why = refusal(&err);
     assert!(
-        why.contains(&STRANGER.to_string()) && why.contains(&(STRANGER + 1).to_string()),
+        why.contains(&STRANGER.to_string())
+            && why.contains(&(STRANGER + 1).to_string())
+            && why.ends_with(". Use one owner, or keep the two paths apart"),
         "{why}"
     );
     drop(dirs);
@@ -1541,6 +1581,9 @@ fn the_refusal_of_a_plan_through_a_handed_directory_names_the_path_the_asking_pl
     let err = dirs
         .make(vec![(first, Some(stranger_owner())), (again, None)])
         .expect_err("the directory is handed to an account");
+
+    let why = refusal(&err);
+    assert!(why.ends_with(". Keep the two paths apart"), "{why}");
 
     let Error::DirectoryRefused { path, .. } = &err else {
         panic!("expected a refused directory, got {err:?}")
