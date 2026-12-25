@@ -2198,9 +2198,10 @@ confirms differs:
   `restart:` policy. A program that runs and then exits at once is a successful
   start, whatever its exit code or signal, except for exit code 78. launchd
   leaves 78 when it cannot run the program because the interpreter of a `#!`
-  script or the `cwd` is missing, and a program can exit with 78 too. So a start
-  whose launch ends with 78 is unconfirmed (exit `4`), and the error names the
-  code.
+  script or the `cwd` is missing, and a program can exit with 78 too. So after a
+  78 goetia looks for both: if one is missing, the start failed (exit `1`) and
+  the error names it. Otherwise the start is unconfirmed (exit `4`), and the
+  error names the code.
 
 ### When a start fails
 
@@ -2209,8 +2210,7 @@ reports that the service did not start, exits `1`. On Linux and Windows the erro
 is followed by the last lines the daemon's log gained during the start:
 
 ```text
-[ERROR] `sample` did not start: `systemctl start sample.service` failed (exit status: 1): Job for sample.service failed because the control process exited with error code.
-    See "systemctl status sample.service" and "journalctl -xeu sample.service" for details.
+[ERROR] `sample` did not start: /opt/sample/run is not executable. (exit code 203)
     last lines of the journal for sample.service since the start:
         systemd[1]: Starting sample.service - sample...
         systemd[1]: sample.service: Main process exited, code=exited, status=203/EXEC
@@ -2218,13 +2218,19 @@ is followed by the last lines the daemon's log gained during the start:
         systemd[1]: Failed to start sample.service - sample.
 ```
 
+Once the service manager has refused to run the daemon, goetia looks for the
+cause: at the program, the interpreter of its `#!` line, the `cwd` or the
+account, whichever the manager's code is about. The error names the one that is
+missing or cannot be used, with that code. If goetia finds nothing wrong there,
+the error is the manager's own.
+
 | Service                                | Log shown                                                                                                                                       |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | systemd                                | The unit's entries in the system journal, systemd's own included. A `logs:` file is not read.                                                   |
 | Windows, `protocol: plain`             | The `logs:` file, where `goetia-shim` writes why it could not run the command, and `%ProgramData%\Goetia\logs\<id>.log` if it gained lines too. |
 | Windows, `protocol: plain`, no `logs:` | `%ProgramData%\Goetia\logs\<id>.log`.                                                                                                           |
 | Windows, `protocol: native`            | None: goetia keeps no log of the service, and says so.                                                                                          |
-| launchd                                | None: the program did not run, so it wrote nothing. The error gives launchd's own account.                                                      |
+| launchd                                | None: the program did not run, so it wrote nothing. The error says what launchd could not run.                                                  |
 
 At most 10 lines of each log are shown, and at most 4096 bytes of each line. A
 log that gained nothing, that was emptied or replaced, or that goetia cannot
@@ -2262,8 +2268,8 @@ message, with exit code `1` and no log.
 On macOS launchd does not try a daemon again when `chmod +x` makes its program
 executable. Start the daemon again after that.
 
-On macOS a start whose launch ended with exit code 78 exits `4`, with no log:
-the interpreter of a `#!` script or the `cwd` may be missing (see [What returning
+On macOS a start whose launch ended with exit code 78, and for which goetia finds
+nothing missing, exits `4`, with no log (see [What returning
 means](#what-returning-means)).
 
 No log is shown with `--timeout 0`, which does not wait to see the start fail,
