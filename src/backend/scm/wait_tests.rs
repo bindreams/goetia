@@ -4151,6 +4151,35 @@ fn an_uninstall_holds_only_when_told_to_and_judges_only_what_may_be_a_shim() {
     }
 }
 
+/// A STOP refused with 1061 is sent again after another hold, and the service can have stopped by then: the
+/// process held first is still the one to wait for, and to end if it recorded an incomplete stop.
+#[cfg(windows)]
+#[skuld::test]
+fn an_uninstall_keeps_the_process_it_held_when_a_later_hold_finds_none() {
+    use crate::backend::scm::manager::uninstall_stop_on;
+    use crate::spec::Id;
+
+    let [(_, answer), ..] = answers();
+    let (marked, previous) = DISABLED_BY_US;
+    let mut fake = FakeScm::new([Some(Observed::Stopped)])
+        .starting_in(QueriedState::Running)
+        .stop_replies([StopReply::Os(CANNOT_ACCEPT_CTRL), StopReply::NotActive]);
+    let mut holds = VecDeque::from([HoldOutcome::Held(7u32), HoldOutcome::NoProcess]);
+
+    let held = uninstall_stop_on(
+        &mut fake,
+        &Id::try_from("frpc").unwrap(),
+        &answer,
+        marked,
+        previous,
+        Some(|| Ok(holds.pop_front().expect("held once before each STOP"))),
+        no_end_of,
+    );
+
+    assert!(matches!(held, Ok(HoldOutcome::Held(7))), "{held:?}");
+    assert!(holds.is_empty(), "the second STOP was sent without a hold");
+}
+
 /// A failed hold is goetia's own doing, never the marker's or the service's refusal of STOP: one sentence says so, marked or not, and says what goetia knows of the STOP.
 #[cfg(windows)]
 #[skuld::test]
