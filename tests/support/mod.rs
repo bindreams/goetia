@@ -100,6 +100,18 @@ pub fn shim_manager_at(shim: PathBuf) -> goetia::backend::scm::manager::Scm {
     )
 }
 
+/// The service `id`, open as another program has it: SCM keeps a deleted service until this closes.
+#[cfg(windows)]
+pub fn opened_elsewhere(id: &str) -> windows_service::service::Service {
+    use windows_service::service::ServiceAccess;
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+
+    ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .expect("connect to SCM")
+        .open_service(id, ServiceAccess::QUERY_STATUS)
+        .expect("open the service as another program would")
+}
+
 /// Fails the test unless `dir`, a directory the system provides (`multi-user.target.wants`,
 /// `/Library/LaunchDaemons`), exists. A test never creates one: every test running concurrently
 /// shares it.

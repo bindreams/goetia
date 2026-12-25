@@ -2099,9 +2099,8 @@ fn error_messages_and_exit_class() {
                 id: id(),
                 kept_by: crate::error::RecordHolder::Handle,
             },
-            "the old Windows service `nightly` was deleted, but Windows keeps it until every program closes it, and \
-             one still had it open after 10s; nothing was installed or removed: close the Services console or any \
-             tool that watches services, then re-run install",
+            "the deleted Windows service `nightly` was still held open by a program after 10s; nothing was installed \
+             or removed: close the Services console or any tool that watches services, then re-run install",
             false,
         ),
         (

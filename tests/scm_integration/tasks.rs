@@ -13,9 +13,11 @@ use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State, Sta
 use goetia::shim::CheckPermissions;
 use goetia::spec::{DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
 use goetia::testing::{FakeProvider, command, remove_task, service_fields};
+use winreg::enums::KEY_READ;
 
 use crate::common::conformance_mk;
-use crate::managed::{EventSourceChanged, UNIT_DIR_EXCLUSIVE, opened_elsewhere, seed_foreign};
+use crate::managed::{EventSourceChanged, UNIT_DIR_EXCLUSIVE, seed_foreign};
+use crate::support::registry::service_key;
 use crate::support::sentinel::{PRINT_AND_EXIT, RUN_UNTIL_KILLED};
 use crate::support::windows_tasks::{EndsTheRunOnPanic, ProcessHandle, task_spec, task_status};
 use crate::support::{self, ConnectBack, Group, LocalUserGuard, NeverAsked, ServiceGuard, scm_group};
@@ -281,7 +283,7 @@ fn a_task_stays_when_the_service_it_was_keeps_it_from_being_one_again(#[fixture(
     let id = &guard.id;
     let service = service_as(id, Protocol::Native);
     mgr.install(&service, false).expect("install the service");
-    let kept = opened_elsewhere(id.as_str());
+    let kept = support::opened_elsewhere(id.as_str());
     mgr.install(&task_as(id, User::Root, Some(SCHEDULE)), false)
         .expect("change it to a task");
 
@@ -312,7 +314,7 @@ fn a_task_is_not_installed_beside_a_deleted_service_that_a_handle_keeps(#[fixtur
     let guard = TaskGuard::new();
     let id = &guard.id;
     seed_foreign(id.as_str());
-    let kept = opened_elsewhere(id.as_str());
+    let kept = support::opened_elsewhere(id.as_str());
     support::cmd::run("sc.exe", &["delete", id.as_str()]).expect_ok();
     let shim = command(env!("CARGO_BIN_EXE_goetia-shim"));
     let (provider, calls) = FakeProvider::new(shim.clone(), shim);
@@ -365,14 +367,17 @@ fn a_task_install_does_not_wait_for_the_service_that_it_removed(#[fixture(scm_gr
         .expect("install the service");
     let xml = xml.to_str().expect("a scratch path is text");
     support::cmd::run("schtasks.exe", &["/create", "/tn", &name, "/xml", xml]).expect_ok();
-    let kept = opened_elsewhere(id.as_str());
+    let kept = support::opened_elsewhere(id.as_str());
 
     let installed = mgr.install(&task, false);
 
     kept.query_status().expect("the handle keeps the record");
     let installed = installed.unwrap_or_else(|e| panic!("install the task: {}", e.report()));
     assert!(matches!(installed, Outcome::Update { .. }), "{installed:?}");
-    assert!(task_exists(id), "the task is there");
+    let deleted = service_key(id.as_str(), KEY_READ).get_value::<u32, _>("DeleteFlag");
+    assert!(matches!(deleted, Ok(1)), "the service was not deleted: {deleted:?}");
+    let now = mgr.preview_install(&task).expect("preview the task");
+    assert!(matches!(now, Outcome::UpToDate), "the task is not the new one: {now:?}");
 }
 
 // Running =============================================================================================================

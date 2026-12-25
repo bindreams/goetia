@@ -220,6 +220,12 @@ fn a_look_that_fails_ends_the_wait() {
 }
 
 #[skuld::test]
+fn the_wait_looks_again_until_its_limit_is_over() {
+    assert!(pause(Budget::Unbounded.start()));
+    assert!(!pause(Budget::Immediate.start()));
+}
+
+#[skuld::test]
 fn the_wait_names_the_old_service_and_ignores_a_closed_stderr() {
     let mut out = Vec::new();
 

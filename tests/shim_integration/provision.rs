@@ -9,13 +9,13 @@
 use std::io::{BufRead as _, BufReader};
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
-use goetia::error::Error;
+use goetia::error::{Error, RecordHolder};
 use goetia::manager::{Budget, RunInFlight, ServiceManager as _, State};
 use goetia::shim::{
     CheckPermissions, EmbeddedStockShim, FolderCheck, HostCommand, ShimProvider, StandaloneShim, SweepFailure,
@@ -36,12 +36,14 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, MUTEX_ALL_ACCESS, Rele
 
 use crate::common::{
     LogDir, ShimGuard, ShimProcess, UNIT_DIR_EXCLUSIVE, embedded_manager, embedded_shim, fixture_command,
-    fixture_command_with_exe, other_shim_bytes, preshutdown_of, shim_bytes, simple_spec,
+    fixture_command_with_exe, manager, other_shim_bytes, preshutdown_of, shim_bytes, simple_spec,
 };
 use crate::install_helper::INSTALL_AS;
+use crate::simple::seed_foreign;
 use crate::support::cleanup::{self, DirGuard};
+use crate::support::windows_tasks::task_spec;
 use crate::support::{
-    self, ConnectBack, Group, LocalUserGuard, RecordingPrompt, WorldReadableExe, install_lock, scm_group,
+    self, ConnectBack, Group, LocalUserGuard, RecordingPrompt, ServiceGuard, WorldReadableExe, install_lock, scm_group,
 };
 
 // Folders and files ===================================================================================================
@@ -1044,15 +1046,12 @@ impl ShimProvider for Gated {
     }
 }
 
-/// Runs an install of a `protocol: plain` service on its own thread, which stops inside the
-/// provider's `provide`, where the lock is held, and calls `probe` with the lock opened then. The
-/// install is then let go and must succeed. Returns the lock, opened. A probe that panics lets the
-/// install go too (the closure owns `release`, which is dropped as it unwinds, before the scope
-/// waits for the install thread), so the test fails instead of hanging.
-fn probing_the_lock_during_an_install(probe: impl FnOnce(&OwnedHandle)) -> OwnedHandle {
-    let logs = LogDir::new();
-    let id = support::random_test_id();
-    let _guard = ShimGuard::new(&id);
+/// Runs an install of `spec`, which has the shim as its host, on its own thread, and calls `meanwhile` while the
+/// install is stopped inside the provider's `provide`, where the lock is held. The install is then let go. Returns
+/// what `meanwhile` returned and how the install ended. A `meanwhile` that panics lets the install go too (the
+/// closure owns `release`, which is dropped as it unwinds, before the scope waits for the install thread), so the
+/// test fails instead of hanging.
+fn install_held_in_provide<T>(spec: &DaemonSpec, meanwhile: impl FnOnce() -> T) -> (T, goetia::error::Result<Outcome>) {
     let (events, happened) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let provider = Gated {
@@ -1061,29 +1060,40 @@ fn probing_the_lock_during_an_install(probe: impl FnOnce(&OwnedHandle)) -> Owned
         release: Mutex::new(released),
     };
     let mgr = Scm::with_shim(provider, CheckPermissions::Disable);
-    let spec = simple_spec(&id, fixture_command("report", &["1"]), &logs);
 
     std::thread::scope(|scope| {
         let release = release;
         scope.spawn(|| {
-            let installed = mgr.install(&spec, false);
+            let installed = mgr.install(spec, false);
             let _ = events.send(Event::Installed(installed));
         });
         match happened.recv().expect("the install reports") {
             Event::Provided => {}
             Event::Installed(result) => panic!("the install ended before `provide`: {result:?}"),
         }
-        let lock = install_lock::open().unwrap_or_else(|e| panic!("open the install lock: {e}"));
-        probe(&lock);
+        let returned = meanwhile();
         release.send(()).expect("the provider is waiting");
         match happened.recv().expect("the install reports") {
-            Event::Installed(result) => {
-                result.unwrap_or_else(|e| panic!("install: {}", e.report()));
-            }
+            Event::Installed(result) => (returned, result),
             Event::Provided => panic!("`provide` ran twice"),
         }
-        lock
     })
+}
+
+/// Calls `probe` with the lock, opened while an install holds it ([`install_held_in_provide`]). The install must then
+/// succeed. Returns the lock.
+fn probing_the_lock_during_an_install(probe: impl FnOnce(&OwnedHandle)) -> OwnedHandle {
+    let logs = LogDir::new();
+    let id = support::random_test_id();
+    let _guard = ShimGuard::new(&id);
+    let spec = simple_spec(&id, fixture_command("report", &["1"]), &logs);
+    let (lock, installed) = install_held_in_provide(&spec, || {
+        let lock = install_lock::open().unwrap_or_else(|e| panic!("open the install lock: {e}"));
+        probe(&lock);
+        lock
+    });
+    installed.unwrap_or_else(|e| panic!("install: {}", e.report()));
+    lock
 }
 
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
@@ -1103,6 +1113,50 @@ fn lock_is_exclusive(#[fixture(scm_group)] _group: &Group) {
     assert_ne!(unsafe { ReleaseMutex(lock.as_raw_handle()) }, 0);
 }
 
+/// A `goetia` child whose stderr the test reads as it is written.
+struct ReadGoetia {
+    child: Child,
+    stderr: Box<dyn Iterator<Item = String>>,
+}
+
+impl ReadGoetia {
+    fn spawn(args: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_goetia"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn goetia {args:?}: {e}"));
+        let stderr = child.stderr.take().expect("stderr is piped");
+        Self {
+            child,
+            stderr: Box::new(BufReader::new(stderr).lines().map_while(Result::ok)),
+        }
+    }
+
+    /// Returns once the child has written the line `note`; a child that ends without it fails the test.
+    #[track_caller]
+    fn read_up_to(&mut self, note: &str) {
+        let mut before = Vec::new();
+        for line in self.stderr.by_ref() {
+            if line == note {
+                return;
+            }
+            before.push(line);
+        }
+        panic!("the child ended without saying {note:?}, so it did not wait; it said: {before:?}");
+    }
+
+    /// The child's exit code, and what it still said. Its stderr is read to the end first, so that nothing it writes
+    /// meets a closed pipe.
+    fn end(mut self) -> (Option<i32>, Vec<String>) {
+        let said = self.stderr.collect();
+        let status = self.child.wait().expect("wait for the child");
+        (status.code(), said)
+    }
+}
+
 /// A `goetia` that has to wait for the lock an install holds says so on stderr before it waits, and then
 /// takes the lock and ends. The child is an `uninstall` of an id that is not installed, which takes the lock
 /// for its sweep and, as that is a success for an absent id, exits `0`. The install is let go only once the
@@ -1114,46 +1168,96 @@ fn lock_is_exclusive(#[fixture(scm_group)] _group: &Group) {
 /// ends it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_goetia_waiting_for_the_install_lock_says_so_on_stderr(#[fixture(scm_group)] _group: &Group) {
-    const NOTE: &str = r"waiting for the install lock `Global\goetia-shim` to be released";
     let mut child = None;
-    let mut rest = None;
     probing_the_lock_during_an_install(|_lock| {
-        let spawned = Command::new(env!("CARGO_BIN_EXE_goetia"))
-            .args(["daemon", "uninstall", &support::random_test_id()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap_or_else(|e| panic!("spawn goetia: {e}"));
-        let child = child.insert(spawned);
-        let stderr = child.stderr.take().expect("stderr is piped");
-        let lines = rest.insert(BufReader::new(stderr).lines().map_while(Result::ok));
-        let mut before = Vec::new();
-        let said = lines.any(|line| {
-            let is_note = line == NOTE;
-            before.push(line);
-            is_note
-        });
-        assert!(
-            said,
-            "the child's stderr ended without the note; {}",
-            if before.is_empty() {
-                "it said nothing, so it ended early: it did not wait for the lock".to_string()
-            } else {
-                format!("it said: {before:?}")
-            }
-        );
+        child
+            .insert(ReadGoetia::spawn(&["daemon", "uninstall", &support::random_test_id()]))
+            .read_up_to(r"waiting for the install lock `Global\goetia-shim` to be released");
     });
 
-    // The install has let go, so the child has the lock and ends. Its stderr is read to the end first, so
-    // that nothing it still writes meets a closed pipe.
-    let after: Vec<String> = rest.expect("the probe ran").collect();
-    let status = child.expect("the probe ran").wait().expect("wait for the child");
+    // The install has let go, so the child has the lock and ends.
+    let (code, after) = child.expect("the probe ran").end();
     assert_eq!(
-        status.code(),
+        code,
         Some(0),
         "the child must end as an uninstall of an absent id that succeeds; it said after the note: {after:?}"
     );
+}
+
+// An install over a deleted service ===================================================================================
+
+/// A service can be deleted at the id while an install waits for the lock, after the install's first look. An install
+/// that changes a task into a service waits for that one too before it removes the task, here until its limit, as a
+/// handle keeps the service.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_task_stays_when_a_service_is_deleted_at_its_id_during_the_install_that_replaces_it(
+    #[fixture(scm_group)] _group: &Group,
+) {
+    let logs = LogDir::new();
+    let id = support::random_test_id();
+    let _guard = ShimGuard::new(&id);
+    let service = simple_spec(&id, fixture_command("report", &["1"]), &logs);
+    let task = task_spec(
+        &service.common().id,
+        vec![support::current_exe_str()],
+        Some("30 3 * * *"),
+        User::Root,
+        None,
+    );
+    let mgr = manager();
+    mgr.install(&task, false).expect("install the task");
+
+    let (kept, refused) = install_held_in_provide(&service, || {
+        seed_foreign(&id);
+        let kept = support::opened_elsewhere(&id);
+        support::cmd::run("sc.exe", &["delete", &id]).expect_ok();
+        kept
+    });
+
+    kept.query_status().expect("the handle keeps the record");
+    let task_now = mgr.preview_install(&task);
+    assert!(
+        matches!(
+            &refused,
+            Err(Error::MarkedForDeletion { id: refused, kept_by: RecordHolder::Handle }) if *refused == id
+        ),
+        "{refused:?}; the task would now be {task_now:?}"
+    );
+    assert!(matches!(task_now, Ok(Outcome::UpToDate)), "the task: {task_now:?}");
+}
+
+/// `goetia daemon install` right after `goetia daemon uninstall`, while another program has the old service open: it
+/// says that it waits, and installs once the program closes the service. The handle is closed only once the notice has
+/// been read, so the install cannot have found the service gone.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
+fn an_install_says_that_it_waits_for_a_deleted_service_and_then_installs(#[fixture(scm_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("a manifest directory");
+    std::fs::write(
+        dir.path().join("goetia.yaml"),
+        format!(
+            "id: {id}\ncommand: ['C:\\Windows\\System32\\cmd.exe', '/c', 'exit 0']\nuser: system\nprotocol: native\n"
+        ),
+    )
+    .expect("write goetia.yaml");
+    let manifest = dir.path().to_str().expect("a UTF-8 path");
+    let install = ["daemon", "install", "-f", manifest];
+    let goetia = |args: &[&str]| support::cmd::run(env!("CARGO_BIN_EXE_goetia"), args).expect_ok();
+    goetia(&install);
+    let kept = support::opened_elsewhere(&id);
+    goetia(&["daemon", "uninstall", &id]);
+
+    let mut child = ReadGoetia::spawn(&install);
+    child.read_up_to(&format!(
+        "waiting for Windows to finish removing the old service `{id}`"
+    ));
+    drop(kept);
+    let (code, after) = child.end();
+
+    assert_eq!(code, Some(0), "it said after the notice: {after:?}");
+    // Exits 0 only when what is installed is what the manifest says; a deleted service is not installed to it.
+    goetia(&["daemon", "diff", "-f", manifest]);
 }
 
 /// The DACL of the kernel object `handle` (open with `READ_CONTROL`): whether it is protected, and
