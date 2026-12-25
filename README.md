@@ -2243,12 +2243,18 @@ where:
 - the unit file was changed, or was written by another version of goetia, or
   systemd has not reloaded it since it changed.
 
-Two cases are not recognised, and there the cause can be wrong: a unit file that
-was put back with its old modification time and no `systemctl daemon-reload`, and
-a container that has its own PID namespace and is lent the host's bus.
+Three cases are not recognised, and there the cause can be wrong:
+
+- a unit file that was put back with its old modification time and no
+  `systemctl daemon-reload`;
+- a container that has its own PID namespace and is lent the host's bus;
+- a drop-in in `/usr/lib/systemd/system/service.d/` that changes the file tree or
+  the account that services run with.
 
 An account is looked up with `getent passwd`, which asks the sources that systemd
-asks. Without `getent` no account is named as missing.
+asks. That an account "was not found" can also mean that a directory server, such
+as LDAP, could not be reached: `getent` gives the same answer for both. Without
+`getent` no account is named as missing.
 
 On macOS goetia looks after a launch that ended with exit code 78, and the error
 says that the daemon may not have started:
