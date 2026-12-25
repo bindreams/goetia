@@ -182,14 +182,9 @@ fn on_failure_restarts_are_paced_new_shims(#[fixture(scm_group)] _group: &Group)
 /// A daemon that fails at once under `restart-delay: 0s` is `STOPPED`, `START_PENDING` or `RUNNING`
 /// at any moment, so `uninstall` meets a restart SCM has queued or just begun. Whatever it meets, the
 /// service must be `STOPPED` when it returns, and its record must go with nobody acting: a restart that
-/// had begun must be stopped before the delete, or the delete would only mark it. SCM can remove the
-/// record some milliseconds after the last handle closes (measured), so the test waits for that. It
-/// holds no service handle across the `uninstall`, or the record would survive it.
+/// had begun must be stopped before the delete, or the delete would only mark it.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
 fn uninstall_leaves_no_restarted_daemon_behind(#[fixture(scm_group)] _group: &Group) {
-    use windows_service::service::ServiceAccess;
-    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
-
     let id = support::random_test_id();
     let logs = LogDir::new();
     let mgr = manager();
@@ -208,22 +203,7 @@ fn uninstall_leaves_no_restarted_daemon_behind(#[fixture(scm_group)] _group: &Gr
 
     mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
 
-    let scm = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).expect("connect to SCM");
-    // Paced: each look opens a handle, which keeps the record while it is open.
-    support::wait::until_paced(Duration::from_millis(50), || {
-        let service = match scm.open_service(&id, ServiceAccess::QUERY_STATUS) {
-            Ok(service) => service,
-            Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060) => return true,
-            Err(e) => panic!("opening the uninstalled service failed unexpectedly: {e:?}"),
-        };
-        let status = service.query_status().expect("query the service that is still there");
-        assert_eq!(
-            status.current_state,
-            ServiceState::Stopped,
-            "`uninstall` left the service running or starting: {status:?}"
-        );
-        false
-    });
+    support::scm_wait::wait_for_record_gone(&id);
     // The record is gone, so no shim of this service (and no daemon under one) is running.
 }
 
@@ -539,8 +519,7 @@ fn a_service_whose_blob_says_always_can_still_be_started_stopped_and_uninstalled
     mgr.stop(&spec.common().id, Some(Budget::DEFAULT)).expect("stop");
     mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
 
-    let query = support::cmd::run("sc.exe", &["query", &id]);
-    assert_eq!(query.code, Some(1060), "the service should no longer exist:\n{query}");
+    support::scm_wait::wait_for_record_gone(&id);
 }
 
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]

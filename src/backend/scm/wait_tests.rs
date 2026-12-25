@@ -84,7 +84,8 @@ struct FakeScm {
     gone_at_arm: Option<usize>,
     /// Whether a refused STOP leaves the service no longer accepting STOP, in the status read after it.
     withdraws_stop_once_refused: bool,
-    /// Whether a STOP has been refused on a service that [`Self::withdrawing_stop_once_refused`].
+    /// Whether the service does not accept STOP now: [`Self::accepting_no_stop`], or a STOP has been refused on
+    /// one that [`Self::withdrawing_stop_once_refused`].
     stop_withdrawn: bool,
 }
 
@@ -246,6 +247,12 @@ impl FakeScm {
     /// it shows `RUNNING` or `PAUSED` without `SERVICE_ACCEPT_STOP`.
     fn withdrawing_stop_once_refused(mut self) -> Self {
         self.withdraws_stop_once_refused = true;
+        self
+    }
+
+    /// The service's status shows `RUNNING` or `PAUSED` without `SERVICE_ACCEPT_STOP` from the start.
+    fn accepting_no_stop(mut self) -> Self {
+        self.stop_withdrawn = true;
         self
     }
 
@@ -419,9 +426,12 @@ impl ScmActor for FakeScm {
                 self.state.get_or_insert(QueriedState::StopPending);
                 Ok(())
             }
-            StopReply::NotActive => Ok(()),
+            StopReply::NotActive => {
+                self.state = Some(QueriedState::Stopped);
+                Ok(())
+            }
             StopReply::Os(code) => {
-                self.stop_withdrawn = self.withdraws_stop_once_refused;
+                self.stop_withdrawn |= self.withdraws_stop_once_refused;
                 Err(std::io::Error::from_raw_os_error(code))
             }
         }
@@ -1410,8 +1420,7 @@ fn holding(fake: &mut FakeScm) -> io::Result<()> {
     Ok(())
 }
 
-/// SCM accepts an arm on a service marked for deletion after an earlier registration and never delivers
-/// the state it is in. Each settled state is acted on from the status the first arm returns.
+/// Each settled state is acted on from the status the first arm returns.
 #[skuld::test]
 fn settle_and_stop_acts_on_the_state_of_a_marked_service_that_notifies_nothing_at_the_arm() {
     let mut stopped = FakeScm::new([])
@@ -1828,6 +1837,21 @@ fn settle_and_stop_names_the_state_that_refuses_a_stop() {
         .accepting([false]);
     let err = settle_and_stop(&mut fake, unbounded()).unwrap_err().to_string();
     assert!(err.contains("PAUSED"), "{err}");
+}
+
+/// A service found settled and not accepting STOP is an error from the status the first arm returns: no STOP is
+/// sent, and nothing is waited for.
+#[skuld::test]
+fn settle_and_stop_sends_no_stop_to_a_service_found_not_accepting_one() {
+    for (state, named) in [(QueriedState::Running, "RUNNING"), (QueriedState::Paused, "PAUSED")] {
+        let mut fake = FakeScm::new([]).starting_in(state).accepting_no_stop();
+        let err = settle_and_stop(&mut fake, unbounded()).unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("the service is {named} and does not accept STOP")),
+            "{err}"
+        );
+        assert_eq!(fake.log, ["arm_settle"], "{named}");
+    }
 }
 
 /// A bounded wait that runs out is an expiry, never a confirmation.
@@ -3325,7 +3349,7 @@ struct Confirming {
     settle: Option<fn() -> FakeScm>,
 }
 
-fn confirmations() -> [Confirming; 5] {
+fn confirmations() -> [Confirming; 7] {
     let under_way = || {
         FakeScm::new([Some(Observed::Pending), Some(Observed::Stopped)])
             .stop_replies([StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL)])
@@ -3372,6 +3396,20 @@ fn confirmations() -> [Confirming; 5] {
         // `stop_via_notify` sends its STOP first, so it has no already-stopped service to find.
         Confirming {
             name: "a service already stopped",
+            stop: None,
+            settle: Some(|| FakeScm::new([]).starting_in(QueriedState::Stopped)),
+        },
+        Confirming {
+            name: "a service already stopped and marked",
+            stop: None,
+            settle: Some(|| {
+                FakeScm::new([])
+                    .starting_in(QueriedState::Stopped)
+                    .marked_after_a_registration()
+            }),
+        },
+        Confirming {
+            name: "a service already stopped that SCM refuses to watch",
             stop: None,
             settle: Some(|| {
                 FakeScm::new([])
@@ -4151,33 +4189,60 @@ fn an_uninstall_holds_only_when_told_to_and_judges_only_what_may_be_a_shim() {
     }
 }
 
-/// A STOP refused with 1061 is sent again after another hold, and the service can have stopped by then: the
-/// process held first is still the one to wait for, and to end if it recorded an incomplete stop.
+/// A STOP refused with 1061 is sent again after another hold. The process an uninstall waits for, and ends if it
+/// recorded an incomplete stop, is the last one held: a later hold that finds none, as the service can have
+/// stopped by then, or that is refused, takes nothing away. A refusal is told only while nothing is held.
 #[cfg(windows)]
 #[skuld::test]
-fn an_uninstall_keeps_the_process_it_held_when_a_later_hold_finds_none() {
+fn an_uninstall_replaces_the_process_it_held_only_with_another_it_holds() {
     use crate::backend::scm::manager::uninstall_stop_on;
     use crate::spec::Id;
 
+    type Hold = HoldOutcome<u32>;
+    type Kept = fn(&Hold) -> bool;
+    let refused = || Hold::Refused(io::Error::from_raw_os_error(5));
+    let rows: [(&str, Hold, Hold, Kept); 5] = [
+        ("held, then none", Hold::Held(7), Hold::NoProcess, |h| {
+            matches!(h, Hold::Held(7))
+        }),
+        ("held, then refused", Hold::Held(7), refused(), |h| {
+            matches!(h, Hold::Held(7))
+        }),
+        ("held, then another", Hold::Held(7), Hold::Held(8), |h| {
+            matches!(h, Hold::Held(8))
+        }),
+        ("refused, then held", refused(), Hold::Held(8), |h| {
+            matches!(h, Hold::Held(8))
+        }),
+        ("refused, then none", refused(), Hold::NoProcess, |h| {
+            matches!(h, Hold::Refused(_))
+        }),
+    ];
     let [(_, answer), ..] = answers();
     let (marked, previous) = DISABLED_BY_US;
-    let mut fake = FakeScm::new([Some(Observed::Stopped)])
-        .starting_in(QueriedState::Running)
-        .stop_replies([StopReply::Os(CANNOT_ACCEPT_CTRL), StopReply::NotActive]);
-    let mut holds = VecDeque::from([HoldOutcome::Held(7u32), HoldOutcome::NoProcess]);
+    for (what, first, later, kept) in rows {
+        // A hold finds no process once the service has stopped, and then so does the STOP after it.
+        let mut fake = if matches!(later, Hold::NoProcess) {
+            FakeScm::new([]).stop_replies([StopReply::Os(CANNOT_ACCEPT_CTRL), StopReply::NotActive])
+        } else {
+            FakeScm::new([Some(Observed::Stopped)]).stop_replies([StopReply::Os(CANNOT_ACCEPT_CTRL), StopReply::Ok])
+        }
+        .starting_in(QueriedState::Running);
+        let mut holds = VecDeque::from([first, later]);
 
-    let held = uninstall_stop_on(
-        &mut fake,
-        &Id::try_from("frpc").unwrap(),
-        &answer,
-        marked,
-        previous,
-        Some(|| Ok(holds.pop_front().expect("held once before each STOP"))),
-        no_end_of,
-    );
+        let held = uninstall_stop_on(
+            &mut fake,
+            &Id::try_from("frpc").unwrap(),
+            &answer,
+            marked,
+            previous,
+            Some(|| Ok(holds.pop_front().expect("held once before each STOP"))),
+            no_end_of,
+        );
 
-    assert!(matches!(held, Ok(HoldOutcome::Held(7))), "{held:?}");
-    assert!(holds.is_empty(), "the second STOP was sent without a hold");
+        assert!(held.as_ref().is_ok_and(kept), "{what}: {held:?}");
+        assert!(holds.is_empty(), "{what}: the second STOP was sent without a hold");
+    }
 }
 
 /// A failed hold is goetia's own doing, never the marker's or the service's refusal of STOP: one sentence says so, marked or not, and says what goetia knows of the STOP.
