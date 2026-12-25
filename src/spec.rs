@@ -15,6 +15,7 @@ mod field;
 mod interpolate;
 mod no_null;
 mod overrides;
+mod program_hints;
 mod raw;
 mod resolve;
 mod schedule;
@@ -339,6 +340,24 @@ pub enum Restart {
 pub enum Protocol {
     Plain,
     Native,
+}
+
+/// What [`load`] makes of a manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    pub spec: DaemonSpec,
+    pub warnings: Vec<Warning>,
+    /// Set where the spec's `command[0]` is other text than the manifest's.
+    pub normalization: Option<Normalization>,
+}
+
+/// A `command[0]` that goetia resolved: `install` says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Normalization {
+    /// As the manifest has it, after substitution from `.env`.
+    pub written: String,
+    /// The absolute path the spec holds.
+    pub resolved: String,
 }
 
 /// A non-fatal parse/resolve-time advisory: a property was accepted but

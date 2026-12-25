@@ -27,6 +27,23 @@ fn resolve_yaml(yaml: &str) -> Result<(DaemonSpec, Vec<Warning>), Error> {
     resolve(parse_manifest(yaml), &base_dir())
 }
 
+/// What most tests here read of a [`Manifest`]: the functions below are the module's own, without the normalisation.
+fn parts(manifest: Result<Manifest, Error>) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+    manifest.map(|manifest| (manifest.spec, manifest.warnings))
+}
+
+fn resolve(raw: RawSpec, base_dir: &Path) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+    parts(super::resolve(raw, base_dir))
+}
+
+fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+    parts(super::resolve_as(raw, base_dir, native))
+}
+
+fn load(path: &Path) -> Result<(DaemonSpec, Vec<Warning>), Error> {
+    parts(super::load(path))
+}
+
 // Id ==================================================================================================================
 
 #[skuld::test]
@@ -2587,6 +2604,35 @@ fn a_base_spec_error_is_not_attributed_to_a_backend() {
         !err.to_string().contains("backend-specific"),
         "a base-spec error must not be attributed to a backend: {err}"
     );
+}
+
+/// A manifest is read on every platform, so what is refused is a name that is bare on all of them.
+#[skuld::test]
+fn only_a_name_that_is_bare_on_every_platform_is_refused() {
+    let manifests = |name: &str| {
+        let base = format!("id: frpc\ncommand: ['{name}']\n");
+        let overridden = BackendKind::ALL.map(|backend| {
+            format!(
+                "id: frpc\ncommand: ['{}']\nbackend-specific:\n  {backend}:\n    command: ['{name}']\n",
+                program("frpc")
+            )
+        });
+        std::iter::once(base).chain(overridden)
+    };
+    for (name, bare) in [
+        ("rclone", true),
+        ("rclone.exe", true),
+        (r"C:\x\frpc.exe", false),
+        (r"bin\frpc", false),
+        ("C:tool", false),
+        // Any one character before the colon is a drive.
+        ("1:tool", false),
+    ] {
+        for yaml in manifests(name) {
+            let refusal = resolve_yaml(&yaml).err().map(|e| e.to_string()).unwrap_or_default();
+            assert_eq!(refusal.contains("PATH lookup is not allowed"), bare, "{yaml}{refusal}");
+        }
+    }
 }
 
 #[skuld::test]

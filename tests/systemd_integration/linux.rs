@@ -199,7 +199,7 @@ fn load_from_temp_manifest(id: &str) -> DaemonSpec {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("goetia.yaml");
     fs::write(&path, format!("id: {id}\ncommand: [\"/bin/sleep\", \"infinity\"]\n")).expect("write manifest");
-    let (spec, _warnings) = goetia::spec::load(&path).expect("load manifest");
+    let spec = goetia::spec::load(&path).expect("load manifest").spec;
     // `dir` (and the manifest inside it) is dropped here, before the caller ever installs the
     // spec - the whole point of `install_then_show_round_trips_without_the_source_file`.
     spec

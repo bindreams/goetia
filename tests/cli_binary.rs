@@ -67,6 +67,41 @@ fn write_manifest(dir: &Path, yaml: &str) {
     std::fs::write(dir.join("goetia.yaml"), yaml).expect("write goetia.yaml fixture");
 }
 
+// PATH hint ===========================================================================================================
+
+/// The refusal of a bare `command[0]` names what the manifest's own `PATH` finds, and without one what this
+/// process's does.
+#[skuld::test]
+fn the_path_hint_searches_the_manifests_path_and_then_this_processs() {
+    let dir = tempfile::tempdir().unwrap();
+    let of_process = tempfile::tempdir().unwrap();
+    let of_manifest = tempfile::tempdir().unwrap();
+    let name = format!("rclone{}", std::env::consts::EXE_SUFFIX);
+    for tools in [&of_process, &of_manifest] {
+        std::fs::write(tools.path().join(&name), "").unwrap();
+    }
+    let own = format!("env:\n  PATH: '{}'\n", of_manifest.path().display());
+
+    for (env, found) in [(String::new(), &of_process), (own, &of_manifest)] {
+        write_manifest(dir.path(), &format!("id: frpc\ncommand: [rclone]\n{env}"));
+        let output = Command::new(goetia_bin())
+            .args(["daemon", "show", "-f", "."])
+            .current_dir(dir.path())
+            .env("PATH", of_process.path())
+            .output()
+            .expect("spawn goetia");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "[ERROR] Cannot resolve command[0] (`rclone`): PATH lookup is not allowed.\n\
+                 Hint: `rclone` is found on PATH as `{}`; use absolute path to skip lookup.\n",
+                found.path().join(&name).display()
+            )
+        );
+    }
+}
+
 // native() wiring =====================================================================================================
 
 /// `goetia daemon list` needs no elevation but does need a manager, so it is
@@ -130,7 +165,7 @@ const SCM_DENIAL: skuld::Label;
 #[skuld::test]
 fn dry_run_needs_no_elevation() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
 
     let (code, out, err) = run_cli(&["daemon", "install", "--dry-run"], dir.path());
 
@@ -146,7 +181,7 @@ fn dry_run_names_the_hashed_sibling_shim() {
     use sha2::{Digest as _, Sha256};
 
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let sibling = Path::new(goetia_bin()).with_file_name("goetia-shim.exe");
     let bytes = std::fs::read(&sibling).unwrap_or_else(|e| panic!("read {}: {e}", sibling.display()));
     let hex: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
@@ -160,7 +195,7 @@ fn dry_run_names_the_hashed_sibling_shim() {
 #[skuld::test]
 fn f_flag_accepts_a_directory() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
 
     // `-f` names the directory itself, not `goetia.yaml` inside it.
     let (code, out, err) = run_cli(
@@ -203,7 +238,7 @@ fn a_demonstration_manifest_keeps_the_dollars_of_a_script() {
 #[skuld::test]
 fn install_refuses_a_positional_id() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
 
     let (code, out, err) = run_cli(&["daemon", "install", "--dry-run", "frpc"], dir.path());
 
@@ -237,7 +272,7 @@ fn warnings_are_printed_to_stderr() {
     let dir = tempfile::tempdir().unwrap();
     write_manifest(
         dir.path(),
-        &format!("id: frpc\ncommand: [frpc]\n{NATIVE_ADVISORY_FIELDS}"),
+        &format!("id: frpc\ncommand: [./frpc]\n{NATIVE_ADVISORY_FIELDS}"),
     );
 
     let (code, out, err) = run_cli(&["daemon", "show", "-f", "goetia.yaml"], dir.path());
@@ -275,7 +310,7 @@ fn a_manifest_level_warning_prints_with_no_daemon_id() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
     std::fs::create_dir(&project).expect("create the manifest directory");
-    write_manifest(&project, "id: frpc\ncommand: [frpc.exe]\n");
+    write_manifest(&project, "id: frpc\ncommand: [./frpc.exe]\n");
 
     // `<drive>:proj`, which `GetFullPathNameW` anchors to that drive's
     // current directory — `dir`, since that is where the child runs.
@@ -302,7 +337,7 @@ fn an_unknown_backend_key_is_a_manifest_error() {
     let dir = tempfile::tempdir().unwrap();
     write_manifest(
         dir.path(),
-        "id: frpc\ncommand: [frpc]\nbackend-specific:\n  windwos:\n    user: svc\n",
+        "id: frpc\ncommand: [./frpc]\nbackend-specific:\n  windwos:\n    user: svc\n",
     );
 
     let (code, out, err) = run_cli(&["daemon", "show", "-f", "goetia.yaml"], dir.path());
@@ -323,7 +358,7 @@ fn warnings_still_fire_once_with_backend_overrides_present() {
     write_manifest(
         dir.path(),
         &format!(
-            "id: frpc\ncommand: [frpc]\n{NATIVE_ADVISORY_FIELDS}backend-specific:\n  systemd:\n    \
+            "id: frpc\ncommand: [./frpc]\n{NATIVE_ADVISORY_FIELDS}backend-specific:\n  systemd:\n    \
              cwd: /var/lib/frpc\n"
         ),
     );
@@ -348,7 +383,7 @@ fn a_variable_used_only_in_the_native_override_resolves_through_the_cli() {
     let native = goetia::spec::BackendKind::native().expect("native() is Some on every CI platform");
     write_manifest(
         dir.path(),
-        &format!("id: frpc\ncommand: [frpc]\nbackend-specific:\n  {native}:\n    restart: ${{R}}\n"),
+        &format!("id: frpc\ncommand: [./frpc]\nbackend-specific:\n  {native}:\n    restart: ${{R}}\n"),
     );
     std::fs::write(dir.path().join(".env"), "R=on-failure\n").expect("write .env fixture");
 
@@ -604,7 +639,7 @@ fn piped_output_is_plain_by_default() {
 #[skuld::test]
 fn color_always_styles_a_pipe() {
     let dir = tempfile::tempdir().unwrap();
-    write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+    write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
     let file = dir.path().to_str().unwrap();
     let missing = dir.path().join("missing.yaml");
     for (args, streams) in [
@@ -766,7 +801,7 @@ fn only_a_command_that_writes_colour_changes_the_consoles_mode() {
 
     on_its_own_console("only_a_command_that_writes_colour_changes_the_consoles_mode", || {
         let dir = tempfile::tempdir().unwrap();
-        write_manifest(dir.path(), "id: frpc\ncommand: [frpc]\n");
+        write_manifest(dir.path(), "id: frpc\ncommand: [./frpc]\n");
         let missing = dir.path().join("missing.yaml");
         let screen = open("CONOUT$");
         let _restored = turn_ansi_off(&screen);

@@ -10,15 +10,15 @@ use super::messages::{About, Verb, labeled, print_error, print_labeled};
 use crate::error::{Error, EscapedStream, Reason, Result, Sink, escape};
 use crate::manager::{Installed, ServiceManager, State, Status};
 use crate::message::Label;
-use crate::spec::{DaemonSpec, Id, Warning};
+use crate::spec::{DaemonSpec, Id, Manifest, Warning};
 
 /// Load and resolve a manifest, printing every [`Warning`] it produced to
 /// `err`. Every subcommand that parses a manifest calls this rather than
 /// `spec::load`, so a warning is never silently dropped.
-pub(crate) fn load_and_warn(file: &Path, err: &mut EscapedStream<'_>) -> Result<DaemonSpec> {
-    let (spec, warnings) = crate::spec::load(file)?;
-    print_warnings(&warnings, err);
-    Ok(spec)
+pub(crate) fn load_and_warn(file: &Path, err: &mut EscapedStream<'_>) -> Result<Manifest> {
+    let manifest = crate::spec::load(file)?;
+    print_warnings(&manifest.warnings, err);
+    Ok(manifest)
 }
 
 /// Writes one line to `to`: `scope: ` (when there is one), then `body`. The scope and what `body` writes
