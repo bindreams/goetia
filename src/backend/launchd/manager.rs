@@ -8,8 +8,8 @@
 //!   written (see `refuse`). A `Create` over a loaded job of the same label boots that job out
 //!   first.
 //! - `start` `launchctl bootstrap`s the plist from wherever it is. A start that waits loads a job again that it finds
-//!   with no process. It `launchctl kickstart`s a `restart: never` daemon, which has no `KeepAlive`/`RunAtLoad` to
-//!   launch it at the load. Under a budget that waits, `launchctl print` then says how the launch went (see `start`),
+//!   stopped or held back, and waits for the launch of one that launchd is about to launch by itself.
+//!   It `launchctl kickstart`s a `restart: never` daemon, which has no `KeepAlive`/`RunAtLoad` to launch it at the load. Under a budget that waits, `launchctl print` then says how the launch went (see `start`),
 //!   and the kickstart asks for the pid (`-p`). A `-p` of a job with respawn history blocks on launchd's respawn
 //!   throttle: `ThrottleInterval`, which goetia writes from `spec.restart_delay` when `restart` is not `never`, and
 //!   about 10s by default. A reload drops it. A start that waits kicks only a job it has just loaded, so its `-p` does
@@ -1266,7 +1266,8 @@ impl Launchctl {
     }
 
     /// Boots the job `id` out, waits until it is gone, so that the `bootstrap` does not meet it, and loads it from
-    /// `path`. A job already going away is waited out in the same way. Under no deadline: cut short, it could end
+    /// `path`. A job already going away is waited out in the same way. A read of that wait that fails is made once
+    /// more: ending there would leave the daemon unloaded. Under no deadline: cut short, it could end
     /// with the old job still loaded, the `bootstrap` unsent and the daemon left unloaded.
     fn reload(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<()> {
         let issuing = Budget::Unbounded.start();

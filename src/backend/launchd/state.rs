@@ -361,22 +361,20 @@ const CANNOT_RUN: Exit = Exit::Code(78);
 /// | job | nothing asked | loaded by this start |
 /// | --- | --- | --- |
 /// | runs its program | started | started |
-/// | an end, or held back, of a launch since the first read | as loaded by this start | |
-/// | going away, or absent | reload | no state |
-/// | held back for its program or account | reload | not started, with that reason |
-/// | held back, unexplained | reload | no state |
-/// | an end other than [`CANNOT_RUN`] | the next rows | started |
-/// | the end [`CANNOT_RUN`] | the next rows | exit code 78 |
+/// | a new end, other than [`CANNOT_RUN`] | started | started |
+/// | the new end [`CANNOT_RUN`] | exit code 78 | exit code 78 |
+/// | newly held back for its program or account | not started, with that reason | the same |
+/// | newly held back, unexplained | no state | no state |
+/// | going away, absent, or held back before | reload | no state; held back: as above |
 /// | no process, and `print` says it is stopped | reload | `never`: kick once. Otherwise read again |
 /// | no process otherwise | read again | the same |
 /// | a process before its exec | read again | read again |
 ///
-/// - **An end is dated by `runs`** ([`Past`]): it is an answer to this start only if its launch ended after the first
-///   read, or after the load, which sets `runs` to 0.
+/// - **New** is of a launch that ended after the start's first read, or after its load, which sets `runs` to 0: `runs`
+///   dates an end ([`Past`]), and `print` shows one until the next launch has ended.
 /// - **A job that is not stopped is left alone.** launchd holds a start of it, so a `bootout` could end the daemon that
-///   it has just launched. A state goetia does not know is taken for that too.
-/// - **A stopped job is loaded again** and not only kicked: that empties its record, and launchd's own restarts do not
-///   come between, as it plans none.
+///   launchd has just launched. A state goetia does not know is taken for that too.
+/// - **A stopped job is loaded again**, which launchd's own launch cannot meet: it plans none.
 /// - A reload needs that nothing was asked and leaves a load, and a kick needs a load and leaves a `kickstart`: each
 ///   is made at most once.
 pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {

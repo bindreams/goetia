@@ -1,15 +1,20 @@
 //! A service's `start`: what launchd's own record, `launchctl print`, says of the launch it asked for.
 //!
 //! launchd starts `xpcproxy`, which execs the program, and `print` shows the job as `running` only after that exec.
-//! A launch that is over has left how it ended. What to do after each read is [`start_step`]'s to say; this module
-//! does it. No launch is followed by its pid: one that cannot run its program is over within milliseconds, before
-//! anything could be registered for it.
+//! A launch that is over has left how it ended, and `runs` tells whether that launch is one since the start began. What
+//! to do after each read is [`start_step`]'s to say; this module does it. No launch is followed by its pid: one that
+//! cannot run its program is over within milliseconds, before anything could be registered for it.
+//!
+//! - **What is sent.** A job that is stopped or held back is loaded again. Where launchd already holds a start, as it
+//!   does through a restart delay, nothing is sent: that launch is the one waited for.
 //!
 //! - **What launchd could not run.** A program or an account that is missing puts the job in launchd's penalty box:
 //!   `print` says so and names it, and that is the reason given.
 //! - **A start under `--no-timeout` ends** only because `print` says how a launch ended (`last exit code`,
-//!   `last terminating signal`) and lists `penalty box` among the job's properties. A macOS that words either
-//!   otherwise would make it wait.
+//!   `last terminating signal`), counts the launches (`runs`), and lists `penalty box` among the job's properties, and
+//!   a start of a stopped job sends its request only because `print` says `not running` or `exited`. A macOS that words
+//!   any of these otherwise would make it wait.
+//! - **A `print` that fails** is made once more. Two in a row end the start, also under `--no-timeout`.
 //! - **The deadline** bounds the waits for a launch: for the `kickstart`'s answer, and for `print` to show something
 //!   that decides. What sends a request is under none of it, the read that decides what to send and a
 //!   [`Launchctl::reload`] with its wait for the old job included: a spent budget still reaches launchd, and never

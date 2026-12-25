@@ -1895,13 +1895,16 @@ task](#stopping-and-killing-a-task)):
 - A start (`daemon start`, `restart`, `install --start`) that finds the job
   still going away waits, without bound, until it is gone, then loads it. This
   wait counts against `--timeout`.
-- A start that finds the job loaded with no process boots it out, waits without
+- A start that finds the job stopped, or held back because launchd could not run
+  its program or find its account at the last try, boots it out, waits without
   bound until it is gone, and loads it again, so that what launchd records from
-  then on is this start's. So a `start` of a daemon that is waiting out its
-  `restart-delay` runs it now. Under `--timeout 0` it does not: goetia only
-  passes the request on, and launchd runs the daemon when the delay ends. Under
-  `--timeout 0`, only a job that launchd holds back because its program or its
-  account was missing at the last try is loaded again.
+  then on is this start's. Under `--timeout 0`, only a job that is held back is loaded again.
+- A `start` of a daemon that is waiting out its `restart-delay` waits for launchd
+  to run it, and exits `4` if `--timeout` ends first. `goetia daemon restart` runs
+  it at once.
+- If the missing program or account was put in place just before the `start`,
+  launchd may start the daemon by itself at that moment. The `start` then stops
+  that run and starts it again.
 
 These waits normally end within the job's `ExitTimeOut`, after which launchd
 kills it. A wait with no bound can last forever if the job's process never
@@ -2250,6 +2253,9 @@ On Windows, a service whose metadata goetia cannot read is shown with its
 When a unit that a drop-in names in `Requires=` fails, systemd drops the start.
 The daemon may be running all the same, so the error is `systemctl`'s own
 message, with exit code `1` and no log.
+
+On macOS launchd does not try a daemon again when `chmod +x` makes its program
+executable. Start the daemon again after that.
 
 On macOS a start whose launch ended with exit code 78 exits `4`, with no log:
 the interpreter of a `#!` script or the `cwd` may be missing (see [What returning
