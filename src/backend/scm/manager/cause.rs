@@ -1,6 +1,6 @@
 //! What kept a service from starting.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::ScmSnapshot;
 use crate::backend::InstalledService as _;
@@ -72,12 +72,8 @@ impl Runs {
     }
 }
 
-/// Each file the shim may start for `program`, which is looked for along `PATH` too if it is no full path: then there is
-/// none to name.
+/// Each file the shim may start for `program`, a full path as every spec's is.
 fn program_candidates(program: &str) -> Vec<PathBuf> {
-    if !Path::new(program).is_absolute() {
-        return Vec::new();
-    }
     host_candidates(&format!("\"{program}\""))
         .into_iter()
         .map(PathBuf::from)
