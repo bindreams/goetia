@@ -54,7 +54,6 @@ pub(super) fn well_known_sid(sid: &str) -> Result<Sid> {
         Some(subauthority) => Ok(sid_from_parts(5, &[subauthority])),
         None => Err(Error::AccountLookup {
             what: AccountFault::NotAServiceAccount { sid: sid.to_owned() },
-            source: None,
         }),
     }
 }

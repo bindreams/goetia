@@ -10,9 +10,10 @@
 
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::backend::standby::within;
-use crate::error::{AccountKey, Finding};
+use crate::error::{AccountKey, Finding, RefusalCode};
 use crate::manager::Exit;
 use crate::manager::budget::Deadline;
 
@@ -35,6 +36,17 @@ pub(crate) enum StartCode {
     StartService(i32),
 }
 
+impl From<StartCode> for RefusalCode {
+    fn from(code: StartCode) -> Self {
+        match code {
+            StartCode::Systemd(exit) => RefusalCode::Exit(exit),
+            StartCode::Launchd78 => RefusalCode::Exit(Exit::Code(78)),
+            StartCode::Shim(code) => RefusalCode::Exit(Exit::Code(code as i32)),
+            StartCode::StartService(code) => RefusalCode::Os(code),
+        }
+    }
+}
+
 /// One look at what a start needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Check {
@@ -42,9 +54,9 @@ pub(crate) enum Check {
     Account,
     /// The working directory exists and is one.
     Cwd,
-    /// The program exists and, on Unix, can be executed.
+    /// The program is a file that is there and, on Unix, can be executed, as can its `#!` interpreter.
     Program,
-    /// The program, which Windows took for none, exists.
+    /// Windows refused the program's format: the program is there.
     ProgramFormat,
 }
 
@@ -60,16 +72,17 @@ impl StartCode {
             StartCode::Shim(2 | 3) | StartCode::StartService(2) => &[Check::Program],
             StartCode::Shim(267) => &[Check::Cwd],
             StartCode::Shim(216) | StartCode::StartService(216) => &[Check::ProgramFormat],
-            StartCode::StartService(1069) => &[Check::Account],
             StartCode::Shim(_) | StartCode::StartService(_) => &[],
         }
     }
 }
 
 /// What the manager started, as the checks look at it. What is absent is not looked at.
-pub(crate) struct Start {
-    /// The account it runs as, if that does not exist.
-    pub(crate) missing_account: Box<dyn Fn() -> Option<AccountKey> + Send>,
+pub(crate) struct Start<'a> {
+    /// Looks the account up that it runs as, and gives it if there is none. The look bounds itself, by the deadline that
+    /// [`diagnose`] hands out: it is made on the caller's thread, since one that is given up with its thread could leave
+    /// a process behind.
+    pub(crate) missing_account: Option<Box<dyn FnOnce() -> Option<AccountKey> + 'a>>,
     pub(crate) cwd: Cwd,
     /// Each file the manager may have taken for the program, in its order.
     pub(crate) programs: Vec<PathBuf>,
@@ -87,40 +100,53 @@ pub(crate) enum Cwd {
 }
 
 impl Cwd {
+    /// `spec`'s, where the manager is known to have used that.
+    pub(crate) fn of(spec: Option<&Path>) -> Cwd {
+        spec.map_or(Cwd::Default, |cwd| Cwd::Spec(cwd.to_path_buf()))
+    }
+
     /// `spec`'s, if that is `held`, the one the manager says it used.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn used(spec: Option<&Path>, held: Option<&Path>) -> Cwd {
-        match spec {
-            _ if spec != held => Cwd::Other,
-            Some(cwd) => Cwd::Spec(cwd.to_path_buf()),
-            None => Cwd::Default,
-        }
+        if spec == held { Cwd::of(spec) } else { Cwd::Other }
     }
 }
 
-/// The first thing the checks of `code` find wrong with `start`, if they find it before `deadline`, which is the start's
-/// own and is cut short as [`Deadline::for_report`] says: a path can be on a network share that does not answer, and so
-/// can a directory of accounts.
-pub(crate) fn diagnose(code: StartCode, start: Start, deadline: Deadline) -> Option<Finding> {
+/// The first thing the checks of `code` find wrong with what `start` gives, which is called only for a code with checks
+/// and gives none where goetia does not know what the manager started.
+///
+/// All of it ends by `deadline`, the start's own cut short as [`Deadline::for_report`] says, which `start` is handed for
+/// what it asks: a network share or an account server may never answer.
+pub(crate) fn diagnose<'a>(
+    code: StartCode,
+    deadline: Deadline,
+    start: impl FnOnce(Deadline) -> Option<Start<'a>>,
+) -> Option<Finding> {
     let checks = code.checks();
     if checks.is_empty() {
         return None;
     }
-    within(deadline.for_report(), "the cause was found", move || {
-        Ok(first_wrong(checks, &start))
-    })
-    .ok()
-    .flatten()
-}
-
-fn first_wrong(checks: &[Check], start: &Start) -> Option<Finding> {
+    let deadline = deadline.for_report();
+    let Start {
+        mut missing_account,
+        cwd,
+        programs,
+    } = start(deadline)?;
+    let files = Arc::new((cwd, programs));
+    let look_at = |look: fn(&Cwd, &[PathBuf]) -> Option<Finding>| {
+        let files = Arc::clone(&files);
+        within(deadline, "the cause was found", move || Ok(look(&files.0, &files.1)))
+            .ok()
+            .flatten()
+    };
     checks.iter().find_map(|check| match check {
-        Check::Account => (start.missing_account)().map(|account| Finding::AccountNotFound { account }),
-        Check::Cwd => match &start.cwd {
+        Check::Account => missing_account.take()?().map(|account| Finding::AccountNotFound { account }),
+        Check::Cwd => look_at(|cwd, _| match cwd {
             Cwd::Spec(cwd) => directory(cwd),
             Cwd::Default | Cwd::Other => None,
-        },
-        Check::Program => platform::program(&start.programs, &start.cwd),
-        Check::ProgramFormat => format(&start.programs),
+        }),
+        Check::Program => look_at(|cwd, programs| platform::program(programs, cwd)),
+        Check::ProgramFormat => look_at(|_, programs| format(programs)),
     })
 }
 

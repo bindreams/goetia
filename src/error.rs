@@ -24,7 +24,9 @@ pub(crate) use escape::escape;
 pub(crate) use escape::escape_keeping_layout;
 #[cfg(any(feature = "cli", windows))]
 pub(crate) use escape::is_escaped;
-pub use finding::{AccountFault, AccountKey, Finding};
+#[cfg(windows)]
+pub(crate) use finding::written;
+pub use finding::{AccountFault, AccountKey, Finding, RefusalCode};
 pub use reason::Reason;
 #[cfg(any(unix, windows))]
 pub(crate) use report::find;
@@ -153,13 +155,12 @@ pub enum Error {
     NotStarted { id: String, account: StartAccount },
 
     /// `refusal`, a manager's refusal to start a program, for which goetia then found the reason, `finding`. The message is
-    /// the finding and the code of the refusal, and not its text, which [`report`](Error::report) leaves out too. `code`
-    /// is how the manager says the program ended; without one, the code is the OS error that `refusal` carries.
+    /// the finding and `code`, the refusal's, and not its text, which [`report`](Error::report) leaves out too.
     /// Determinate, as the refusal is.
     #[error("{}", Written(self))]
     Diagnosed {
         finding: Finding,
-        code: Option<Exit>,
+        code: RefusalCode,
         refusal: Box<Error>,
     },
 
@@ -305,7 +306,8 @@ pub enum Error {
 
     /// SCM refused to start `service` because its account could not log on (`ERROR_SERVICE_LOGON_FAILED`): a wrong
     /// password, which SCM takes at the install without checking it, or an account that lacks the right to log on as a
-    /// service or is disabled, locked out or expired.
+    /// service or is disabled, locked out or expired. Where the account was not found, `source` is an
+    /// [`Error::Diagnosed`] that says so.
     #[error("failed to start the service `{service}`")]
     ServiceLogonFailed {
         service: String,
@@ -888,14 +890,9 @@ pub enum Error {
     #[error("no backend for {platform} yet")]
     UnsupportedPlatform { platform: String },
 
-    /// Resolving a [`crate::spec::User`] to a real platform account failed, as `what` says. `source` is the lookup's
-    /// own error, where the message does not give its code.
-    #[error("{}", Written(self))]
-    AccountLookup {
-        what: AccountFault,
-        #[source]
-        source: Option<BoxError>,
-    },
+    /// Resolving a [`crate::spec::User`] to a real platform account failed, as `what` says.
+    #[error(transparent)]
+    AccountLookup { what: AccountFault },
 
     /// A `start` of `id` was judged as a service of protocol `judged_as`, without its spec blob, which
     /// could not be read, and then failed. `blob` is the unreadable blob's error, printed in the message;
@@ -1217,7 +1214,6 @@ impl Error {
             )],
             Error::AccountLookup {
                 what: AccountFault::UidOnWindows { .. },
-                ..
             } => vec![Hint::new("Use `user.name`, or `user.id` with a SID.")],
             Error::StartUnconfirmed { id, doubt } => match doubt {
                 StartDoubt::HeldBack => vec![Hint::new(format!(
@@ -1464,7 +1460,7 @@ impl Error {
             Error::StartUnconfirmed { id, doubt } => Some(start_unconfirmed_message(id, doubt)),
             Error::WithLogTail { failed, .. } => Some(Pieces::new().cause(&**failed)),
             Error::Diagnosed { finding, code, refusal } => Some(diagnosed_message(finding, *code, refusal)),
-            Error::AccountLookup { what, .. } => Some(what.pieces()),
+            Error::AccountLookup { what } => Some(what.pieces()),
             Error::RawOs { os } => Some(raw_os_message(os)),
             Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
             Error::NotEnqueued { request, diagnostic } => Some(not_enqueued_message(request, diagnostic.as_deref())),
@@ -1952,7 +1948,7 @@ impl fmt::Display for LaunchEnd {
 #[derive(Debug)]
 pub enum StartDoubt {
     /// The launch ended with exit code 78: launchd's code for a missing interpreter or `cwd`, which a program can also
-    /// exit with. `finding` is what goetia then found missing.
+    /// exit with. `finding` is what goetia then found wrong.
     ExitCode78 { finding: Option<Finding> },
     /// The manager's record of the launch cannot be read, for this reason.
     Unreadable(Box<Error>),
@@ -1972,7 +1968,7 @@ fn start_unconfirmed_message<'a>(id: &str, doubt: &'a StartDoubt) -> Pieces<'a> 
     let message = Pieces::new().text(format!("`{id}` may not have started: "));
     match doubt {
         StartDoubt::ExitCode78 { finding: Some(finding) } => {
-            message.then(finding::coded(finding.pieces(), Some(Exit::Code(78).to_string())))
+            message.then(finding::coded(finding.pieces(), RefusalCode::Exit(Exit::Code(78))))
         }
         StartDoubt::ExitCode78 { finding: None } => message.text(
             "its launch ended with exit code 78, which launchd also leaves when it cannot run the program (a missing \
@@ -2000,12 +1996,11 @@ fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
 }
 
 /// [`Error::Diagnosed`]'s message.
-fn diagnosed_message<'a>(finding: &'a Finding, code: Option<Exit>, refusal: &'a Error) -> Pieces<'a> {
-    let code = code.map(|exit| exit.to_string()).or_else(|| finding::os_code(refusal));
+fn diagnosed_message<'a>(finding: &'a Finding, code: RefusalCode, refusal: &'a Error) -> Pieces<'a> {
     finding::coded(finding.pieces(), code).hidden(refusal)
 }
 
-/// Whether `refusal`, of a logon, was found to be for an account that does not exist.
+/// Whether `refusal`, of a logon, is for an account that was not found.
 fn has_no_account(refusal: &report::Dyn) -> bool {
     matches!(
         refusal.downcast_ref::<Error>(),

@@ -442,7 +442,7 @@ fn program_in(dir: &Path, line: &str) -> PathBuf {
     path
 }
 
-/// The program may have run and exited with 78 itself, and what is missing gone since.
+/// The cause is named, and the start stays unconfirmed: a program can exit with 78 itself.
 #[skuld::test]
 fn the_cause_of_a_78_is_named(#[fixture(temp_dir)] dir: &Path) {
     let bad = program_in(dir, "#!/nonexistent/sh");

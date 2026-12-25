@@ -2218,8 +2218,7 @@ fn a_failed_start_is_its_own_outcome() {
     }
 }
 
-/// Only the record of a start whose code says why has one to look further by. A program that is its own service means by a
-/// code what it likes.
+/// Only Windows' code and the shim's say what to look at: a program that is its own service means by a code what it likes.
 #[skuld::test]
 fn the_code_of_a_failed_start_is_the_shims_or_windows() {
     let stopped = |reported| FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
@@ -2371,7 +2370,7 @@ fn an_image_is_looked_for_as_scm_does(#[fixture(temp_dir)] dir: &std::path::Path
             daemon,
             image: Some(image),
         };
-        runs.cause(StartCode::StartService(2), None, unbounded())
+        runs.cause(StartCode::StartService(2), unbounded())
     };
     let cause = |image| cause_with(None, image);
     let missing = |path: &str| Some(crate::error::Finding::ProgramMissing { path: path.into() });

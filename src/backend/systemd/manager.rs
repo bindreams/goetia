@@ -74,6 +74,7 @@ mod busctl;
 mod cause;
 mod dirs;
 mod discover;
+mod getent;
 mod journal;
 mod kill;
 mod run;
@@ -94,6 +95,7 @@ use std::sync::Arc;
 
 use busctl::Busctl;
 use discover::DROPIN_SEARCH_DIRS;
+use getent::Getent;
 use journal::{Journal, Journalctl};
 pub(crate) use run::{JournalOutput, Run};
 use systemctl::{Held, StartOutcome, Systemctl};
@@ -120,7 +122,7 @@ const UNIT_DIR: &str = "/etc/systemd/system";
 // Systemd =============================================================================================================
 
 /// The Linux [`ServiceManager`](crate::manager::ServiceManager). Holds no state of its own beyond
-/// how it reaches `systemctl`, `busctl` and the journal: every operation re-derives what it needs from
+/// how it reaches `systemctl`, `busctl`, `getent` and the journal: every operation re-derives what it needs from
 /// the filesystem and the manager, so nothing here can go stale between calls.
 pub struct Systemd {
     /// Shared with the thread that watches a run's start job.
@@ -129,6 +131,8 @@ pub struct Systemd {
     busctl: Busctl,
     /// For a task's last run and its result.
     journal: Arc<dyn Journal>,
+    /// For the account of a start that failed.
+    getent: Getent,
 }
 
 impl Systemd {
@@ -137,22 +141,24 @@ impl Systemd {
     }
 
     /// A manager reaching `systemd` through `systemctl`, which tests build over a stated client, and
-    /// the real `busctl` and journal.
+    /// the real `busctl`, `getent` and journal.
     pub(crate) fn with(systemctl: Systemctl) -> Self {
         Self {
             systemctl: Arc::new(systemctl),
             busctl: Busctl::native(),
             journal: Arc::new(Journalctl::native()),
+            getent: Getent::native(),
         }
     }
 
-    /// A manager over stated `systemctl`, `busctl` and journal.
+    /// A manager over stated `systemctl`, `busctl`, journal and `getent`.
     #[cfg(test)]
-    fn with_seams(systemctl: Systemctl, busctl: Busctl, journal: Arc<dyn Journal>) -> Self {
+    fn with_seams(systemctl: Systemctl, busctl: Busctl, journal: Arc<dyn Journal>, getent: Getent) -> Self {
         Self {
             systemctl: Arc::new(systemctl),
             busctl,
             journal,
+            getent,
         }
     }
 }
@@ -580,7 +586,6 @@ fn identity_for(user: &User) -> Result<Identity> {
         User::Id(AccountId::Sid(sid)) => {
             return Err(Error::AccountLookup {
                 what: AccountFault::SidOnUnix { sid: sid.clone() },
-                source: None,
             });
         }
     };

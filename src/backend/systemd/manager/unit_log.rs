@@ -24,8 +24,8 @@ pub(super) struct FailedStart {
 
 /// The last lines the journal has of the start of `id`'s service that systemd ended as failed, as its job `job`.
 ///
-/// journald stores an entry some time after it was sent, so the end of the job is waited for, until `deadline` or what
-/// [`Deadline::for_report`] leaves of it. `journalctl --sync` is not asked: where units write without a pause it may not
+/// journald stores an entry some time after it was sent, so the end of the job is waited for, until
+/// [`Deadline::for_report`] of `deadline`. `journalctl --sync` is not asked: where units write without a pause it may not
 /// return.
 pub(super) fn failed_start(journal: &dyn Journal, id: &str, job: Job, deadline: Deadline) -> FailedStart {
     let unit = unit_name(id, UnitKind::Service);

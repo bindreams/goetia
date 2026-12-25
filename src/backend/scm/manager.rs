@@ -302,7 +302,7 @@ impl Scm {
     }
 
     /// After SCM refused to log on the account of service `id`: forgets the prompt's answer for it
-    /// ([`Self::forget_refused`]), and gives the account if it does not exist. A lookup of the account that has not
+    /// ([`Self::forget_refused`]), and gives the account if the lookup found none. A lookup of the account that has not
     /// answered within [`Budget::DEFAULT`] has failed. The start's own deadline is not its limit: that may be spent,
     /// and a lookup never made would forget the answers of every other account.
     fn logon_refused(&self, id: &Id) -> Option<AccountKey> {

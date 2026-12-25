@@ -14,7 +14,7 @@ fn file(dir: &Path, name: &str, text: &str, mode: u32) -> PathBuf {
 }
 
 fn read(program: &Path, cwd: Option<&Path>) -> Option<Finding> {
-    super::program(&[program.to_path_buf()], &Cwd::used(cwd, cwd))
+    super::program(&[program.to_path_buf()], &Cwd::of(cwd))
 }
 
 #[skuld::test]

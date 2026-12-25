@@ -1,14 +1,17 @@
 //! What kept the program of a failed start from running.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
-use super::{Fragment, Systemd, UnitKind, dirs, identity_for, unit_name};
+use super::discover::{RawState, raw_state};
+use super::{Fragment, Systemd, UnitKind, task, unit_name, unit_path};
 use crate::backend::InstalledService as _;
+use crate::backend::bounded::Role;
+use crate::backend::client::Wait;
 use crate::diagnose::{Cwd, Start, StartCode, diagnose};
 use crate::error::{Error, Finding, StartAccount};
 use crate::manager::Exit;
 use crate::manager::budget::Deadline;
-use crate::spec::DaemonSpec;
 
 impl Systemd {
     /// `failed`, the failed start of `snapshot`'s service, with the cause of `exit` where a look finds it before
@@ -20,9 +23,8 @@ impl Systemd {
         exit: Option<Exit>,
         deadline: Deadline,
     ) -> Error {
-        let Some((finding, code)) =
-            exit.and_then(|exit| Some((self.finding(snapshot, StartCode::Systemd(exit), deadline)?, exit)))
-        else {
+        let code = exit.map(StartCode::Systemd);
+        let Some((finding, code)) = code.and_then(|code| Some((self.finding(snapshot, code, deadline)?, code))) else {
             return failed;
         };
         failed.map_cause(|cause| match cause {
@@ -33,7 +35,7 @@ impl Systemd {
                 id,
                 account: StartAccount::Manager(Box::new(Error::Diagnosed {
                     finding,
-                    code: Some(code),
+                    code: code.into(),
                     refusal,
                 })),
             },
@@ -42,82 +44,63 @@ impl Systemd {
     }
 
     fn finding(&self, snapshot: &Fragment, code: StartCode, deadline: Deadline) -> Option<Finding> {
-        if code.checks().is_empty() {
-            return None;
-        }
-        let spec = &snapshot.blob().ok()?.spec;
-        let held = self.held(snapshot.id().as_str())?;
-        let common = spec.common();
-        let user = held.runs_as(spec).then(|| common.user.clone());
-        diagnose(
-            code,
-            Start {
-                missing_account: Box::new(move || dirs::missing_account(user.as_ref()?)),
-                cwd: Cwd::used(
-                    common.cwd.as_deref(),
-                    (!held.cwd.is_empty()).then_some(Path::new(&held.cwd)),
-                ),
-                programs: held.runs(spec).into_iter().collect(),
-            },
-            deadline,
-        )
-    }
-
-    /// What systemd holds of `id`'s service. `None` where it does not say, and:
-    /// - where it runs the service in a tree of its own, whose paths are not this system's;
-    /// - where a program that ran can have ended with the code during the start itself: under any `Type=` but `exec`,
-    ///   which can have several commands too, and while an `ExecStartPost=` runs.
-    ///
-    /// A drop-in that mounts something over one path (`BindPaths=`, `TemporaryFileSystem=`) is not seen here: what is
-    /// looked at then is what this system has at that path.
-    fn held(&self, id: &str) -> Option<Held> {
-        const PROPERTIES: [&str; 7] = [
-            "Type",
-            "ExecStart",
-            "ExecStartPost",
-            "User",
-            "WorkingDirectory",
-            "RootDirectory",
-            "RootImage",
-        ];
-        let unit = unit_name(id, UnitKind::Service);
-        // systemd leaves out a command that a unit has none of.
-        let mut shown = self
-            .systemctl
-            .show_with_optional(&unit, &PROPERTIES, &["ExecStart", "ExecStartPost"])
-            .ok()?;
-        let mut take = |property| shown.remove(property).unwrap_or_default();
-        let own_tree = !take("RootDirectory").is_empty() || !take("RootImage").is_empty();
-        let ends_at_exec = take("Type") == "exec" && take("ExecStartPost").is_empty();
-        (!own_tree && ends_at_exec).then(|| Held {
-            exec_start: take("ExecStart"),
-            user: take("User"),
-            cwd: take("WorkingDirectory"),
+        diagnose(code, deadline, |deadline| {
+            let common = snapshot.blob().ok()?.spec.common();
+            (self.systemctl.shares_mounts() && self.runs_as_generated(snapshot, deadline)).then(|| Start {
+                missing_account: Some(Box::new(move || self.getent.missing(&common.user, deadline))),
+                cwd: Cwd::of(common.cwd.as_deref()),
+                programs: common.command.first().map(PathBuf::from).into_iter().collect(),
+            })
         })
     }
-}
 
-/// What systemd runs a service with, as `systemctl show` prints it. A drop-in, or a file that is not reloaded, can make
-/// it differ from what the service's spec says, and then what is wrong with the spec's value is not why a start failed.
-struct Held {
-    exec_start: String,
-    user: String,
-    cwd: String,
-}
-
-impl Held {
-    fn runs_as(&self, spec: &DaemonSpec) -> bool {
-        identity_for(&spec.common().user).is_ok_and(|identity| identity.user == self.user)
+    /// Whether what systemd ran for `snapshot`'s service is what goetia generates for its spec, so that the spec's paths
+    /// and account are those systemd used. `false` also where that cannot be told by `deadline`.
+    ///
+    /// The file is read again, after systemd's answer: the snapshot is from before the start.
+    fn runs_as_generated(&self, snapshot: &Fragment, deadline: Deadline) -> bool {
+        let id = snapshot.id().as_str();
+        let unit = unit_name(id, UnitKind::Service);
+        let wait = Wait::Bounded {
+            role: Role::UncountedQuery,
+            deadline,
+        };
+        let Ok(loaded) = self.systemctl.show(&unit, &Loaded::PROPERTIES, &[], wait) else {
+            return false;
+        };
+        let generated = snapshot
+            .blob()
+            .ok()
+            .and_then(|blob| task::regenerate(&blob.spec, snapshot).ok());
+        match (raw_state(id), generated) {
+            (Ok(RawState::Regular(text)), Some(units)) => text == units.service && Loaded(&loaded).is_file_of(id),
+            _ => false,
+        }
     }
+}
 
-    /// The program of `spec`, if it is what systemd runs. systemd prints a path as it is, whatever is in it, so the text
-    /// is compared with what it would print and not taken apart.
-    fn runs(&self, spec: &DaemonSpec) -> Option<PathBuf> {
-        // systemd drops the doubled slashes and `.` parts of a path, and so does `components`.
-        let program: PathBuf = Path::new(spec.common().command.first()?).components().collect();
-        self.exec_start
-            .starts_with(&format!("{{ path={} ; argv[]=", program.display()))
-            .then_some(program)
+/// What `systemctl show` says of where a unit's definition is from.
+struct Loaded<'a>(&'a BTreeMap<String, String>);
+
+impl Loaded<'_> {
+    const PROPERTIES: [&'static str; 3] = ["FragmentPath", "DropInPaths", "NeedDaemonReload"];
+
+    /// Where a package puts a drop-in for every service. goetia takes for granted that one there changes neither the tree
+    /// that a service runs in nor its account. Fedora ships one, `10-timeout-abort.conf`.
+    const PACKAGED_FOR_EVERY_SERVICE: &'static str = "/usr/lib/systemd/system/service.d/";
+
+    /// Whether systemd holds the service `id` as goetia's file for it says: loaded from that file, and not changed since,
+    /// with no drop-in but a package's for every service.
+    ///
+    /// `NeedDaemonReload` compares the file's modification time with the time of the load. So a file that was put back with
+    /// its old date, and no `daemon-reload` after it, passes for the one that systemd runs.
+    fn is_file_of(&self, id: &str) -> bool {
+        let is = |property, value: &str| self.0.get(property).is_some_and(|shown| shown == value);
+        // systemctl puts a path with a blank in it in quotes, and so it is refused.
+        let dropins = self.0.get("DropInPaths").map(|paths| paths.split_whitespace());
+        is("FragmentPath", &unit_path(id, UnitKind::Service).display().to_string())
+            && is("NeedDaemonReload", "no")
+            && dropins.is_some_and(|mut paths| paths.all(|path| path.starts_with(Self::PACKAGED_FOR_EVERY_SERVICE)))
     }
 }
 

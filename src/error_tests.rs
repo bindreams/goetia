@@ -6,7 +6,8 @@ use std::error::Error as _;
 
 use super::{
     AccountFault, AccountKey, BoxError, Error, Finding, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant,
-    OwnFolderKind, PromptAbsence, PutBackFound, RunReading, SharedError, StartAccount, StartDoubt, VersionReading,
+    OwnFolderKind, PromptAbsence, PutBackFound, RefusalCode, RunReading, SharedError, StartAccount, StartDoubt,
+    VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::manager::{Exit, LogTail};
@@ -156,7 +157,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             source: std::io::Error::other("x").into(),
         },
         Error::no_account(AccountKey::Uid(1)),
-        diagnosed(None, not_installed()),
+        diagnosed(RefusalCode::Os(2), not_installed()),
         Error::StartJudgedWithoutBlob {
             id: "x".to_string(),
             judged_as: crate::spec::Protocol::Native,
@@ -838,7 +839,7 @@ fn every_variant_written_from_its_pieces_is_classified_and_renders_as_them() {
             id: "x".to_string(),
             account: StartAccount::Manager(boxed(not_installed())),
         },
-        diagnosed(None, not_installed()),
+        diagnosed(RefusalCode::Os(2), not_installed()),
         Error::no_account(AccountKey::Uid(1)),
         Error::WithLogTail {
             log: LogTail::default(),
@@ -1277,7 +1278,7 @@ fn report_of_a_rejected_password_names_what_works() {
             finding: Finding::AccountNotFound {
                 account: AccountKey::Name("ghost".to_owned()),
             },
-            code: None,
+            code: RefusalCode::Os(1069),
             refusal: Box::new(Error::RawOs {
                 os: std::io::Error::from_raw_os_error(1069),
             }),
@@ -1847,22 +1848,31 @@ fn report_of_an_unestablished_restart_ends_in_the_refusal() {
 }
 
 #[skuld::test]
-fn report_of_an_account_lookup_ends_in_its_cause_when_it_has_one() {
-    let e = |source: Option<BoxError>| Error::AccountLookup {
+fn an_account_lookup_that_failed_gives_its_cause_as_the_source() {
+    let e = Error::AccountLookup {
         what: AccountFault::LookupFailed {
             account: AccountKey::Name("bob".to_string()),
+            source: std::io::Error::other("EPERM").into(),
         },
-        source,
     };
-    assert_eq!(
-        e(Some(std::io::Error::other("EPERM").into())).report().to_string(),
-        "could not look up user `bob`: EPERM"
-    );
-    assert_eq!(e(None).report().to_string(), "could not look up user `bob`");
+    assert_eq!(e.to_string(), "could not look up user `bob`");
+    assert_eq!(e.report().to_string(), "could not look up user `bob`: EPERM");
+    let source = std::error::Error::source(&e).expect("the lookup's own error");
+    assert_eq!(source.to_string(), "EPERM");
+
+    // The code of this one is in the message.
+    let e = Error::AccountLookup {
+        what: AccountFault::NotFound {
+            account: AccountKey::Name("bob".to_string()),
+            refusal: Some(std::io::Error::from_raw_os_error(1332)),
+        },
+    };
+    assert!(std::error::Error::source(&e).is_none());
+    assert_eq!(e.raw_os_error(), Some(1332));
 }
 
 /// `refusal`, for which goetia found that the program does not exist.
-fn diagnosed(code: Option<Exit>, refusal: Error) -> Error {
+fn diagnosed(code: RefusalCode, refusal: Error) -> Error {
     Error::Diagnosed {
         finding: Finding::ProgramMissing {
             path: PathBuf::from("/opt/x"),
@@ -1882,7 +1892,7 @@ fn a_finding_keeps_the_refusals_code_and_exit_code() {
     };
     for (code, refusal, os_error, said) in [
         (
-            None,
+            RefusalCode::Os(2),
             Error::RawOs {
                 os: std::io::Error::from_raw_os_error(2),
             },
@@ -1890,13 +1900,26 @@ fn a_finding_keeps_the_refusals_code_and_exit_code() {
             "/opt/x does not exist. (os error 2)",
         ),
         (
-            Some(Exit::Code(203)),
+            RefusalCode::Exit(Exit::Code(203)),
             command(),
             None,
             "/opt/x does not exist. (exit code 203)",
         ),
-        (None, command(), None, "/opt/x does not exist"),
-        (None, undetermined("re-run as root"), None, "/opt/x does not exist"),
+        // The shim's code is said, and not one of the OS that the refusal has too.
+        (
+            RefusalCode::Exit(Exit::Code(267)),
+            Error::RawOs {
+                os: std::io::Error::from_raw_os_error(5),
+            },
+            Some(5),
+            "/opt/x does not exist. (exit code 267)",
+        ),
+        (
+            RefusalCode::Exit(Exit::Code(203)),
+            undetermined("re-run as root"),
+            None,
+            "/opt/x does not exist. (exit code 203)",
+        ),
     ] {
         let e = diagnosed(code, refusal);
         assert_eq!(e.report().to_string(), said);

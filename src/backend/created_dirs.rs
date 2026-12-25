@@ -145,7 +145,6 @@ impl Owner {
         if unchanged(uid.as_raw()) || gid.is_some_and(|gid| unchanged(gid.as_raw())) {
             return Err(Error::AccountLookup {
                 what: AccountFault::IdOfNoAccount { id: u32::MAX },
-                source: None,
             });
         }
         Ok(Self { uid, gid })
