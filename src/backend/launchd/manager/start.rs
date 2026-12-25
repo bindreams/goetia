@@ -5,7 +5,7 @@
 //! does it. No launch is followed by its pid: one that cannot run its program is over within milliseconds, before
 //! anything could be registered for it.
 //!
-//! - **What launchd waits for.** A program or an account that is missing puts the job in launchd's penalty box:
+//! - **What launchd could not run.** A program or an account that is missing puts the job in launchd's penalty box:
 //!   `print` says so and names it, and that is the reason given.
 //! - **A start under `--no-timeout` ends** only because `print` says how a launch ended (`last exit code`,
 //!   `last terminating signal`) and lists `penalty box` among the job's properties. A macOS that words either

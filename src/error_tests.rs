@@ -175,7 +175,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         },
         Error::NotStarted {
             id: id(),
-            account: StartAccount::Launch(LaunchEnd::AwaitsProgram {
+            account: StartAccount::Launch(LaunchEnd::CannotExecute {
                 path: PathBuf::from("/opt/x"),
             }),
         },
@@ -981,16 +981,16 @@ fn report_of_an_ambiguous_install() {
 fn report_of_a_launch_that_never_ran_its_program() {
     let cases = [
         (
-            LaunchEnd::AwaitsProgram {
+            LaunchEnd::CannotExecute {
                 path: PathBuf::from("/opt/x"),
             },
-            "launchd waits for /opt/x to be an executable file",
+            "launchd cannot run /opt/x: it is missing or not executable",
         ),
         (
-            LaunchEnd::AwaitsAccount {
+            LaunchEnd::NoAccount {
                 name: "frp".to_string(),
             },
-            "launchd waits for the account `frp` to exist",
+            "the account `frp` does not exist",
         ),
     ];
     for (end, said) in cases {

@@ -83,11 +83,11 @@ pub(crate) fn last_result(print_body: &str) -> Option<Exit> {
     signal.rsplit(':').next()?.trim().parse().ok().map(Exit::Signal)
 }
 
-/// What launchd waits for before it starts a job again: it puts a job it cannot start in its penalty box, and
-/// takes it out once the thing it names is there.
+/// What was missing when launchd last tried to start a job: it puts a job it cannot start in its penalty box, with
+/// the event that takes it out. Creating a missing program is such an event, and `chmod +x` is not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PenaltyBox {
-    /// A file at this path that it can execute.
+    /// A file at this path that launchd can execute.
     Program(PathBuf),
     /// An account of this name.
     Account(String),
@@ -99,8 +99,8 @@ impl PenaltyBox {
     /// Why the job does not start, where it is known.
     pub(crate) fn launch_end(self) -> Option<LaunchEnd> {
         match self {
-            PenaltyBox::Program(path) => Some(LaunchEnd::AwaitsProgram { path }),
-            PenaltyBox::Account(name) => Some(LaunchEnd::AwaitsAccount { name }),
+            PenaltyBox::Program(path) => Some(LaunchEnd::CannotExecute { path }),
+            PenaltyBox::Account(name) => Some(LaunchEnd::NoAccount { name }),
             PenaltyBox::Unexplained => None,
         }
     }
@@ -315,7 +315,7 @@ const CANNOT_RUN: Exit = Exit::Code(78);
 /// | --- | --- | --- |
 /// | runs its program | started | started |
 /// | going away, or absent | reload | unconfirmed |
-/// | held back for its program or account | reload | not started: launchd waits for it |
+/// | held back for its program or account | reload | not started, with that reason |
 /// | held back, unexplained | reload | unconfirmed |
 /// | a process before its exec, no end | read again | read again |
 /// | an end other than [`CANNOT_RUN`] | reload, or read again if it has a process | started |

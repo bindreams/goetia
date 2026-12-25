@@ -113,14 +113,14 @@ fn assert_ends(result: Result<()>, what: &str, expected: impl FnOnce(&Error) -> 
     assert!(expected(e.cause()), "{what}: {e:?}");
 }
 
-fn awaits_program(e: &Error) -> bool {
+fn no_program(e: &Error) -> bool {
     let expected = Path::new("/private/tmp/ltq/goetia.probe.ltq.q1a.missing.never.1/program");
-    matches!(e, Error::NotStarted { account: StartAccount::Launch(LaunchEnd::AwaitsProgram { path }), .. }
+    matches!(e, Error::NotStarted { account: StartAccount::Launch(LaunchEnd::CannotExecute { path }), .. }
         if path == expected)
 }
 
-fn awaits_account(e: &Error) -> bool {
-    matches!(e, Error::NotStarted { account: StartAccount::Launch(LaunchEnd::AwaitsAccount { name }), .. }
+fn no_account(e: &Error) -> bool {
+    matches!(e, Error::NotStarted { account: StartAccount::Launch(LaunchEnd::NoAccount { name }), .. }
         if name == "mm19nouser1")
 }
 
@@ -244,8 +244,8 @@ fn a_launch_since_the_load_decides_the_start() {
         (RUNNING, None),
         (SIGTERMED, Some(unconfirmed)),
         (NOT_LOADED, Some(unconfirmed)),
-        (BOXED, Some(awaits_program)),
-        (BOXED_FOR_ACCOUNT, Some(awaits_account)),
+        (BOXED, Some(no_program)),
+        (BOXED_FOR_ACCOUNT, Some(no_account)),
         (BOXED_UNEXPLAINED, Some(unconfirmed)),
         (EXITED_0, None),
         (KILLED, None),
@@ -357,7 +357,7 @@ fn a_job_that_another_program_loaded_first_is_not_loaded_again() {
             shows([NOT_RUNNING, BOXED]),
         ]),
     );
-    assert_ends(result, "loaded by another program", awaits_program);
+    assert_ends(result, "loaded by another program", no_program);
 }
 
 #[skuld::test]

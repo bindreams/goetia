@@ -1486,7 +1486,10 @@ fn a_command_that_cannot_run_shows_why(#[fixture(launchd_group)] _group: &Group)
         program.put("/bin/sh", 0o644);
         let id = support::random_test_id();
         let _guard = Guard(Id::try_from(id.clone()).unwrap());
-        let account = format!("launchd waits for {} to be an executable file", program.path.display());
+        let account = format!(
+            "launchd cannot run {}: it is missing or not executable",
+            program.path.display()
+        );
 
         assert_did_not_start(
             &install_and_start(&id, &program, restart, &["--no-timeout"]),
@@ -1513,7 +1516,10 @@ fn a_command_that_is_missing_shows_why(#[fixture(launchd_group)] _group: &Group)
         assert_did_not_start(
             &install_and_start(&id, &program, restart, &["--no-timeout"]),
             &id,
-            &format!("launchd waits for {} to be an executable file", program.path.display()),
+            &format!(
+                "launchd cannot run {}: it is missing or not executable",
+                program.path.display()
+            ),
         );
 
         program.put("/bin/sh", 0o755);
@@ -1608,7 +1614,7 @@ fn a_start_whose_account_is_gone_names_it(#[fixture(launchd_group)] _group: &Gro
         assert_did_not_start(
             &goetia(&["start", &id, "--no-timeout"]),
             &id,
-            &format!("launchd waits for the account `{user}` to exist"),
+            &format!("the account `{user}` does not exist"),
         );
     }
 }

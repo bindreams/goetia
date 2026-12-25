@@ -703,12 +703,12 @@ fn a_start_that_waits_decides_from_what_print_shows() {
         (
             HeldBack(program()),
             Reload,
-            not_started(LaunchEnd::AwaitsProgram { path: "/bin/x".into() }),
+            not_started(LaunchEnd::CannotExecute { path: "/bin/x".into() }),
         ),
         (
             HeldBack(account()),
             Reload,
-            not_started(LaunchEnd::AwaitsAccount { name: "frp".into() }),
+            not_started(LaunchEnd::NoAccount { name: "frp".into() }),
         ),
         (HeldBack(PenaltyBox::Unexplained), Reload, unconfirmed()),
         (launching(None), ReadAgain, ReadAgain),

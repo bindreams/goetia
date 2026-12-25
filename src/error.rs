@@ -1683,19 +1683,23 @@ pub enum StartAccount {
 /// Why launchd did not run a service's program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchEnd {
-    /// launchd starts the service once `path` is a file it can execute.
-    AwaitsProgram { path: PathBuf },
-    /// launchd starts the service once the account `name` exists.
-    AwaitsAccount { name: String },
+    /// There is no file at `path`, or it is not one that launchd can execute.
+    CannotExecute { path: PathBuf },
+    /// The service's account `name` does not exist.
+    NoAccount { name: String },
 }
 
 impl fmt::Display for LaunchEnd {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LaunchEnd::AwaitsProgram { path } => {
-                write!(f, "launchd waits for {} to be an executable file", path.display())
+            LaunchEnd::CannotExecute { path } => {
+                write!(
+                    f,
+                    "launchd cannot run {}: it is missing or not executable",
+                    path.display()
+                )
             }
-            LaunchEnd::AwaitsAccount { name } => write!(f, "launchd waits for the account `{name}` to exist"),
+            LaunchEnd::NoAccount { name } => write!(f, "the account `{name}` does not exist"),
         }
     }
 }
