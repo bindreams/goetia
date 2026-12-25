@@ -302,11 +302,12 @@ impl Scm {
     }
 
     /// After SCM refused to log on the account of service `id`: forgets the prompt's answer for it
-    /// ([`Self::forget_refused`]), and gives the account if it does not exist. The lookup of the account ends as
-    /// [`Deadline::for_report`] says, and one that has not answered by then has failed.
-    fn logon_refused(&self, id: &Id, deadline: Deadline) -> Option<AccountKey> {
+    /// ([`Self::forget_refused`]), and gives the account if it does not exist. A lookup of the account that has not
+    /// answered within [`Budget::DEFAULT`] has failed. The start's own deadline is not its limit: that may be spent,
+    /// and a lookup never made would forget the answers of every other account.
+    fn logon_refused(&self, id: &Id) -> Option<AccountKey> {
         let id = id.clone();
-        self.logon_refused_over(deadline, move || configured_account_sid(&id))
+        self.logon_refused_over(Budget::DEFAULT.start(), move || configured_account_sid(&id))
     }
 
     /// [`Self::logon_refused`] over the `lookup` of the account.
@@ -315,7 +316,7 @@ impl Scm {
         deadline: Deadline,
         lookup: impl FnOnce() -> Result<Sid> + Send + 'static,
     ) -> Option<AccountKey> {
-        let account = within(deadline.for_report(), "the account was looked up", move || Ok(lookup()))
+        let account = within(deadline, "the account was looked up", move || Ok(lookup()))
             .unwrap_or_else(|e| Err(Error::RawOs { os: e }));
         let missing = match &account {
             Err(Error::AccountLookup { what, .. }) => what.missing().cloned(),
@@ -758,7 +759,7 @@ impl Scm {
                 // Of a start that does not wait. `Deadline::for_report` bounds the look alone.
                 None => (failed, Budget::Unbounded.start()),
             };
-            runs.diagnosed(failed, &answer, deadline, || self.logon_refused(&id, deadline))
+            runs.diagnosed(failed, &answer, deadline, || self.logon_refused(&id))
         })
     }
 
@@ -774,7 +775,7 @@ impl Scm {
         start_after_stop_on(&mut actor, &id).map_err(|failed| {
             // `Deadline::for_report` bounds the look alone: the start does not wait.
             let deadline = Budget::Unbounded.start();
-            runs.diagnosed(failed, &answer, deadline, || self.logon_refused(&id, deadline))
+            runs.diagnosed(failed, &answer, deadline, || self.logon_refused(&id))
         })
     }
 

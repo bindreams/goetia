@@ -2233,8 +2233,9 @@ says that the daemon may not have started:
 
 goetia looks within `--timeout`, after it has read the log, and for at most 10
 seconds, also with `--no-timeout`. A start with `--timeout 0` that Windows
-refuses at once has these 10 seconds too. If a network share or a directory of
-accounts does not answer by then, the error is the manager's own.
+refuses at once has these 10 seconds too, and so has the look for an account that
+Windows would not log on, whatever is left of `--timeout`. If a network share or
+a directory of accounts does not answer by then, the error is the manager's own.
 
 | Service                                | Log shown                                                                                                                                       |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
