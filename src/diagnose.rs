@@ -9,7 +9,6 @@
 //! give itself.
 
 use std::fs::Metadata;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::backend::standby::within;
@@ -160,8 +159,7 @@ enum Seen {
 fn look(path: &Path) -> Option<Seen> {
     match std::fs::metadata(path) {
         Ok(found) => Some(Seen::Something(found)),
-        // The second: something on the way to it is a file.
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Some(Seen::Nothing),
+        Err(e) if platform::is_absent(&e) => Some(Seen::Nothing),
         Err(_) => None,
     }
 }

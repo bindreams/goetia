@@ -44,6 +44,11 @@ pub(super) fn program(programs: &[PathBuf], cwd: &Cwd) -> Option<Finding> {
     }
 }
 
+/// Whether `e`, of a look at a path, says that nothing is there: also where something on the way to it is a file.
+pub(super) fn is_absent(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
 fn is_executable(file: &Metadata) -> bool {
     file.permissions().mode() & 0o111 != 0
 }
