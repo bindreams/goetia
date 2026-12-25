@@ -2128,6 +2128,28 @@ fn an_ask_that_the_spent_timeout_kept_from_being_made_is_told_as_never_asked() {
     let _ = fake.take_infos();
 }
 
+/// Why the daemon was never asked is what the first ask answered, which says what to write in the manifest. A later ask
+/// that the end of the `timeout` kept from being made does not take its place.
+#[skuld::test]
+fn a_daemon_that_was_never_asked_is_told_with_the_first_answer() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::Untold).asking_always(AskReply::OutOfTime);
+
+    let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::from_millis(60))));
+
+    assert!(matches!(outcome, WaitOutcome::Stopping { .. }));
+    assert_failures(
+        &fake.take_failures(),
+        ID,
+        &failure_line(format!(
+            "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked{NO_CONSOLE_REMEDY}",
+            Chain(&ask_untold())
+        )),
+    );
+    let _ = fake.take_warnings();
+    let _ = fake.take_infos();
+}
+
 /// A `timeout` that runs out while the daemon is being asked again ends the asking, and the teardown follows. The
 /// `timeout` is short enough to run out at any of the checks, so how many asks were made is not what is asserted:
 /// the daemon is asked at least once, every ask precedes the teardown, and the tree is not waited for.
