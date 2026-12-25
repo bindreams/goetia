@@ -522,9 +522,13 @@ macro_rules! recorded {
 
 fn awaits_program(label: &str) -> PrintedJob {
     PrintedJob::HeldBack {
-        by: PenaltyBox::Program(PathBuf::from(format!("/private/tmp/ltq/goetia.probe.{label}/program"))),
-        past: past(1, ended_78()),
+        by: PenaltyBox::Program(the_program(label).into()),
+        past: past_of(&the_program(label), 1, ended_78()),
     }
+}
+
+fn the_program(label: &str) -> String {
+    format!("/private/tmp/ltq/goetia.probe.{label}/program")
 }
 
 fn ended_78() -> Option<End> {
@@ -535,6 +539,18 @@ fn past(launches: u32, ended: Option<End>) -> Past {
     Past {
         launches: Some(launches),
         ended,
+        launched: Launched::default(),
+    }
+}
+
+/// [`past`] of a job that runs `program` in no `cwd` of its own.
+fn past_of(program: &str, launches: u32, ended: Option<End>) -> Past {
+    Past {
+        launched: Launched {
+            program: Some(program.into()),
+            cwd: None,
+        },
+        ..past(launches, ended)
     }
 }
 
@@ -561,14 +577,18 @@ fn printed_job_reads_each_recorded_body() {
             recorded!("mm19.nouser.never.l0.1.print-after"),
             PrintedJob::HeldBack {
                 by: PenaltyBox::Account("mm19nouser1".to_string()),
-                past: past(1, ended_78()),
+                past: past_of("/bin/sleep", 1, ended_78()),
             },
         ),
         (
             "a missing interpreter, never",
             recorded!("lt.nointerp.never.l0.early.1.print-after"),
             PrintedJob::NoProcess {
-                past: past(1, ended_78()),
+                past: past_of(
+                    "/private/tmp/ltp/goetia.probe.lt.nointerp.never.l0.early.1/nointerp-program",
+                    1,
+                    ended_78(),
+                ),
                 stopped: true,
             },
         ),
@@ -576,7 +596,11 @@ fn printed_job_reads_each_recorded_body() {
             "a missing interpreter, on-failure",
             recorded!("lt.nointerp.onfailure.l1.early.1.print-after"),
             PrintedJob::NoProcess {
-                past: past(2, ended_78()),
+                past: past_of(
+                    "/private/tmp/ltp/goetia.probe.lt.nointerp.onfailure.l1.early.1/nointerp-program",
+                    2,
+                    ended_78(),
+                ),
                 stopped: false,
             },
         ),
@@ -584,7 +608,7 @@ fn printed_job_reads_each_recorded_body() {
             "a program that exited 78 itself",
             recorded!("lt.exit78.never.l0.early.1.print-after"),
             PrintedJob::NoProcess {
-                past: past(1, ended_78()),
+                past: past_of("/bin/sh", 1, ended_78()),
                 stopped: true,
             },
         ),
@@ -592,7 +616,11 @@ fn printed_job_reads_each_recorded_body() {
             "a missing library, never",
             recorded!("mo.dylib.never.1"),
             PrintedJob::NoProcess {
-                past: past(1, Some(End::Other("OS_REASON_DYLD".to_string()))),
+                past: past_of(
+                    "/private/tmp/mo/goetia.probe.mo.dylib.never.1/program",
+                    1,
+                    Some(End::Other("OS_REASON_DYLD".to_string())),
+                ),
                 stopped: true,
             },
         ),
@@ -600,7 +628,11 @@ fn printed_job_reads_each_recorded_body() {
             "a missing library, on-failure",
             recorded!("mo.dylib.onfailure.1"),
             PrintedJob::NoProcess {
-                past: past(1, Some(End::Other("OS_REASON_DYLD".to_string()))),
+                past: past_of(
+                    "/private/tmp/mo/goetia.probe.mo.dylib.onfailure.1/program",
+                    1,
+                    Some(End::Other("OS_REASON_DYLD".to_string())),
+                ),
                 stopped: false,
             },
         ),
@@ -608,14 +640,16 @@ fn printed_job_reads_each_recorded_body() {
             "loaded again",
             recorded!("ltq.q1a.missing.never.1.print-reload"),
             PrintedJob::NoProcess {
-                past: past(0, None),
+                past: past_of(&the_program("ltq.q1a.missing.never.1"), 0, None),
                 stopped: true,
             },
         ),
         (
             "a launch before its exec",
             recorded!("ltq.q1a.missing.always.1.print-reload"),
-            PrintedJob::Launching { past: past(0, None) },
+            PrintedJob::Launching {
+                past: past_of(&the_program("ltq.q1a.missing.always.1"), 0, None),
+            },
         ),
         (
             "running, after a launch that could not",
@@ -641,7 +675,7 @@ fn printed_job_reads_each_edited_body() {
     let exited_78 = recorded!("lt.exit78.never.l0.early.1.print-after");
     let with_end = |line: &str| edited(exited_78, "last exit code = 78: EX_CONFIG", line);
     let ended = |end| PrintedJob::NoProcess {
-        past: past(1, end),
+        past: past_of("/bin/sh", 1, end),
         stopped: true,
     };
     let cases = [
@@ -660,7 +694,7 @@ fn printed_job_reads_each_edited_body() {
             "a live launch beside the box, of which a probe kept only the summary",
             edited(boxed, "\truns = 1\n", "\truns = 1\n\tpid = 6300\n"),
             PrintedJob::Launching {
-                past: past(0, ended_78()),
+                past: past_of(&the_program("ltq.q1a.missing.never.1"), 0, ended_78()),
             },
         ),
         (
@@ -668,7 +702,7 @@ fn printed_job_reads_each_edited_body() {
             edited(boxed, "\"Executable\"", "\"SomeFutureKey\""),
             PrintedJob::HeldBack {
                 by: PenaltyBox::Unexplained,
-                past: past(1, ended_78()),
+                past: past_of(&the_program("ltq.q1a.missing.never.1"), 1, ended_78()),
             },
         ),
         (
@@ -676,7 +710,7 @@ fn printed_job_reads_each_edited_body() {
             edited(boxed, "\tevent triggers = {", "\tevent whistles = {"),
             PrintedJob::HeldBack {
                 by: PenaltyBox::Unexplained,
-                past: past(1, ended_78()),
+                past: past_of(&the_program("ltq.q1a.missing.never.1"), 1, ended_78()),
             },
         ),
         (
@@ -713,7 +747,7 @@ fn printed_job_reads_nothing_from_the_commands_arguments() {
         assert_eq!(
             printed_job(Some(&with_argument(recorded!("ltq.q1a.missing.never.1.print-reload")))),
             PrintedJob::NoProcess {
-                past: past(0, None),
+                past: past_of(&the_program("ltq.q1a.missing.never.1"), 0, None),
                 stopped: true
             },
             "{argument}"
@@ -723,6 +757,36 @@ fn printed_job_reads_nothing_from_the_commands_arguments() {
             awaits_program("ltq.q1a.missing.never.1"),
             "{argument}"
         );
+    }
+}
+
+/// The directory is a line of its own, which only a job with a `cwd` has.
+#[skuld::test]
+fn printed_job_reads_what_was_launched() {
+    let label = "mm19.nocwd.never.l0.1";
+    let cases = [
+        (
+            recorded!("mm19.nocwd.never.l0.1.print-after"),
+            "/bin/sleep",
+            Some(format!("/private/tmp/mm19/goetia.probe.{label}/no-such-dir")),
+        ),
+        (recorded!("lt.exit78.never.l0.early.1.print-after"), "/bin/sh", None),
+    ];
+    for (body, program, cwd) in cases {
+        let PrintedJob::NoProcess { past, .. } = printed_job(Some(body)) else {
+            panic!("{body}");
+        };
+        let launched = Launched {
+            program: Some(program.into()),
+            cwd: cwd.map(PathBuf::from),
+        };
+        assert_eq!(past.launched, launched);
+        let step = start_step(
+            PrintedJob::NoProcess { past, stopped: true },
+            LastRequest::Load,
+            Restart::Never,
+        );
+        assert_eq!(step, StartStep::Done(StartVerdict::ExitCode78(launched)));
     }
 }
 
@@ -754,7 +818,7 @@ fn a_start_that_waits_decides_from_what_print_shows() {
     use StartStep::{Done, ReadAgain, Reload};
     let started = || Done(StartVerdict::Started);
     let not_started = |end| Done(StartVerdict::NotStarted(end));
-    let cannot_run = || Done(StartVerdict::ExitCode78);
+    let cannot_run = || Done(StartVerdict::ExitCode78(Launched::default()));
 
     let states = [(Running, started()), (TearingDown, unloaded()), (Absent, unloaded())];
     for (job, expected) in states {
@@ -866,7 +930,7 @@ fn an_end_without_a_date_decides_nothing() {
     let ended = Some(End::Exit(Exit::Code(3)));
     let undated = Past {
         launches: None,
-        ended: ended.clone(),
+        ..past(0, ended.clone())
     };
     let nothing_asked = |past| LastRequest::Nothing { past };
     for (asked, past) in [

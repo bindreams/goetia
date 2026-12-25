@@ -8,6 +8,7 @@ pub mod cli;
 #[cfg(all(windows, any(feature = "cli", feature = "testing", test)))]
 mod console_mode;
 pub mod decide;
+mod diagnose;
 pub mod diff;
 #[cfg(windows)]
 mod elevation;
@@ -23,7 +24,10 @@ pub mod testing;
 #[cfg(test)]
 mod version_tests;
 
-pub use error::{Error, KillProgress, LaunchEnd, Reason, Result, RunReading, StartAccount, StartDoubt};
+pub use error::{
+    AccountFault, AccountKey, Error, Finding, KillProgress, LaunchEnd, Reason, RefusalCode, Result, RunReading,
+    StartAccount, StartDoubt,
+};
 
 /// The running crate version, as declared in `Cargo.toml`.
 pub fn version() -> &'static str {

@@ -9,6 +9,7 @@ mod composite;
 #[cfg(windows)]
 mod debug_privilege;
 mod escape;
+mod finding;
 mod reason;
 mod report;
 mod within;
@@ -23,6 +24,9 @@ pub(crate) use escape::escape;
 pub(crate) use escape::escape_keeping_layout;
 #[cfg(any(feature = "cli", windows))]
 pub(crate) use escape::is_escaped;
+#[cfg(windows)]
+pub(crate) use finding::written;
+pub use finding::{AccountFault, AccountKey, Finding, RefusalCode};
 pub use reason::Reason;
 #[cfg(any(unix, windows))]
 pub(crate) use report::find;
@@ -33,7 +37,7 @@ pub(crate) use within::{kill_unconfirmed, open_kill_failed, target_failed, unrea
 
 use report::Report;
 
-use crate::manager::LogTail;
+use crate::manager::{Exit, LogTail};
 
 /// What a variant's `#[source]` holds when the cause is another library's error.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -149,6 +153,16 @@ pub enum Error {
     /// known. Determinate, unlike [`WaitTimeout`](Error::WaitTimeout).
     #[error("{}", Written(self))]
     NotStarted { id: String, account: StartAccount },
+
+    /// `refusal`, a manager's refusal to start a program, for which goetia then found the reason, `finding`. The message is
+    /// the finding and `code`, the refusal's, and not its text, which [`report`](Error::report) leaves out too.
+    /// Determinate, as the refusal is.
+    #[error("{}", Written(self))]
+    Diagnosed {
+        finding: Finding,
+        code: RefusalCode,
+        refusal: Box<Error>,
+    },
 
     /// `failed`, a start that did not start, with `log`: what the daemon's logs gained during it. The message
     /// and the class are those of `failed`; the CLI prints `log` under it ([`log_tail`](Error::log_tail)).
@@ -292,7 +306,8 @@ pub enum Error {
 
     /// SCM refused to start `service` because its account could not log on (`ERROR_SERVICE_LOGON_FAILED`): a wrong
     /// password, which SCM takes at the install without checking it, or an account that lacks the right to log on as a
-    /// service or is disabled, locked out or expired.
+    /// service or is disabled, locked out or expired. Where the account was not found, `source` is an
+    /// [`Error::Diagnosed`] that says so.
     #[error("failed to start the service `{service}`")]
     ServiceLogonFailed {
         service: String,
@@ -875,15 +890,9 @@ pub enum Error {
     #[error("no backend for {platform} yet")]
     UnsupportedPlatform { platform: String },
 
-    /// Resolving a [`crate::spec::User`] to a real platform account failed:
-    /// no such user/uid, or the lookup itself errored. `source` is the
-    /// lookup's own error, when it had one.
-    #[error("account lookup failed: {detail}")]
-    AccountLookup {
-        detail: String,
-        #[source]
-        source: Option<BoxError>,
-    },
+    /// Resolving a [`crate::spec::User`] to a real platform account failed, as `what` says.
+    #[error(transparent)]
+    AccountLookup { what: AccountFault },
 
     /// A `start` of `id` was judged as a service of protocol `judged_as`, without its spec blob, which
     /// could not be read, and then failed. `blob` is the unreadable blob's error, printed in the message;
@@ -1000,6 +1009,7 @@ impl Error {
             | Error::QuarantineStranded { .. }
             | Error::AmbiguousInstall { .. }
             | Error::NotStarted { .. }
+            | Error::Diagnosed { .. }
             | Error::LoadedJob { .. }
             | Error::PutBackBlocked { .. }
             | Error::InvalidPassword { .. }
@@ -1192,17 +1202,24 @@ impl Error {
                 "The account rejected the password. If the password came from GOETIA_SERVICE_PASSWORD, set the \
                  variable to the account's password. Run the command again to retry this task.",
             )],
+            Error::ServiceLogonFailed { source, .. } if has_no_account(&**source) => vec![Hint::new(
+                "If the account was deleted, create it, then uninstall the daemon and install it again. Or give the \
+                 daemon another `user:` and install it",
+            )],
             Error::ServiceLogonFailed { .. } => vec![Hint::new(
                 "The account could not log on: the password may be wrong, or the account may lack the right to log \
                  on as a service or be disabled, locked out or expired. A service keeps the password it was installed \
                  with: if that is wrong, uninstall the daemon and install it again with the right one, correcting \
                  GOETIA_SERVICE_PASSWORD first if the password came from it.",
             )],
+            Error::AccountLookup {
+                what: AccountFault::UidOnWindows { .. },
+            } => vec![Hint::new("Use `user.name`, or `user.id` with a SID.")],
             Error::StartUnconfirmed { id, doubt } => match doubt {
                 StartDoubt::HeldBack => vec![Hint::new(format!(
                     "Run `launchctl print system/{id}` to see what launchd says of it"
                 ))],
-                StartDoubt::ExitCode78
+                StartDoubt::ExitCode78 { .. }
                 | StartDoubt::Unreadable(_)
                 | StartDoubt::OtherEnd(_)
                 | StartDoubt::NoState
@@ -1220,6 +1237,7 @@ impl Error {
             | Error::QuarantineStranded { .. }
             | Error::AmbiguousInstall { .. }
             | Error::NotStarted { .. }
+            | Error::Diagnosed { .. }
             | Error::WithLogTail { .. }
             | Error::StopUnconfirmed { .. }
             | Error::KillUnconfirmed { .. }
@@ -1357,7 +1375,8 @@ impl Error {
             Error::Kept(kept) => return kept.names_daemon(id),
             Error::Both { first, .. } => return first.names_daemon(id),
             Error::WithLogTail { failed, .. } => return failed.names_daemon(id),
-            Error::Reservation { id: None, .. }
+            Error::Diagnosed { .. }
+            | Error::Reservation { id: None, .. }
             | Error::RawOs { .. }
             | Error::Command { .. }
             | Error::Spawn { .. }
@@ -1440,6 +1459,8 @@ impl Error {
             Error::NotStarted { id, account } => Some(not_started_message(id, account)),
             Error::StartUnconfirmed { id, doubt } => Some(start_unconfirmed_message(id, doubt)),
             Error::WithLogTail { failed, .. } => Some(Pieces::new().cause(&**failed)),
+            Error::Diagnosed { finding, code, refusal } => Some(diagnosed_message(finding, *code, refusal)),
+            Error::AccountLookup { what } => Some(what.pieces()),
             Error::RawOs { os } => Some(raw_os_message(os)),
             Error::LogFolderMissing(missing) => Some(log_folder_missing_message(missing)),
             Error::NotEnqueued { request, diagnostic } => Some(not_enqueued_message(request, diagnostic.as_deref())),
@@ -1548,7 +1569,6 @@ impl Error {
             | Error::NoManager { .. }
             | Error::ElevationRequired { .. }
             | Error::UnsupportedPlatform { .. }
-            | Error::AccountLookup { .. }
             | Error::Kept(_) => None,
         }
     }
@@ -1928,8 +1948,8 @@ impl fmt::Display for LaunchEnd {
 #[derive(Debug)]
 pub enum StartDoubt {
     /// The launch ended with exit code 78: launchd's code for a missing interpreter or `cwd`, which a program can also
-    /// exit with.
-    ExitCode78,
+    /// exit with. `finding` is what goetia then found wrong.
+    ExitCode78 { finding: Option<Finding> },
     /// The manager's record of the launch cannot be read, for this reason.
     Unreadable(Box<Error>),
     /// The launch ended with this, in launchd's words, which do not say whether the program ran.
@@ -1947,7 +1967,10 @@ pub enum StartDoubt {
 fn start_unconfirmed_message<'a>(id: &str, doubt: &'a StartDoubt) -> Pieces<'a> {
     let message = Pieces::new().text(format!("`{id}` may not have started: "));
     match doubt {
-        StartDoubt::ExitCode78 => message.text(
+        StartDoubt::ExitCode78 { finding: Some(finding) } => {
+            message.then(finding::coded(finding.pieces(), RefusalCode::Exit(Exit::Code(78))))
+        }
+        StartDoubt::ExitCode78 { finding: None } => message.text(
             "its launch ended with exit code 78, which launchd also leaves when it cannot run the program (a missing \
              interpreter or `cwd`)",
         ),
@@ -1970,6 +1993,22 @@ fn not_started_message<'a>(id: &str, account: &'a StartAccount) -> Pieces<'a> {
         StartAccount::Manager(said) => message.cause(&**said),
         StartAccount::Launch(end) => message.text(end.to_string()),
     }
+}
+
+/// [`Error::Diagnosed`]'s message.
+fn diagnosed_message<'a>(finding: &'a Finding, code: RefusalCode, refusal: &'a Error) -> Pieces<'a> {
+    finding::coded(finding.pieces(), code).hidden(refusal)
+}
+
+/// Whether `refusal`, of a logon, is for an account that was not found.
+fn has_no_account(refusal: &report::Dyn) -> bool {
+    matches!(
+        refusal.downcast_ref::<Error>(),
+        Some(Error::Diagnosed {
+            finding: Finding::AccountNotFound { .. },
+            ..
+        })
+    )
 }
 
 /// What a version source reported.

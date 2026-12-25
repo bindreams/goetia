@@ -17,7 +17,7 @@ use crate::backend::{
 };
 use crate::blob::{self, Blob};
 use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{Error, Reason, Result, StartAccount};
+use crate::error::{AccountKey, Error, Reason, Result, StartAccount};
 use crate::manager::budget;
 use crate::manager::flow;
 use crate::manager::{
@@ -231,10 +231,7 @@ impl Store {
         if let User::Name(user) = &spec.common().user
             && self.unresolvable.contains(user)
         {
-            return Err(Error::AccountLookup {
-                detail: format!("account `{user}` cannot be resolved (seeded)"),
-                source: None,
-            });
+            return Err(Error::no_account(AccountKey::Name(user.clone())));
         }
         Ok(())
     }

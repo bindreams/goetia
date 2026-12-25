@@ -18,10 +18,12 @@
 //!   leaves the daemon unloaded. A reload that fails after its `bootout` can leave it unloaded.
 
 use super::*;
-use crate::backend::launchd::state::{StartVerdict, request_step, start_step};
-use crate::error::StartDoubt;
+use crate::backend::launchd::state::{Launched, StartVerdict, request_step, start_step};
+use crate::diagnose::{self, Cwd, StartCode, diagnose};
+use crate::error::{Finding, LaunchEnd, StartDoubt};
 use crate::manager::log_tail::with_log;
 use crate::manager::{Excerpt, LogTail, NoLog};
+use crate::spec::DaemonFields;
 
 /// One `start` of the service `id`, whose plist is at `path`.
 struct Start<'a> {
@@ -55,19 +57,40 @@ impl Launchd {
         };
         match start.run(reservation)? {
             StartVerdict::Started | StartVerdict::Requested => Ok(()),
-            StartVerdict::ExitCode78 => Err(unconfirmed(&id, StartDoubt::ExitCode78)),
+            StartVerdict::ExitCode78(launched) => {
+                let finding = cause_of_78(&service.common, &launched, deadline);
+                Err(unconfirmed(&id, StartDoubt::ExitCode78 { finding }))
+            }
             StartVerdict::OtherEnd(words) => Err(unconfirmed(&id, StartDoubt::OtherEnd(words))),
             StartVerdict::HeldBack => Err(unconfirmed(&id, StartDoubt::HeldBack)),
             StartVerdict::Unloaded => Err(unconfirmed(&id, StartDoubt::Unloaded)),
-            StartVerdict::NotStarted(end) => {
-                let failed = Error::NotStarted {
-                    id: id.to_string(),
-                    account: StartAccount::Launch(end),
-                };
-                Err(with_log(failed, || LogTail(vec![Excerpt::NoLog(NoLog::BeforeProgram)])))
-            }
+            StartVerdict::NotStarted(end) => Err(not_started(&id, end)),
         }
     }
+}
+
+/// What is wrong with the `cwd` or the program of `common`, each only if launchd `launched` it: it can hold another job
+/// than the file says.
+fn cause_of_78(common: &DaemonFields, launched: &Launched, deadline: Deadline) -> Option<Finding> {
+    let program = common.command.first().map(PathBuf::from);
+    diagnose(StartCode::Launchd78, deadline, |_| {
+        Some(diagnose::Start {
+            missing_account: None,
+            cwd: Cwd::used(common.cwd.as_deref(), launched.cwd.as_deref()),
+            programs: program
+                .filter(|program| Some(program) == launched.program.as_ref())
+                .into_iter()
+                .collect(),
+        })
+    })
+}
+
+fn not_started(id: &Id, end: LaunchEnd) -> Error {
+    let failed = Error::NotStarted {
+        id: id.to_string(),
+        account: StartAccount::Launch(end),
+    };
+    with_log(failed, || LogTail(vec![Excerpt::NoLog(NoLog::BeforeProgram)]))
 }
 
 fn unconfirmed(id: &Id, doubt: StartDoubt) -> Error {

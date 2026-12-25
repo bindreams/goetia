@@ -29,7 +29,7 @@ use crate::backend::scm::test_support::{
 use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
 use crate::elevation::test_support::process_user_sid;
-use crate::error::{OwnFolderKind, PromptAbsence, PromptError};
+use crate::error::{AccountKey, OwnFolderKind, PromptAbsence, PromptError};
 use crate::manager::{ServiceManager, State};
 use crate::spec::{AccountId, DaemonKind, User};
 use crate::testing::groups::{Group, scm_group};
@@ -1004,10 +1004,7 @@ fn a_task_whose_user_was_created_again_is_deleted_and_created_for_the_new_accoun
     let lookup = |name: &str, _: Option<Written<'_>>| match name {
         "alice" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1002])),
         "S-1-5-21-1-2-3-1001" => Ok(sid_from_parts(5, &[21, 1, 2, 3, 1001])),
-        _ => Err(Error::AccountLookup {
-            detail: format!("cannot look up account {name}"),
-            source: None,
-        }),
+        _ => Err(Error::no_account(AccountKey::Name(name.to_owned()))),
     };
     let decided = decide::decide(
         &Ownership::Ours {

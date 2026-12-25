@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use super::super::busctl::Busctl;
+use super::super::getent::Getent;
 use super::super::journal::fake::Fake as JournalFake;
 use super::super::systemctl::Systemctl;
 use super::super::systemctl::systemctl_tests::{booted, gate_passes, gate_refuses, gate_then, lost, unbooted};
@@ -240,6 +241,7 @@ fn over_host(fake: &Fake, host: fn() -> super::super::systemctl::Host) -> System
         Systemctl::new(Box::new(fake.clone()), host),
         Busctl::new(Box::new(Fake::new([])), booted),
         Arc::new(JournalFake::new(Vec::new())),
+        Getent::new(Box::new(Fake::new([]))),
     )
 }
 
