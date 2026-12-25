@@ -192,6 +192,8 @@ fn a_refused_load_goes_on_only_if_the_job_is_loaded() {
             }
             for (reads, shown) in [
                 (shows([NOT_LOADED]), "not loaded"),
+                // The `bootstrap` can be refused because another program's `bootout` is not over.
+                (shows([SIGTERMED]), "going away"),
                 (shows([UNREADABLE, NOT_LOADED]), "a failure, then not loaded"),
                 (shows([UNREADABLE, UNREADABLE]), "two failures"),
             ] {

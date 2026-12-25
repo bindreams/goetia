@@ -1255,8 +1255,9 @@ impl Launchctl {
     /// Loads the job `id`, which launchd did not have at the last read, from `path`. Under no deadline. Draws the
     /// `bootstrap` and, where that is refused, a kept call's files.
     ///
-    /// A refused `bootstrap` is the error unless a read after it shows the job loaded: another program may have loaded
-    /// it since the last read. That read is made once more if it fails, and its own failure is not reported.
+    /// A refused `bootstrap` is the error unless a read after it shows the job loaded, and not going away: another
+    /// program may have loaded it since the last read. That read is made once more if it fails, and its own failure is
+    /// not reported.
     fn load(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<()> {
         let issuing = Budget::Unbounded.start();
         let Err(refused) = self.bootstrap(path, issuing, reservation).map(never_expires) else {
@@ -1265,9 +1266,10 @@ impl Launchctl {
         let Ok(kept) = reservation.keep(Role::COUNTED_FILES) else {
             return Err(refused);
         };
-        match self.wait_print(id, issuing, &kept, Until::Answered, FailedRead::Repeats) {
-            Ok(Some(Printed::Present(_))) => Ok(()),
-            Ok(Some(Printed::Absent) | None) | Err(_) => Err(refused),
+        let printed = self.wait_print(id, issuing, &kept, Until::Answered, FailedRead::Repeats);
+        match printed.map(|printed| never_expires(printed).job()) {
+            Ok(PrintedJob::Absent | PrintedJob::TearingDown) | Err(_) => Err(refused),
+            Ok(_) => Ok(()),
         }
     }
 
