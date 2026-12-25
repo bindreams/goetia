@@ -61,8 +61,8 @@ pub(crate) trait Spawned: Send + Sync {
     /// Ask the daemon's whole tree to exit, with the stop the command was built with
     /// (`Command::graceful_stop`), and return once the ask is made: it waits for nothing the daemon
     /// does. `timeout` bounds the wait for cosca's proxy, with the limits of
-    /// `cosca::Child::terminate_tree_timeout`; `None` is no bound.
-    fn terminate_tree(&self, timeout: Option<Duration>) -> Result<(), AskError>;
+    /// `cosca::Child::terminate_tree_timeout`.
+    fn terminate_tree(&self, timeout: Duration) -> Result<(), AskError>;
 
     /// Wait up to `timeout` for every member of the daemon's Job Object to exit. `Duration::MAX` is
     /// no bound.
@@ -183,11 +183,8 @@ impl Spawned for cosca::Child {
         cosca::Child::send_kill_tree(self)
     }
 
-    fn terminate_tree(&self, timeout: Option<Duration>) -> Result<(), AskError> {
-        Ok(match timeout {
-            Some(timeout) => self.terminate_tree_timeout(timeout),
-            None => cosca::Child::terminate_tree(self),
-        }?)
+    fn terminate_tree(&self, timeout: Duration) -> Result<(), AskError> {
+        Ok(self.terminate_tree_timeout(timeout)?)
     }
 
     fn wait_tree_timeout(&self, timeout: Duration) -> Result<TreeDrain, cosca::error::Error> {

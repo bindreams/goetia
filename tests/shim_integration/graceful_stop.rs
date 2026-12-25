@@ -888,8 +888,8 @@ fn a_host_that_did_not_initialise_runs_a_service_that_is_killed(#[fixture(scm_gr
     stopped.assert_clean_and_gone();
 }
 
-/// `goetia daemon kill` ends a service whose stop is stuck in its ask: the proxy never answers, and with
-/// `timeout: null` nothing else ends the wait for it. The service can be started again.
+/// `goetia daemon kill` ends a service whose stop is stuck in its ask, whose proxy never answers, without waiting for
+/// the ask to run out of its 20 s. The service can be started again.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
 fn a_kill_ends_a_service_whose_ask_never_returns(#[fixture(scm_group)] _group: &Group) {
     /// Kills the service, so that the uninstall of a failed test does not wait for the stop that hangs.

@@ -125,7 +125,7 @@ fn run_service(id: &str, log: Arc<Log>, real: Arc<Real>) {
         &supervisor,
         id,
         || report_running(&log, id, status_handle),
-        // Nothing is reported while the ask itself is being made: it can take what is left of the `timeout`.
+        // Nothing is reported while an ask itself is being made, which is given 20 s at most (`ASK_CAP`).
         |event| {
             let status = stop_report(event, blob.spec.stop_action(), &mut progress);
             report_stopping(&log, id, status_handle, &status);

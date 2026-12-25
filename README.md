@@ -309,18 +309,24 @@ records the end as it does.
   - The service reports `STOP_PENDING` with a wait hint that covers the `timeout` and the teardown (the
     largest value the field holds for `null`); SCM does nothing when a hint runs out. While the stop waits for
     the daemon's tree it reports `STOP_PENDING` again every 5 s, with the checkpoint one higher; nothing is
-    reported while the ask itself is being made.
+    reported while the ask itself is being made. The copy of the shim host that sends the console event has what is
+    left of the `timeout` to answer, and 20 s at most, with `timeout: null` too. If it has not answered by then, the
+    shim ends it, the log says that the event may have been sent, and the stop goes on to wait for the daemon.
+  - A `goetia daemon kill` while a stop is still asking (its first 20 s; longer for a program that is asked again, as
+    above) can leave that copy running, if it hangs: a `goetia-shim.exe`, or, for a program that hosts the shim
+    itself, a copy of that program, which keeps the program's file in use. End it by hand.
   - **At a system shutdown** a `protocol: plain` service is stopped as `stop` stops it: it accepts `PRESHUTDOWN`,
     and `install` sets its pre-shutdown time from the `stop-action`: the `timeout` plus 10 s, the largest value
     for `null`, 10 s for `kill`. A `protocol: native` service's is its own, which `install` leaves alone, except
     that changing a service from `plain` to `native` puts it back to Windows' default of 10 s, once. Windows waits
     for a `plain` service at least its pre-shutdown time, which is what goetia promises at a shutdown, as long as
-    the service's checkpoint moves: Windows ends a service whose checkpoint stays put for about 45 s. The stop moves
-    it while it waits for the daemon, but not while it is asking the daemon to exit, so an ask that hangs for 45 s
-    ends the service early (both times measured in Server Core containers of Windows Server 2025, build 26100; not measured on other machines).
+    the service's checkpoint moves: Windows ends a service whose checkpoint stays put for about 45 s (both times
+    measured in Server Core containers of Windows Server 2025, build 26100; not measured on other machines). The stop
+    moves it while it waits for the daemon, but not while it is asking the daemon to exit, which is why the copy of
+    the shim host has only 20 s to answer.
     - A service whose `timeout` is `null` and whose daemon does not exit holds the shutdown for as long as the
-      daemon runs (still waited for at 900 s when measured), and the waits of services that do not exit add up.
-      Write a finite `timeout`.
+      daemon runs (still waited for at 900 s when measured), and the waits of services that do not exit add up. That
+      includes a daemon that was never asked because the copy of the shim host hung. Write a finite `timeout`.
     - A `stop`, `restart` or `uninstall` of a service that is still in flight when the shutdown begins is cut
       within about two seconds, whatever its `timeout`: a limit of the platform.
     - A task's run at a shutdown is as it was: see [Stopping and killing a task](#stopping-and-killing-a-task).

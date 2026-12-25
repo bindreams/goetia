@@ -1587,8 +1587,8 @@ fn each_ask_is_bounded_by_what_is_left_of_the_timeout() {
     stopped_by(&fake, &daemon, ask_and_wait(Some(TIMEOUT)));
 
     let least = TIMEOUT.saturating_sub(started.elapsed());
-    let [Some(first), Some(second)] = daemon.ask_bounds()[..] else {
-        panic!("two asks, each with a bound: {:?}", daemon.ask_bounds());
+    let [first, second] = daemon.ask_bounds()[..] else {
+        panic!("two asks: {:?}", daemon.ask_bounds());
     };
     assert!(first <= TIMEOUT && first >= least, "{first:?} of {TIMEOUT:?}");
     assert!(
@@ -1608,7 +1608,7 @@ fn an_ask_with_no_timeout_or_a_long_one_is_bounded_by_the_cap() {
 
         stopped_by(&fake, &daemon, ask_and_wait(timeout));
 
-        assert_eq!(daemon.ask_bounds(), [Some(Duration::from_secs(20))], "{timeout:?}");
+        assert_eq!(daemon.ask_bounds(), [Duration::from_secs(20)], "{timeout:?}");
         let _ = fake.take_infos();
     }
 }

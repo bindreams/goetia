@@ -299,7 +299,7 @@ struct ProcState {
     tree_waits: VecDeque<TreeWaitReply>,
     calls: Vec<ProcessCall>,
     /// The bound each ask was given, in order.
-    ask_bounds: Vec<Option<Duration>>,
+    ask_bounds: Vec<Duration>,
     exit: Option<ExitStatus>,
     killed: bool,
     /// Whether the process had already ended when the first kill or tree kill reached it, replied to or not.
@@ -463,7 +463,7 @@ impl FakeProcess {
     }
 
     /// The bound each ask was given, in order.
-    pub(crate) fn ask_bounds(&self) -> Vec<Option<Duration>> {
+    pub(crate) fn ask_bounds(&self) -> Vec<Duration> {
         lock(&self.0.state).ask_bounds.clone()
     }
 
@@ -598,7 +598,7 @@ impl Spawned for Instance {
         self.kill_with("send_kill_tree", tree_kill_refused, reply)
     }
 
-    fn terminate_tree(&self, timeout: Option<Duration>) -> Result<(), AskError> {
+    fn terminate_tree(&self, timeout: Duration) -> Result<(), AskError> {
         self.count(Op::Ask);
         self.record(ProcessCall::Ask);
         // The proxy takes long enough for the waiter's report to have come in.

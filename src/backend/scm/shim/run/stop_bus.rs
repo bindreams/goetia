@@ -456,8 +456,8 @@ impl Supervisor {
     /// that left members and had a next one, and after each pause of the re-ask loop whose deadline has not passed
     /// (another ask follows only if the daemon is still there).
     /// The service reports `STOP_PENDING` with a higher checkpoint in it, which is what keeps Windows from ending a
-    /// service whose stop takes long at a shutdown. Nothing is told while the ask itself is being made,
-    /// which can take what is left of the `timeout`.
+    /// service whose stop takes long at a shutdown. Nothing is told while an ask itself is being made,
+    /// which is given [`ASK_CAP`] at most.
     ///
     /// **The read** of the process, once, where the stop is seen and before `Began` (a read that fails counts as
     /// gone if the waiter has reported the exit): a root already gone is
@@ -696,6 +696,13 @@ impl Supervisor {
 /// How often the wait for the tree is cut, so that the stop can be reported as going on: the length of one slice.
 pub(super) const PROGRESS_PERIOD: Duration = Duration::from_secs(5);
 
+/// The longest an ask is given for cosca's proxy to answer, whatever the `timeout`. A call into the console host that
+/// does not return hangs the proxy, and the stop reports no progress to Windows meanwhile; at a system shutdown Windows
+/// ends a service whose checkpoint stays put for about 45 s, so an ask and the first [`PROGRESS_PERIOD`] after it have to
+/// stay under that. A proxy that has not answered by then may have sent the event ([`Ask::MaySent`]): the daemon is
+/// waited for.
+const ASK_CAP: Duration = Duration::from_secs(20);
+
 /// How long the asking pauses after the first answer to ask again ([`Ask::Again`]). Each ask starts a proxy process,
 /// so the pause doubles ([`grown_pace`]) up to [`REASK_PACE_CEILING`]: the first re-ask is fast, which is the case that
 /// matters (a daemon right after its start), and a program with no console that cosca cannot read (a 32-bit GUI
@@ -747,9 +754,9 @@ impl Supervisor {
     /// report when that read fails): one that has exited is neither asked (again) nor waited for. The first ask is
     /// told in the log before it is made, so that the line comes before whatever the daemon does in answer.
     ///
-    /// Each ask is bounded by what is left of `timeout`. A tree is waited for after any answer that may mean `ask`
-    /// was sent, whether or not the root has exited since: a launcher that was sent it can leave a worker shutting down.
-    /// After an answer that nothing was sent there is no wait.
+    /// Each ask is bounded by what is left of `timeout`, and by [`ASK_CAP`]. A tree is waited for after any answer that
+    /// may mean `ask` was sent, whether or not the root has exited since: a launcher that was sent it can leave a worker
+    /// shutting down. After an answer that nothing was sent there is no wait.
     ///
     /// **To delete when cosca ships it.** [`cosca_could_not_tell`], when a `SendOutcome` of its own says so. (Reading
     /// 32-bit children, bindreams/cosca#1059, only makes that answer rarer.) This whole composition, when a graceful stop
@@ -782,7 +789,8 @@ impl Supervisor {
                 asking_told = true;
                 self.log.info(id, &asking(ask, left()));
             }
-            match judge(ask, child.terminate_tree(left())) {
+            let bound = left().map_or(ASK_CAP, |left| left.min(ASK_CAP));
+            match judge(ask, child.terminate_tree(bound)) {
                 Ask::Sent(None) => break,
                 Ask::Sent(Some(e)) => {
                     self.log.warning(id, &sent_with_error(ask, &e));
