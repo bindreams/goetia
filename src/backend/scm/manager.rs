@@ -36,7 +36,7 @@
 //! `DeleteService` on a running service only *marks* it for deletion: the record survives until
 //! every `SC_HANDLE` closes and the service stops, so the next `install` would be refused
 //! ([`Error::MarkedForDeletion`]). Even the record of a stopped service can outlive its last handle by some
-//! milliseconds; an `install` waits for it to go before it changes anything (`marked`). A restart policy adds a
+//! milliseconds; an `install` waits for it to go before it registers anything (`marked`). A restart policy adds a
 //! race: SCM can start the service between any read of its state and a later call. `uninstall_locked` therefore
 //! opens its wait actor first, sets the start type to `SERVICE_DISABLED` (a disabled service's recovery restart
 //! fails with `ERROR_SERVICE_DISABLED` and `StartService` is refused, so a restart queued or made
@@ -836,6 +836,7 @@ impl Backend for Scm {
         writes: impl FnOnce() -> Result<bool>,
         _reservation: &mut (),
     ) -> Result<Option<InstallLock>> {
+        // Ahead of the password and the lock, so that the wait holds up nothing; `write` looks again.
         let writes = marked::gate(&spec.common().id, writes)?;
         let host = match desired {
             // Takes no lock, so its write asks.
@@ -919,7 +920,13 @@ impl Backend for Scm {
         scope: &mut Option<InstallLock>,
         _reservation: &mut (),
     ) -> Result<WriteOutcome> {
-        // First: a person may take a while to answer, and `snapshot` was read before.
+        // `begin_install` waited too, but a service can be deleted while an install waits for the lock or a password. Not
+        // for a task: its install deletes the service that it replaces, and must not wait for that one.
+        if matches!(definition, WindowsDefinition::Service(_)) && !matches!(snapshot, Some(WindowsSnapshot::Service(_)))
+        {
+            marked::gate(&spec.common().id, || Ok(true))?;
+        }
+        // Before the write: a person may take a while to answer, and `snapshot` was read before.
         let Answer::Known(logon) = self.logon(spec, definition)? else {
             return Ok(WriteOutcome::Raced);
         };
@@ -1909,7 +1916,7 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// for deletion until then, so notifications work on it. With the wait actor closed and no other
 /// handle open, SCM removes the record shortly after the delete, not necessarily before this returns
 /// (measured: up to 17 ms), so a call right after can still open it; an `install` of the id waits
-/// for it to go before it changes anything ([`marked::gate`]). `Budget::Unbounded` throughout:
+/// for it to go before it registers anything ([`marked::gate`]). `Budget::Unbounded` throughout:
 /// `uninstall` has no `--timeout`, and bounding the stop would turn a slow-stopping service into a
 /// failed uninstall where today it succeeds.
 ///

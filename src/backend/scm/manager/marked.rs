@@ -1,9 +1,10 @@
 //! An `install` over a service that is marked for deletion. SCM keeps the record of a deleted service until the service
 //! stops and its last handle closes, and for some milliseconds after that (measured: up to 22), and meanwhile answers
 //! every read as for an installed one. Such a service that has stopped is about to go, so an install takes the id for
-//! free, and waits for the record to go before it asks for anything, takes the install lock or makes anything
-//! ([`gate`]). A service that another program deletes after this look, or a stranger's marked one that stops after it,
-//! is not waited for: the create then fails with Windows' 1072.
+//! free, and waits for the record to go ([`gate`]). It looks when it begins, before it asks for anything, takes the
+//! install lock or makes anything, and again right before it writes a service, since one can be deleted while it waits
+//! for the lock or a password. A service that another program deletes after the last look is not waited for: the create
+//! then fails with Windows' 1072.
 
 use std::io::{self, Write};
 use std::thread;
@@ -70,7 +71,7 @@ impl<W: FnOnce() -> Result<bool>> Writes<W> {
     }
 }
 
-/// Lets an install of `id` go on once it can: the first thing an install does. Over a service that is marked for
+/// Lets an install of `id` go on once it can. Over a service that is marked for
 /// deletion, `writes` says whether the install writes. If it fails, that is the error: it refuses goetia's own service
 /// that has not stopped. An install that writes waits, saying so on stderr, until no dead service is found.
 /// [`Error::MarkedForDeletion`] if one is still there after [`Budget::DEFAULT`]: what keeps it is then another
