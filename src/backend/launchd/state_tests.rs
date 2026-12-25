@@ -616,7 +616,11 @@ fn printed_job_reads_each_recorded_body() {
             "a missing library, never",
             recorded!("mo.dylib.never.1"),
             PrintedJob::NoProcess {
-                past: past(1, Some(End::Other("OS_REASON_DYLD".to_string()))),
+                past: past_of(
+                    "/private/tmp/mo/goetia.probe.mo.dylib.never.1/program",
+                    1,
+                    Some(End::Other("OS_REASON_DYLD".to_string())),
+                ),
                 stopped: true,
             },
         ),
@@ -624,7 +628,11 @@ fn printed_job_reads_each_recorded_body() {
             "a missing library, on-failure",
             recorded!("mo.dylib.onfailure.1"),
             PrintedJob::NoProcess {
-                past: past(1, Some(End::Other("OS_REASON_DYLD".to_string()))),
+                past: past_of(
+                    "/private/tmp/mo/goetia.probe.mo.dylib.onfailure.1/program",
+                    1,
+                    Some(End::Other("OS_REASON_DYLD".to_string())),
+                ),
                 stopped: false,
             },
         ),
