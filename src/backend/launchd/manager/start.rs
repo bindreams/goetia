@@ -120,7 +120,9 @@ impl Start<'_> {
     /// The first read after a load. It decides what to send, so it is under no deadline.
     fn first_read(&self, reservation: &mut Reservation) -> Result<PrintedJob> {
         let unbounded = Budget::Unbounded.start();
-        Ok(never_expires(self.read(unbounded, Until::Answered, LastRequest::Load, reservation)?).job())
+        // launchd starts no `never` job at its load.
+        let may_run = self.restart != Restart::Never;
+        Ok(never_expires(self.read(unbounded, Until::Answered, may_run, reservation)?).job())
     }
 
     fn first_step(&self, job: PrintedJob, asked: LastRequest) -> StartStep {
@@ -134,24 +136,26 @@ impl Start<'_> {
     /// Reads the job until `print` shows more than that its launch goes on, or the deadline.
     fn read_until_decided(&self, asked: LastRequest, reservation: &mut Reservation) -> Result<StartStep> {
         let restart = self.restart;
+        // After a load, an earlier read has shown a launch: of a `never` job too, by another program.
+        let may_run = !matches!(asked, LastRequest::Nothing { .. });
         let printed = self
             .read(
                 self.deadline,
                 Until::StartDecided { asked, restart },
-                asked,
+                may_run,
                 reservation,
             )?
             .ok_or_else(|| self.timed_out())?;
         Ok(start_step(printed.job(), asked, restart))
     }
 
-    /// Reads the job `until` that, or `deadline` (`Ok(None)`). Two failures in a row are the read's own error before a
-    /// start of the job has been asked for, and leave it open whether the job runs after that.
+    /// Reads the job `until` that, or `deadline` (`Ok(None)`). Two failures in a row are the read's own error, or, where
+    /// the job `may_run` since this start loaded it, leave open whether it does.
     fn read(
         &self,
         deadline: Deadline,
         until: Until<'_>,
-        asked: LastRequest,
+        may_run: bool,
         reservation: &mut Reservation,
     ) -> Result<Option<Printed>> {
         let kept = reservation
@@ -159,11 +163,9 @@ impl Start<'_> {
             .map_err(|source| Error::Reservation { id: None, source })?;
         self.launchctl
             .wait_print(self.id.as_str(), deadline, &kept, until, FailedRead::Repeats)
-            .map_err(|e| match asked {
-                LastRequest::Nothing { .. } => e,
-                // launchd starts no such job at its load.
-                LastRequest::Load if self.restart == Restart::Never => e,
-                LastRequest::Load | LastRequest::Kickstart => unconfirmed(self.id, StartDoubt::Unreadable(Box::new(e))),
+            .map_err(|e| match may_run {
+                true => unconfirmed(self.id, StartDoubt::Unreadable(Box::new(e))),
+                false => e,
             })
     }
 

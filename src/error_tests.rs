@@ -1062,7 +1062,7 @@ fn report_of_a_start_whose_state_is_not_established() {
         }
         .report()
         .to_string(),
-        "`x` may not have started: the manager accepted the start, but its state is not established"
+        "`x` may not have started: its state is not established"
     );
     assert_eq!(
         Error::StartUnconfirmed {
@@ -1085,7 +1085,7 @@ fn report_of_a_start_whose_state_is_not_established() {
     };
     let report = unreadable.report().to_string();
     assert!(
-        report.starts_with("`x` may not have started: the manager accepted the start, but its state cannot be read: "),
+        report.starts_with("`x` may not have started: its state cannot be read: "),
         "{report}"
     );
     assert!(unreadable.is_indeterminate());

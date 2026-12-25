@@ -1726,10 +1726,8 @@ fn start_unconfirmed_message<'a>(id: &str, doubt: &'a StartDoubt) -> Pieces<'a> 
             "its launch ended with exit code 78, which launchd also leaves when it cannot run the program (a missing \
              interpreter or `cwd`)",
         ),
-        StartDoubt::Unreadable(read_failed) => message
-            .text("the manager accepted the start, but its state cannot be read: ")
-            .cause(&**read_failed),
-        StartDoubt::NoState => message.text("the manager accepted the start, but its state is not established"),
+        StartDoubt::Unreadable(read_failed) => message.text("its state cannot be read: ").cause(&**read_failed),
+        StartDoubt::NoState => message.text("its state is not established"),
         StartDoubt::Unloaded => {
             message.text("it was unloaded from launchd during the start, by a `goetia daemon stop` for example")
         }
