@@ -992,7 +992,7 @@ fn drawings() -> [Drawing; 5] {
             restart: Restart::Never,
             plist: marked_plist_restarting,
             calls: |_| fixed(&START_NOT_WAITING),
-            drew: (3, 7),
+            drew: (3, 6),
             run: |mgr, plist, reservation| Backend::request_start_after_stop(mgr, plist, reservation),
         },
         Drawing {
@@ -1299,14 +1299,14 @@ pub(super) const GONE: (&str, Answer) = ("print", NOT_LOADED);
 
 /// `start`'s longest path, [`SERVICE_START_CALLS`] calls, for a `never` job: found loaded, with a launch before its
 /// exec, which is waited on until the job has no process; the reload; the same of a launch that another program
-/// asked for; and the `kickstart`, with the wait after it.
+/// asked for; and the `kickstart`, with the wait after it. The reload's `bootstrap` is refused, and the job is loaded.
 const START_LONGEST: [(&str, Answer); SERVICE_START_CALLS] = [
-    ("print", DONE),
     ("print", LAUNCHING),
     ("print", NOT_RUNNING),
     ("bootout", DONE),
     GONE,
-    ("bootstrap", DONE),
+    ("bootstrap", REFUSED),
+    ("print", DONE),
     ("print", LAUNCHING),
     ("print", NOT_RUNNING),
     ("kickstart", PID),
@@ -1314,8 +1314,7 @@ const START_LONGEST: [(&str, Answer); SERVICE_START_CALLS] = [
 ];
 
 /// `request_start_after_stop`'s longest path, for a `never` job: one found held back, and loaded again.
-const START_NOT_WAITING: [(&str, Answer); 7] = [
-    ("print", BOXED),
+const START_NOT_WAITING: [(&str, Answer); 6] = [
     ("print", BOXED),
     ("bootout", DONE),
     GONE,
@@ -2467,7 +2466,7 @@ fn waiting_over(
     let kept = reservation(0, 1)
         .keep(Role::COUNTED_FILES)
         .expect("keep a call's files");
-    let result = launchctl.wait_print(never_installed().as_str(), deadline, &kept, until);
+    let result = launchctl.wait_print(never_installed().as_str(), deadline, &kept, until, FailedRead::Ends);
     (result.map(|reached| reached.map(|_| ())), script)
 }
 
@@ -2732,19 +2731,27 @@ fn a_print_that_fails_otherwise_is_an_error_not_a_job_that_is_not_loaded(#[fixtu
     assert!(matches!(mgr.install(&spec, false), Ok(Outcome::Create)));
     script.assert_spent("create over a loaded job");
 
-    let (mgr, script) = scripted(&[("print", UNREADABLE)]);
+    let (mgr, script) = scripted(&[("print", UNREADABLE), ("print", UNREADABLE)]);
     let e = mgr
         .start(&spec.common().id, Budget::DEFAULT)
         .expect_err("an unreadable print");
     assert!(names_print(&e), "{e:?}");
     script.assert_spent("start, unreadable first read");
 
-    let (mgr, script) = scripted(&[("print", NOT_LOADED), ("bootstrap", REFUSED), ("print", UNREADABLE)]);
+    let (mgr, script) = scripted(&[
+        ("print", NOT_LOADED),
+        ("bootstrap", REFUSED),
+        ("print", UNREADABLE),
+        ("print", UNREADABLE),
+    ]);
     let e = mgr
         .start(&spec.common().id, Budget::DEFAULT)
-        .expect_err("an unreadable print");
-    assert!(names_print(&e), "{e:?}");
-    script.assert_spent("start, unreadable read after a refused bootstrap");
+        .expect_err("a refused bootstrap");
+    assert!(
+        matches!(&e, Error::Command { command, .. } if command.starts_with("launchctl bootstrap")),
+        "{e:?}"
+    );
+    script.assert_spent("start, unreadable reads after a refused bootstrap");
 
     // `Update`: the refusal check. The plist exists from the rerun above.
     let installed = std::fs::read_to_string(staging_path(&name)).unwrap();

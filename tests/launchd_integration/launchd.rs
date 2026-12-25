@@ -751,8 +751,7 @@ fn a_killed_never_restart_daemon_stays_down(#[fixture(launchd_group)] _group: &G
     });
 }
 
-/// After `kill`, `start` sees the restart the policy made, or makes it now, and returns `Ok`: launchd
-/// holds the restart behind its throttle, and `start` is a `kickstart` of the job it holds.
+/// After `kill`, `start` sees the restart the policy made, or waits out the restart delay for it, and returns `Ok`.
 #[skuld::test]
 fn a_start_after_a_kill_sees_the_restart(#[fixture(launchd_group)] _group: &Group) {
     let mgr = Launchd::new();
@@ -1354,37 +1353,14 @@ fn a_second_stop_over_a_job_already_going_away_succeeds_once_it_is_gone(#[fixtur
     assert!(!is_loaded(&id), "the job is still loaded after the second stop");
 }
 
-/// With `ThrottleInterval` longer than the budget, a bounded `start` of a job with respawn history
-/// and no live run reports [`goetia::Error::WaitTimeout`]: launchd cannot confirm the job running
-/// within the budget, and saying so is the contract (`ServiceManager::start`: `Ok(())` means the
-/// manager reports it running), not a defect.
-///
-/// `launchctl bootstrap` returns at load, before launchd forks the `RunAtLoad` run, so a `start`
-/// straight after it can be the job's first fork: nothing is throttled and any of `Ok`,
-/// `WaitTimeout`, `StartUnconfirmed`, `NotStarted` is correct. The test therefore waits for the first
-/// run and for its exit before calling `start`.
-///
-/// Three measured facts:
-///
-/// 1. The throttle is ~10.02s by default and is keyed to the **job**, not to the loaded instance:
-///    `bootout` + `bootstrap` does not clear it. Measured on macos-latest with a
-///    `KeepAlive` job running `/usr/bin/true`: `kickstart -p` took 10.01s and 10.02s before a
-///    bootout/bootstrap cycle, and 10.03s / 10.02s / 10.02s across three cycles after one.
-/// 2. `on-failure` is throttled as `always` is. `start` finds the job with no process and loads it again, so
-///    the launch it waits for is the one at the load, with no `kickstart`.
-/// 3. `kickstart -p` honours the plist's `ThrottleInterval`: with 3600 this test reported
-///    `WaitTimeout` after the full 10s budget on macos-latest (goetia CI run 42176044016).
-///
-/// The budget is `Budget::DEFAULT`, the path users take. The test's `restart_delay` of an hour,
-/// which goetia writes as the plist's `ThrottleInterval`, supplies the margin, not the product's
-/// default: whatever the setup costs, the launch cannot be confirmed inside the budget. No
-/// elapsed-time assertion is made: the error variant carries the outcome.
+/// launchd holds the job's next launch, an hour away, and `start` leaves it to launchd. `restart` boots the job out,
+/// and the delay goes with it: the second connection can only come from that load.
+#[cfg(feature = "cli")]
 #[skuld::test]
-fn a_bounded_start_of_a_crash_looping_job_reports_a_wait_timeout(#[fixture(launchd_group)] _group: &Group) {
+fn a_start_of_a_job_in_its_restart_delay_waits_and_a_restart_runs_it(#[fixture(launchd_group)] _group: &Group) {
     let mgr = Launchd::new();
     let id = support::random_test_id();
-    // Reports each run and exits at once, so the job has the respawn history that launchd throttles
-    // the next launch by.
+    // Reports each run and exits at once, so launchd holds a restart behind the delay.
     let listener = ConnectBack::listen();
     let mut spec = service_fields(base_spec(
         &id,
@@ -1394,7 +1370,7 @@ fn a_bounded_start_of_a_crash_looping_job_reports_a_wait_timeout(#[fixture(launc
             listener.port().to_string(),
         ],
     ));
-    spec.restart = Restart::OnFailure;
+    spec.restart = Restart::Always;
     spec.restart_delay = Some(Duration::from_secs(3600));
     let spec = ServiceSpec::new(spec).map(DaemonSpec::from).unwrap();
     // Registered before the job is loaded: its `uninstall` boots the job out.
@@ -1406,33 +1382,27 @@ fn a_bounded_start_of_a_crash_looping_job_reports_a_wait_timeout(#[fixture(launc
         &["bootstrap", "system", staging_path(&id).to_str().unwrap()],
     )
     .expect_ok();
-    listener.accept("the crash-looping job's first run");
-    // `accept` returns while the run is still exiting, and `start` reads `Running` from a process
-    // with a pid, so wait for a whole `launchctl print` showing the exit and no pid. Not `status`: it
-    // reads a failed `print` as `Unknown` with no pid, which would end the wait early.
+    listener.accept("the job's first run");
+    // `accept` returns while the run is still exiting. An end, no pid and `spawn scheduled` show that launchd is
+    // holding a restart.
     support::wait::until(|| {
         let printed = print_job(&id).stdout;
         // A job that has not exited yet reads `last exit code = (never exited)`.
         print_field(&printed, "last exit code = ").is_some_and(|code| !code.contains("never exited"))
             && print_field(&printed, "pid = ").is_none()
+            && print_field(&printed, "state = ") == Some("spawn scheduled")
     });
 
-    let err = mgr.start(&spec.common().id, Budget::DEFAULT).expect_err(
-        "start succeeded on a throttled job: check whether the launch at the load honoured ThrottleInterval (restart_delay)",
+    let waited = mgr
+        .start(&spec.common().id, Budget::Bounded(Duration::from_millis(500)))
+        .expect_err("the restart is an hour away");
+    assert!(
+        matches!(waited, goetia::Error::WaitTimeout { awaited: "running", .. }),
+        "{waited:?}"
     );
 
-    assert!(
-        matches!(err.cause(), goetia::Error::WaitTimeout { awaited: "running", .. }),
-        "an unconfirmed bounded start must be WaitTimeout; if it is another error, check whether \
-         the launch at the load honoured ThrottleInterval (restart_delay): {err:?}"
-    );
-
-    let printed = print_job(&id).stdout;
-    assert!(
-        holds_a_run(&printed),
-        "start timed out but the job holds no start (state {:?}):\n{printed}",
-        print_field(&printed, "state = "),
-    );
+    goetia(&["restart", &id]).expect_ok();
+    listener.accept("the run that restart asked for");
 }
 
 /// A program of a test's own, in a directory removed with it. The path has no symlinks, as launchd shows it.
@@ -1524,7 +1494,10 @@ fn a_command_that_cannot_run_shows_why(#[fixture(launchd_group)] _group: &Group)
         program.put("/bin/sh", 0o644);
         let id = support::random_test_id();
         let _guard = Guard(Id::try_from(id.clone()).unwrap());
-        let account = format!("launchd waits for {} to be an executable file", program.path.display());
+        let account = format!(
+            "launchd cannot run {}: it is missing or not executable",
+            program.path.display()
+        );
 
         assert_did_not_start(
             &install_and_start(&id, &program, restart, &["--no-timeout"]),
@@ -1551,7 +1524,10 @@ fn a_command_that_is_missing_shows_why(#[fixture(launchd_group)] _group: &Group)
         assert_did_not_start(
             &install_and_start(&id, &program, restart, &["--no-timeout"]),
             &id,
-            &format!("launchd waits for {} to be an executable file", program.path.display()),
+            &format!(
+                "launchd cannot run {}: it is missing or not executable",
+                program.path.display()
+            ),
         );
 
         program.put("/bin/sh", 0o755);
@@ -1646,7 +1622,7 @@ fn a_start_whose_account_is_gone_names_it(#[fixture(launchd_group)] _group: &Gro
         assert_did_not_start(
             &goetia(&["start", &id, "--no-timeout"]),
             &id,
-            &format!("launchd waits for the account `{user}` to exist"),
+            &format!("the account `{user}` does not exist"),
         );
     }
 }

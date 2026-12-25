@@ -81,7 +81,7 @@ use crate::backend::launchd::refuse::{
 };
 use crate::backend::launchd::state::{Evidence, Launch, Then, exit_of, launch_of, launch_unknown};
 use crate::backend::{OutputSource, RunHandle};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, StartDoubt};
 use crate::manager::{Budget, Exit, Step, flow, output};
 use crate::message::{Label, Message, notice_styling, write_notice};
 use crate::spec::Id;
@@ -424,7 +424,7 @@ fn unestablished(id: &Id, why: String) -> Error {
         what: why,
         source: Box::new(Error::StartUnconfirmed {
             id: id.to_string(),
-            ended: None,
+            doubt: StartDoubt::NoState,
         }),
     }
 }

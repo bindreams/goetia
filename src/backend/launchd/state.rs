@@ -83,11 +83,11 @@ pub(crate) fn last_result(print_body: &str) -> Option<Exit> {
     signal.rsplit(':').next()?.trim().parse().ok().map(Exit::Signal)
 }
 
-/// What launchd waits for before it starts a job again: it puts a job it cannot start in its penalty box, and
-/// takes it out once the thing it names is there.
+/// What was missing when launchd last tried to start a job: it puts a job it cannot start in its penalty box, with
+/// the event that takes it out. Creating a missing program is such an event, and `chmod +x` is not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PenaltyBox {
-    /// A file at this path that it can execute.
+    /// A file at this path that launchd can execute.
     Program(PathBuf),
     /// An account of this name.
     Account(String),
@@ -99,10 +99,41 @@ impl PenaltyBox {
     /// Why the job does not start, where it is known.
     pub(crate) fn launch_end(self) -> Option<LaunchEnd> {
         match self {
-            PenaltyBox::Program(path) => Some(LaunchEnd::AwaitsProgram { path }),
-            PenaltyBox::Account(name) => Some(LaunchEnd::AwaitsAccount { name }),
+            PenaltyBox::Program(path) => Some(LaunchEnd::CannotExecute { path }),
+            PenaltyBox::Account(name) => Some(LaunchEnd::NoAccount { name }),
             PenaltyBox::Unexplained => None,
         }
+    }
+}
+
+/// What `launchctl print` shows of a job's launches that are over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Past {
+    /// How many there are: `runs`, which counts a launch from its start, less the one that a process is of. `None` for
+    /// a body without `runs`.
+    pub(crate) launches: Option<u32>,
+    /// How the last of them ended.
+    pub(crate) ended: Option<Exit>,
+}
+
+impl Past {
+    fn read(print_body: &str) -> Past {
+        let runs = find_field(print_body, "runs").and_then(|s| s.trim().parse::<u32>().ok());
+        let in_flight = u32::from(has_process(print_body).is_some());
+        Past {
+            launches: runs.map(|runs| runs.saturating_sub(in_flight)),
+            ended: last_result(print_body),
+        }
+    }
+
+    /// Whether the last of them ended after the start had `asked` for that, or after its first read if it has asked for
+    /// nothing. `false` where a body lacks what tells.
+    fn is_since(self, asked: LastRequest) -> bool {
+        let before = match asked {
+            LastRequest::Nothing { past } => past,
+            LastRequest::Load | LastRequest::Kickstart => Some(0),
+        };
+        matches!((self.launches, before), (Some(launches), Some(before)) if launches > before)
     }
 }
 
@@ -116,13 +147,25 @@ pub(crate) enum PrintedJob {
     /// It runs the program (`state = running`).
     Running,
     /// It has a process that does not run the program yet: launchd starts `xpcproxy`, which execs it.
-    /// `ended` is the end of the launch before.
-    Launching { ended: Option<Exit> },
-    /// It has no process, and launchd starts none until something changes.
-    HeldBack(PenaltyBox),
-    /// It has no process. `ended` is the end of its last launch, and `stopped` whether `print` says outright that it
-    /// has none ([`State::Stopped`]), so that no start of it is under way.
-    NoProcess { ended: Option<Exit>, stopped: bool },
+    Launching { past: Past },
+    /// It has no process, and launchd starts none until something changes. The last launch of `past` is the one that
+    /// put it there.
+    HeldBack { by: PenaltyBox, past: Past },
+    /// It has no process. `stopped` is whether `print` says outright that it has none ([`State::Stopped`]), so that no
+    /// start of it is under way.
+    NoProcess { past: Past, stopped: bool },
+}
+
+impl PrintedJob {
+    /// Its launches that are over, where the start has a use for them.
+    pub(crate) fn past(&self) -> Option<Past> {
+        match self {
+            PrintedJob::Launching { past } | PrintedJob::HeldBack { past, .. } | PrintedJob::NoProcess { past, .. } => {
+                Some(*past)
+            }
+            PrintedJob::Absent | PrintedJob::TearingDown | PrintedJob::Running => None,
+        }
+    }
 }
 
 /// Reads one `launchctl print` body, or `None` for a job launchd says it does not have.
@@ -139,12 +182,13 @@ pub(crate) fn printed_job(print_body: Option<&str>) -> PrintedJob {
         return PrintedJob::Running;
     }
     match classify(body) {
-        (_, Some(_)) => PrintedJob::Launching {
-            ended: last_result(body),
+        (_, Some(_)) => PrintedJob::Launching { past: Past::read(body) },
+        _ if in_penalty_box(body) => PrintedJob::HeldBack {
+            by: penalty_box(body),
+            past: Past::read(body),
         },
-        _ if in_penalty_box(body) => PrintedJob::HeldBack(penalty_box(body)),
         (state, None) => PrintedJob::NoProcess {
-            ended: last_result(body),
+            past: Past::read(body),
             stopped: state == State::Stopped,
         },
     }
@@ -270,8 +314,11 @@ impl Evidence {
 /// The last thing a start has asked launchd for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LastRequest {
-    /// Nothing yet. What `print` shows is of launches before this start.
-    Nothing,
+    /// Nothing yet. `past` launches were over at the start's first read, where `print` says so: one that ends after
+    /// that is an answer to this start.
+    Nothing {
+        past: Option<u32>,
+    },
     /// A `bootstrap`, which empties the job's history: an end that `print` shows from here on is of a launch since.
     /// launchd starts an `on-failure` or `always` job by itself then (`RunAtLoad`).
     Load,
@@ -298,10 +345,12 @@ pub(crate) enum StartVerdict {
     /// launchd has the request, and the start does not wait for more.
     Requested,
     NotStarted(LaunchEnd),
-    /// Neither is known. `ended` is the end of the launch, where that is what leaves it open.
-    Unconfirmed {
-        ended: Option<Exit>,
-    },
+    /// Neither is known: the launch ended with [`CANNOT_RUN`].
+    ExitCode78,
+    /// Neither is known, from what `print` shows.
+    NoState,
+    /// Neither is known: the job, which the start found loaded or loaded, is not loaded any more or is going away.
+    Unloaded,
 }
 
 /// How a launch ends that could not run the program, for a missing interpreter or `cwd` among others: `xpcproxy`
@@ -314,51 +363,60 @@ const CANNOT_RUN: Exit = Exit::Code(78);
 /// | job | nothing asked | loaded by this start |
 /// | --- | --- | --- |
 /// | runs its program | started | started |
-/// | going away, or absent | reload | unconfirmed |
-/// | held back for its program or account | reload | not started: launchd waits for it |
-/// | held back, unexplained | reload | unconfirmed |
-/// | a process before its exec, no end | read again | read again |
-/// | an end other than [`CANNOT_RUN`] | reload, or read again if it has a process | started |
-/// | the end [`CANNOT_RUN`] | the same | unconfirmed, with the end |
-/// | no process, no end | reload | `never`: kick once. Otherwise read again |
+/// | a new end, other than [`CANNOT_RUN`] | started | started |
+/// | the new end [`CANNOT_RUN`] | exit code 78 | exit code 78 |
+/// | newly held back for its program or account | not started, with that reason | the same |
+/// | newly held back, unexplained | no state | no state |
+/// | going away, or absent | unloaded | unloaded |
+/// | held back before | reload | as above |
+/// | no process, and `print` says it is stopped | reload | `never`: kick once. Otherwise read again |
+/// | no process otherwise | read again | the same |
+/// | a process before its exec | read again | read again |
 ///
-/// - A launch that ended before the start asked for anything is no answer to it, and `print` does not date an end: a
-///   start that launchd throttles shows the end of the launch before. So a job with no process is loaded again first.
+/// - **New** is of a launch that ended after the start's first read, or after its load, which sets `runs` to 0: `runs`
+///   dates an end ([`Past`]), and `print` shows one until the next launch has ended. A count that another command's
+///   load has set back dates nothing.
+/// - **Unloaded.** The start found the job loaded or loaded it, so one that is gone was unloaded since. A start that
+///   sees that does not undo it.
+/// - **A job that is not stopped is left alone.** launchd holds a start of it, so a `bootout` could end the daemon that
+///   launchd has just launched. A state goetia does not know is taken for that too.
+/// - **A stopped job is loaded again**, which launchd's own launch cannot meet: it plans none.
 /// - A reload needs that nothing was asked and leaves a load, and a kick needs a load and leaves a `kickstart`: each
 ///   is made at most once.
 pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, ReadAgain, Reload};
-    use StartVerdict::{NotStarted, Started, Unconfirmed};
+    use StartVerdict::{ExitCode78, NoState, NotStarted, Started, Unloaded};
     let evidence = evidence_after(&job);
+    let past = job.past();
+    let is_since = past.is_some_and(|past| past.is_since(asked));
+    if let (true, PrintedJob::Launching { .. } | PrintedJob::NoProcess { .. }) = (is_since, &job)
+        && let Some(end) = past.and_then(|past| past.ended)
+    {
+        return Done(if end == CANNOT_RUN { ExitCode78 } else { Started });
+    }
     match (asked, job) {
         (_, PrintedJob::Running) => Done(Started),
-        (LastRequest::Nothing, PrintedJob::Launching { .. }) => ReadAgain,
-        (LastRequest::Nothing, _) => Reload,
-        (_, PrintedJob::TearingDown | PrintedJob::Absent) => Done(Unconfirmed { ended: None }),
-        (_, PrintedJob::HeldBack(held)) => Done(held.launch_end().map_or(Unconfirmed { ended: None }, NotStarted)),
-        (_, PrintedJob::Launching { ended: Some(end) } | PrintedJob::NoProcess { ended: Some(end), .. }) => {
-            Done(if end == CANNOT_RUN {
-                Unconfirmed { ended: Some(end) }
-            } else {
-                Started
-            })
-        }
+        (LastRequest::Nothing { .. }, PrintedJob::HeldBack { .. }) if !is_since => Reload,
+        (_, PrintedJob::HeldBack { by, .. }) => Done(by.launch_end().map_or(NoState, NotStarted)),
+        (_, PrintedJob::TearingDown | PrintedJob::Absent) => Done(Unloaded),
+        (LastRequest::Nothing { .. }, PrintedJob::NoProcess { stopped: true, .. }) => Reload,
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart == Restart::Never => Kick(evidence),
         (_, PrintedJob::Launching { .. } | PrintedJob::NoProcess { .. }) => ReadAgain,
     }
 }
 
 /// [`start_step`] of a start that does not wait (`--timeout 0`): it is done once launchd has a request, its own or
-/// the one a load makes, and it loads a job again only where a `kickstart` could start nothing.
+/// the one a load makes, and it loads a job again only where launchd holds it back, as a `kickstart` could start nothing
+/// there. The start found the job loaded, so before a request one that is gone is unloaded here too.
 pub(crate) fn request_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, Reload};
-    use StartVerdict::{Requested, Unconfirmed};
+    use StartVerdict::{Requested, Unloaded};
     let evidence = evidence_after(&job);
     match (asked, job) {
         (LastRequest::Kickstart, _) | (_, PrintedJob::Running | PrintedJob::Launching { .. }) => Done(Requested),
-        (LastRequest::Nothing, PrintedJob::TearingDown | PrintedJob::Absent | PrintedJob::HeldBack(_)) => Reload,
-        (LastRequest::Load, PrintedJob::TearingDown) => Done(Unconfirmed { ended: None }),
-        (LastRequest::Load, PrintedJob::HeldBack(_)) => Done(Requested),
+        (_, PrintedJob::TearingDown) | (LastRequest::Nothing { .. }, PrintedJob::Absent) => Done(Unloaded),
+        (LastRequest::Nothing { .. }, PrintedJob::HeldBack { .. }) => Reload,
+        (LastRequest::Load, PrintedJob::HeldBack { .. }) => Done(Requested),
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart != Restart::Never => Done(Requested),
         (_, PrintedJob::NoProcess { .. } | PrintedJob::Absent) => Kick(evidence),
     }

@@ -10,8 +10,7 @@ use super::super::manager_tests::{
 use super::*;
 use crate::backend::Backend as _;
 use crate::backend::client::fake::{Entry, Fake, exited, reply};
-use crate::error::LaunchEnd;
-use crate::manager::Exit;
+use crate::error::{LaunchEnd, StartDoubt};
 
 // Fixtures ============================================================================================================
 
@@ -27,22 +26,45 @@ const BOXED_FOR_ACCOUNT: Answer = (
 );
 const BOXED_UNEXPLAINED: Answer = (
     0,
-    "\tstate = spawn scheduled\n\tlast exit code = 78: EX_CONFIG\n\tproperties = penalty box | system service\n",
+    "\tstate = spawn scheduled\n\truns = 1\n\tlast exit code = 78: EX_CONFIG\n\tproperties = penalty box | system service\n",
     "",
 );
-const EXITED_0: Answer = (0, "\tstate = not running\n\tlast exit code = 0\n", "");
-const EXITED_3: Answer = (0, "\tstate = not running\n\tlast exit code = 3\n", "");
+const EXITED_0: Answer = (0, "\tstate = not running\n\truns = 1\n\tlast exit code = 0\n", "");
+const EXITED_3: Answer = (0, "\tstate = not running\n\truns = 1\n\tlast exit code = 3\n", "");
 const KILLED: Answer = (
     0,
-    "\tstate = spawn scheduled\n\tlast terminating signal = Killed: 9\n",
+    "\tstate = not running\n\truns = 1\n\tlast terminating signal = Killed: 9\n",
     "",
 );
-const CANNOT_RUN: Answer = (0, "\tstate = not running\n\tlast exit code = 78: EX_CONFIG\n", "");
+const CANNOT_RUN: Answer = (
+    0,
+    "\tstate = not running\n\truns = 1\n\tlast exit code = 78: EX_CONFIG\n",
+    "",
+);
+/// A job that launchd is about to launch for the first time, and one it is about to launch again after a launch that
+/// exited 3.
+const SCHEDULED: Answer = (
+    0,
+    "\tstate = spawn scheduled\n\truns = 0\n\tlast exit code = (never exited)\n",
+    "",
+);
+const SCHEDULED_AFTER_3: Answer = (0, "\tstate = spawn scheduled\n\truns = 1\n\tlast exit code = 3\n", "");
+/// The ends of a second launch.
+const EXITED_3_AGAIN: Answer = (0, "\tstate = spawn scheduled\n\truns = 2\n\tlast exit code = 3\n", "");
+const CANNOT_RUN_AGAIN: Answer = (
+    0,
+    "\tstate = spawn scheduled\n\truns = 2\n\tlast exit code = 78: EX_CONFIG\n",
+    "",
+);
 /// The next launch, not at its exec yet, after one that exited 3.
-const LAUNCHING_AFTER_3: Answer = (0, "\tstate = xpcproxy\n\tpid = 4242\n\tlast exit code = 3\n", "");
+const LAUNCHING_AFTER_3: Answer = (
+    0,
+    "\tstate = xpcproxy\n\truns = 2\n\tpid = 4242\n\tlast exit code = 3\n",
+    "",
+);
 const LAUNCHING_AFTER_78: Answer = (
     0,
-    "\tstate = xpcproxy\n\tpid = 4242\n\tlast exit code = 78: EX_CONFIG\n",
+    "\tstate = xpcproxy\n\truns = 2\n\tpid = 4242\n\tlast exit code = 78: EX_CONFIG\n",
     "",
 );
 
@@ -71,11 +93,6 @@ fn shows<const N: usize>(bodies: [Answer; N]) -> Vec<Entry> {
 /// The load of a job launchd does not have.
 fn loads() -> Vec<Entry> {
     vec![answer("print", NOT_LOADED), answer("bootstrap", DONE)]
-}
-
-/// The load that finds the job loaded.
-fn finds_it_loaded() -> Vec<Entry> {
-    shows([NOT_RUNNING])
 }
 
 /// The reload, over a job that takes a while to go.
@@ -113,26 +130,42 @@ fn assert_ends(result: Result<()>, what: &str, expected: impl FnOnce(&Error) -> 
     assert!(expected(e.cause()), "{what}: {e:?}");
 }
 
-fn awaits_program(e: &Error) -> bool {
+fn no_program(e: &Error) -> bool {
     let expected = Path::new("/private/tmp/ltq/goetia.probe.ltq.q1a.missing.never.1/program");
-    matches!(e, Error::NotStarted { account: StartAccount::Launch(LaunchEnd::AwaitsProgram { path }), .. }
+    matches!(e, Error::NotStarted { account: StartAccount::Launch(LaunchEnd::CannotExecute { path }), .. }
         if path == expected)
 }
 
-fn awaits_account(e: &Error) -> bool {
-    matches!(e, Error::NotStarted { account: StartAccount::Launch(LaunchEnd::AwaitsAccount { name }), .. }
+fn no_account(e: &Error) -> bool {
+    matches!(e, Error::NotStarted { account: StartAccount::Launch(LaunchEnd::NoAccount { name }), .. }
         if name == "mm19nouser1")
 }
 
 fn unconfirmed(e: &Error) -> bool {
-    matches!(e, Error::StartUnconfirmed { ended: None, .. })
+    matches!(
+        e,
+        Error::StartUnconfirmed {
+            doubt: StartDoubt::NoState,
+            ..
+        }
+    )
 }
 
 fn unconfirmed_78(e: &Error) -> bool {
     matches!(
         e,
         Error::StartUnconfirmed {
-            ended: Some(Exit::Code(78)),
+            doubt: StartDoubt::ExitCode78,
+            ..
+        }
+    )
+}
+
+fn unloaded(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::StartUnconfirmed {
+            doubt: StartDoubt::Unloaded,
             ..
         }
     )
@@ -142,25 +175,63 @@ fn timed_out(e: &Error) -> bool {
     matches!(e, Error::WaitTimeout { awaited: "running", .. })
 }
 
+/// A refused `bootstrap`, in a reload too, is a failure only of a job that is not shown to be loaded after it. The
+/// refusal is then the error, whatever became of the reads.
+#[skuld::test]
+fn a_refused_load_goes_on_only_if_the_job_is_loaded() {
+    let first_load = || shows([NOT_LOADED]);
+    let reload = || calls([shows([EXITED_3]), vec![answer("bootout", DONE), answer(GONE.0, GONE.1)]]);
+    let refusal = || vec![answer("bootstrap", REFUSED)];
+    for restart in RESTARTS {
+        for (load, what) in [(first_load as fn() -> _, "the first load"), (reload, "a reload")] {
+            for reads in [shows([NOT_RUNNING]), shows([UNREADABLE, NOT_RUNNING])] {
+                let what = format!("{restart:?}, {what}, {} reads", reads.len());
+                let goes_on = calls([load(), refusal(), reads, launches(restart), shows([RUNNING])]);
+                let started = start(restart, Budget::Unbounded, goes_on);
+                assert!(started.is_ok(), "{what}: {started:?}");
+            }
+            for (reads, shown) in [
+                (shows([NOT_LOADED]), "not loaded"),
+                (shows([UNREADABLE, NOT_LOADED]), "a failure, then not loaded"),
+                (shows([UNREADABLE, UNREADABLE]), "two failures"),
+            ] {
+                let what = format!("{restart:?}, {what}, {shown}");
+                assert_ends(
+                    start(restart, Budget::Unbounded, calls([load(), refusal(), reads])),
+                    &what,
+                    |e| matches!(e, Error::Command { command, .. } if command.starts_with("launchctl bootstrap")),
+                );
+            }
+        }
+    }
+}
+
+/// The failure of a `print` itself.
+fn read_of(e: &Error) -> bool {
+    matches!(e, Error::Command { command, .. } if command.starts_with("launchctl print"))
+}
+
+fn unreadable(e: &Error) -> bool {
+    matches!(e, Error::StartUnconfirmed { doubt: StartDoubt::Unreadable(cause), .. } if read_of(cause))
+}
+
 // A job found loaded ==================================================================================================
 
 #[skuld::test]
 fn a_service_that_runs_already_is_asked_nothing() {
     for restart in RESTARTS {
         for budget in [Budget::Unbounded, SPENT] {
-            let started = start(restart, budget, calls([finds_it_loaded(), shows([RUNNING])]));
+            let started = start(restart, budget, shows([RUNNING]));
             assert!(started.is_ok(), "{restart:?}, {budget:?}: {started:?}");
         }
     }
 }
 
-/// Whatever keeps it from running, and whatever its last launch left: what `print` shows after the reload is of a
-/// launch since this start.
+/// Whatever holds it back or stopped it, and whatever its last launch left: what `print` shows after the reload is of
+/// a launch since this start.
 #[skuld::test]
-fn a_job_found_loaded_that_has_no_process_is_loaded_again() {
+fn a_job_found_stopped_or_held_back_is_loaded_again() {
     for found in [
-        SIGTERMED,
-        NOT_LOADED,
         BOXED,
         BOXED_FOR_ACCOUNT,
         BOXED_UNEXPLAINED,
@@ -168,7 +239,6 @@ fn a_job_found_loaded_that_has_no_process_is_loaded_again() {
         KILLED,
         CANNOT_RUN,
         NOT_RUNNING,
-        SPAWN_SCHEDULED,
     ] {
         for restart in RESTARTS {
             // Loading it is part of sending the request, so a spent budget changes nothing of it.
@@ -176,13 +246,7 @@ fn a_job_found_loaded_that_has_no_process_is_loaded_again() {
                 let started = start(
                     restart,
                     budget,
-                    calls([
-                        finds_it_loaded(),
-                        shows([found]),
-                        reloads(),
-                        launches(restart),
-                        shows([RUNNING]),
-                    ]),
+                    calls([shows([found]), reloads(), launches(restart), shows([RUNNING])]),
                 );
                 assert!(started.is_ok(), "{restart:?}, {budget:?} over {found:?}: {started:?}");
             }
@@ -199,7 +263,6 @@ fn the_end_of_a_launch_before_the_start_is_no_answer_to_it() {
             restart,
             Budget::Unbounded,
             calls([
-                finds_it_loaded(),
                 shows([EXITED_3]),
                 reloads(),
                 launches(restart),
@@ -210,27 +273,122 @@ fn the_end_of_a_launch_before_the_start_is_no_answer_to_it() {
     }
 }
 
-/// A launch that this start did not ask for is waited for, whatever the one before it left: it is what the start is
-/// for if it runs, and if it ends the job is loaded again.
+/// launchd holds a start of the job already, so the start sends nothing: a `bootout` could end the daemon that launchd
+/// has just launched. How that launch goes decides the start.
+#[skuld::test]
+fn a_job_that_launchd_is_about_to_launch_is_sent_nothing() {
+    type Expected = Option<fn(&Error) -> bool>;
+    let cases: [(&str, Answer, Answer, Expected); 7] = [
+        ("runs", SCHEDULED_AFTER_3, RUNNING, None),
+        ("runs, its first launch", SCHEDULED, RUNNING, None),
+        ("ends with 3 again", SCHEDULED_AFTER_3, EXITED_3_AGAIN, None),
+        (
+            "ends with 78",
+            SCHEDULED_AFTER_3,
+            CANNOT_RUN_AGAIN,
+            Some(unconfirmed_78),
+        ),
+        ("no program", SCHEDULED, BOXED, Some(no_program)),
+        ("no account", SCHEDULED, BOXED_FOR_ACCOUNT, Some(no_account)),
+        (
+            "held back, unexplained",
+            SCHEDULED,
+            BOXED_UNEXPLAINED,
+            Some(unconfirmed),
+        ),
+    ];
+    for (what, found, shown, expected) in cases {
+        for restart in RESTARTS {
+            // The record of the launch before, as often as it is read, is no answer.
+            let result = start(restart, Budget::Unbounded, shows([found, found, found, shown]));
+            let what = format!("{restart:?}, {what}");
+            match expected {
+                None => assert!(result.is_ok(), "{what}: {result:?}"),
+                Some(expected) => assert_ends(result, &what, expected),
+            }
+        }
+    }
+}
+
+/// `print` shows the end of the launch before beside the process of the next, whose `runs` is one higher.
+#[skuld::test]
+fn the_end_of_the_launch_before_is_no_end_of_the_one_in_flight() {
+    for restart in RESTARTS {
+        let result = start(
+            restart,
+            Budget::Unbounded,
+            shows([
+                SCHEDULED_AFTER_3,
+                LAUNCHING_AFTER_3,
+                LAUNCHING_AFTER_3,
+                CANNOT_RUN_AGAIN,
+            ]),
+        );
+        assert_ends(result, &format!("{restart:?}"), unconfirmed_78);
+    }
+}
+
+/// So is a launch found in flight: how it goes decides the start.
 #[skuld::test]
 fn a_launch_found_before_its_exec_is_waited_for() {
     for restart in RESTARTS {
-        let runs = calls([
-            finds_it_loaded(),
-            shows([LAUNCHING, LAUNCHING_AFTER_3, LAUNCHING_AFTER_78, RUNNING]),
-        ]);
-        let started = start(restart, Budget::Unbounded, runs);
-        assert!(started.is_ok(), "{restart:?}, runs: {started:?}");
+        for shown in [RUNNING, EXITED_3_AGAIN] {
+            let waited = shows([LAUNCHING_AFTER_3, LAUNCHING_AFTER_3, shown]);
+            let started = start(restart, Budget::Unbounded, waited);
+            assert!(started.is_ok(), "{restart:?}, {shown:?}: {started:?}");
+        }
+    }
+}
 
-        let ends = calls([
-            finds_it_loaded(),
-            shows([LAUNCHING_AFTER_3, EXITED_3]),
-            reloads(),
-            launches(restart),
-            shows([RUNNING]),
-        ]);
-        let started = start(restart, Budget::Unbounded, ends);
-        assert!(started.is_ok(), "{restart:?}, ends: {started:?}");
+/// launchd no longer holds a start, and made no launch: the job is as if it had been found stopped.
+#[skuld::test]
+fn a_job_that_launchd_did_not_launch_after_all_is_loaded_again() {
+    for restart in RESTARTS {
+        for shown in [EXITED_3, BOXED] {
+            let started = start(
+                restart,
+                Budget::Unbounded,
+                calls([
+                    shows([SCHEDULED_AFTER_3, shown]),
+                    reloads(),
+                    launches(restart),
+                    shows([RUNNING]),
+                ]),
+            );
+            assert!(started.is_ok(), "{restart:?}, {shown:?}: {started:?}");
+        }
+    }
+}
+
+/// The start waits for the launch that launchd holds, and another command, a `goetia daemon stop` for example, unloads
+/// the job meanwhile. The start sends nothing, so that stop stands.
+#[skuld::test]
+fn a_job_unloaded_while_the_start_waits_stays_unloaded() {
+    for restart in RESTARTS {
+        for budget in [Budget::Unbounded, SPENT] {
+            for shown in [SIGTERMED, NOT_LOADED] {
+                let result = start(restart, budget, shows([SCHEDULED_AFTER_3, shown]));
+                assert_ends(result, &format!("{restart:?}, {budget:?}, {shown:?}"), unloaded);
+            }
+        }
+    }
+}
+
+/// A `stop` that timed out leaves such a job, for example. The start after it waits until launchd has let go of the
+/// job, whatever its budget, and loads it.
+#[skuld::test]
+fn a_job_found_going_away_is_waited_out_and_loaded() {
+    for restart in RESTARTS {
+        for budget in [Budget::Unbounded, SPENT] {
+            let waited_out = calls([
+                shows([SIGTERMED, SIGTERMED]),
+                loads(),
+                launches(restart),
+                shows([RUNNING]),
+            ]);
+            let started = start(restart, budget, waited_out);
+            assert!(started.is_ok(), "{restart:?}, {budget:?}: {started:?}");
+        }
     }
 }
 
@@ -242,10 +400,10 @@ fn a_launch_since_the_load_decides_the_start() {
     type Expected = Option<fn(&Error) -> bool>;
     let cases: [(Answer, Expected); 11] = [
         (RUNNING, None),
-        (SIGTERMED, Some(unconfirmed)),
-        (NOT_LOADED, Some(unconfirmed)),
-        (BOXED, Some(awaits_program)),
-        (BOXED_FOR_ACCOUNT, Some(awaits_account)),
+        (SIGTERMED, Some(unloaded)),
+        (NOT_LOADED, Some(unloaded)),
+        (BOXED, Some(no_program)),
+        (BOXED_FOR_ACCOUNT, Some(no_account)),
         (BOXED_UNEXPLAINED, Some(unconfirmed)),
         (EXITED_0, None),
         (KILLED, None),
@@ -255,7 +413,7 @@ fn a_launch_since_the_load_decides_the_start() {
     ];
     for (shown, expected) in cases {
         for restart in RESTARTS {
-            let found_loaded = || calls([finds_it_loaded(), shows([EXITED_3]), reloads()]);
+            let found_loaded = || calls([shows([EXITED_3]), reloads()]);
             for (load, what) in [(loads(), "not loaded"), (found_loaded(), "loaded")] {
                 let result = start(
                     restart,
@@ -273,7 +431,7 @@ fn a_launch_since_the_load_decides_the_start() {
 }
 
 /// Neither a launch before its exec nor one that launchd has yet to make decides anything, and no `kickstart` goes
-/// out for either: launchd makes the launch of these policies at the load, however long it throttles it.
+/// out for either: launchd makes the launch of these policies at the load.
 #[skuld::test]
 fn a_launch_that_has_not_ended_is_read_again() {
     let undecided = [NOT_RUNNING, SPAWN_SCHEDULED, LAUNCHING, NOT_RUNNING, LAUNCHING];
@@ -357,16 +515,114 @@ fn a_job_that_another_program_loaded_first_is_not_loaded_again() {
             shows([NOT_RUNNING, BOXED]),
         ]),
     );
-    assert_ends(result, "loaded by another program", awaits_program);
+    assert_ends(result, "loaded by another program", no_program);
 }
 
+/// A `print` can fail and answer the next time. No table fails two reads in a row.
 #[skuld::test]
-fn a_read_that_fails_is_the_starts_failure() {
-    let read_of = |e: &Error| matches!(e, Error::Command { command, .. } if command.starts_with("launchctl print"));
-    let first = calls([finds_it_loaded(), shows([UNREADABLE])]);
-    assert_ends(start(Restart::Never, Budget::Unbounded, first), "the first", read_of);
-    let later = calls([loads(), launches(Restart::Never), shows([UNREADABLE])]);
-    assert_ends(start(Restart::Never, Budget::Unbounded, later), "a later one", read_of);
+fn a_read_that_fails_once_is_made_again() {
+    for restart in RESTARTS {
+        let paths = [
+            ("the first of all", shows([UNREADABLE, RUNNING])),
+            (
+                "the first of all, not loaded",
+                calls([shows([UNREADABLE]), loads(), launches(restart), shows([RUNNING])]),
+            ),
+            (
+                "the wait for a job found going away",
+                calls([
+                    shows([SIGTERMED, UNREADABLE, SIGTERMED, UNREADABLE]),
+                    loads(),
+                    launches(restart),
+                    shows([RUNNING]),
+                ]),
+            ),
+            (
+                "the wait for a launch that launchd holds",
+                shows([SCHEDULED_AFTER_3, UNREADABLE, RUNNING]),
+            ),
+            (
+                "after the request",
+                calls([loads(), launches(restart), shows([UNREADABLE, RUNNING])]),
+            ),
+            (
+                "not in a row",
+                calls([
+                    loads(),
+                    launches(restart),
+                    shows([UNREADABLE, LAUNCHING, UNREADABLE, LAUNCHING, UNREADABLE, RUNNING]),
+                ]),
+            ),
+        ];
+        for (what, calls) in paths {
+            let started = start(restart, Budget::Unbounded, calls);
+            assert!(started.is_ok(), "{restart:?}, {what}: {started:?}");
+        }
+    }
+}
+
+/// The wait for the old job to go is one of a job that nothing has loaded yet, so what ends it is the read's own error.
+#[skuld::test]
+fn a_read_that_fails_in_a_reload_is_made_again_once() {
+    let boots_out = || vec![answer("bootout", DONE)];
+    let found = || calls([shows([EXITED_3]), boots_out()]);
+    for restart in RESTARTS {
+        let goes_on = calls([
+            found(),
+            shows([UNREADABLE, SIGTERMED, UNREADABLE, NOT_LOADED]),
+            vec![answer("bootstrap", DONE)],
+            launches(restart),
+            shows([RUNNING]),
+        ]);
+        let started = start(restart, Budget::Unbounded, goes_on);
+        assert!(started.is_ok(), "{restart:?}: {started:?}");
+
+        let ends = calls([found(), shows([UNREADABLE, UNREADABLE])]);
+        assert_ends(
+            start(restart, Budget::Unbounded, ends),
+            &format!("{restart:?}"),
+            read_of,
+        );
+    }
+}
+
+/// `--no-timeout` too: nothing else would end it. The load of a `never` job launches nothing, so the program cannot
+/// have run until its `kickstart`, or until a read shows a launch that another program asked for.
+#[skuld::test]
+fn two_reads_in_a_row_that_fail_end_the_start() {
+    for budget in [Budget::Unbounded, Budget::DEFAULT] {
+        for restart in RESTARTS {
+            for (what, found) in [
+                ("the first of all", vec![]),
+                ("found going away", shows([SIGTERMED])),
+                ("waiting for a launch that launchd holds", shows([SCHEDULED_AFTER_3])),
+            ] {
+                let calls = calls([found, shows([UNREADABLE, UNREADABLE])]);
+                assert_ends(start(restart, budget, calls), &format!("{restart:?}, {what}"), read_of);
+            }
+
+            let loaded = calls([loads(), shows([UNREADABLE, UNREADABLE])]);
+            let result = start(restart, budget, loaded);
+            let what = format!("{restart:?}, loaded");
+            match restart {
+                Restart::Never => assert_ends(result, &what, read_of),
+                Restart::OnFailure | Restart::Always => assert_ends(result, &what, unreadable),
+            }
+
+            for (what, asked) in [
+                ("launched by another program", calls([loads(), shows([LAUNCHING])])),
+                ("asked for", calls([loads(), launches(restart)])),
+                ("launching", calls([loads(), launches(restart), shows([LAUNCHING])])),
+            ] {
+                let calls = calls([asked, shows([UNREADABLE, UNREADABLE])]);
+                assert_ends(
+                    start(restart, budget, calls),
+                    &format!("{restart:?}, {what}"),
+                    unreadable,
+                );
+            }
+        }
+    }
 }
 
 // The deadline ========================================================================================================
@@ -386,9 +642,21 @@ fn a_start_past_its_deadline_is_a_wait_timeout() {
         let cut_short = calls([first(), vec![reply(&["print"], Finished::Expired)]]);
         let what = format!("{restart:?}, no read");
         assert_ends(start(restart, SPENT, cut_short), &what, timed_out);
+
+        let failed = calls([first(), shows([UNREADABLE])]);
+        let what = format!("{restart:?}, one read that failed");
+        assert_ends(start(restart, SPENT, failed), &what, timed_out);
     }
-    let found = calls([finds_it_loaded(), shows([LAUNCHING, LAUNCHING])]);
-    assert_ends(start(Restart::Never, SPENT, found), "a launch found", timed_out);
+    for restart in RESTARTS {
+        for found in [LAUNCHING, SCHEDULED_AFTER_3] {
+            let waited = shows([found, found]);
+            assert_ends(
+                start(restart, SPENT, waited),
+                &format!("{restart:?}, {found:?}"),
+                timed_out,
+            );
+        }
+    }
 }
 
 /// Under `--timeout 0`: the request goes out, launchd's answer to it is success, and nothing is waited for.
@@ -404,14 +672,10 @@ fn a_start_that_does_not_wait_only_requests() {
             (EXITED_3, "ended"),
             (SPAWN_SCHEDULED, "scheduled"),
         ] {
-            requested(
-                restart,
-                calls([finds_it_loaded(), shows([found]), requests_a_kick()]),
-                what,
-            );
+            requested(restart, calls([shows([found]), requests_a_kick()]), what);
         }
         for found in [RUNNING, LAUNCHING_AFTER_3] {
-            requested(restart, calls([finds_it_loaded(), shows([found])]), "has a process");
+            requested(restart, shows([found]), "has a process");
         }
         requested(restart, calls([loads(), shows([BOXED])]), "held back after its load");
 
@@ -421,12 +685,11 @@ fn a_start_that_does_not_wait_only_requests() {
             Restart::OnFailure | Restart::Always => shows([NOT_RUNNING]),
         };
         requested(restart, calls([loads(), launch()]), "loaded");
-        for found in [BOXED, SIGTERMED, NOT_LOADED] {
-            requested(
-                restart,
-                calls([finds_it_loaded(), shows([found]), reloads(), launch()]),
-                "loaded again",
-            );
-        }
+        requested(
+            restart,
+            calls([shows([SIGTERMED, SIGTERMED]), loads(), launch()]),
+            "found going away",
+        );
+        requested(restart, calls([shows([BOXED]), reloads(), launch()]), "loaded again");
     }
 }
