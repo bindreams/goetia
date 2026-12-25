@@ -3130,7 +3130,7 @@ A test that only reads the host's service manager is ignored with its group, and
 A consented group also needs elevation (root, or an Administrator shell) and fails without it. On a
 machine you care about, in any shell, set the group switches to `0` and run everything else (drop
 `GOETIA_TEST_DEBUG_PRIVILEGE=0` where the token holds `SeDebugPrivilege`, and `GOETIA_TEST_ROOT_DIRS=0` where the
-process is elevated; see below):
+process is elevated; from an elevated shell on Windows, `GOETIA_TEST_OWN_FOLDERS=0` may be needed too; see below):
 
 ```sh
 GOETIA_TEST_SCM=0 GOETIA_TEST_SYSTEMD=0 GOETIA_TEST_LAUNCHD=0 GOETIA_TEST_DEBUG_PRIVILEGE=0 GOETIA_TEST_ROOT_DIRS=0 cargo nextest run
@@ -3146,6 +3146,10 @@ and give files to other uids), and on Windows the tests of the statements `insta
 folder need an elevated token (they make folders Administrators own). They change nothing outside their own
 temporary directory, so they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and
 they **fail** when the process is not elevated; `0` ignores them.
+
+On Windows, some tests take a folder they make for one that an account without administrator rights owns. For some
+elevated accounts Windows makes Administrators the owner of every new folder, and there these tests **fail**.
+`GOETIA_TEST_OWN_FOLDERS=0` ignores them. A shell that is not elevated always runs them.
 
 ## License
 

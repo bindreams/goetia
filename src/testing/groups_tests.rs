@@ -1,4 +1,4 @@
-use super::{DEBUG_PRIVILEGE, ROOT_DIRS, check_group, enter, need, require_enabled, validate_all};
+use super::{DEBUG_PRIVILEGE, OWN_FOLDERS, ROOT_DIRS, check_group, enter, need, require_enabled, validate_all};
 
 const GROUP: &str = "GOETIA_TEST_X";
 const CONSENT: &str = "GOETIA_TEST_X_CONSENT";
@@ -173,13 +173,15 @@ fn the_debug_privilege_switch_is_validated_at_start() {
 }
 
 #[skuld::test]
-fn the_root_dirs_switch_is_validated_at_start_and_needs_no_consent() {
-    assert!(validate_all(env(&[(ROOT_DIRS, "0")])).is_ok());
-    assert!(validate_all(env(&[(ROOT_DIRS, "1")])).is_ok());
-    let why = validate_all(env(&[(ROOT_DIRS, "maybe")])).unwrap_err();
-    assert!(why.contains(ROOT_DIRS) && why.contains("maybe"), "{why}");
-    // On by default, off with `=0`; no `_CONSENT` variable is read.
-    assert!(require_enabled(ROOT_DIRS, env(&[])).is_ok());
-    assert!(require_enabled(ROOT_DIRS, env(&[(ROOT_DIRS, "0")])).is_err());
-    assert!(validate_all(env(&[(&format!("{ROOT_DIRS}_CONSENT"), "maybe")])).is_ok());
+fn the_folder_switches_are_validated_at_start_and_need_no_consent() {
+    for name in [ROOT_DIRS, OWN_FOLDERS] {
+        assert!(validate_all(env(&[(name, "0")])).is_ok());
+        assert!(validate_all(env(&[(name, "1")])).is_ok());
+        let why = validate_all(env(&[(name, "maybe")])).unwrap_err();
+        assert!(why.contains(name) && why.contains("maybe"), "{why}");
+        // On by default, off with `=0`; no `_CONSENT` variable is read.
+        assert!(require_enabled(name, env(&[])).is_ok());
+        assert!(require_enabled(name, env(&[(name, "0")])).is_err());
+        assert!(validate_all(env(&[(&format!("{name}_CONSENT"), "maybe")])).is_ok());
+    }
 }

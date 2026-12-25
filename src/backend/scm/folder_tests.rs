@@ -15,7 +15,7 @@ use crate::backend::scm::test_support::{
 };
 use crate::elevation::test_support::process_user_sid;
 use crate::spec::Id;
-use crate::testing::groups::{Group, scm_group};
+use crate::testing::groups::{Group, own_folders, scm_group};
 use crate::testing::{printed_statements, run_printed_commands};
 
 fn enabled() -> FolderCheck {
@@ -216,7 +216,7 @@ fn the_folders_are_made_owned_by_administrators_and_protected_and_each_is_judged
 /// Whose a folder is, read from the folder itself: nothing there is missing; a link (to nowhere too), a file, a
 /// directory the test's own (untrusted) account owns, and one that may not be opened (access denied) are not goetia's.
 #[skuld::test]
-fn the_ownership_of_a_folder_is_read_from_the_folder_itself() {
+fn the_ownership_of_a_folder_is_read_from_the_folder_itself(#[fixture(own_folders)] _own: &()) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("Goetia");
     assert_eq!(ownership(&folder).unwrap(), FolderOwnership::Missing);

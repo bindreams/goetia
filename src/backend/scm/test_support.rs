@@ -20,6 +20,14 @@ pub(crate) fn units_bytes(units: &[u16]) -> Vec<u8> {
     units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
 }
 
+/// Whether a folder this process makes belongs to an account goetia does not trust.
+#[cfg(windows)]
+pub(crate) fn own_folders_are_untrusted() -> Result<bool, String> {
+    let made = tempfile::tempdir().map_err(|e| format!("make a folder: {e}"))?;
+    let read = super::shim::acl::read_path(made.path()).map_err(|e| e.to_string())?;
+    Ok(!super::shim::acl::is_trusted(&read.owner))
+}
+
 /// The hash in the file name of a shim host, as a provider places one: SHA-256 of `b"abc"`.
 pub(crate) const SHIM_HEX: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 

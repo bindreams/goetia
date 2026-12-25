@@ -23,7 +23,7 @@ use crate::backend::scm::test_support::{
     make_mount_point, set_dacl, set_owner,
 };
 use crate::elevation::test_support::process_user_sid;
-use crate::testing::groups::{Group, scm_group};
+use crate::testing::groups::{Group, own_folders, scm_group};
 
 const FULL: u32 = 0x1F_01FF;
 const MODIFY: u32 = 0x13_01BF;
@@ -2576,7 +2576,7 @@ fn no_judge(path: &Path) -> Result<Judged> {
 /// goetia's: one an untrusted account owns (here, the test's own account), a link (one to nowhere too), and a file.
 /// `ensure_roots` refuses the same folder, as the install that would make folders in it must.
 #[skuld::test]
-fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias() {
+fn judging_the_roots_reads_nothing_under_a_goetia_folder_that_is_not_goetias(#[fixture(own_folders)] _own: &()) {
     let dir = tempfile::tempdir().unwrap();
     let runs = Runs::of(dir.path(), &id());
     let goetia = dir.path().join("Goetia");
