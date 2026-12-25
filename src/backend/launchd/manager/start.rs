@@ -67,7 +67,7 @@ impl Launchd {
         match start.run(reservation)? {
             StartVerdict::Started | StartVerdict::Requested => Ok(()),
             StartVerdict::ExitCode78(launched) => {
-                let finding = cause_of_78(&service.common, &launched);
+                let finding = cause_of_78(&service.common, &launched, deadline);
                 Err(unconfirmed(&id, StartDoubt::ExitCode78 { finding }))
             }
             StartVerdict::NoState => Err(unconfirmed(&id, StartDoubt::NoState)),
@@ -79,18 +79,19 @@ impl Launchd {
 
 /// What is missing of the program of `common`, if that is what launchd `launched`: it can hold another job than the file
 /// says.
-fn cause_of_78(common: &DaemonFields, launched: &Launched) -> Option<Finding> {
+fn cause_of_78(common: &DaemonFields, launched: &Launched, deadline: Deadline) -> Option<Finding> {
     let program = common.command.first().map(PathBuf::from);
     diagnose(
         StartCode::Launchd78,
-        &diagnose::Start {
-            missing_account: &|| None,
+        diagnose::Start {
+            missing_account: Box::new(|| None),
             cwd: Cwd::used(common.cwd.as_deref(), launched.cwd.as_deref()),
             programs: program
                 .filter(|program| Some(program) == launched.program.as_ref())
                 .into_iter()
                 .collect(),
         },
+        deadline,
     )
 }
 

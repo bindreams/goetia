@@ -1,14 +1,18 @@
 //! What kept a service from starting.
 
+use std::io;
 use std::path::PathBuf;
 
-use super::ScmSnapshot;
+use super::{ScmSnapshot, ShimAnswer};
 use crate::backend::InstalledService as _;
 use crate::backend::scm::generate;
 use crate::backend::scm::shim::embedded::shim_file;
 use crate::backend::scm::shim::sweep::host_candidates;
+use crate::backend::scm::wait::FailedStart;
 use crate::diagnose::{Cwd, Start, StartCode, diagnose};
-use crate::error::{AccountKey, Finding};
+use crate::error::{AccountKey, BoxError, Error, Finding, StartAccount, carried_composite};
+use crate::manager::Exit;
+use crate::manager::budget::Deadline;
 use crate::spec::{DaemonFields, DaemonSpec};
 
 /// What a service runs, for the look at why its start failed.
@@ -51,12 +55,88 @@ impl Runs {
         }
     }
 
+    /// `failed`, the failed start of a service that `answer` judged, with the cause of it where a look finds that before
+    /// `deadline`. A logon that Windows refused also calls `refused`, which forgets the prompt's answer for the account and
+    /// gives the account if it does not exist ([`Scm::logon_refused`](super::Scm::logon_refused)).
+    pub(in crate::backend::scm) fn diagnosed(
+        &self,
+        failed: Error,
+        answer: &ShimAnswer,
+        deadline: Deadline,
+        refused: impl FnOnce() -> Option<AccountKey>,
+    ) -> Error {
+        // What `StartServiceW` failed with.
+        let explained = |source: BoxError, missing_account| -> BoxError {
+            match source.downcast::<io::Error>() {
+                Ok(refusal) => {
+                    let code = refusal.raw_os_error().map(StartCode::StartService);
+                    match self.explained(*refusal, code, missing_account, deadline) {
+                        Ok(diagnosed) => Box::new(diagnosed),
+                        Err(refusal) => Box::new(refusal),
+                    }
+                }
+                Err(other) => other,
+            }
+        };
+        failed.map_cause(|cause| match cause {
+            Error::NotStarted {
+                id,
+                account: StartAccount::Manager(said),
+            } => Error::NotStarted {
+                id,
+                account: StartAccount::Manager(match *said {
+                    Error::RawOs { os } => {
+                        let code = carried_composite::<FailedStart>(&os).and_then(|failed| failed.code(answer.kind));
+                        Box::new(
+                            self.explained(os, code, None, deadline)
+                                .unwrap_or_else(|os| Error::RawOs { os }),
+                        )
+                    }
+                    other => Box::new(other),
+                }),
+            },
+            Error::ServiceLogonFailed { service, source } => Error::ServiceLogonFailed {
+                service,
+                source: explained(source, refused()),
+            },
+            Error::Os { what, path, source } => Error::Os {
+                what,
+                path,
+                source: explained(source, None),
+            },
+            other => other,
+        })
+    }
+
+    /// `refusal`, of a start that failed with `code`, as [`Error::Diagnosed`]; as it is where a look finds nothing.
+    fn explained(
+        &self,
+        refusal: io::Error,
+        code: Option<StartCode>,
+        missing_account: Option<AccountKey>,
+        deadline: Deadline,
+    ) -> Result<Error, io::Error> {
+        let Some((finding, code)) = code.and_then(|code| Some((self.cause(code, missing_account, deadline)?, code)))
+        else {
+            return Err(refusal);
+        };
+        Ok(Error::Diagnosed {
+            finding,
+            code: match code {
+                StartCode::Shim(code) => Some(Exit::Code(code as i32)),
+                _ => None,
+            },
+            refusal: Box::new(Error::RawOs { os: refusal }),
+        })
+    }
+
     /// The cause of a start that failed with `code`, where a look finds it. `missing_account` is the account the service
     /// runs as, if that does not exist.
     pub(in crate::backend::scm) fn cause(
         &self,
         code: StartCode,
         missing_account: Option<AccountKey>,
+        deadline: Deadline,
     ) -> Option<Finding> {
         // The shim's code is about the daemon, and Windows' about the program it starts, which for a hosted daemon is
         // the shim.
@@ -71,11 +151,12 @@ impl Runs {
         };
         diagnose(
             code,
-            &Start {
-                missing_account: &|| missing_account.clone(),
+            Start {
+                missing_account: Box::new(move || missing_account.clone()),
                 cwd: Cwd::used(cwd, cwd),
                 programs,
             },
+            deadline,
         )
     }
 

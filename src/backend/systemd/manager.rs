@@ -369,7 +369,7 @@ impl Backend for Systemd {
             StartOutcome::JobFailed { job, failed } => {
                 let unit_log::FailedStart { log, exit } =
                     unit_log::failed_start(self.journal.as_ref(), id, job, deadline);
-                let failed = self.diagnosed(failed, &snapshot, exit);
+                let failed = self.diagnosed(failed, &snapshot, exit, deadline);
                 Err(with_log(failed, || LogTail(vec![log])))
             }
         }

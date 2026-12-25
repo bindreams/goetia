@@ -11,7 +11,7 @@ use crate::backend::bounded::Reservation;
 use crate::error::{Error, Result};
 use crate::manager::budget::Deadline;
 use crate::manager::log_tail::{LINE_BYTES, TAIL_LINES};
-use crate::manager::{Budget, Excerpt, Exit, Line, LogPlace};
+use crate::manager::{Excerpt, Exit, Line, LogPlace};
 
 /// What the journal has of a failed start.
 #[derive(Debug)]
@@ -24,14 +24,12 @@ pub(super) struct FailedStart {
 
 /// The last lines the journal has of the start of `id`'s service that systemd ended as failed, as its job `job`.
 ///
-/// journald stores an entry some time after it was sent, so the end of the job is waited for: to `deadline`, and for no
-/// longer than [`Budget::DEFAULT`], since the start is over and only its report is late. `journalctl --sync` is not
-/// asked: where units write without a pause it may not return.
+/// journald stores an entry some time after it was sent, so the end of the job is waited for, until `deadline` or what
+/// [`Deadline::for_report`] leaves of it. `journalctl --sync` is not asked: where units write without a pause it may not
+/// return.
 pub(super) fn failed_start(journal: &dyn Journal, id: &str, job: Job, deadline: Deadline) -> FailedStart {
     let unit = unit_name(id, UnitKind::Service);
-    let latest = Budget::DEFAULT.start();
-    let deadline = if deadline.ends_before(latest) { deadline } else { latest };
-    match read_job(journal, &unit, job, deadline) {
+    match read_job(journal, &unit, job, deadline.for_report()) {
         Ok((lines, exit)) => FailedStart {
             log: Excerpt::Journal { unit, lines },
             exit,

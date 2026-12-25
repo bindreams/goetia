@@ -7,13 +7,21 @@ use crate::backend::InstalledService as _;
 use crate::diagnose::{Cwd, Start, StartCode, diagnose};
 use crate::error::{Error, Finding, StartAccount};
 use crate::manager::Exit;
+use crate::manager::budget::Deadline;
 use crate::spec::DaemonSpec;
 
 impl Systemd {
-    /// `failed`, the failed start of `snapshot`'s service, with the cause of `exit` where a look finds it.
-    pub(super) fn diagnosed(&self, failed: Error, snapshot: &Fragment, exit: Option<Exit>) -> Error {
+    /// `failed`, the failed start of `snapshot`'s service, with the cause of `exit` where a look finds it before
+    /// `deadline`, the start's own.
+    pub(super) fn diagnosed(
+        &self,
+        failed: Error,
+        snapshot: &Fragment,
+        exit: Option<Exit>,
+        deadline: Deadline,
+    ) -> Error {
         let Some((finding, code)) =
-            exit.and_then(|exit| Some((self.finding(snapshot, StartCode::Systemd(exit))?, exit)))
+            exit.and_then(|exit| Some((self.finding(snapshot, StartCode::Systemd(exit), deadline)?, exit)))
         else {
             return failed;
         };
@@ -33,27 +41,25 @@ impl Systemd {
         })
     }
 
-    fn finding(&self, snapshot: &Fragment, code: StartCode) -> Option<Finding> {
+    fn finding(&self, snapshot: &Fragment, code: StartCode, deadline: Deadline) -> Option<Finding> {
         if code.checks().is_empty() {
             return None;
         }
         let spec = &snapshot.blob().ok()?.spec;
         let held = self.held(snapshot.id().as_str())?;
         let common = spec.common();
+        let user = held.runs_as(spec).then(|| common.user.clone());
         diagnose(
             code,
-            &Start {
-                missing_account: &|| {
-                    held.runs_as(spec)
-                        .then(|| dirs::missing_account(&common.user))
-                        .flatten()
-                },
+            Start {
+                missing_account: Box::new(move || dirs::missing_account(user.as_ref()?)),
                 cwd: Cwd::used(
                     common.cwd.as_deref(),
                     (!held.cwd.is_empty()).then_some(Path::new(&held.cwd)),
                 ),
                 programs: held.runs(spec).into_iter().collect(),
             },
+            deadline,
         )
     }
 
@@ -82,8 +88,8 @@ impl Systemd {
             .ok()?;
         let mut take = |property| shown.remove(property).unwrap_or_default();
         let own_tree = !take("RootDirectory").is_empty() || !take("RootImage").is_empty();
-        let ran_is_started = take("Type") == "exec" && take("ExecStartPost").is_empty();
-        (!own_tree && ran_is_started).then(|| Held {
+        let ends_at_exec = take("Type") == "exec" && take("ExecStartPost").is_empty();
+        (!own_tree && ends_at_exec).then(|| Held {
             exec_start: take("ExecStart"),
             user: take("User"),
             cwd: take("WorkingDirectory"),

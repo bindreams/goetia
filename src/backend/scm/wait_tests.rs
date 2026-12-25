@@ -2194,16 +2194,7 @@ fn a_stopped_before_running_start_is_not_started() {
         let answer = shim_answer(blob, || image.map(str::to_string));
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
 
-        let err = start_on(
-            &mut fake,
-            &id,
-            Budget::Unbounded,
-            unbounded(),
-            &answer,
-            &Runs::default(),
-            never_refused,
-        )
-        .unwrap_err();
+        let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer).unwrap_err();
 
         assert_eq!(
             matches!(err.cause(), Error::NotStarted { id, account: StartAccount::Manager(_) } if id == "frpc"),
@@ -2246,16 +2237,8 @@ fn a_failed_start_checks_what_its_code_is_about(#[fixture(temp_dir)] dir: &std::
             }),
             image: Some(format!("\"{}\" --service", image.display())),
         };
-        let err = start_on(
-            &mut fake,
-            &id,
-            Budget::Unbounded,
-            unbounded(),
-            &answer,
-            &runs,
-            never_refused,
-        )
-        .unwrap_err();
+        let err = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer).unwrap_err();
+        let err = runs.diagnosed(err, &answer, unbounded(), never_refused);
         (err.report().to_string(), err.raw_os_error())
     };
     let stopped = |code| FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::shim_failure(Some(code)));
@@ -2303,7 +2286,7 @@ fn an_image_is_looked_for_as_scm_does(#[fixture(temp_dir)] dir: &std::path::Path
             daemon,
             image: Some(image),
         };
-        runs.cause(StartCode::StartService(2), None)
+        runs.cause(StartCode::StartService(2), None, unbounded())
     };
     let cause = |image| cause_with(None, image);
     let missing = |path: &str| Some(crate::error::Finding::ProgramMissing { path: path.into() });
@@ -2352,18 +2335,10 @@ fn a_request_that_windows_refuses_names_the_cause(#[fixture(temp_dir)] dir: &std
     };
     let fake = || FakeScm::new([]).rejecting_start(2);
     for err in [
-        start_on(
-            &mut fake(),
-            &id,
-            Budget::Immediate,
-            unbounded(),
-            &answer,
-            &runs,
-            never_refused,
-        )
-        .unwrap_err(),
-        start_after_stop_on(&mut fake(), &id, &runs, never_refused).unwrap_err(),
+        start_on(&mut fake(), &id, Budget::Immediate, unbounded(), &answer).unwrap_err(),
+        start_after_stop_on(&mut fake(), &id).unwrap_err(),
     ] {
+        let err = runs.diagnosed(err, &answer, unbounded(), never_refused);
         assert_eq!(
             err.report().to_string(),
             format!(
@@ -2390,16 +2365,7 @@ fn a_start_that_windows_tried_and_failed_is_not_started() {
         let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
         let start = |code, budget: Budget| {
             let mut fake = FakeScm::new([]).rejecting_start(code);
-            start_on(
-                &mut fake,
-                &id,
-                budget,
-                unbounded(),
-                &answer,
-                &Runs::default(),
-                never_refused,
-            )
-            .unwrap_err()
+            start_on(&mut fake, &id, budget, unbounded(), &answer).unwrap_err()
         };
         for (code, tried) in [(2, true), (216, true), (1053, true), (1058, false), (1068, false)] {
             let err = start(code, Budget::Unbounded);
@@ -3868,15 +3834,7 @@ fn a_start_over_an_unreadable_blob_is_strict_unless_the_image_is_a_shim() {
         let answer = shim_answer(Err(&corrupt), || image.map(str::to_string));
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::Clean);
 
-        let result = start_on(
-            &mut fake,
-            &id,
-            Budget::Unbounded,
-            unbounded(),
-            &answer,
-            &Runs::default(),
-            never_refused,
-        );
+        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer);
 
         match (started, result) {
             (true, Ok(())) => {}
@@ -3912,8 +3870,6 @@ fn a_failed_start_of_a_shim_known_by_its_image_names_the_unreadable_blob() {
         Budget::Unbounded,
         unbounded(),
         &answer,
-        &Runs::default(),
-        never_refused,
     )
     .unwrap_err();
 
@@ -3948,8 +3904,6 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
             Budget::Bounded(std::time::Duration::from_secs(3600)),
             spent(),
             &answer,
-            &Runs::default(),
-            never_refused,
         )
         .unwrap_err();
 
@@ -3965,7 +3919,7 @@ fn a_timed_out_start_over_an_unreadable_blob_names_the_blob() {
     }
 }
 
-/// The `refused` of a `start_on` whose start is not refused for a logon: it is never called.
+/// The `refused` of a start that is not refused for a logon: it is never called.
 #[cfg(windows)]
 fn never_refused() -> Option<AccountKey> {
     panic!("only a start refused for a logon forgets the prompt's answer")
@@ -3989,11 +3943,11 @@ fn a_start_refused_for_a_logon_is_a_logon_failure() {
         let mut fake = FakeScm::new([]).rejecting_start(1069);
         let forgot = std::cell::Cell::new(0);
 
-        let err = start_on(&mut fake, &id, budget, unbounded(), &answer, &Runs::default(), || {
+        let err = start_on(&mut fake, &id, budget, unbounded(), &answer).unwrap_err();
+        let err = Runs::default().diagnosed(err, &answer, unbounded(), || {
             forgot.set(forgot.get() + 1);
             None
-        })
-        .unwrap_err();
+        });
 
         assert!(
             matches!(&err, Error::ServiceLogonFailed { service, .. } if service == "frpc"),
@@ -4001,16 +3955,8 @@ fn a_start_refused_for_a_logon_is_a_logon_failure() {
         );
         assert_eq!(forgot.get(), 1, "{budget:?}");
         let mut disabled = FakeScm::new([]).rejecting_start(1058);
-        let err = start_on(
-            &mut disabled,
-            &id,
-            budget,
-            unbounded(),
-            &answer,
-            &Runs::default(),
-            never_refused,
-        )
-        .unwrap_err();
+        let err = start_on(&mut disabled, &id, budget, unbounded(), &answer).unwrap_err();
+        let err = Runs::default().diagnosed(err, &answer, unbounded(), never_refused);
         assert!(!matches!(err, Error::ServiceLogonFailed { .. }), "{budget:?}: {err:?}");
     }
 }
@@ -4019,13 +3965,16 @@ fn a_start_refused_for_a_logon_is_a_logon_failure() {
 #[cfg(windows)]
 #[skuld::test]
 fn a_logon_refused_for_an_account_that_is_gone_names_it() {
-    use crate::backend::scm::manager::start_after_stop_on;
+    use crate::backend::scm::manager::{shim_answer, start_after_stop_on};
+    use crate::backend::scm::test_support::blob_of;
     use crate::spec::Id;
 
     let id = Id::try_from("frpc").unwrap();
+    let answer = shim_answer(Ok(&blob_of(Protocol::Plain)), || panic!("a blob that decodes decides"));
     let refused = |missing: Option<AccountKey>| {
         let mut fake = FakeScm::new([]).rejecting_start(1069);
-        let err = start_after_stop_on(&mut fake, &id, &Runs::default(), || missing).unwrap_err();
+        let err = start_after_stop_on(&mut fake, &id).unwrap_err();
+        let err = Runs::default().diagnosed(err, &answer, unbounded(), || missing);
         assert_eq!(err.raw_os_error(), Some(1069), "{err:?}");
         err.report().to_string()
     };
@@ -4043,7 +3992,8 @@ fn a_logon_refused_for_an_account_that_is_gone_names_it() {
 #[cfg(windows)]
 #[skuld::test]
 fn a_restarts_start_refused_for_a_logon_is_a_logon_failure() {
-    use crate::backend::scm::manager::start_after_stop_on;
+    use crate::backend::scm::manager::{shim_answer, start_after_stop_on};
+    use crate::backend::scm::test_support::blob_of;
     use crate::error::Error;
     use crate::spec::Id;
 
@@ -4051,11 +4001,14 @@ fn a_restarts_start_refused_for_a_logon_is_a_logon_failure() {
     let mut fake = FakeScm::new([]).rejecting_start(1069);
     let forgot = std::cell::Cell::new(0);
 
-    let err = start_after_stop_on(&mut fake, &id, &Runs::default(), || {
+    let answer = shim_answer(Ok(&blob_of(Protocol::Plain)), || panic!("a blob that decodes decides"));
+    let told = Runs::default();
+
+    let err = start_after_stop_on(&mut fake, &id).unwrap_err();
+    let err = told.diagnosed(err, &answer, unbounded(), || {
         forgot.set(forgot.get() + 1);
         None
-    })
-    .unwrap_err();
+    });
 
     assert!(
         matches!(&err, Error::ServiceLogonFailed { service, .. } if service == "frpc"),
@@ -4063,7 +4016,8 @@ fn a_restarts_start_refused_for_a_logon_is_a_logon_failure() {
     );
     assert_eq!(forgot.get(), 1);
     let mut disabled = FakeScm::new([]).rejecting_start(1058);
-    let err = start_after_stop_on(&mut disabled, &id, &Runs::default(), never_refused).unwrap_err();
+    let err = start_after_stop_on(&mut disabled, &id).unwrap_err();
+    let err = told.diagnosed(err, &answer, unbounded(), never_refused);
     assert!(
         matches!(&err, Error::Os { what, .. } if what == "start `frpc`"),
         "{err:?}"
@@ -4087,15 +4041,7 @@ fn a_start_over_a_decodable_blob_is_read_by_its_kind() {
         let answer = shim_answer(Ok(&blob_of(kind)), image_is_not_read);
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::Clean);
 
-        let result = start_on(
-            &mut fake,
-            &id,
-            Budget::Unbounded,
-            unbounded(),
-            &answer,
-            &Runs::default(),
-            never_refused,
-        );
+        let result = start_on(&mut fake, &id, Budget::Unbounded, unbounded(), &answer);
 
         match (kind, result) {
             (Protocol::Plain, Ok(())) => {}
@@ -4537,8 +4483,6 @@ fn an_incomplete_stop_is_told_by_what_scm_recorded_and_not_by_who_wrote_it() {
         Budget::Unbounded,
         unbounded(),
         &answer,
-        &Runs::default(),
-        never_refused,
     )
     .unwrap_err()
     .report()

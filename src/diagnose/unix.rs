@@ -17,7 +17,7 @@ const HEAD_BYTES: u64 = 256;
 /// An interpreter's path can be relative to `cwd`.
 ///
 /// The file is not executable if nobody has an execute bit: which account has one that it cannot use is not looked at.
-pub(super) fn program(programs: &[PathBuf], cwd: Cwd) -> Option<Finding> {
+pub(super) fn program(programs: &[PathBuf], cwd: &Cwd) -> Option<Finding> {
     let path = programs.first()?.clone();
     match look(&path)? {
         Seen::Nothing => Some(Finding::ProgramMissing { path }),

@@ -942,6 +942,37 @@ fn a_refusal_forgets_the_answer_of_its_account_or_every_answer_when_it_names_non
     assert_eq!(*prompt.asked.lock().unwrap(), ["alice", "bob", "alice", "alice", "bob"]);
 }
 
+/// The account's server may not answer. That is a lookup that failed: the account is not known to be gone, and every
+/// answer is forgotten. The test ends the lookup.
+#[skuld::test]
+fn a_refused_accounts_lookup_that_does_not_answer_has_failed() {
+    let host = command(r"C:pppp.exe");
+    let (provider, _) = FakeProvider::new(host.clone(), host);
+    let prompt = identity::Stated::answering(vec![Ok("first".to_owned()), Ok("second".to_owned())]);
+    let mgr = Scm::with_shim(provider, CheckPermissions::Disable).with_password_prompt(prompt.clone());
+    let id = Id::try_from("frpc").unwrap();
+    let password = || {
+        let sid = crate::backend::scm::sid::sid_from_parts(5, &[21, 1, 2, 3, 1001]);
+        mgr.password(&id, DaemonKind::Service, "alice", || Ok(sid)).unwrap()
+    };
+    assert_eq!(password(), Answer::Asked);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let caller = std::thread::current().id();
+    let soon = Budget::Bounded(Duration::from_millis(50)).start();
+
+    let missing = mgr.logon_refused_over(soon, move || {
+        // A lookup on the caller's own thread could only be waited for.
+        if std::thread::current().id() != caller {
+            _ = held.recv();
+        }
+        Err(Error::no_account(AccountKey::Name("alice".to_owned())))
+    });
+
+    assert_eq!(missing, None);
+    assert_eq!(password(), Answer::Asked);
+    drop(release);
+}
+
 /// With a prompt there to ask, an install of a daemon whose account needs no password reads nothing ahead and asks
 /// nobody: LocalSystem, a built-in or a virtual account, as a `protocol: native` or a `protocol: plain` service, and a
 /// task of a built-in.
