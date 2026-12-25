@@ -2198,10 +2198,9 @@ confirms differs:
   `restart:` policy. A program that runs and then exits at once is a successful
   start, whatever its exit code or signal, except for exit code 78. launchd
   leaves 78 when it cannot run the program because the interpreter of a `#!`
-  script or the `cwd` is missing, and a program can exit with 78 too. So after a
-  78 goetia looks for both: if one is missing, the start failed (exit `1`) and
-  the error names it. Otherwise the start is unconfirmed (exit `4`), and the
-  error names the code.
+  script or the `cwd` is missing, and a program can exit with 78 too. So a start
+  whose launch ends with 78 is unconfirmed (exit `4`). goetia looks for both, and
+  the error names the one that is missing.
 
 ### When a start fails
 
@@ -2222,7 +2221,20 @@ Once the service manager has refused to run the daemon, goetia looks for the
 cause: at the program, the interpreter of its `#!` line, the `cwd` or the
 account, whichever the manager's code is about. The error names the one that is
 missing or cannot be used, with that code. If goetia finds nothing wrong there,
-the error is the manager's own.
+or cannot tell what the service manager tried to run, the error is the manager's
+own.
+
+On macOS goetia looks after a launch that ended with exit code 78, and the error
+says that the daemon may not have started:
+
+```text
+[ERROR] `sample` may not have started: its `cwd` /srv/sample does not exist. (exit code 78)
+```
+
+goetia looks within `--timeout`, after it has read the log, and for at most 10
+seconds, also with `--no-timeout`. A start with `--timeout 0` that Windows
+refuses at once has these 10 seconds too. If a network share or a directory of
+accounts does not answer by then, the error is the manager's own.
 
 | Service                                | Log shown                                                                                                                                       |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2268,9 +2280,8 @@ message, with exit code `1` and no log.
 On macOS launchd does not try a daemon again when `chmod +x` makes its program
 executable. Start the daemon again after that.
 
-On macOS a start whose launch ended with exit code 78, and for which goetia finds
-nothing missing, exits `4`, with no log (see [What returning
-means](#what-returning-means)).
+On macOS a start whose launch ended with exit code 78 exits `4`, with no log (see
+[What returning means](#what-returning-means)).
 
 No log is shown with `--timeout 0`, which does not wait to see the start fail,
 or when [the wait runs out](#when-the-wait-runs-out). On Windows none is shown
