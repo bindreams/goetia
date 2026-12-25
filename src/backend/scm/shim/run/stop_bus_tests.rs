@@ -1890,6 +1890,27 @@ fn a_daemon_that_exited_while_it_was_asked_again_is_not_asked_a_third_time() {
     assert_eq!(fake.take_failures(), Vec::<String>::new());
 }
 
+/// The process is read before a daemon is told as never asked, too: one that exited by itself as its `timeout` ran out
+/// keeps its exit status, and is no failure.
+#[skuld::test]
+fn a_daemon_that_exited_as_the_timeout_ran_out_is_told_as_an_exit() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::NotYetAndExitedUnreported(3));
+
+    let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::ZERO)));
+
+    let WaitOutcome::Stopping(RootExit::Status(status)) = outcome else {
+        panic!("the exit's status was not kept");
+    };
+    assert_eq!(status.code(), Some(3));
+    assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    assert_eq!(
+        fake.take_infos(),
+        [format!("{}0s to exit", asking_prefix("Ctrl+C")), exited_unasked_line()]
+    );
+}
+
 /// An exit that cannot be read is told once for the stop, not once for every ask.
 #[skuld::test]
 fn an_exit_that_cannot_be_read_is_told_once_however_often_the_daemon_is_asked() {
