@@ -19,9 +19,10 @@ specific commit if working ahead of one.
 
 On macOS goetia requires **15+**: nothing older can be tested, since GitHub
 offers no runner for it. On Linux it requires **kernel 5.6+**,
-with `pidfd_open`, `pidfd_send_signal` and `openat2` not blocked by a seccomp
-profile or an LSM: the process library goetia runs `systemctl` with, and holds a
-daemon's process with for `kill`, needs all three. It also requires
+with `pidfd_open`, `pidfd_send_signal`, `openat2` and `clone` with `CLONE_PIDFD`
+not blocked by a seccomp profile or an LSM: the process library goetia runs
+`systemctl` with, and holds a daemon's process with for `kill`, needs all four.
+It also requires
 **systemd 255.1+** (2023), and refuses to install, uninstall, start, stop,
 restart, enable or disable anything on an older one, before writing or running
 anything. It checks both the running systemd and the `systemctl` client. A
@@ -280,19 +281,32 @@ records the end as it does.
   attaches to the daemon's console, and then waits for the daemon's whole process tree to exit for up to
   `timeout` (as long as it takes for `null`) before it ends what is left. A launcher whose worker needs time
   to exit, and whatever a daemon that honoured the event left running, have the `timeout` too. A daemon that
-  had exited when the stop looked is not asked, and what it left in the job is ended at once; one that exits
-  as it is being asked is waited for like one that was asked. `kill` sends nothing and ends
-  the daemon at once. `wm-close` still does too: it sends nothing yet. A stop that asks writes its lines to the
-  daemon's log (the file `logs` names, or the default log when it has none) and to the Windows Event Log: one
-  before the first ask, naming the event and how long the daemon and what it started are given, and one saying
-  how the stop ended: that they exited within the wait, or (a warning) that the daemon's process tree had not
-  been seen to exit when the `timeout` was over and is being ended. The limits:
-  - The event reaches every process that shares the daemon's console, not only the daemon.
-  - A program with no console (a GUI program) cannot be sent the event, so it is ended only when its
-    `timeout` is over; write `send-signal: kill` for one. A stop right after a `start` finds the daemon
-    without its console for a few milliseconds: the shim asks again until the daemon has it, exits, or the
-    `timeout` is over. The pause between asks doubles from 25 ms to 1 s, so with `timeout: null` a program
-    that never has a console is asked again, about once a second, until `goetia daemon kill`.
+  had exited before the event could be sent is not asked, and what it left in the job is ended at once. `kill`
+  sends nothing and ends the daemon at once. `wm-close` posts `WM_CLOSE` instead of a console event, to the
+  visible top-level windows that no other window owns, of the daemon and of whatever it started, and then waits
+  the same way. A stop that asks writes its lines to the daemon's log (the file `logs` names, or the default log
+  when it has none) and to the Windows Event Log: one before the first ask, naming the event (or `WM_CLOSE`) and
+  how long the daemon and what it started are given, and one saying how the stop ended: that they exited within
+  the wait, or (a warning) that the daemon's process tree had not been seen to exit when the `timeout` was over
+  and is being ended. The limits:
+  - `wm-close` asks the windows that are visible when the shim looks. If there are none, it looks again, after a
+    pause that doubles from 25 ms to 1 s, until the daemon shows one, exits, or its `timeout` is over, and then ends
+    it; with `timeout: null` it looks until `goetia daemon kill`. So a program that has closed its window and is
+    still saving can finish. A program that keeps its window hidden or lives in the notification area, and a console
+    program (its console's window is not asked), is never asked and takes its whole `timeout`: write
+    `send-signal: kill`, or `ctrl-c` for a console program.
+  - A window can refuse `WM_CLOSE` (one of higher integrity, or with a message filter). If every visible window
+    refuses, the daemon is ended at once, and the log says why. If only some do, the others are asked and the daemon
+    has its `timeout`, but the log does not say that a window was missed.
+  - A console event reaches every process that shares the daemon's console, not only the daemon.
+  - A program with no console (a GUI program) cannot be sent a console event, so it is ended at once, and the
+    log says why; `send-signal: wm-close` asks one that shows a window. A stop right after a `start` finds the
+    daemon without its console for a few milliseconds: the shim asks again until the daemon has it, exits, or
+    the `timeout` is over.
+  - A 32-bit program with no console, or an x64 one on ARM64, cannot be told from one that is still starting. It
+    is asked again, after a pause that doubles from 25 ms to 1 s, and ended when its `timeout` is over; with
+    `timeout: null` it is asked until `goetia daemon kill`. Write `send-signal: wm-close` for one that shows a
+    window, and `kill` for one that does not.
   - `stop` and `restart` wait the `timeout` plus 10 s, as above. `uninstall` waits up to the `timeout`
     too, holding the machine-wide install lock as it does for any stop, so an `install` or `uninstall` of
     another daemon waits behind it, saying on stderr that it waits for the lock. The uninstall, for
@@ -301,18 +315,25 @@ records the end as it does.
   - The service reports `STOP_PENDING` with a wait hint that covers the `timeout` and the teardown (the
     largest value the field holds for `null`); SCM does nothing when a hint runs out. While the stop waits for
     the daemon's tree it reports `STOP_PENDING` again every 5 s, with the checkpoint one higher; nothing is
-    reported while the ask itself is being made.
+    reported while the ask itself is being made. The copy of the shim host that sends the console event has what is
+    left of the `timeout` to answer, and 20 s at most, with `timeout: null` too; starting and ending that copy come
+    on top. If it has not answered by then, the shim ends it, the log says that the event may have been sent, and
+    the stop goes on to wait for the daemon.
+  - A `goetia daemon kill` while a stop is still asking (its first 20 s; longer for a program that is asked again, as
+    above) can leave that copy running, if it hangs: a `goetia-shim.exe`, or, for a program that hosts the shim
+    itself, a copy of that program, which keeps the program's file in use. End it by hand.
   - **At a system shutdown** a `protocol: plain` service is stopped as `stop` stops it: it accepts `PRESHUTDOWN`,
     and `install` sets its pre-shutdown time from the `stop-action`: the `timeout` plus 10 s, the largest value
     for `null`, 10 s for `kill`. A `protocol: native` service's is its own, which `install` leaves alone, except
     that changing a service from `plain` to `native` puts it back to Windows' default of 10 s, once. Windows waits
     for a `plain` service at least its pre-shutdown time, which is what goetia promises at a shutdown, as long as
-    the service's checkpoint moves: Windows ends a service whose checkpoint stays put for about 45 s. The stop moves
-    it while it waits for the daemon, but not while it is asking the daemon to exit, so an ask that hangs for 45 s
-    ends the service early (both times measured in Server Core containers of Windows Server 2025, build 26100; not measured on other machines).
+    the service's checkpoint moves: Windows ends a service whose checkpoint stays put for about 45 s (both times
+    measured in Server Core containers of Windows Server 2025, build 26100; not measured on other machines). The stop
+    moves it while it waits for the daemon, but not while it is asking the daemon to exit.
     - A service whose `timeout` is `null` and whose daemon does not exit holds the shutdown for as long as the
-      daemon runs (still waited for at 900 s when measured), and the waits of services that do not exit add up.
-      Write a finite `timeout`.
+      daemon runs (still waited for at 900 s when measured), and the waits of services that do not exit add up. That
+      includes a daemon that was never asked because the copy of the shim host hung or because it shows no window
+      under `wm-close`. Write a finite `timeout`.
     - A `stop`, `restart` or `uninstall` of a service that is still in flight when the shutdown begins is cut
       within about two seconds, whatever its `timeout`: a limit of the platform.
     - A task's run at a shutdown is as it was: see [Stopping and killing a task](#stopping-and-killing-a-task).
