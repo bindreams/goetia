@@ -571,7 +571,10 @@ fn a_name_that_is_no_user_account_is_refused() {
     ] {
         let err = require_user_account(name, Some(Written::Name(name))).expect_err(name);
         assert!(matches!(err, Error::AccountLookup { .. }), "`{name}`: {err:?}");
-        assert!(err.to_string().contains("`user.name`"), "`{name}`: {err}");
+        assert!(
+            err.to_string().contains(&format!("`user.name: {name}`")),
+            "`{name}`: {err}"
+        );
     }
 }
 
@@ -603,7 +606,7 @@ fn a_refused_account_without_a_written_value_is_named_as_it_is() {
     let err = require_user_account("Administrators", None).expect_err("a group");
     assert_eq!(
         err.to_string(),
-        "account lookup failed: account `Administrators` is not a user account (it is a local group)"
+        "account lookup failed: account Administrators is not a user account (it is a local group)"
     );
 }
 

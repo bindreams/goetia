@@ -504,7 +504,7 @@ fn a_real_users_install_without_the_password_or_a_console_names_the_remedies_tha
 
         let err = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{flags:?}: {err}");
-        let line = format!("{refusal}{remedy}");
+        let line = format!("{refusal}{remedy}.");
         assert!(err.lines().any(|l| l.ends_with(&line)), "{flags:?}: {err}");
         let (code, _, status) = run_cli(&["daemon", "status", &id], dir.path());
         assert_ne!(code, 0, "{flags:?}: nothing was installed: {status}");
