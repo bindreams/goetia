@@ -575,8 +575,9 @@ fn the_worker_of_a_launcher_that_exits_late_is_given_the_timeout(#[fixture(scm_g
 // `wm-close` ----------------------------------------------------------------------------------------------------------
 
 /// Stops a daemon by `wm-close`, run as LocalSystem and as a local user, and hands `check` each stopped service with the
-/// lines the shim logged for it, without their prefix. `program` is given a copy of this binary that both can run.
+/// lines the shim logged for it, without their prefix. `name` names the timing it records. `program` is given a copy of this binary that both can run.
 fn stop_by_wm_close(
+    name: &str,
     timeout: Duration,
     launcher: bool,
     program: impl Fn(String) -> Program,
@@ -586,7 +587,10 @@ fn stop_by_wm_close(
     let user = LocalUserGuard::create_random();
     let mgr = embedded_manager(None, CheckPermissions::Enable)
         .with_password_prompt(RecordingPrompt::new(&Default::default()));
-    for account in [User::Root, User::Name(user.name().to_string())] {
+    for (label, account) in [
+        ("local-system", User::Root),
+        ("local-user", User::Name(user.name().to_string())),
+    ] {
         let id = support::random_test_id();
         // Held until the service has stopped: the account cannot run the build tree's binary.
         let exe = WorldReadableExe::new(&id);
@@ -614,11 +618,11 @@ fn stop_by_wm_close(
             .lines()
             .filter_map(|line| line.strip_prefix(&prefix).map(str::to_string))
             .collect();
-        println!("{account:?}: record {:?}, log {lines:#?}", stopped.record());
+        println!("{label}: record {:?}, log {lines:#?}", stopped.record());
 
         check(&stopped, &lines);
         stopped.assert_clean_and_gone();
-        stopped.log_timing(&format!("wm-close-{}", stopped.id));
+        stopped.log_timing(&format!("wm-close-{name}-{label}"));
     }
 }
 
@@ -642,6 +646,7 @@ fn assert_asked_by_wm_close(log: &[String]) {
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn wm_close_asks_a_shown_window_and_its_program_exits_by_itself(#[fixture(scm_group)] _group: &Group) {
     stop_by_wm_close(
+        "exits",
         Duration::from_secs(30),
         false,
         |exe| gui(exe, "exits"),
@@ -661,6 +666,7 @@ fn wm_close_asks_a_shown_window_and_its_program_exits_by_itself(#[fixture(scm_gr
 fn a_window_that_ignores_wm_close_is_ended_when_its_timeout_is_over(#[fixture(scm_group)] _group: &Group) {
     let timeout = Duration::from_secs(3);
     stop_by_wm_close(
+        "ignored",
         timeout,
         false,
         |exe| gui(exe, "ignores"),
@@ -684,6 +690,7 @@ fn a_window_that_ignores_wm_close_is_ended_when_its_timeout_is_over(#[fixture(sc
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn wm_close_asks_the_window_of_a_launchers_worker(#[fixture(scm_group)] _group: &Group) {
     stop_by_wm_close(
+        "launcher",
         Duration::from_secs(30),
         true,
         |exe| gui(exe, "exits"),
@@ -709,9 +716,10 @@ fn wm_close_asks_the_window_of_a_launchers_worker(#[fixture(scm_group)] _group: 
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn wm_close_ends_a_daemon_that_shows_no_window_at_once(#[fixture(scm_group)] _group: &Group) {
     let timeout = Duration::from_secs(30);
-    let programs: [fn(String) -> Program; 2] = [|exe| gui(exe, "hidden"), Program::Catcher];
-    for program in programs {
-        stop_by_wm_close(timeout, false, program, |stopped, log| {
+    let programs: [(&str, fn(String) -> Program); 2] =
+        [("hidden", |exe| gui(exe, "hidden")), ("console", Program::Catcher)];
+    for (name, program) in programs {
+        stop_by_wm_close(name, timeout, false, program, |stopped, log| {
             assert_eq!(stopped.record(), Vec::<String>::new(), "it was sent something");
             assert!(
                 log.iter()
