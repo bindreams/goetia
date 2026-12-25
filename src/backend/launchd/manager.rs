@@ -1247,6 +1247,14 @@ impl Launchctl {
         if loaded {
             return Ok(LoadOutcome::AlreadyLoaded);
         }
+        self.load(id, path, reservation)?;
+        Ok(LoadOutcome::Loaded)
+    }
+
+    /// Loads the job `id`, which launchd did not have at the last read, from `path`. Under no deadline. Draws the
+    /// `bootstrap` and, where that is refused, one read.
+    fn load(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<()> {
+        let issuing = Budget::Unbounded.start();
         if let Err(e) = self.bootstrap(path, issuing, reservation).map(never_expires) {
             // A concurrent `start` may have loaded it since the check; propagate the error only
             // if the job is not loaded now either.
@@ -1254,7 +1262,7 @@ impl Launchctl {
                 return Err(e);
             }
         }
-        Ok(LoadOutcome::Loaded)
+        Ok(())
     }
 
     /// Boots the job `id` out, waits until it is gone, so that the `bootstrap` does not meet it, and loads it from
@@ -1264,8 +1272,7 @@ impl Launchctl {
         let issuing = Budget::Unbounded.start();
         let kept = never_expires(self.request_bootout(id, issuing, reservation)?);
         never_expires(self.wait_print(id, issuing, &kept, Until::Unloaded, FailedRead::Repeats)?);
-        never_expires(self.bootstrap(path, issuing, reservation)?);
-        Ok(())
+        self.load(id, path, reservation)
     }
 
     /// Live state, read from `launchctl print`'s body (see the module doc). An unrecognized shape
@@ -1350,8 +1357,8 @@ const SERVICE_INSTALL_CALLS: usize = SERVICE_INSTALL_REQUESTS + 2 + 1;
 const TASK_INSTALL_CALLS: usize = 2 + (1 + 1) + 1 + (1 + 1) + 2;
 const INSTALL_CALLS: usize = max(SERVICE_INSTALL_CALLS, TASK_INSTALL_CALLS);
 /// The same `start`: the load's read; a read, and the wait where it does not decide; the reload (the `bootout` and
-/// its wait, the `bootstrap`); a read and a wait again; the `kickstart`, and the wait after it.
-const SERVICE_START_CALLS: usize = 1 + (1 + 1) + 3 + (1 + 1) + (1 + 1);
+/// its wait, the `bootstrap`, one more read); a read and a wait again; the `kickstart`, and the wait after it.
+const SERVICE_START_CALLS: usize = 1 + (1 + 1) + 4 + (1 + 1) + (1 + 1);
 /// The first pass of a task's `run`: the load (a kept read and wait, the `bootstrap`, one more read), the
 /// `debug`, the `kickstart -p`, the `procinfo`, and the `SIGCONT`.
 const RUN_FIRST_PASS_CALLS: usize = 3 + 1 + 1 + 1 + 1;

@@ -993,8 +993,8 @@ fn begin_run_draws_no_more_than_a_start_reserves() {
     fake.assert_spent("the longest first pass");
     assert_eq!(
         bounded::test_hook::left(&handed),
-        (0, 3 * Role::COUNTED_FILES),
-        "a start reserves 4 requests and 10 calls"
+        (0, 4 * Role::COUNTED_FILES),
+        "a start reserves 4 requests and 11 calls"
     );
 }
 

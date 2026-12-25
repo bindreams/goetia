@@ -147,6 +147,34 @@ fn timed_out(e: &Error) -> bool {
     matches!(e, Error::WaitTimeout { awaited: "running", .. })
 }
 
+/// A refused `bootstrap` in a reload, too, is a failure only of a job that is not loaded after it.
+#[skuld::test]
+fn a_refused_load_in_a_reload_goes_on_if_the_job_is_loaded() {
+    let refused = |then| {
+        calls([
+            finds_it_loaded(),
+            shows([EXITED_3]),
+            vec![
+                answer("bootout", DONE),
+                answer(GONE.0, GONE.1),
+                answer("bootstrap", REFUSED),
+                answer("print", then),
+            ],
+        ])
+    };
+    for restart in RESTARTS {
+        let goes_on = calls([refused(NOT_RUNNING), launches(restart), shows([RUNNING])]);
+        let started = start(restart, Budget::Unbounded, goes_on);
+        assert!(started.is_ok(), "{restart:?}: {started:?}");
+
+        assert_ends(
+            start(restart, Budget::Unbounded, refused(NOT_LOADED)),
+            &format!("{restart:?}, not loaded"),
+            |e| matches!(e, Error::Command { command, .. } if command.starts_with("launchctl bootstrap")),
+        );
+    }
+}
+
 /// The failure of a `print` itself.
 fn read_of(e: &Error) -> bool {
     matches!(e, Error::Command { command, .. } if command.starts_with("launchctl print"))
