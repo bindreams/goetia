@@ -3980,7 +3980,7 @@ fn a_logon_refused_for_an_account_that_is_gone_names_it() {
     };
     assert_eq!(
         refused(Some(AccountKey::Name(r".\ghost".to_string()))),
-        r"failed to start the service `frpc`: user `.\ghost` was not found on this machine. (os error 1069). If the account was deleted, create it and install the daemon again, or give the daemon another `user:`"
+        r"failed to start the service `frpc`: user `.\ghost` was not found on this machine. (os error 1069). If the account was deleted, create it, then uninstall the daemon and install it again. Or give the daemon another `user:` and install it"
     );
     let as_before = refused(None);
     assert!(as_before.contains("the password may be wrong"), "{as_before}");

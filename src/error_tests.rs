@@ -1272,7 +1272,8 @@ fn report_of_a_rejected_password_names_what_works() {
         (
             no_account,
             "failed to start the service `frpc`: user `ghost` was not found on this machine. (os error 1069). If the \
-             account was deleted, create it and install the daemon again, or give the daemon another `user:`",
+             account was deleted, create it, then uninstall the daemon and install it again. Or give the daemon another \
+             `user:` and install it",
         ),
         (
             task,

@@ -244,7 +244,8 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                 ),
             },
             "Failed to start the service `prometheus`: user `.\\metrics` was not found on this machine. (os error 1069)\n\
-             Hint: If the account was deleted, create it and install the daemon again, or give the daemon another `user:`.",
+             Hint: If the account was deleted, create it, then uninstall the daemon and install it again. Or give the daemon \
+             another `user:` and install it.",
         ),
     ]
 }

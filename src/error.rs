@@ -1206,7 +1206,8 @@ impl Error {
                  variable to the account's password. Run the command again to retry this task.",
             )],
             Error::ServiceLogonFailed { source, .. } if has_no_account(&**source) => vec![Hint::new(
-                "If the account was deleted, create it and install the daemon again, or give the daemon another `user:`",
+                "If the account was deleted, create it, then uninstall the daemon and install it again. Or give the \
+                 daemon another `user:` and install it",
             )],
             Error::ServiceLogonFailed { .. } => vec![Hint::new(
                 "The account could not log on: the password may be wrong, or the account may lack the right to log \
