@@ -2200,11 +2200,11 @@ confirms differs:
   start, whatever its exit code or signal, except for exit code 78. launchd
   leaves 78 when it cannot run the program because the interpreter of a `#!`
   script or the `cwd` is missing, and a program can exit with 78 too. So a start
-  whose launch ends with 78 is unconfirmed (exit `4`), and the error names the
-  code. A program that stops because a library is missing did start. If launchd
-  gives any other reason in place of a code or a signal, that does not tell
-  whether the program ran: the start is unconfirmed (exit `4`), and the error
-  names the reason.
+  whose launch ends with 78 is unconfirmed (exit `4`). The error names what
+  goetia finds wrong with the `cwd` or the program, and otherwise the code. A program that stops because a library
+  is missing did start. If launchd gives any other reason in place of a code or a
+  signal, that does not tell whether the program ran: the start is unconfirmed
+  (exit `4`), and the error names the reason.
 
 ### When a start fails
 
@@ -2213,8 +2213,7 @@ reports that the service did not start, exits `1`. On Linux and Windows the erro
 is followed by the last lines the daemon's log gained during the start:
 
 ```text
-[ERROR] `sample` did not start: `systemctl start sample.service` failed (exit status: 1): Job for sample.service failed because the control process exited with error code.
-    See "systemctl status sample.service" and "journalctl -xeu sample.service" for details.
+[ERROR] `sample` did not start: /opt/sample/run is not executable. (exit code 203)
     last lines of the journal for sample.service since the start:
         systemd[1]: Starting sample.service - sample...
         systemd[1]: sample.service: Main process exited, code=exited, status=203/EXEC
@@ -2222,13 +2221,61 @@ is followed by the last lines the daemon's log gained during the start:
         systemd[1]: Failed to start sample.service - sample.
 ```
 
+Once the service manager has refused to run the daemon, goetia looks for the
+cause: at the program, the interpreter of its `#!` line, the `cwd` or the
+account, whichever the manager's code is about. The error names the one that is
+missing or cannot be used, with that code. If goetia finds nothing wrong there,
+or cannot tell what the service manager tried to run, the error is the manager's
+own.
+
+On systemd goetia names a cause only where systemd ran the unit file that goetia
+writes, and where a path is the same file to both. So the error is systemd's own
+where:
+
+- goetia does not run as root, and so cannot tell whether it shares systemd's
+  mount namespace;
+- goetia runs in another mount namespace than systemd, such as under
+  `unshare --mount`;
+- the unit has a drop-in, in its own directory or in one for every service. Only
+  those that a package ships in `/usr/lib/systemd/system/service.d/` are allowed.
+  The images that LXC runs usually write one in `/run` for every service, so no
+  cause is named in them;
+- the unit file was changed, or was written by another version of goetia, or
+  systemd has not reloaded it since it changed.
+
+Three cases are not recognised, and there the cause can be wrong:
+
+- a unit file that was put back with its old modification time and no
+  `systemctl daemon-reload`;
+- a container that has its own PID namespace and is lent the host's bus;
+- a drop-in in `/usr/lib/systemd/system/service.d/` that changes the file tree or
+  the account that services run with.
+
+An account is looked up with `getent passwd`, which asks the sources that systemd
+asks. That an account "was not found" can also mean that a directory server, such
+as LDAP, could not be reached: `getent` gives the same answer for both. Without
+`getent` no account is named as missing.
+
+On macOS goetia looks after a launch that ended with exit code 78, and the error
+says that the daemon may not have started:
+
+```text
+[ERROR] `sample` may not have started: its `cwd` /srv/sample does not exist. (exit code 78)
+```
+
+goetia looks within `--timeout`, after it has read the log, and for at most 10
+seconds, also with `--no-timeout`. A start with `--timeout 0` that Windows
+refuses at once has these 10 seconds too, and so has the look for an account that
+Windows would not log on, whatever is left of `--timeout`. If a network share or
+a directory of accounts does not answer by then, the error is the manager's own.
+
 | Service                                | Log shown                                                                                                                                       |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | systemd                                | The unit's entries in the system journal, systemd's own included. A `logs:` file is not read.                                                   |
 | Windows, `protocol: plain`             | The `logs:` file, where `goetia-shim` writes why it could not run the command, and `%ProgramData%\Goetia\logs\<id>.log` if it gained lines too. |
 | Windows, `protocol: plain`, no `logs:` | `%ProgramData%\Goetia\logs\<id>.log`.                                                                                                           |
 | Windows, `protocol: native`            | None: goetia keeps no log of the service, and says so.                                                                                          |
-| launchd                                | None: the program did not run, so it wrote nothing. The error gives launchd's own account.                                                      |
+| launchd                                | None: the program did not run, so it wrote nothing. The error says why launchd did not run it.                                                  |
 
 At most 10 lines of each log are shown, and at most 4096 bytes of each line. A
 log that gained nothing, that was emptied or replaced, or that goetia cannot

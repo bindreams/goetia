@@ -36,7 +36,7 @@ use crate::backend::scm::sid::{Sid, copy_sid, is_whole_sid, sid_display};
 use crate::backend::scm::task_xml::builtin_sid;
 use crate::backend::scm::wide::wide_null;
 use crate::backend::scm::win32::win32_status;
-use crate::error::{BoxError, Error, PromptAbsence, PromptError, Result};
+use crate::error::{AccountFault, AccountKey, BoxError, Error, PromptAbsence, PromptError, Result, written};
 use crate::spec::{AccountId, DaemonKind, Id, User, windows_builtin};
 
 mod remembered;
@@ -59,48 +59,98 @@ pub fn resolve(user: &User) -> Result<Identity> {
             user: account_name_from_sid_string(sid)?,
         }),
         User::Id(AccountId::Uid(uid)) => Err(Error::AccountLookup {
-            detail: format!(
-                "user.id `{uid}` is a numeric UID, which Windows SCM has no account mapping for; use `user.name` \
-                 (an account name) or `user.id` with a SID string instead"
-            ),
-            source: None,
+            what: AccountFault::UidOnWindows { uid: *uid },
         }),
     }
 }
 
-/// What an account lookup was handed, for a message: `value` under the spec field it came from,
-/// or under `noun` when it did not come from one (a name `LookupAccountSidW` returned). `value` is
-/// plain; the report escapes it. No account stands alone in backticks, since a daemon can have its name and would then
-/// pass for named (`Error::names_daemon`).
-fn subject(field: Option<&str>, noun: &str, value: &str) -> String {
-    match field {
-        Some(field) => format!("`{field}: {value}`"),
-        None => format!("{noun} {value}"),
+/// What an account lookup was handed: `value`, and the spec field it came from, where it came from one.
+#[derive(Debug, Clone)]
+struct Subject {
+    field: Option<&'static str>,
+    value: String,
+}
+
+impl Subject {
+    fn new(field: Option<&'static str>, value: &str) -> Self {
+        Self {
+            field,
+            value: value.to_owned(),
+        }
+    }
+
+    /// See [`written`].
+    fn under(&self, noun: &str) -> String {
+        written(self.field, noun, &self.value)
     }
 }
 
-/// The failure of a Win32 account lookup that was doing `action`. An input the OS cannot take (no
+/// What a lookup was doing with its [`Subject`].
+#[derive(Debug, Clone, Copy)]
+enum LookupStep {
+    /// Looking up an account by its name.
+    Name,
+    /// Looking up an account by its SID.
+    Sid,
+    /// Reading a string as a SID.
+    ParseSid,
+    /// Computing the SID of the virtual account of the service that the subject names.
+    VirtualSid,
+}
+
+impl LookupStep {
+    fn action(self, subject: &Subject) -> String {
+        match self {
+            LookupStep::Name => format!("look up {}", subject.under("account")),
+            LookupStep::Sid => format!("resolve account name for {}", subject.under("SID")),
+            LookupStep::ParseSid => format!("parse {} as a SID string", subject.under("SID")),
+            LookupStep::VirtualSid => {
+                format!("derive the SID of virtual account `NT SERVICE\\{}`", subject.value)
+            }
+        }
+    }
+}
+
+/// The failure of a Win32 account lookup that was doing `step` with `subject`. An input the OS cannot take (no
 /// such account, a SID it does not accept, a string that is not a SID) is an
 /// [`Error::AccountLookup`]; any other code (`ERROR_NOT_ENOUGH_MEMORY`) is an [`Error::Os`].
-fn account_error(action: String, err: std::io::Error) -> Error {
-    let input = [ERROR_NONE_MAPPED, ERROR_INVALID_SID, ERROR_INVALID_PARAMETER]
-        .iter()
-        .any(|&code| err.raw_os_error() == Some(code as i32));
-    if input {
-        Error::AccountLookup {
-            detail: format!("cannot {action}"),
-            source: Some(err.into()),
-        }
-    } else {
-        Error::os(action, err)
+fn account_error(subject: Subject, step: LookupStep, err: std::io::Error) -> Error {
+    let key = match step {
+        LookupStep::Name => Some(AccountKey::Name(subject.value.clone())),
+        LookupStep::Sid => Some(AccountKey::Sid(subject.value.clone())),
+        LookupStep::ParseSid | LookupStep::VirtualSid => None,
+    };
+    match (err.raw_os_error().map(|code| code as u32), key) {
+        (Some(ERROR_NONE_MAPPED), Some(account)) => Error::AccountLookup {
+            what: AccountFault::NotFound {
+                account,
+                refusal: Some(err),
+            },
+        },
+        (Some(ERROR_NONE_MAPPED | ERROR_INVALID_SID | ERROR_INVALID_PARAMETER), _) => refused_input(subject, step, err),
+        _ => Error::os(step.action(&subject), err),
     }
 }
 
-/// The refusal of a spec value that holds a NUL: no Windows call could take it whole.
-fn refused_input(action: String, cause: impl Into<BoxError>) -> Error {
+/// The refusal of a value that no Windows call takes, such as one that holds a NUL.
+fn refused_input(subject: Subject, step: LookupStep, cause: impl Into<BoxError>) -> Error {
+    let source = cause.into();
+    let account = match step {
+        LookupStep::Name => AccountKey::Name(subject.value),
+        LookupStep::Sid => AccountKey::Sid(subject.value),
+        LookupStep::VirtualSid => AccountKey::Name(format!(r"NT SERVICE\{}", subject.value)),
+        LookupStep::ParseSid => {
+            return Error::AccountLookup {
+                what: AccountFault::NotASid {
+                    field: subject.field,
+                    value: subject.value,
+                    source: Some(source),
+                },
+            };
+        }
+    };
     Error::AccountLookup {
-        detail: format!("cannot {action}"),
-        source: Some(cause.into()),
+        what: AccountFault::LookupFailed { account, source },
     }
 }
 
@@ -310,16 +360,16 @@ fn resolve_sid_string(sid_str: &str) -> Result<(Sid, String, i32)> {
 
 /// The SID that `sid_str` spells (`S-1-5-32-544`), by `ConvertStringSidToSidW`: no account is looked up,
 /// so the SID of a deleted account is still a SID. `field` is the spec field it came from, if any.
-fn sid_from_string(sid_str: &str, field: Option<&str>) -> Result<Sid> {
-    let parse = || format!("parse {} as a SID string", subject(field, "SID", sid_str));
-    let wide_sid = wide_null(sid_str).map_err(|e| refused_input(parse(), e))?;
+fn sid_from_string(sid_str: &str, field: Option<&'static str>) -> Result<Sid> {
+    let subject = || Subject::new(field, sid_str);
+    let wide_sid = wide_null(sid_str).map_err(|e| refused_input(subject(), LookupStep::ParseSid, e))?;
     let mut psid: PSID = std::ptr::null_mut();
     // SAFETY: `wide_sid` is a valid null-terminated wide string; `psid` is a
     // valid out-param. On success, `psid` must be freed with `LocalFree`.
     let ok = unsafe { ConvertStringSidToSidW(wide_sid.as_ptr(), &mut psid) };
     if ok == 0 {
         let err = std::io::Error::last_os_error();
-        return Err(account_error(parse(), err));
+        return Err(account_error(subject(), LookupStep::ParseSid, err));
     }
     // SAFETY: `ConvertStringSidToSidW` succeeded, so `psid` is a whole SID.
     let sid = unsafe { copy_sid(psid) };
@@ -366,11 +416,12 @@ pub(crate) fn service_account_sid(account: Option<&str>, written: Option<Written
 /// computes from the name by `RtlCreateServiceSid`: the account has the same SID whether or not a service of that
 /// name exists, and a lookup of its name finds it only once one does.
 fn virtual_account_sid(service: &str) -> Result<Sid> {
-    let action = || format!("derive the SID of virtual account `NT SERVICE\\{service}`");
-    let mut wide = wide_null(service).map_err(|e| refused_input(action(), e))?;
+    let subject = || Subject::new(None, service);
+    let step = LookupStep::VirtualSid;
+    let mut wide = wide_null(service).map_err(|e| refused_input(subject(), step, e))?;
     wide.pop();
     let bytes = u16::try_from(wide.len() * 2)
-        .map_err(|_| refused_input(action(), std::io::Error::other("the name is too long")))?;
+        .map_err(|_| refused_input(subject(), step, std::io::Error::other("the name is too long")))?;
     let name = UNICODE_STRING {
         Length: bytes,
         MaximumLength: bytes,
@@ -384,14 +435,18 @@ fn virtual_account_sid(service: &str) -> Result<Sid> {
     if status != 0 {
         // SAFETY: `LsaNtStatusToWinError` takes a plain `NTSTATUS` value and cannot fail.
         let win32 = unsafe { LsaNtStatusToWinError(status) };
-        return Err(account_error(action(), std::io::Error::from_raw_os_error(win32 as i32)));
+        return Err(account_error(
+            subject(),
+            step,
+            std::io::Error::from_raw_os_error(win32 as i32),
+        ));
     }
     sid.truncate(length as usize);
     if is_whole_sid(&sid) {
         Ok(sid)
     } else {
         Err(Error::os(
-            action(),
+            step.action(&subject()),
             std::io::Error::other("the SID it wrote is not a whole SID"),
         ))
     }
@@ -404,8 +459,11 @@ pub(crate) fn account_name_of_sid(sid: &[u8]) -> Result<String> {
     // would otherwise read past a short slice to find out.
     if !is_whole_sid(sid) {
         return Err(Error::AccountLookup {
-            detail: format!("{sid:?} is not a SID"),
-            source: None,
+            what: AccountFault::NotASid {
+                field: None,
+                value: format!("{sid:?}"),
+                source: None,
+            },
         });
     }
     lookup_account_sid(sid.as_ptr() as PSID, None, || sid_display(sid)).map(|(name, _)| name)
@@ -423,14 +481,15 @@ fn buf_ptr<T>(buf: &mut [T]) -> *mut T {
 
 /// Runs a Win32 account lookup that fills two buffers, until it has both. `call` gets each buffer
 /// (null while empty) with its length beside it, which it lowers to what it wrote on success or
-/// raises to what it needs on `ERROR_INSUFFICIENT_BUFFER`; `action` writes what the lookup was
-/// doing, for an error. A lookup that needs more grows the buffers to the lengths it reported, and
+/// raises to what it needs on `ERROR_INSUFFICIENT_BUFFER`; `step` is what the lookup was doing with
+/// `subject`, for an error. A lookup that needs more grows the buffers to the lengths it reported, and
 /// one whose lengths did not grow would change nothing, so that is an [`Error::Os`]. A success whose
 /// lengths do not fit the buffers, or whose first buffer is empty, is one too: a lookup always
 /// writes its name or SID. A failure of any other kind goes to [`account_error`]. The buffers come
 /// back cut to the lengths written.
 fn lookup_growing<T: Copy + Default>(
-    action: impl FnOnce() -> String,
+    subject: impl FnOnce() -> Subject,
+    step: LookupStep,
     mut call: impl FnMut(*mut T, &mut u32, *mut u16, &mut u32) -> std::io::Result<()>,
 ) -> Result<(Vec<T>, Vec<u16>)> {
     let mut first: Vec<T> = Vec::new();
@@ -452,7 +511,7 @@ fn lookup_growing<T: Copy + Default>(
                         first.len(),
                         domain.len()
                     );
-                    return Err(Error::os(action(), std::io::Error::other(reported)));
+                    return Err(Error::os(step.action(&subject()), std::io::Error::other(reported)));
                 }
                 first.truncate(first_len);
                 domain.truncate(domain_len);
@@ -461,24 +520,31 @@ fn lookup_growing<T: Copy + Default>(
             Err(err) if err.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER as i32) => {
                 let (needed_first, needed_domain) = (first_len as usize, domain_len as usize);
                 if needed_first <= first.len() && needed_domain <= domain.len() {
-                    return Err(Error::os(action(), err));
+                    return Err(Error::os(step.action(&subject()), err));
                 }
                 // A buffer never shrinks: a lookup that reports a smaller length for one buffer than
                 // it was given still needs the other grown.
                 first.resize(needed_first.max(first.len()), T::default());
                 domain.resize(needed_domain.max(domain.len()), 0);
             }
-            Err(err) => return Err(account_error(action(), err)),
+            Err(err) => return Err(account_error(subject(), step, err)),
         }
     }
 }
 
 /// The account `psid` names, and its `SID_NAME_USE`. `sid_str` writes the SID for an error, and runs
 /// only for one; `field` is the spec field the SID came from, if any.
-fn lookup_account_sid(psid: PSID, field: Option<&str>, sid_str: impl FnOnce() -> String) -> Result<(String, i32)> {
-    let action = || format!("resolve account name for {}", subject(field, "SID", &sid_str()));
+fn lookup_account_sid(
+    psid: PSID,
+    field: Option<&'static str>,
+    sid_str: impl FnOnce() -> String,
+) -> Result<(String, i32)> {
+    let subject = || Subject {
+        field,
+        value: sid_str(),
+    };
     let mut use_ = 0;
-    let (name, domain) = lookup_growing(action, |name, name_len, domain, domain_len| {
+    let (name, domain) = lookup_growing(subject, LookupStep::Sid, |name, name_len, domain, domain_len| {
         // SAFETY: each buffer is null with a zero length or has exactly the length passed beside it;
         // the length and `use_` out-params are valid lvalues.
         win32_status(unsafe {
@@ -532,10 +598,9 @@ fn name_use_kind(use_: i32) -> &'static str {
 /// `.\name` is an account of this machine only ([`named_account`]).
 ///
 /// `field` is the spec field `account_name` came from, if any.
-pub(crate) fn sid_for_account_name(account_name: &str, field: Option<&str>) -> Result<(Sid, i32)> {
-    let subject = subject(field, "account", account_name);
+pub(crate) fn sid_for_account_name(account_name: &str, field: Option<&'static str>) -> Result<(Sid, i32)> {
     named_account(account_name, account_domain, |name| {
-        lookup_account_name(name, || format!("look up {subject}"))
+        lookup_account_name(name, || Subject::new(field, account_name))
     })
 }
 
@@ -562,12 +627,12 @@ fn named_account(
     Ok(local.unwrap_or(found))
 }
 
-/// `LookupAccountNameW` of `account_name`: the SID and `SID_NAME_USE` of what it names. `action` writes what the lookup
-/// was doing, for an error.
-fn lookup_account_name(account_name: &str, action: impl Fn() -> String) -> Result<(Sid, i32)> {
-    let wide_name = wide_null(account_name).map_err(|e| refused_input(action(), e))?;
+/// `LookupAccountNameW` of `account_name`: the SID and `SID_NAME_USE` of what it names. `subject` is what
+/// an error names.
+fn lookup_account_name(account_name: &str, subject: impl Fn() -> Subject) -> Result<(Sid, i32)> {
+    let wide_name = wide_null(account_name).map_err(|e| refused_input(subject(), LookupStep::Name, e))?;
     let mut use_ = 0;
-    let (bytes, _domain) = lookup_growing(&action, |sid, sid_len, domain, domain_len| {
+    let (bytes, _domain) = lookup_growing(&subject, LookupStep::Name, |sid, sid_len, domain, domain_len| {
         // SAFETY: `wide_name` is a valid null-terminated wide string; each buffer is null with a zero
         // length or has exactly the length passed beside it (bytes for the SID, units for the domain);
         // the length and `use_` out-params are valid lvalues.
@@ -583,8 +648,10 @@ fn lookup_account_name(account_name: &str, action: impl Fn() -> String) -> Resul
             )
         })
     })?;
-    let sid = whole_sid_prefix(bytes)
-        .ok_or_else(|| Error::os(action(), std::io::Error::other("the SID it wrote is not a whole SID")))?;
+    let sid = whole_sid_prefix(bytes).ok_or_else(|| {
+        let wrong = std::io::Error::other("the SID it wrote is not a whole SID");
+        Error::os(LookupStep::Name.action(&subject()), wrong)
+    })?;
     Ok((sid, use_))
 }
 
@@ -672,12 +739,11 @@ pub fn require_user_account(account: &str, written: Option<Written>) -> Result<U
         return Ok(UserAccount { sid, name });
     }
     Err(Error::AccountLookup {
-        detail: format!(
-            "{} is not a user account (it is {})",
-            subject(field, "account", value),
-            name_use_kind(use_)
-        ),
-        source: None,
+        what: AccountFault::NotAUser {
+            field,
+            value: value.to_owned(),
+            kind: name_use_kind(use_),
+        },
     })
 }
 

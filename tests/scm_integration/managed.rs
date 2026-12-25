@@ -1316,6 +1316,107 @@ fn real_account_gets_service_logon_right(#[fixture(scm_group)] _group: &Group) {
     let _ = mgr.stop(&target, Some(Budget::DEFAULT));
 }
 
+fn goetia_start(id: &str) -> support::cmd::Run {
+    support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", "start", id])
+}
+
+/// The program of a `protocol: native` service is the image SCM starts: it is removed after the install, and then
+/// replaced by a file that is no program.
+#[skuld::test]
+fn a_start_whose_image_is_gone_names_it(#[fixture(scm_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = dir.path().join("the program.exe");
+    std::fs::copy(support::current_exe_str(), &exe).expect("copy a program");
+    let mut fields = service_fields(conformance_mk(&id));
+    fields.protocol = Protocol::Native;
+    fields.common.command[0] = exe.to_str().expect("a UTF-8 path").to_owned();
+    let spec = ServiceSpec::new(fields).map(DaemonSpec::from).expect("a spec");
+    Scm::new().install(&spec, false).expect("install");
+    std::fs::remove_file(&exe).expect("remove the program");
+    let assert_says = |said: String| {
+        let failed = goetia_start(&id);
+        assert_eq!(failed.code, Some(1), "{failed}");
+        let line = format!("[ERROR] `{id}` did not start: {} {said}\n", exe.display());
+        assert!(failed.stderr.starts_with(&line), "{failed}");
+    };
+
+    assert_says("does not exist. (os error 2)".to_owned());
+
+    std::fs::write(&exe, "not a program").expect("write a file that is no program");
+    assert_says("is not a program this Windows can run. (os error 216)".to_owned());
+}
+
+/// A start that does not wait names the cause too, as does the start of a `restart` that does not. After that stop,
+/// which nobody waited for, where the service ended up is not established.
+#[skuld::test]
+fn a_request_whose_image_is_gone_names_it(#[fixture(scm_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = dir.path().join("the program.exe");
+    std::fs::copy(support::current_exe_str(), &exe).expect("copy a program");
+    let mut fields = service_fields(conformance_mk(&id));
+    fields.protocol = Protocol::Native;
+    fields.common.command[0] = exe.to_str().expect("a UTF-8 path").to_owned();
+    let spec = ServiceSpec::new(fields).map(DaemonSpec::from).expect("a spec");
+    Scm::new().install(&spec, false).expect("install");
+    std::fs::remove_file(&exe).expect("remove the program");
+    let request = |verb| support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", verb, &id, "--timeout", "0"]);
+    let refused = format!("ailed to start `{id}`: {} does not exist. (os error 2)", exe.display());
+
+    let started = request("start");
+    assert_eq!(started.code, Some(1), "{started}");
+    assert_eq!(
+        started.stderr.lines().next(),
+        Some(&*format!("[ERROR] F{refused}")),
+        "{started}"
+    );
+
+    let restarted = request("restart");
+    assert_eq!(restarted.code, Some(4), "{restarted}");
+    let first = restarted.stderr.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with(&format!("[ERROR] `{id}` was not restarted")),
+        "{restarted}"
+    );
+    assert!(first.ends_with(&format!(": f{refused}")), "{restarted}");
+}
+
+/// SCM refuses both logons with one code. Only an account that is gone is named, and the hint is about that.
+#[skuld::test]
+fn a_logon_refusal_tells_a_deleted_account_from_a_right_it_lacks(#[fixture(scm_group)] _group: &Group) {
+    let user = support::LocalUserGuard::create_random();
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let name = format!(r".\{}", user.name());
+    let output = Command::new(support::current_exe_str())
+        .args([INSTALL_AS, &id, &name])
+        .env("GOETIA_SERVICE_PASSWORD", support::LocalUserGuard::PASSWORD)
+        .output()
+        .expect("spawn the install-as-account helper");
+    assert!(output.status.success(), "{output:?}");
+
+    user.revoke("SeServiceLogonRight");
+    let refused = goetia_start(&id);
+    assert_eq!(refused.code, Some(1), "{refused}");
+    assert!(refused.stderr.contains("(os error 1069)"), "{refused}");
+    assert!(refused.stderr.contains("the password may be wrong"), "{refused}");
+    assert!(!refused.stderr.contains("was not found"), "{refused}");
+
+    drop(user);
+    let refused = goetia_start(&id);
+    assert_eq!(refused.code, Some(1), "{refused}");
+    let said = format!("user `{name}` was not found on this machine. (os error 1069)");
+    assert!(refused.stderr.contains(&said), "{refused}");
+    assert!(
+        refused.stderr.contains("Hint: If the account was deleted, create it"),
+        "{refused}"
+    );
+    assert!(!refused.stderr.contains("the password may be wrong"), "{refused}");
+}
+
 /// Each spelling of a real user installs its service, a change of the spelling alone being an update, and registers it
 /// for the user. An install that finds the service up to date reads no password and still grants the account
 /// `SeServiceLogonRight`, which a start under it needs.

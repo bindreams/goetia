@@ -1,10 +1,12 @@
 //! A thread that serves one share of work: made before the work exists and parked until handed it,
-//! or made at the point of use.
+//! or made at the point of use; and [`within`], which puts a deadline on work that takes none.
 
 use std::fmt;
 use std::io;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
+
+use crate::manager::budget::Deadline;
 
 /// A thread that serves one share of work, made in one of two ways.
 ///
@@ -73,6 +75,38 @@ impl<T: Send + 'static> Standby<T> {
             Err(_) => Err(item),
         }
     }
+}
+
+/// `ask`'s answer, or `TimedOut` once `deadline` has passed. What it asks takes no time limit (the open of a file, the
+/// lookup of an account), so it runs on a thread, which is left to end by itself when the system gives up. `what` says
+/// what the answer is waited for, as in "the file was read".
+pub(crate) fn within<T: Send + 'static>(
+    deadline: Deadline,
+    what: &str,
+    ask: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let ran_out = || io::Error::new(io::ErrorKind::TimedOut, format!("the wait ran out before {what}"));
+    let Some(remaining) = deadline.remaining() else {
+        return ask();
+    };
+    if remaining.is_zero() {
+        return Err(ran_out());
+    }
+    let (answer, answered) = mpsc::channel();
+    let asker = Standby::new("goetia timed look", move |()| {
+        // Nobody listens once the deadline has passed.
+        _ = answer.send(ask());
+    })?;
+    // A thread that is gone has dropped `answer`, which the wait sees.
+    _ = asker.hand(());
+    answered.recv_timeout(remaining).unwrap_or_else(|e| {
+        Err(match e {
+            RecvTimeoutError::Timeout => ran_out(),
+            RecvTimeoutError::Disconnected => io::Error::other(format!(
+                "the thread that was asked ended without an answer before {what}"
+            )),
+        })
+    })
 }
 
 /// Makes thread creation fail on demand, on this thread only, so the paths that must refuse to send

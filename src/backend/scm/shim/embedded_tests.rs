@@ -37,6 +37,17 @@ fn shim_file_refuses_what_is_not_a_shim_name() {
     }
 }
 
+#[skuld::test]
+fn a_shim_is_known_by_the_last_part_of_a_path() {
+    let shim = format!("goetia-shim-{SHIM_HEX}.exe");
+    for folder in ["", r"C:\Goetia\", "C:/Goetia/", r"C:/a b\"] {
+        assert_eq!(shim_name(&format!("{folder}{shim}")), Some(shim.as_str()), "{folder}");
+    }
+    for path in ["", r"C:\Goetia\", r"C:\Goetia\goetia.exe", &format!(r"C:\{shim}\x.exe")] {
+        assert_eq!(shim_name(path), None, "{path}");
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use std::cell::RefCell;

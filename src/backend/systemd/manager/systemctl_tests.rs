@@ -30,6 +30,15 @@ pub(in crate::backend::systemd::manager) fn booted() -> Host {
         offline: None,
         unbooted: false,
         chroot: None,
+        shares_mounts: true,
+    }
+}
+
+/// A booted host whose manager is in another mount namespace, or in one goetia cannot tell.
+pub(in crate::backend::systemd::manager) fn booted_elsewhere() -> Host {
+    Host {
+        shares_mounts: false,
+        ..booted()
     }
 }
 
@@ -2109,9 +2118,9 @@ fn only_a_mount_table_without_pid_1s_mount_at_root_is_evidence_of_a_chroot() {
 #[skuld::test]
 fn a_chroot_is_named_before_a_missing_run_systemd_system() {
     let unbooted_chroot = Host {
-        offline: None,
         unbooted: true,
         chroot: Some(Chroot::NoMount),
+        ..booted()
     };
     assert_eq!(unbooted_chroot.evidence(), Some(Evidence::Chroot(Chroot::NoMount)));
     let everything = Host {
@@ -2127,6 +2136,23 @@ fn this_host_has_a_manager_to_ask() {
     assert_eq!(Host::this().evidence(), None);
 }
 
+/// One namespace is one file. A read that failed, as PID 1's does for a caller that is not root, establishes nothing.
+#[skuld::test]
+fn a_mount_namespace_is_shared_only_where_both_were_read() {
+    let denied = || Err(std::io::Error::from_raw_os_error(libc::EACCES));
+    for (own, init, same) in [
+        (Ok((4, 7)), Ok((4, 7)), true),
+        (Ok((4, 7)), Ok((4, 8)), false),
+        (Ok((4, 7)), Ok((5, 7)), false),
+        (Ok((4, 7)), denied(), false),
+        (denied(), Ok((4, 7)), false),
+        (denied(), denied(), false),
+    ] {
+        let read = format!("{own:?}, {init:?}");
+        assert_eq!(same_namespace(own, init), same, "{read}");
+    }
+}
+
 /// `SYSTEMD_OFFLINE` is parsed as systemd's `parse_boolean` parses it, but only its true half is
 /// evidence: anything else — a false value, or one that does not parse — leaves the manager to be
 /// asked, and is not passed on to the `systemctl` that asks it ([`DENIED`]).
@@ -2135,16 +2161,14 @@ fn systemd_offline_is_evidence_only_when_true() {
     for value in ["1", "yes", "Y", "TRUE", "t", "on"] {
         let host = Host {
             offline: Some(value.to_string()),
-            unbooted: false,
-            chroot: None,
+            ..booted()
         };
         assert_eq!(host.evidence(), Some(Evidence::Offline(value.to_string())), "{value:?}");
     }
     for value in ["0", "no", "n", "false", "f", "off", "", "2", "maybe"] {
         let host = Host {
             offline: Some(value.to_string()),
-            unbooted: false,
-            chroot: None,
+            ..booted()
         };
         assert_eq!(host.evidence(), None, "{value:?}");
     }

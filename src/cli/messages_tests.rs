@@ -11,8 +11,11 @@ use crate::backend::scm::shim::sweep::image_of;
 use crate::backend::systemd::manager::unreadable_last_run;
 use crate::cli::ExitCode;
 use crate::error::error_tests::{exit_status, os};
-use crate::error::{KillProgress, LaunchEnd, MissingLogFolder, StartAccount, StartDoubt, kill_unconfirmed, within};
-use crate::manager::{Excerpt, LogTail, NoLog};
+use crate::error::{
+    AccountKey, Finding, KillProgress, LaunchEnd, MissingLogFolder, RefusalCode, StartAccount, StartDoubt,
+    kill_unconfirmed, within,
+};
+use crate::manager::{Excerpt, Exit, LogTail, NoLog};
 use crate::message::Styling;
 use crate::spec::Protocol;
 
@@ -226,6 +229,103 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
     ]
 }
 
+/// The starts whose cause goetia found: one whole line for each backend, with the code its manager gave.
+fn diagnosed_starts() -> Vec<(Error, &'static str)> {
+    let diagnosed = |finding, code, refusal| {
+        Box::new(Error::Diagnosed {
+            finding,
+            code,
+            refusal: Box::new(refusal),
+        })
+    };
+    let not_started = |said| Error::NotStarted {
+        id: "prometheus".to_string(),
+        account: StartAccount::Manager(said),
+    };
+    let exited = |code| RefusalCode::Exit(Exit::Code(code));
+    let win32 = |code| Error::RawOs {
+        os: std::io::Error::from_raw_os_error(code),
+    };
+    let job_failed = Error::command(
+        "systemctl start prometheus.service",
+        exit_status(1),
+        b"Job for prometheus.service failed.\n",
+    );
+    vec![
+        // systemd.
+        (
+            not_started(diagnosed(
+                Finding::NotExecutable {
+                    path: "/opt/prometheus/run".into(),
+                },
+                exited(203),
+                job_failed,
+            )),
+            "`prometheus` did not start: /opt/prometheus/run is not executable. (exit code 203)",
+        ),
+        // goetia-shim, whose record is the refusal.
+        (
+            not_started(diagnosed(
+                Finding::DirectoryMissing {
+                    path: r"C:\srv\prometheus".into(),
+                },
+                exited(267),
+                os("wait", "/p", "denied"),
+            )),
+            r"`prometheus` did not start: its `cwd` C:\srv\prometheus does not exist. (exit code 267)",
+        ),
+        // `StartServiceW`.
+        (
+            not_started(diagnosed(
+                Finding::ProgramMissing {
+                    path: r"C:\bin\prometheus.exe".into(),
+                },
+                RefusalCode::Os(2),
+                win32(2),
+            )),
+            r"`prometheus` did not start: C:\bin\prometheus.exe does not exist. (os error 2)",
+        ),
+        // One goetia does not wait for.
+        (
+            Error::os(
+                "start `prometheus`",
+                diagnosed(
+                    Finding::NotAProgram {
+                        path: r"C:\bin\prometheus.exe".into(),
+                    },
+                    RefusalCode::Os(216),
+                    win32(216),
+                ),
+            ),
+            r"Failed to start `prometheus`: C:\bin\prometheus.exe is not a program this Windows can run. (os error 216)",
+        ),
+        (
+            Error::ServiceLogonFailed {
+                service: "prometheus".to_string(),
+                source: diagnosed(
+                    Finding::AccountNotFound {
+                        account: AccountKey::Name(r".\metrics".to_string()),
+                    },
+                    RefusalCode::Os(1069),
+                    win32(1069),
+                ),
+            },
+            "Failed to start the service `prometheus`: user `.\\metrics` was not found on this machine. (os error 1069)\n\
+             Hint: If the account was deleted, create it, then uninstall the daemon and install it again. Or give the daemon \
+             another `user:` and install it.",
+        ),
+    ]
+}
+
+#[skuld::test]
+fn a_start_whose_cause_was_found_says_it_with_the_managers_code() {
+    for (e, message) in diagnosed_starts() {
+        let about = About::new("prometheus", Verb::Start);
+        assert_eq!(printed(Some(about), &e), format!("[ERROR] {message}\n"), "{e:?}");
+        assert_eq!(ExitCode::of(&e), ExitCode::Error, "{e:?}");
+    }
+}
+
 /// The starts launchd's record decides, as the daemon `prometheus`'s: how the whole message reads, and the exit code.
 fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
     let unconfirmed = |id: &str, doubt| Error::StartUnconfirmed {
@@ -241,9 +341,23 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
     };
     vec![
         (
-            unconfirmed("prometheus", StartDoubt::ExitCode78),
+            unconfirmed("prometheus", StartDoubt::ExitCode78 { finding: None }),
             "`prometheus` may not have started: its launch ended with exit code 78, which launchd also leaves when it \
              cannot run the program (a missing interpreter or `cwd`)",
+            ExitCode::Indeterminate,
+        ),
+        (
+            unconfirmed(
+                "prometheus",
+                StartDoubt::ExitCode78 {
+                    finding: Some(Finding::InterpreterMissing {
+                        program: "/opt/prometheus/run".into(),
+                        interpreter: "/opt/venv/bin/python".into(),
+                    }),
+                },
+            ),
+            "`prometheus` may not have started: /opt/prometheus/run names the interpreter /opt/venv/bin/python, which \
+             does not exist. (exit code 78)",
             ExitCode::Indeterminate,
         ),
         (
@@ -271,7 +385,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
         ),
         // About another daemon: a start that is open is not said to have failed.
         (
-            unconfirmed("x", StartDoubt::ExitCode78),
+            unconfirmed("x", StartDoubt::ExitCode78 { finding: None }),
             "`prometheus`: `x` may not have started: its launch ended with exit code 78, which launchd also leaves when \
              it cannot run the program (a missing interpreter or `cwd`)",
             ExitCode::Indeterminate,

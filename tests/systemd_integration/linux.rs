@@ -33,6 +33,8 @@ use crate::support::tasks::{mkfifo, status_until, task_status};
 #[cfg(feature = "cli")]
 use crate::support::wait;
 use crate::support::{self, Group, ServiceGuard, cmd, may_account_for, systemd_group};
+#[cfg(feature = "cli")]
+use crate::tasks::AccountGuard;
 
 /// Held by every test that reads or seeds hostile state in the shared `/etc/systemd/system`, and by
 /// every test that runs `daemon list` over it. While `list_does_not_hang_on_a_fifo_in_the_unit_directory`
@@ -1472,8 +1474,8 @@ fn a_unit_whose_executable_does_not_exist_fails_start(#[fixture(systemd_group)] 
     assert!(result.is_err(), "{result:?}");
 }
 
-/// A command with no execute bit never runs, so the reason is systemd's alone: it is shown under the error, and only
-/// what this start added. The same unit starts once the command can run.
+/// A command with no execute bit never runs: the error says so, with systemd's code, and what systemd said is under it,
+/// only what this start added. The same unit starts once the command can run.
 #[cfg(feature = "cli")]
 #[skuld::test]
 fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _group: &Group) {
@@ -1495,19 +1497,28 @@ fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _gr
     let goetia = env!("CARGO_BIN_EXE_goetia");
 
     let failed = [
-        cmd::run(
-            goetia,
-            &["daemon", "install", "--start", "--file", manifest.to_str().unwrap()],
+        (
+            "`--start`: ",
+            cmd::run(
+                goetia,
+                &["daemon", "install", "--start", "--file", manifest.to_str().unwrap()],
+            ),
         ),
-        cmd::run(goetia, &["daemon", "restart", guard.id()]),
+        (
+            "Stopped but failed to restart: ",
+            cmd::run(goetia, &["daemon", "restart", guard.id()]),
+        ),
     ];
-    for run in failed {
+    for (lead, run) in failed {
         assert_eq!(run.code, Some(1), "{run}");
         let header = format!("last lines of the journal for {id}.service since the start:\n");
         let (error, block) = run.stderr.split_once(&header).unwrap_or_else(|| panic!("{run}"));
-        assert!(
-            error.contains(&format!("`{id}` did not start: "))
-                && error.contains(&format!("Job for {id}.service failed")),
+        assert_eq!(
+            error,
+            format!(
+                "[ERROR] {lead}`{id}` did not start: {} is not executable. (exit code 203)\n    ",
+                command.display()
+            ),
             "{run}"
         );
         assert!(block.contains("status=203/EXEC"), "{run}");
@@ -1524,6 +1535,286 @@ fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _gr
     let started = cmd::run(goetia, &["daemon", "start", guard.id()]).expect_ok();
     assert_eq!(started.stdout, format!("{id}: started\n"));
     assert_eq!(started.stderr, "");
+}
+
+/// Installs a service that runs `command` with the manifest's lines `more`, and does not start it.
+#[cfg(feature = "cli")]
+fn install_with(id: &str, dir: &Path, command: &Path, more: &str) {
+    let manifest = dir.join("goetia.yaml");
+    fs::write(
+        &manifest,
+        format!(
+            "id: {id}\ncommand: ['{}', infinity]\n{more}",
+            command.display().to_string().replace('$', "$$")
+        ),
+    )
+    .expect("write the manifest");
+    cmd::run(
+        env!("CARGO_BIN_EXE_goetia"),
+        &["daemon", "install", "--file", manifest.to_str().unwrap()],
+    )
+    .expect_ok();
+}
+
+#[cfg(feature = "cli")]
+fn start_of(id: &str) -> cmd::Run {
+    cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", "start", id])
+}
+
+/// Exit `1` with `said` as the whole of the error's first line, and systemd's `status` in the journal's lines under it.
+#[cfg(feature = "cli")]
+#[track_caller]
+fn assert_not_started(run: &cmd::Run, id: &str, said: &str, status: &str) {
+    assert_eq!(run.code, Some(1), "{run}");
+    let (error, under) = run.stderr.split_once('\n').unwrap_or_else(|| panic!("{run}"));
+    assert_eq!(error, format!("[ERROR] `{id}` did not start: {said}"), "{run}");
+    assert!(under.contains(&format!("status={status}")), "{run}");
+}
+
+/// The account is deleted after the install. It is made again, and the same unit starts.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_start_whose_account_is_gone_names_it(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let account = AccountGuard::new(&[]);
+    let name = account.name.clone();
+    install_with(&id, dir.path(), Path::new("/bin/sleep"), &format!("user: {name}\n"));
+    drop(account);
+
+    assert_not_started(
+        &start_of(guard.id()),
+        &id,
+        &format!("user `{name}` was not found on this machine. (exit code 217)"),
+        "217/USER",
+    );
+
+    let _again = AccountGuard::named(name, &[]);
+    start_of(guard.id()).expect_ok();
+    cmd::run("systemctl", &["stop", &format!("{id}.service")]).expect_ok();
+}
+
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_start_whose_cwd_is_gone_names_it(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().join("work here");
+    fs::create_dir(&cwd).expect("make the cwd");
+    install_with(
+        &id,
+        dir.path(),
+        Path::new("/bin/sleep"),
+        &format!("cwd: '{}'\n", cwd.display()),
+    );
+    fs::remove_dir(&cwd).expect("remove the cwd");
+
+    assert_not_started(
+        &start_of(guard.id()),
+        &id,
+        &format!("its `cwd` {} does not exist. (exit code 200)", cwd.display()),
+        "200/CHDIR",
+    );
+
+    fs::write(&cwd, "").expect("put a file there");
+    assert_not_started(
+        &start_of(guard.id()),
+        &id,
+        &format!("its `cwd` {} is not a directory. (exit code 200)", cwd.display()),
+        "200/CHDIR",
+    );
+
+    fs::remove_file(&cwd).expect("remove the file");
+    fs::create_dir(&cwd).expect("make the cwd again");
+    start_of(guard.id()).expect_ok();
+}
+
+/// The program's path has a space in it, and a `$`, which a unit file needs written in another way.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_command_whose_interpreter_is_missing_names_it(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let program = dir.path().join("pro $gram");
+    let write = |interpreter: &str| {
+        fs::write(&program, format!("#!{interpreter}\nexec sleep infinity\n")).expect("write the program");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("chmod the program");
+    };
+    install_with(&id, dir.path(), &program, "");
+
+    assert_not_started(
+        &start_of(guard.id()),
+        &id,
+        &format!("{} does not exist. (exit code 203)", program.display()),
+        "203/EXEC",
+    );
+
+    write("/nonexistent/sh -e");
+    assert_not_started(
+        &start_of(guard.id()),
+        &id,
+        &format!(
+            "{} names the interpreter /nonexistent/sh, which does not exist. (exit code 203)",
+            program.display()
+        ),
+        "203/EXEC",
+    );
+
+    write("/bin/sh");
+    start_of(guard.id()).expect_ok();
+}
+
+/// Drop-ins after which goetia cannot blame the spec's path: another program, another tree, an `ExecStartPost=`, or
+/// anything else. The spec's program is missing, and the error is still systemd's own.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_drop_ins_program_is_not_blamed_on_the_spec(#[fixture(systemd_group)] _group: &Group) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let program = dir.path().join("program");
+    for dropin in [
+        "[Service]\nExecStart=\nExecStart=/nonexistent/of-the-drop-in\n".to_string(),
+        format!("[Service]\nRootDirectory={}\n", dir.path().display()),
+        // The spec's program is what systemd runs here, and could have run and ended with the code itself.
+        "[Service]\nExecStartPost=/bin/true\n".to_string(),
+        // Something else is at the spec's path in the service's tree.
+        format!("[Service]\nTemporaryFileSystem={}\n", dir.path().display()),
+        "[Service]\nEnvironment=OTHER=1\n".to_string(),
+    ] {
+        let id = support::random_test_id();
+        let guard = ServiceGuard::new(&id);
+        install_with(&id, dir.path(), &program, "");
+        write_dropin_text(&id, &dropin);
+
+        assert_names_no_cause(&start_of(guard.id()), &id, "203/EXEC");
+    }
+}
+
+/// The error of a failed start is systemd's own, over its `status`.
+#[cfg(feature = "cli")]
+#[track_caller]
+fn assert_names_no_cause(run: &cmd::Run, id: &str, status: &str) {
+    assert_eq!(run.code, Some(1), "{run}");
+    assert!(run.stderr.contains(&format!("Job for {id}.service failed")), "{run}");
+    assert!(run.stderr.contains(&format!("status={status}")), "{run}");
+    assert!(!run.stderr.contains("does not exist"), "{run}");
+    assert!(!run.stderr.contains("was not found"), "{run}");
+}
+
+/// Fedora ships such a drop-in. It applies to every service of the host for as long as it is there.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_drop_in_a_package_ships_for_every_service_keeps_the_cause(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let program = dir.path().join("program");
+    install_with(&id, dir.path(), &program, "");
+    let packaged = PathBuf::from("/usr/lib/systemd/system/service.d");
+    // `create_dir` is atomic, so the guard is of a directory this test made.
+    let _made = fs::create_dir(&packaged).ok().map(|()| DirGuard::new(packaged.clone()));
+    let dropin = packaged.join(format!("10-{id}.conf"));
+    let _dropin = FileGuard::new(dropin.clone());
+    fs::write(&dropin, "[Service]\nTimeoutStopFailureMode=abort\n").expect("write the drop-in");
+    cmd::run("systemctl", &["daemon-reload"]).expect_ok();
+    let shown = cmd::run(
+        "systemctl",
+        &["show", "--property=DropInPaths", &format!("{id}.service")],
+    );
+    assert!(shown.stdout.contains(dropin.to_str().unwrap()), "{shown}");
+
+    assert_not_started(
+        &start_of(guard.id()),
+        &id,
+        &format!("{} does not exist. (exit code 203)", program.display()),
+        "203/EXEC",
+    );
+}
+
+/// The unit file is edited and not reloaded: systemd runs the old text.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_file_that_is_not_reloaded_names_no_cause(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    install_with(&id, dir.path(), &dir.path().join("program"), "");
+    // A failed unit stays loaded, with the text it was loaded from.
+    start_of(guard.id());
+    let path = unit_path(guard.id());
+    let text = fs::read_to_string(&path).expect("read the unit");
+    let text = text.replacen("[Service]\n", "[Service]\nMemoryMax=8G\n", 1);
+    fs::write(&path, text).expect("edit the unit");
+
+    assert_names_no_cause(&start_of(guard.id()), &id, "203/EXEC");
+}
+
+/// goetia in a mount namespace of its own: what it sees at a path can be another thing than systemd does.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn a_goetia_in_another_mount_namespace_names_no_cause(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    install_with(&id, dir.path(), &dir.path().join("program"), "");
+
+    let run = cmd::run(
+        "unshare",
+        &[
+            "--mount",
+            "--propagation",
+            "private",
+            env!("CARGO_BIN_EXE_goetia"),
+            "daemon",
+            "start",
+            guard.id(),
+        ],
+    );
+
+    assert_names_no_cause(&run, &id, "203/EXEC");
+}
+
+/// `getent` asks where systemd asks, so the account is said to be missing only where `getent` ran and found none: not
+/// where it finds one that is not in `/etc/passwd`, fails in another way, or is not there.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn an_account_is_missing_only_where_getent_finds_none(#[fixture(systemd_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let guard = ServiceGuard::new(&id);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let account = AccountGuard::new(&[]);
+    let name = account.name.clone();
+    install_with(&id, dir.path(), Path::new("/bin/sleep"), &format!("user: {name}\n"));
+    drop(account);
+    let start = ["daemon", "start", guard.id()];
+    for before in ["exit 0", "exit 1", "exit 3"] {
+        let stand_in = tempfile::tempdir().expect("tempdir");
+        let said = cmd::run_command(&mut goetia_logging(stand_in.path(), "getent", before, &start));
+        assert_names_no_cause(&said, &id, "217/USER");
+    }
+
+    let without = tempfile::tempdir().expect("tempdir");
+    for program in ["systemctl", "journalctl"] {
+        std::os::unix::fs::symlink(Path::new("/usr/bin").join(program), without.path().join(program))
+            .expect("link the program");
+    }
+    let mut goetia = Command::new(env!("CARGO_BIN_EXE_goetia"));
+    let said = cmd::run_command(goetia.args(start).env("PATH", without.path()));
+    assert_names_no_cause(&said, &id, "217/USER");
+
+    // The real one.
+    let asked = tempfile::tempdir().expect("tempdir");
+    let said = cmd::run_command(&mut goetia_logging(asked.path(), "getent", ":", &start));
+    assert_not_started(
+        &said,
+        &id,
+        &format!("user `{name}` was not found on this machine. (exit code 217)"),
+        "217/USER",
+    );
+    let log = fs::read_to_string(asked.path().join("log")).expect("read the log");
+    assert_eq!(log, format!("passwd -- {name}\n"));
 }
 
 /// systemd tries a unit with `Restart=` again by itself, before a start that is asked for and after it. Only the lines

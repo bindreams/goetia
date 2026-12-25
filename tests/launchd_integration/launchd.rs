@@ -1475,6 +1475,20 @@ fn assert_did_not_start(run: &cmd::Run, id: &str, account: &str) {
     assert!(!run.stderr.contains("last lines of"), "{run}");
 }
 
+/// Exit `4`, with what is missing: a program can exit with 78 too.
+#[cfg(feature = "cli")]
+#[track_caller]
+fn assert_may_not_have_started(run: &cmd::Run, id: &str, missing: &str) {
+    assert_eq!(run.code, Some(4), "{run}");
+    assert!(
+        run.stderr
+            .contains(&format!("`{id}` may not have started: {missing}. (exit code 78)")),
+        "{run}"
+    );
+    assert!(!run.stderr.contains("launchd keeps no output"), "{run}");
+    assert!(!run.stderr.contains("last lines of"), "{run}");
+}
+
 #[cfg(feature = "cli")]
 #[track_caller]
 fn assert_starts(id: &str) {
@@ -1535,37 +1549,36 @@ fn a_command_that_is_missing_shows_why(#[fixture(launchd_group)] _group: &Group)
     }
 }
 
-/// Exit `4`, with what the launch left: launchd's own code for a launch that could not run the program, which a
-/// program can give too.
 #[cfg(feature = "cli")]
-#[track_caller]
-fn assert_may_not_have_started(run: &cmd::Run, id: &str) {
-    assert_eq!(run.code, Some(4), "{run}");
-    let said = format!(
-        "`{id}` may not have started: its launch ended with exit code 78, which launchd also leaves when it cannot \
-         run the program (a missing interpreter or `cwd`)"
-    );
-    assert!(run.stderr.contains(&said), "{run}");
+fn interpreter_is_missing(program: &Program) -> String {
+    format!(
+        "{} names the interpreter /nonexistent/sh, which does not exist",
+        program.path.display()
+    )
 }
 
-/// launchd holds nothing back here: the launch itself fails. A regression that waits for more than its end hangs
-/// this test.
+/// launchd holds nothing back here: the launch itself fails, and what is missing is goetia's to find. A regression that
+/// waits for more than its end hangs this test.
 #[cfg(feature = "cli")]
 #[skuld::test]
-fn a_command_whose_interpreter_is_missing_may_not_have_started(#[fixture(launchd_group)] _group: &Group) {
+fn a_command_whose_interpreter_is_missing_shows_why(#[fixture(launchd_group)] _group: &Group) {
     for restart in ["never", "on-failure", "always"] {
         let program = Program::missing();
         program.put("/nonexistent/sh", 0o755);
         let id = support::random_test_id();
         let _guard = Guard(Id::try_from(id.clone()).unwrap());
 
-        assert_may_not_have_started(&install_and_start(&id, &program, restart, &["--no-timeout"]), &id);
+        assert_may_not_have_started(
+            &install_and_start(&id, &program, restart, &["--no-timeout"]),
+            &id,
+            &interpreter_is_missing(&program),
+        );
     }
 }
 
 #[cfg(feature = "cli")]
 #[skuld::test]
-fn a_start_whose_cwd_is_gone_may_not_have_started(#[fixture(launchd_group)] _group: &Group) {
+fn a_start_whose_cwd_is_gone_shows_why(#[fixture(launchd_group)] _group: &Group) {
     for restart in [Restart::Never, Restart::OnFailure, Restart::Always] {
         let cwd = tempfile::tempdir().expect("tempdir");
         let id = support::random_test_id();
@@ -1574,9 +1587,14 @@ fn a_start_whose_cwd_is_gone_may_not_have_started(#[fixture(launchd_group)] _gro
         fields.restart = restart;
         let spec = ServiceSpec::new(fields).map(DaemonSpec::from).unwrap();
         let _guard = Guard::install(&Launchd::new(), &spec);
+        let path = cwd.path().display().to_string();
         cwd.close().expect("remove the cwd");
 
-        assert_may_not_have_started(&goetia(&["start", &id, "--no-timeout"]), &id);
+        assert_may_not_have_started(
+            &goetia(&["start", &id, "--no-timeout"]),
+            &id,
+            &format!("its `cwd` {path} does not exist"),
+        );
     }
 }
 
@@ -1593,7 +1611,11 @@ fn a_start_is_not_told_by_the_end_of_a_run_before_it(#[fixture(launchd_group)] _
     support::wait::until(|| print_field(&print_job(&id).stdout, "last exit code = ") == Some("3"));
 
     program.put("/nonexistent/sh", 0o755);
-    assert_may_not_have_started(&goetia(&["start", &id, "--no-timeout"]), &id);
+    assert_may_not_have_started(
+        &goetia(&["start", &id, "--no-timeout"]),
+        &id,
+        &interpreter_is_missing(&program),
+    );
 }
 
 /// The plist of a user who has been deleted since `install`, as `list_reports_a_deleted_user_as_ours_unusable`

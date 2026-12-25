@@ -5,11 +5,12 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant, OwnFolderKind, PromptAbsence,
-    PutBackFound, RunReading, SharedError, StartAccount, StartDoubt, VersionReading,
+    AccountFault, AccountKey, BoxError, Error, Finding, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant,
+    OwnFolderKind, PromptAbsence, PutBackFound, RefusalCode, RunReading, SharedError, StartAccount, StartDoubt,
+    VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
-use crate::manager::LogTail;
+use crate::manager::{Exit, LogTail};
 use crate::spec::DaemonKind;
 
 #[skuld::test]
@@ -155,10 +156,8 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             command: String::new(),
             source: std::io::Error::other("x").into(),
         },
-        Error::AccountLookup {
-            detail: String::new(),
-            source: None,
-        },
+        Error::no_account(AccountKey::Uid(1)),
+        diagnosed(RefusalCode::Os(2), not_installed()),
         Error::StartJudgedWithoutBlob {
             id: "x".to_string(),
             judged_as: crate::spec::Protocol::Native,
@@ -840,6 +839,8 @@ fn every_variant_written_from_its_pieces_is_classified_and_renders_as_them() {
             id: "x".to_string(),
             account: StartAccount::Manager(boxed(not_installed())),
         },
+        diagnosed(RefusalCode::Os(2), not_installed()),
+        Error::no_account(AccountKey::Uid(1)),
         Error::WithLogTail {
             log: LogTail::default(),
             failed: boxed(not_installed()),
@@ -1095,7 +1096,7 @@ fn report_of_a_start_whose_state_is_not_established() {
     }
     let cannot_tell = Error::StartUnconfirmed {
         id: id(),
-        doubt: StartDoubt::ExitCode78,
+        doubt: StartDoubt::ExitCode78 { finding: None },
     };
     let unreadable = Error::StartUnconfirmed {
         id: id(),
@@ -1271,7 +1272,25 @@ fn report_of_a_rejected_password_names_what_works() {
         service: "frpc".to_owned(),
         source: source("logon failure"),
     };
+    let no_account = Error::ServiceLogonFailed {
+        service: "frpc".to_owned(),
+        source: Box::new(Error::Diagnosed {
+            finding: Finding::AccountNotFound {
+                account: AccountKey::Name("ghost".to_owned()),
+            },
+            code: RefusalCode::Os(1069),
+            refusal: Box::new(Error::RawOs {
+                os: std::io::Error::from_raw_os_error(1069),
+            }),
+        }),
+    };
     for (rejected, said) in [
+        (
+            no_account,
+            "failed to start the service `frpc`: user `ghost` was not found on this machine. (os error 1069). If the \
+             account was deleted, create it, then uninstall the daemon and install it again. Or give the daemon another \
+             `user:` and install it",
+        ),
         (
             task,
             "failed to register the task `nightly`: wrong password. The account rejected the password. If the \
@@ -1829,19 +1848,93 @@ fn report_of_an_unestablished_restart_ends_in_the_refusal() {
 }
 
 #[skuld::test]
-fn report_of_an_account_lookup_ends_in_its_cause_when_it_has_one() {
-    let e = |source: Option<BoxError>| Error::AccountLookup {
-        detail: "look up user `bob`".to_string(),
-        source,
+fn an_account_lookup_that_failed_gives_its_cause_as_the_source() {
+    let e = Error::AccountLookup {
+        what: AccountFault::LookupFailed {
+            account: AccountKey::Name("bob".to_string()),
+            source: std::io::Error::other("EPERM").into(),
+        },
     };
-    assert_eq!(
-        e(Some(std::io::Error::other("EPERM").into())).report().to_string(),
-        "account lookup failed: look up user `bob`: EPERM"
-    );
-    assert_eq!(
-        e(None).report().to_string(),
-        "account lookup failed: look up user `bob`"
-    );
+    assert_eq!(e.to_string(), "could not look up user `bob`");
+    assert_eq!(e.report().to_string(), "could not look up user `bob`: EPERM");
+    let source = std::error::Error::source(&e).expect("the lookup's own error");
+    assert_eq!(source.to_string(), "EPERM");
+
+    // The code of this one is in the message.
+    let e = Error::AccountLookup {
+        what: AccountFault::NotFound {
+            account: AccountKey::Name("bob".to_string()),
+            refusal: Some(std::io::Error::from_raw_os_error(1332)),
+        },
+    };
+    assert!(std::error::Error::source(&e).is_none());
+    assert_eq!(e.raw_os_error(), Some(1332));
+}
+
+/// `refusal`, for which goetia found that the program does not exist.
+fn diagnosed(code: RefusalCode, refusal: Error) -> Error {
+    Error::Diagnosed {
+        finding: Finding::ProgramMissing {
+            path: PathBuf::from("/opt/x"),
+        },
+        code,
+        refusal: Box::new(refusal),
+    }
+}
+
+/// A finding takes the place of the refusal's text, its hints and its stderr, and of nothing else.
+#[skuld::test]
+fn a_finding_keeps_the_refusals_code_and_exit_code() {
+    let command = || Error::Command {
+        command: "systemctl start x".to_string(),
+        status: exit_status(1),
+        stderr: "Job for x.service failed.\n".to_string(),
+    };
+    for (code, refusal, os_error, said) in [
+        (
+            RefusalCode::Os(2),
+            Error::RawOs {
+                os: std::io::Error::from_raw_os_error(2),
+            },
+            Some(2),
+            "/opt/x does not exist. (os error 2)",
+        ),
+        (
+            RefusalCode::Exit(Exit::Code(203)),
+            command(),
+            None,
+            "/opt/x does not exist. (exit code 203)",
+        ),
+        // The shim's code is said, and not one of the OS that the refusal has too.
+        (
+            RefusalCode::Exit(Exit::Code(267)),
+            Error::RawOs {
+                os: std::io::Error::from_raw_os_error(5),
+            },
+            Some(5),
+            "/opt/x does not exist. (exit code 267)",
+        ),
+        (
+            RefusalCode::Exit(Exit::Code(203)),
+            undetermined("re-run as root"),
+            None,
+            "/opt/x does not exist. (exit code 203)",
+        ),
+    ] {
+        let e = diagnosed(code, refusal);
+        assert_eq!(e.report().to_string(), said);
+        assert_eq!(e.to_string(), said);
+        assert_eq!(e.raw_os_error(), os_error, "{e:?}");
+        assert!(matches!(e.cause(), Error::Diagnosed { .. }), "{e:?}");
+
+        let failed = Error::NotStarted {
+            id: id(),
+            account: StartAccount::Manager(Box::new(e)),
+        };
+        assert_eq!(failed.report().to_string(), format!("`x` did not start: {said}"));
+        assert_eq!(failed.raw_os_error(), os_error, "{failed:?}");
+        assert!(!failed.is_indeterminate());
+    }
 }
 
 #[skuld::test]

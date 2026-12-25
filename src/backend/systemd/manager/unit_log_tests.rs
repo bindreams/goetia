@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::super::journal::fake::{Fake, Log};
-use super::super::journal::{Journalctl, RESTART_SCHEDULED, RotationCheck, STARTING};
+use super::super::journal::{Journalctl, MAIN_PROCESS_EXITED, RESTART_SCHEDULED, RotationCheck, STARTING};
 use super::super::systemctl::systemctl_tests::{gate_then, job_of_the_gate};
 use super::super::task::task_tests::{fragment, manager, service_spec};
 use super::*;
@@ -28,7 +28,7 @@ fn unbounded() -> Deadline {
 
 /// What `journal` has of the start.
 fn found(journal: &Fake) -> Excerpt {
-    failed_start(journal, "x", job_of_the_gate(7), unbounded())
+    failed_start(journal, "x", job_of_the_gate(7), unbounded()).log
 }
 
 /// An entry of systemd's own that says `message`, as the journal of 255 holds it.
@@ -43,7 +43,7 @@ fn of_the_manager(message: &str, fields: &[(&str, &str)]) -> Entry {
 }
 
 /// systemd begins the run `run` for the job `job`. Its cursor is its message.
-fn starting(message: &str, job: &str, run: &str) -> Entry {
+pub(in crate::backend::systemd::manager) fn starting(message: &str, job: &str, run: &str) -> Entry {
     of_the_manager(
         message,
         &[
@@ -69,7 +69,7 @@ fn ended(message: &str, id: &str, job: &str, result: &str) -> Entry {
     )
 }
 
-fn failed(message: &str) -> Entry {
+pub(in crate::backend::systemd::manager) fn failed(message: &str) -> Entry {
     ended(message, START_FAILED, "7", "failed")
 }
 
@@ -357,12 +357,127 @@ fn journalctl_is_asked_for_the_job_and_then_for_the_unit() {
     );
 
     assert_eq!(
-        text_of(failed_start(&journal, "x", job_of_the_gate(7), unbounded())),
+        text_of(failed_start(&journal, "x", job_of_the_gate(7), unbounded()).log),
         [
             "unknown[1]: -a -o json --no-pager --system -f -n all -b UNIT=x.service JOB_ID=7 _PID=1",
             "unknown: -a -o json --no-pager --after-cursor=c --unit=x.service",
         ]
     );
+}
+
+/// "Main process exited" and "Control process exited", which have one id: the process that ran `command` in the run
+/// `run` ended with `status`.
+pub(in crate::backend::systemd::manager) fn exited_with(run: &str, command: &str, status: &str) -> Entry {
+    of_the_manager(
+        "exited",
+        &[
+            ("MESSAGE_ID", MAIN_PROCESS_EXITED),
+            ("INVOCATION_ID", run),
+            ("COMMAND", command),
+            ("EXIT_CODE", "exited"),
+            ("EXIT_STATUS", status),
+        ],
+    )
+}
+
+/// systemd tries a unit again by itself, and each try can fail with another code.
+#[skuld::test]
+fn the_exit_is_of_the_start_asked_for() {
+    let scheduled = || of_the_manager("scheduled", &[("MESSAGE_ID", RESTART_SCHEDULED)]);
+    let killed = || {
+        of_the_manager(
+            "killed",
+            &[
+                ("MESSAGE_ID", MAIN_PROCESS_EXITED),
+                ("INVOCATION_ID", "ours"),
+                ("COMMAND", "ExecStart"),
+                ("EXIT_CODE", "killed"),
+                ("EXIT_STATUS", "9"),
+            ],
+        )
+    };
+    let main = |status| exited_with("ours", "ExecStart", status);
+    for (what, entries, exit) in [
+        ("its own", vec![main("203"), failed("failed")], Some(Exit::Code(203))),
+        ("a signal", vec![killed(), failed("failed")], Some(Exit::Signal(9))),
+        (
+            "a later try's",
+            vec![
+                main("203"),
+                failed("failed"),
+                scheduled(),
+                starting("again", "9", "next"),
+                exited_with("next", "ExecStart", "200"),
+            ],
+            Some(Exit::Code(203)),
+        ),
+        (
+            "a later try's alone",
+            vec![
+                failed("failed"),
+                scheduled(),
+                starting("again", "9", "next"),
+                exited_with("next", "ExecStart", "200"),
+            ],
+            None,
+        ),
+        (
+            "an earlier run's, stored late",
+            vec![exited_with("older", "ExecStart", "200"), main("203"), failed("failed")],
+            Some(Exit::Code(203)),
+        ),
+        (
+            "a drop-in's command's",
+            vec![exited_with("ours", "ExecStartPre", "203"), failed("failed")],
+            None,
+        ),
+        (
+            "a drop-in's command's, after its own",
+            vec![
+                main("217"),
+                exited_with("ours", "ExecStopPost", "203"),
+                failed("failed"),
+            ],
+            Some(Exit::Code(217)),
+        ),
+        (
+            "none that can be read",
+            vec![exited_with("ours", "ExecStart", "?"), failed("failed")],
+            None,
+        ),
+        ("none", vec![failed("failed")], None),
+    ] {
+        let journal = no_journal()
+            .follows(vec![starting("starting", "7", "ours"), failed("failed")])
+            .then_reads(entries);
+        let found = failed_start(&journal, "x", job_of_the_gate(7), unbounded());
+        assert_eq!(found.exit, exit, "{what}");
+    }
+
+    let forged = Entry::of(&[
+        ("_PID", "7"),
+        ("MESSAGE_ID", MAIN_PROCESS_EXITED),
+        ("INVOCATION_ID", "ours"),
+        ("COMMAND", "ExecStart"),
+        ("EXIT_CODE", "exited"),
+        ("EXIT_STATUS", "203"),
+    ]);
+    for (what, journal) in [
+        (
+            "written by a program",
+            no_journal()
+                .follows(vec![starting("starting", "7", "ours"), failed("failed")])
+                .then_reads(vec![forged, failed("failed")]),
+        ),
+        (
+            "a start with no Starting entry",
+            no_journal().follows_then_fails(vec![failed("failed")]),
+        ),
+        ("a journal that cannot be read", no_journal().follow_fails()),
+    ] {
+        let found = failed_start(&journal, "x", job_of_the_gate(7), unbounded());
+        assert_eq!(found.exit, None, "{what}");
+    }
 }
 
 // How a line is shown =================================================================================================
@@ -479,7 +594,8 @@ fn a_journal_that_does_not_show_the_end_in_time_is_unread() {
             "x",
             job_of_the_gate(7),
             Budget::Bounded(Duration::from_millis(50)).start(),
-        );
+        )
+        .log;
 
         let Excerpt::Unread { error, .. } = excerpt else {
             panic!("{script}: {excerpt:?}");
@@ -517,7 +633,7 @@ fn the_wait_for_the_journal_ends_with_the_verbs_and_after_ten_seconds() {
         let journal = no_journal()
             .follows(vec![starting("starting", "7", "ours"), failed("failed")])
             .then_reads(vec![failed("failed")]);
-        lines_of(failed_start(&journal, "x", job_of_the_gate(7), deadline));
+        lines_of(failed_start(&journal, "x", job_of_the_gate(7), deadline).log);
         journal.deadlines()
     };
     let soon = Budget::Bounded(Duration::from_secs(5)).start();
