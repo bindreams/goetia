@@ -71,6 +71,8 @@ struct FakeScm {
     drifts: Vec<(usize, QueriedState)>,
     /// Whether [`Self::starting_in`] made this a model of SCM that queues a fresh arm's delivery.
     modelled: bool,
+    /// Whether [`Self::marked_after_a_registration`] made SCM silent about the state current at an arm.
+    silent_at_arm: bool,
     /// The notification a fresh `arm` queued for the state current at the time: delivered by the next
     /// `wait_callback` whatever the service has done since, as SCM's APC is.
     at_once: Option<Observed>,
@@ -122,6 +124,7 @@ impl FakeScm {
             deliveries: 0,
             drifts: vec![],
             modelled: false,
+            silent_at_arm: false,
             at_once: None,
             shifts: vec![],
             refusing: &[],
@@ -137,6 +140,14 @@ impl FakeScm {
     fn starting_in(mut self, state: QueriedState) -> Self {
         self.state = Some(state);
         self.modelled = true;
+        self
+    }
+
+    /// The service was marked for deletion after a registration was made on it: SCM accepts every later
+    /// `arm` and delivers nothing for the state current at it, a fresh handle's first one included
+    /// (measured). Changes after the arm are delivered.
+    fn marked_after_a_registration(mut self) -> Self {
+        self.silent_at_arm = true;
         self
     }
 
@@ -207,7 +218,7 @@ impl FakeScm {
     /// Not applied before the first notification, when the state is not scripted.
     fn assert_something_can_fire(&self) {
         let Some(state) = self.state else { return };
-        let fires_now = self.fresh_arm && self.mask.contains(&state);
+        let fires_now = self.fresh_arm && !self.silent_at_arm && self.mask.contains(&state);
         let fires_later = match self.waits.front() {
             Some(Some(observed)) => self.mask_admits(*observed),
             Some(None) => true,
@@ -219,7 +230,7 @@ impl FakeScm {
         let mask = self.mask;
         if mask.contains(&state) {
             panic!(
-                "lost wake-up: state {state:?} in mask {mask:?} was current at a same-handle re-arm, which does not fire, and nothing is scripted to change it"
+                "lost wake-up: state {state:?} in mask {mask:?} was current at an arm that does not fire for it, and nothing is scripted to change it"
             );
         }
         panic!("lost wake-up: state {state:?} outside mask {mask:?}");
@@ -299,9 +310,6 @@ impl FakeScm {
         self.log.iter().filter(|step| step.starts_with("arm_")).count()
     }
 
-    /// The status SCM would report now, from the model: the state, with `SERVICE_ACCEPT_STOP` in
-    /// `RUNNING` and `PAUSED`, and the record and wait hint a delivered `Stopped` carries. Before the
-    /// first notification the state is not scripted, and the first arm's caller does not read it.
     /// The status [`ScmActor::arm`] returns: the service's, or the scripted answer of a service not
     /// yet modelled.
     fn status_at_arm(&self) -> QueriedStatus {
@@ -311,8 +319,12 @@ impl FakeScm {
         }
     }
 
+    /// The status SCM would report now, from the model: the state, with `SERVICE_ACCEPT_STOP` in
+    /// `RUNNING` and `PAUSED`, and the record and wait hint a delivered `Stopped` carries.
     fn model_status(&self) -> QueriedStatus {
-        let state = self.state.unwrap_or(QueriedState::Stopped);
+        let state = self
+            .state
+            .expect("FakeScm: the state the service is in was not stated; see `starting_in`");
         QueriedStatus {
             state,
             accepts_stop: matches!(state, QueriedState::Running | QueriedState::Paused) && !self.stop_withdrawn,
@@ -379,7 +391,7 @@ impl ScmActor for FakeScm {
             return Ok(Armed::Unwatchable(status));
         }
         self.armed = true;
-        if let (true, true, Some(state)) = (self.modelled, self.fresh_arm, registered)
+        if let (true, true, Some(state)) = (self.modelled && !self.silent_at_arm, self.fresh_arm, registered)
             && self.mask.contains(&state)
         {
             self.at_once = Some(observed_in(state));
@@ -1330,6 +1342,7 @@ fn a_stop_whose_service_stopped_before_the_re_arm_is_confirmed_by_the_read() {
 #[skuld::test]
 fn uninstalls_stop_wait_also_reads_after_its_re_arm() {
     let mut fake = FakeScm::new([Some(Observed::Running), Some(Observed::Pending)])
+        .starting_in(QueriedState::StartPending)
         .stop_replies([StopReply::Ok])
         .drifting_after(2, QueriedState::Running);
     let err = settle_and_stop(&mut fake, unbounded()).unwrap_err().to_string();
@@ -1397,12 +1410,52 @@ fn holding(fake: &mut FakeScm) -> io::Result<()> {
     Ok(())
 }
 
+/// SCM accepts an arm on a service marked for deletion after an earlier registration and never delivers
+/// the state it is in. Each settled state is acted on from the status the first arm returns.
+#[skuld::test]
+fn settle_and_stop_acts_on_the_state_of_a_marked_service_that_notifies_nothing_at_the_arm() {
+    let mut stopped = FakeScm::new([])
+        .starting_in(QueriedState::Stopped)
+        .marked_after_a_registration();
+    assert_eq!(
+        super::settle_and_stop(&mut stopped, unbounded(), false, holding).unwrap(),
+        Waited::Confirmed
+    );
+    assert_eq!(stopped.log, ["arm_settle"]);
+
+    for state in [QueriedState::Running, QueriedState::Paused] {
+        let mut fake = FakeScm::new([Some(Observed::Stopped)])
+            .starting_in(state)
+            .marked_after_a_registration();
+        assert_eq!(
+            super::settle_and_stop(&mut fake, unbounded(), false, holding).unwrap(),
+            Waited::Confirmed,
+            "{state:?}"
+        );
+        assert_eq!(
+            fake.log,
+            [
+                "arm_settle",
+                "hold",
+                "control_stop",
+                "arm_stopped",
+                "wait",
+                "got_stopped"
+            ],
+            "{state:?}"
+        );
+        assert!(fake.bad_stops.is_empty(), "{state:?}: {:?}", fake.bad_stops);
+    }
+}
+
 /// The caller's `hold` runs once the state is settled and before each STOP, not before the wait for
 /// a state to settle: what it holds is the process of the service as it is now. A service that is already
 /// stopped has no STOP and no hold.
 #[skuld::test]
 fn settle_and_stop_runs_the_callers_step_before_each_stop_it_sends() {
-    let mut fake = FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)]).stop_replies([StopReply::Ok]);
+    let mut fake = FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)])
+        .starting_in(QueriedState::StartPending)
+        .stop_replies([StopReply::Ok]);
     assert_eq!(
         super::settle_and_stop(&mut fake, unbounded(), false, holding).unwrap(),
         Waited::Confirmed
@@ -1424,6 +1477,7 @@ fn settle_and_stop_runs_the_callers_step_before_each_stop_it_sends() {
     // A refused STOP is sent again after the re-arm, and the process is held again for it: the
     // service may have been restarted in between.
     let mut fake = FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)])
+        .starting_in(QueriedState::StartPending)
         .stop_replies([StopReply::Os(INVALID_SERVICE_CONTROL), StopReply::Ok]);
     assert_eq!(
         super::settle_and_stop(&mut fake, unbounded(), false, holding).unwrap(),
@@ -1446,7 +1500,7 @@ fn settle_and_stop_runs_the_callers_step_before_each_stop_it_sends() {
         ]
     );
 
-    let mut fake = FakeScm::new([Some(Observed::Stopped)]);
+    let mut fake = FakeScm::new([Some(Observed::Stopped)]).starting_in(QueriedState::StartPending);
     assert_eq!(
         super::settle_and_stop(&mut fake, unbounded(), false, holding).unwrap(),
         Waited::Confirmed
@@ -1486,7 +1540,7 @@ fn settle_and_stop_ends_with_the_error_of_a_hold_of_a_stop_pending_service() {
 /// A step that fails ends the settle with its error and no STOP: the service is left as it was.
 #[skuld::test]
 fn settle_and_stop_sends_no_stop_when_the_callers_step_fails() {
-    let mut fake = FakeScm::new([Some(Observed::Running)]);
+    let mut fake = FakeScm::new([Some(Observed::Running)]).starting_in(QueriedState::StartPending);
 
     let SettleError::Hold { error, stop } =
         super::settle_and_stop(&mut fake, unbounded(), false, |_| Err(io::Error::other("no hold"))).unwrap_err()
@@ -1506,7 +1560,7 @@ enum Outcome {
     Fails(&'static str),
 }
 
-/// One SCM interleaving: the notifications SCM delivers, whether each accepts STOP, what each STOP
+/// One SCM interleaving over a service found starting: the notifications SCM delivers, whether each accepts STOP, what each STOP
 /// is answered, and the steps the loop must take in response.
 struct Row {
     name: &'static str,
@@ -1524,7 +1578,7 @@ fn settle_rows() -> Vec<Row> {
     use Observed::{Paused, Pending, Running, Stopped};
     vec![
         Row {
-            name: "stopped at once",
+            name: "starting, then stopped",
             waits: vec![Some(Stopped)],
             accepts: vec![],
             replies: vec![],
@@ -1694,6 +1748,7 @@ fn settle_rows() -> Vec<Row> {
 fn settle_and_stop_handles_every_scm_interleaving() {
     for row in settle_rows() {
         let mut fake = FakeScm::new(row.waits.clone())
+            .starting_in(QueriedState::StartPending)
             .accepting(row.accepts.clone())
             .stop_replies(row.replies.clone());
         let result = settle_and_stop(&mut fake, unbounded());
@@ -1723,6 +1778,7 @@ fn settle_and_stop_handles_every_scm_interleaving() {
 #[skuld::test]
 fn settle_and_stop_sends_the_stop_again_when_the_read_after_a_1052_shows_running() {
     let mut fake = FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)])
+        .starting_in(QueriedState::StartPending)
         .stop_replies([StopReply::Os(INVALID_SERVICE_CONTROL), StopReply::Ok]);
     assert_eq!(settle_and_stop(&mut fake, unbounded()).unwrap(), Waited::Confirmed);
     assert_eq!(fake.stop_count(), 2);
@@ -1734,6 +1790,7 @@ fn settle_and_stop_sends_the_stop_again_when_the_read_after_a_1052_shows_running
 fn settle_and_stop_is_confirmed_by_a_read_of_stopped_after_a_refused_stop() {
     for code in [INVALID_SERVICE_CONTROL, CANNOT_ACCEPT_CTRL] {
         let mut fake = FakeScm::new([Some(Observed::Running)])
+            .starting_in(QueriedState::StartPending)
             .stop_replies([StopReply::Os(code)])
             .drifting_after(1, QueriedState::Stopped);
         assert_eq!(
@@ -1754,6 +1811,7 @@ fn settle_and_stop_is_confirmed_by_a_read_of_stopped_after_a_refused_stop() {
 #[skuld::test]
 fn settle_and_stop_is_confirmed_by_a_read_of_stopped_after_an_accepted_stop() {
     let mut fake = FakeScm::new([Some(Observed::Running)])
+        .starting_in(QueriedState::StartPending)
         .stop_replies([StopReply::Ok])
         .drifting_after(1, QueriedState::Stopped);
     assert_eq!(settle_and_stop(&mut fake, unbounded()).unwrap(), Waited::Confirmed);
@@ -1765,7 +1823,9 @@ fn settle_and_stop_is_confirmed_by_a_read_of_stopped_after_an_accepted_stop() {
 
 #[skuld::test]
 fn settle_and_stop_names_the_state_that_refuses_a_stop() {
-    let mut fake = FakeScm::new([Some(Observed::Paused)]).accepting([false]);
+    let mut fake = FakeScm::new([Some(Observed::Paused)])
+        .starting_in(QueriedState::StartPending)
+        .accepting([false]);
     let err = settle_and_stop(&mut fake, unbounded()).unwrap_err().to_string();
     assert!(err.contains("PAUSED"), "{err}");
 }
@@ -1777,10 +1837,10 @@ fn settle_and_stop_reports_each_kind_of_expiry() {
     assert_eq!(settle_and_stop(&mut fake, spent()).unwrap(), Waited::Expired);
     assert_eq!(fake.log, vec!["arm_settle"]);
 
-    let mut fake = FakeScm::new([None]);
+    let mut fake = FakeScm::new([None]).starting_in(QueriedState::StartPending);
     assert_eq!(settle_and_stop(&mut fake, spent()).unwrap(), Waited::Expired);
 
-    let mut fake = FakeScm::new([Some(Observed::Running), None]);
+    let mut fake = FakeScm::new([Some(Observed::Running), None]).starting_in(QueriedState::StartPending);
     assert_eq!(settle_and_stop(&mut fake, spent()).unwrap(), Waited::Expired);
     assert_eq!(fake.stop_count(), 1);
 }
@@ -2526,6 +2586,7 @@ fn settle_and_stop_is_confirmed_by_the_status_of_an_arm_refused_on_a_marked_serv
 
     // The re-arm after a refused STOP.
     let mut fake = FakeScm::new([Some(Observed::Running)])
+        .starting_in(QueriedState::StartPending)
         .stop_replies([StopReply::Os(INVALID_SERVICE_CONTROL)])
         .drifting_after(1, QueriedState::Stopped)
         .refusing_arms_in(STOPPED_ONLY);
@@ -2537,6 +2598,7 @@ fn settle_and_stop_is_confirmed_by_the_status_of_an_arm_refused_on_a_marked_serv
 
     // The arm after an accepted STOP.
     let mut fake = FakeScm::new([Some(Observed::Running)])
+        .starting_in(QueriedState::StartPending)
         .drifting_after(1, QueriedState::Stopped)
         .refusing_arms_in(STOPPED_ONLY);
     assert_eq!(settle_and_stop(&mut fake, unbounded()).unwrap(), Waited::Confirmed);
@@ -2558,6 +2620,7 @@ fn an_arm_refused_on_a_marked_service_that_is_not_where_the_wait_wants_it_is_an_
         .drifting_after(0, QueriedState::Stopped)
         .refusing_arms_in(STOPPED_ONLY);
     let mut settle = FakeScm::new([Some(Observed::Running)])
+        .starting_in(QueriedState::StartPending)
         .stop_replies([StopReply::Os(INVALID_SERVICE_CONTROL)])
         .refusing_arms_in(RUNNING_ONLY);
     let errors = [
@@ -2582,8 +2645,9 @@ const FAILED_DELIVERIES: [u32; 3] = [ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERV
 #[skuld::test]
 fn a_failed_delivery_is_re_armed_by_every_wait_and_the_arms_read_decides() {
     for code in FAILED_DELIVERIES {
-        let mut settle =
-            FakeScm::new([Some(Observed::Failed(code)), Some(Observed::Stopped)]).queried(QueriedState::Running, true);
+        let mut settle = FakeScm::new([Some(Observed::Failed(code)), Some(Observed::Stopped)])
+            .starting_in(QueriedState::StartPending)
+            .drifting_after(1, QueriedState::Running);
         assert_eq!(
             settle_and_stop(&mut settle, unbounded()).unwrap(),
             Waited::Confirmed,
@@ -2679,14 +2743,14 @@ fn a_stop_whose_first_notification_failed_keeps_waiting_when_the_re_arm_reads_ru
 #[skuld::test]
 fn settle_and_stop_is_confirmed_when_a_failed_delivery_is_followed_by_an_arm_on_a_marked_or_deleted_service() {
     let mut marked = FakeScm::new([Some(Observed::Failed(ERROR_SERVICE_MARKED_FOR_DELETE))])
-        .queried(QueriedState::Running, true)
+        .starting_in(QueriedState::StartPending)
         .drifting_after(1, QueriedState::Stopped)
         .refusing_arms_in(STOPPED_ONLY);
     assert_eq!(settle_and_stop(&mut marked, unbounded()).unwrap(), Waited::Confirmed);
     assert_eq!(marked.log, vec!["arm_settle", "wait", "got_failed", "arm_settle"]);
 
     let mut gone = FakeScm::new([Some(Observed::Failed(ERROR_SERVICE_MARKED_FOR_DELETE))])
-        .queried(QueriedState::Running, true)
+        .starting_in(QueriedState::StartPending)
         .gone_at_arm(2);
     assert_eq!(settle_and_stop(&mut gone, unbounded()).unwrap(), Waited::Confirmed);
     assert_eq!(gone.log, vec!["arm_settle", "wait", "got_failed", "arm_settle"]);
@@ -2730,6 +2794,7 @@ fn a_stop_wait_reads_a_service_gone_at_an_arm_as_stopped() {
     );
 
     let mut fake = FakeScm::new([Some(Observed::Running)])
+        .starting_in(QueriedState::StartPending)
         .stop_replies([StopReply::Os(INVALID_SERVICE_CONTROL)])
         .gone_at_arm(2);
     assert_eq!(settle_and_stop(&mut fake, unbounded()).unwrap(), Waited::Confirmed);
@@ -3271,7 +3336,9 @@ fn confirmations() -> [Confirming; 5] {
             name: "a stop we sent",
             stop: Some(|| FakeScm::new([Some(Observed::Stopped)])),
             settle: Some(|| {
-                FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)]).stop_replies([StopReply::Ok])
+                FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)])
+                    .starting_in(QueriedState::StartPending)
+                    .stop_replies([StopReply::Ok])
             }),
         },
         // 1061: a stop is under way.
@@ -3279,10 +3346,12 @@ fn confirmations() -> [Confirming; 5] {
             name: "a stop under way",
             stop: Some(under_way),
             settle: Some(|| {
-                FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)]).stop_replies([
-                    StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL),
-                    StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL),
-                ])
+                FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)])
+                    .starting_in(QueriedState::StartPending)
+                    .stop_replies([
+                        StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL),
+                        StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL),
+                    ])
             }),
         },
         // The status an arm returns, and the one read in place of an arm SCM refused on a marked service.
@@ -3995,8 +4064,11 @@ fn an_uninstall_over_an_incomplete_stop_ends_the_held_process_before_failing() {
     use crate::spec::Id;
 
     let [(_, answer), ..] = answers();
-    let mut fake =
-        incomplete(FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)]).stop_replies([StopReply::Ok]));
+    let mut fake = incomplete(
+        FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)])
+            .starting_in(QueriedState::StartPending)
+            .stop_replies([StopReply::Ok]),
+    );
     let ended = std::cell::RefCell::new(vec![]);
     let (marked, previous) = DISABLED_BY_US;
 
@@ -4030,8 +4102,13 @@ fn an_uninstall_holds_only_when_told_to_and_judges_only_what_may_be_a_shim() {
 
     let id = Id::try_from("frpc").unwrap();
     let (marked, previous) = DISABLED_BY_US;
-    let stop =
-        || incomplete(FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)]).stop_replies([StopReply::Ok]));
+    let stop = || {
+        incomplete(
+            FakeScm::new([Some(Observed::Running), Some(Observed::Stopped)])
+                .starting_in(QueriedState::StartPending)
+                .stop_replies([StopReply::Ok]),
+        )
+    };
     for (what, answer) in answers() {
         let result = uninstall_stop_on(
             &mut stop(),
@@ -4109,20 +4186,19 @@ fn an_uninstall_whose_hold_failed_says_what_is_known_of_the_stop_marked_or_not()
         (Lead::StopPending, 1, 0, StopSent::UnderWay),
     ];
     let scm_for = |lead: Lead| match lead {
-        Lead::FirstStop => FakeScm::new([Some(Observed::Running)]),
+        Lead::FirstStop => FakeScm::new([Some(Observed::Running)]).starting_in(QueriedState::StartPending),
         Lead::Refused1061 => FakeScm::new([Some(Observed::Running)])
-            .stop_replies([StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL)])
-            .queried(QueriedState::Running, true),
+            .starting_in(QueriedState::StartPending)
+            .stop_replies([StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL)]),
         Lead::Refused1052 => FakeScm::new([Some(Observed::Running)])
-            .stop_replies([StopReply::Os(ERROR_INVALID_SERVICE_CONTROL)])
-            .queried(QueriedState::Running, true),
+            .starting_in(QueriedState::StartPending)
+            .stop_replies([StopReply::Os(ERROR_INVALID_SERVICE_CONTROL)]),
         Lead::Refused1061Then1052 => FakeScm::new([Some(Observed::Running)])
+            .starting_in(QueriedState::StartPending)
             .stop_replies([
                 StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL),
                 StopReply::Os(ERROR_INVALID_SERVICE_CONTROL),
-            ])
-            .queried(QueriedState::Running, true)
-            .then_queried(QueriedState::Running, true),
+            ]),
         Lead::StopPendingThenRunning => FakeScm::new([Some(Observed::Running)]).starting_in(QueriedState::StopPending),
         Lead::StopPending => FakeScm::new([Some(Observed::Stopped)]).starting_in(QueriedState::StopPending),
     };
@@ -4203,6 +4279,7 @@ fn an_uninstall_over_a_service_that_stops_accepting_stop_is_a_stop_failure_wheth
             let cell = format!("marked {marked}, held {held}");
             let holds = std::cell::Cell::new(0);
             let mut fake = FakeScm::new([Some(Observed::Running)])
+                .starting_in(QueriedState::StartPending)
                 .stop_replies([StopReply::Os(INVALID_SERVICE_CONTROL)])
                 .withdrawing_stop_once_refused();
 
