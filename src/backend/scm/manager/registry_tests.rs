@@ -473,6 +473,48 @@ fn a_registered_image_is_read_below_the_root_it_is_given(#[fixture(scm_group)] _
     assert_eq!(read("not-listed-any-more"), None);
 }
 
+/// Writes keys under `HKLM\SOFTWARE`, a scratch key standing for `Services`. The mark is SCM's `DeleteFlag`: a
+/// service without one, or whose flag is 0, is not marked. A key that is a registry link is read through, as SCM reads it.
+#[skuld::test]
+fn a_service_is_marked_by_its_delete_flag(#[fixture(scm_group)] _group: &Group) {
+    // The target first, so that it is removed last.
+    let target = ScratchKey::new(&format!("marked-{}-link-target", std::process::id()));
+    target
+        .create()
+        .set_value(DELETE_FLAG_VALUE, &1u32)
+        .expect("write DeleteFlag");
+    let scratch = ScratchKey::new(&format!("marked-{}-root", std::process::id()));
+    let root = scratch.create();
+    let set_flag = |name: &str, flag: RegValue| {
+        let (key, _) = root.create_subkey(name).expect("create the service key");
+        key.set_raw_value(DELETE_FLAG_VALUE, &flag).expect("write DeleteFlag");
+    };
+    root.create_subkey("installed").expect("create the service key");
+    set_flag("zero", 0u32.to_reg_value());
+    set_flag("marked", 1u32.to_reg_value());
+    set_flag("not-a-number", "1".to_reg_value());
+    let _link = create_link(&root, "linked", &target.nt_path());
+    let services = ServicesRoot::new(&root);
+
+    let read = |name: &str| match read_marked_in(&services, name).expect(name) {
+        RegistryReadOutcome::Read(marked) => Some(marked),
+        RegistryReadOutcome::ServiceGone => None,
+    };
+
+    assert_eq!(read("installed"), Some(false));
+    assert_eq!(read("zero"), Some(false));
+    assert_eq!(read("marked"), Some(true));
+    assert_eq!(read("linked"), Some(true));
+    assert_eq!(read("no-such-service"), None);
+    let unreadable = read_marked_in(&services, "not-a-number")
+        .err()
+        .expect("no mark can be read");
+    assert!(
+        matches!(&unreadable, Error::Undetermined { id, .. } if id == "not-a-number"),
+        "{unreadable:?}"
+    );
+}
+
 /// Writes keys under `HKLM\SOFTWARE`. SCM follows a registry link at `Services\<name>`, and so the
 /// sweep reads the target's `ImagePath`: left out of what is referenced, the host the service starts
 /// would be deleted.
