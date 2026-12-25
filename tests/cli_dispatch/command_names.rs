@@ -17,7 +17,7 @@ fn file_at(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// A manifest directory and a directory for its `PATH`, both removed on drop.
+/// A manifest directory and a directory for its `PATH`.
 struct Project {
     dir: tempfile::TempDir,
     tools: tempfile::TempDir,
@@ -218,6 +218,45 @@ fn a_bare_command_in_another_hosts_override_is_refused_without_hints() {
             foreign()
         ),
     );
+}
+
+/// The other platforms run the base's command, so this host's files say nothing about it.
+#[skuld::test]
+fn a_bare_base_command_that_this_hosts_block_replaces_is_refused_without_hints() {
+    let project = Project::new();
+    file_at(project.dir.path(), &program_file("rclone"));
+    file_at(project.tools.path(), &program_file("rclone"));
+    project.refused(
+        &format!(
+            "id: frpc\ncommand: [rclone]\n{}backend-specific:\n  {}:\n    command: ['{}']\n",
+            project.path_env(),
+            native(),
+            absolute_program()
+        ),
+        REFUSED,
+    );
+}
+
+/// What a hint says to write is manifest text: the name as the manifest has it, not as it is after substitution.
+#[skuld::test]
+fn the_manifest_directory_hint_can_be_written_as_it_is() {
+    for (written, dotenv) in [("a$$b", ""), ("${PROG}", "PROG='a$b'\n"), ("${PROG}$$b", "PROG=a\n")] {
+        let project = Project::new();
+        file_at(project.dir.path(), &program_file("a$b"));
+        project.env_file(dotenv);
+        let yaml = |command: &str| format!("id: frpc\ncommand: ['{command}']\n{}", project.path_env());
+
+        project.manifest(&yaml(written));
+        let (code, _, err) = project.run("install", &[], &Fake::new());
+        assert_eq!(code, 1, "{err}");
+        let hint =
+            format!("Hint: `a$b` is found in the manifest directory; write `./{written}` to use a relative path.\n");
+        assert!(err.ends_with(&hint), "{written}: {err}");
+
+        project.manifest(&yaml(&format!("./{written}")));
+        let (code, _, err) = project.run("install", &[], &Fake::new());
+        assert_eq!(code, 0, "{written}: {err}");
+    }
 }
 
 #[skuld::test]
@@ -448,8 +487,10 @@ fn only_install_reports_the_path_it_resolved() {
     let project = Project::new();
     project.manifest("id: frpc\ncommand: [bin/frpc]\n");
     let fake = Fake::new();
-    for verb in ["diff", "show"] {
-        let (_, _, err) = project.run(verb, &[], &fake);
+    // `diff` exits with 3 for a daemon that is not installed.
+    for (verb, expected) in [("diff", 3), ("show", 0)] {
+        let (code, _, err) = project.run(verb, &[], &fake);
+        assert_eq!(code, expected, "{verb}: {err}");
         assert!(!err.contains("[INFO]"), "{verb}: {err}");
     }
 }
@@ -473,7 +514,7 @@ fn the_written_path_is_the_text_after_substitution() {
     assert_eq!((code, err.as_str()), (0, ""));
 }
 
-/// launchd takes a backslash in a path, so `bin\frpc`, which is bare to no platform that reads `\`, is joined.
+/// `\` separates paths on Windows, so `bin\frpc` is not refused; on macOS it is one file name, joined as such.
 #[cfg(target_os = "macos")]
 #[skuld::test]
 fn a_backslash_path_is_joined_and_reported_on_macos() {
@@ -487,7 +528,7 @@ fn a_backslash_path_is_joined_and_reported_on_macos() {
 }
 
 /// A root-relative path gains the manifest directory's drive, and a drive-relative one the drive's current
-/// directory: both are other text than was written.
+/// directory.
 #[cfg(windows)]
 #[skuld::test]
 fn windows_paths_that_lack_a_drive_or_a_root_are_reported() {
