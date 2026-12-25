@@ -1085,7 +1085,8 @@ fn report_of_a_start_whose_state_is_not_established() {
         ),
         (
             StartDoubt::HeldBack,
-            "launchd holds it back, for a reason goetia does not know",
+            "launchd holds it back, for a reason goetia does not know. Run `launchctl print system/x` to see what \
+             launchd says of it",
         ),
     ] {
         let open = Error::StartUnconfirmed { id: id(), doubt };

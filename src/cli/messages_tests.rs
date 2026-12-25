@@ -1,5 +1,7 @@
 use super::*;
 use crate::backend::kill::kill_failed;
+#[cfg(target_os = "macos")]
+use crate::backend::launchd::manager::refused_reload;
 #[cfg(windows)]
 use crate::backend::scm::manager::unchecked_account;
 use crate::backend::scm::shim::sweep::image_of;
@@ -192,6 +194,18 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
             unconfirmed("prometheus", StartDoubt::Unloaded),
             "`prometheus` may not have started: it was unloaded from launchd during the start, by a `goetia daemon \
              stop` for example.",
+            ExitCode::Indeterminate,
+        ),
+        (
+            unconfirmed("prometheus", StartDoubt::OtherEnd("OS_REASON_CODESIGNING".to_string())),
+            "`prometheus` may not have started: launchd says its launch ended with `OS_REASON_CODESIGNING`, which does \
+             not tell whether the program ran.",
+            ExitCode::Indeterminate,
+        ),
+        (
+            unconfirmed("prometheus", StartDoubt::HeldBack),
+            "`prometheus` may not have started: launchd holds it back, for a reason goetia does not know.\n\
+             Hint: Run `launchctl print system/prometheus` to see what launchd says of it.",
             ExitCode::Indeterminate,
         ),
         // About another daemon: a start that is open is not said to have failed.
@@ -430,6 +444,25 @@ fn an_error_that_names_the_daemon_reads_as_a_statement() {
          Hint: An administrator must make each named service's registry key readable, or let SCM query it \
          (`SERVICE_QUERY_CONFIG`)\n"
     );
+}
+
+#[cfg(target_os = "macos")]
+#[skuld::test]
+fn a_launchd_step_reads_as_a_statement() {
+    let id = "goetia-reaper-probe-never-installed";
+    let e = refused_reload(crate::spec::Restart::Always);
+    let printed = printed(Some(About::new(id, Verb::Start)), &e);
+    assert!(
+        printed.starts_with(&format!(
+            "[ERROR] `{id}` was unloaded to start it afresh, and is not known to be loaded again: `launchctl bootstrap "
+        )),
+        "{printed}"
+    );
+    assert!(
+        printed.ends_with("Bootstrap failed: 5: Input/output error\n"),
+        "{printed}"
+    );
+    assert_eq!(ExitCode::of(&e), ExitCode::Error);
 }
 
 #[cfg(target_os = "linux")]

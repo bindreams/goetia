@@ -1973,3 +1973,5 @@ fn scan_plists(dir: &str) -> PlistScan {
 #[cfg(test)]
 #[path = "manager_tests.rs"]
 mod manager_tests;
+#[cfg(all(test, feature = "cli"))]
+pub(crate) use start::start_tests::refused_reload;
