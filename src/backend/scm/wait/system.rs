@@ -256,9 +256,9 @@ impl SystemScmActor {
 
     /// Cancel a registration no `wait_callback` has consumed, before the next `arm` reuses its buffer.
     /// The registration ends with its handle, so this replaces the handles through
-    /// [`super::cancel_registration`], which opens the new before it closes the old. A reopened
-    /// handle's first arm fires at once for a current state in its mask (P27 f); every caller decides
-    /// on the status `arm` returns, so that is harmless. An actor whose handles are already gone is
+    /// [`super::cancel_registration`], which opens the new before it closes the old. Every caller
+    /// decides on the status `arm` returns, so what a reopened handle's first arm delivers (see
+    /// [`super::ScmActor::arm`]) does not matter. An actor whose handles are already gone is
     /// left alone, so its next `arm` reports that it is inert.
     fn cancel_unconsumed(&mut self) -> io::Result<Cancelled> {
         if !self.registration_outstanding || self.service.is_none() {
@@ -424,7 +424,13 @@ impl super::ScmActor for SystemScmActor {
         // the deadline. Still a kernel rendezvous, not MSDN's
         // `Sleep(dwWaitHint/10)` poll: nothing is re-*asked*, and the
         // bound is the human-facing one the caller set.
-        loop {
+        //
+        // `fired` is looked at before each sleep: the APC runs in whichever
+        // alertable wait this thread makes first, another actor's drain
+        // included, and it comes only once. It is this arm's: `arm` cancels
+        // and drains an earlier registration and then clears the flag.
+        debug_assert!(self.registration_outstanding, "a wait with no notification armed");
+        while !self.status.fired.load(Ordering::Acquire) {
             // `sleep_until_woken` never passes `Some(0)`, so this is no
             // `SleepEx(0)` poll.
             //
@@ -437,10 +443,7 @@ impl super::ScmActor for SystemScmActor {
                 // this arm.
                 return self.expire();
             }
-            if self.status.fired.load(Ordering::Acquire) {
-                break;
-            }
-            // An unrelated APC woke us; re-enter on what is left.
+            // An unrelated APC may have woken us; re-enter on what is left.
         }
         // The APC that `arm()` may have queued has now been delivered
         // and processed (that is what set `fired`) — nothing from this
