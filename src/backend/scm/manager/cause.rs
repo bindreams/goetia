@@ -138,6 +138,10 @@ impl Runs {
         missing_account: Option<AccountKey>,
         deadline: Deadline,
     ) -> Option<Finding> {
+        // Looked up already, so it takes none of the start's time.
+        if let Some(account) = missing_account {
+            return Some(Finding::AccountNotFound { account });
+        }
         // The shim's code is about the daemon, and Windows' about the program it starts, which for a hosted daemon is
         // the shim.
         let (cwd, programs) = match code {
@@ -152,7 +156,7 @@ impl Runs {
         diagnose(
             code,
             Start {
-                missing_account: Box::new(move || missing_account.clone()),
+                missing_account: Box::new(|| None),
                 cwd: Cwd::used(cwd, cwd),
                 programs,
             },
