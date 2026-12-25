@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use windows_service::service::{Service, ServiceState};
 
-use super::{held_service, open_to_classify, registry, service_undetermined};
+use super::registry::{self, RegistryReadOutcome};
+use super::{open_to_classify, service_undetermined};
 use crate::error::{Error, RecordHolder, Result};
 use crate::manager::Budget;
 use crate::manager::budget::Deadline;
@@ -30,8 +31,15 @@ pub(super) enum Record<S> {
 }
 
 impl<S> Record<S> {
-    /// The record of `service`, which SCM has open.
-    fn of(service: S, marked: bool, state: impl FnOnce(&S) -> Result<ServiceState>) -> Result<Self> {
+    /// The record of `service`, which SCM has open. One whose key is gone is going: it was deleted after it was opened.
+    fn of(
+        service: S,
+        marked: RegistryReadOutcome<bool>,
+        state: impl FnOnce(&S) -> Result<ServiceState>,
+    ) -> Result<Self> {
+        let RegistryReadOutcome::Read(marked) = marked else {
+            return Ok(Record::Dead);
+        };
         if marked && state(&service)? == ServiceState::Stopped {
             return Ok(Record::Dead);
         }
@@ -44,7 +52,7 @@ pub(super) fn look(id: &Id) -> Result<Record<Service>> {
     let Some(service) = open_to_classify(id)? else {
         return Ok(Record::Absent);
     };
-    let marked = held_service(id.as_str(), registry::read_marked(id.as_str())?)?;
+    let marked = registry::read_marked(id.as_str())?;
     Record::of(service, marked, |service| {
         service
             .query_status()

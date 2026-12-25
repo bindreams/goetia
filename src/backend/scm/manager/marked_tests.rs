@@ -15,7 +15,7 @@ const ALL_STATES: [ServiceState; 7] = [
 
 #[skuld::test]
 fn a_service_that_is_not_marked_stands_and_its_state_is_not_read() {
-    let record = Record::of(7, false, |_| panic!("the state was read"));
+    let record = Record::of(7, RegistryReadOutcome::Read(false), |_| panic!("the state was read"));
 
     assert!(
         matches!(
@@ -32,7 +32,7 @@ fn a_service_that_is_not_marked_stands_and_its_state_is_not_read() {
 #[skuld::test]
 fn a_marked_service_is_dead_once_it_is_stopped() {
     for state in ALL_STATES {
-        let record = Record::of(7, true, |_| Ok(state));
+        let record = Record::of(7, RegistryReadOutcome::Read(true), |_| Ok(state));
 
         match state {
             ServiceState::Stopped => assert!(matches!(record, Ok(Record::Dead)), "{record:?}"),
@@ -50,9 +50,17 @@ fn a_marked_service_is_dead_once_it_is_stopped() {
     }
 }
 
+/// SCM can finish a delete between the open and the read of the mark. The next look then finds no service.
+#[skuld::test]
+fn a_service_whose_key_goes_while_it_is_looked_at_is_dead() {
+    let record = Record::of(7, RegistryReadOutcome::ServiceGone, |_| panic!("the state was read"));
+
+    assert!(matches!(record, Ok(Record::Dead)), "{record:?}");
+}
+
 #[skuld::test]
 fn a_marked_service_whose_state_cannot_be_read_is_neither_there_nor_gone() {
-    let record = Record::of(7, true, |_| Err(Error::blob("unreadable")));
+    let record = Record::of(7, RegistryReadOutcome::Read(true), |_| Err(Error::blob("unreadable")));
 
     assert!(matches!(record, Err(Error::Blob { .. })), "{record:?}");
 }
