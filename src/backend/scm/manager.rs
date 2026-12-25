@@ -836,6 +836,7 @@ impl Backend for Scm {
         writes: impl FnOnce() -> Result<bool>,
         _reservation: &mut (),
     ) -> Result<Option<InstallLock>> {
+        let writes = marked::gate(&spec.common().id, writes)?;
         let host = match desired {
             // Takes no lock, so its write asks.
             WindowsDefinition::Service(_) if !generate::hosted(spec) => return Ok(None),
@@ -847,7 +848,7 @@ impl Backend for Scm {
         };
         let registered = registered_name(desired);
         let account = || daemon_account(desired, written_user(&spec.common().user));
-        let ask = || self.ask_ahead(spec, desired, writes);
+        let ask = || self.ask_ahead(spec, desired, || writes.answer());
         self.begin_hosted_install(spec, &registered, account, ask, host)
             .map(Some)
     }
@@ -886,7 +887,7 @@ impl Backend for Scm {
 
     /// A service's install reads what is at its id with Task Scheduler's failure to be read set
     /// aside: a machine whose Task Scheduler is unusable still installs a new service. For either kind, a service
-    /// that is marked for deletion and stopped is not there, and [`Self::write`] waits for its record to go.
+    /// that is marked for deletion and stopped is not there, and [`Self::begin_install`] waits for its record to go.
     fn read_for_install(&self, spec: &DaemonSpec) -> Result<ReadOutcome<WindowsSnapshot>> {
         let id = &spec.common().id;
         which(
@@ -918,12 +919,7 @@ impl Backend for Scm {
         scope: &mut Option<InstallLock>,
         _reservation: &mut (),
     ) -> Result<WriteOutcome> {
-        // Before anything is asked or changed: `snapshot` does not say that a dead service is still at the id, and a
-        // task that becomes a service is removed before the service is created.
-        if !matches!(snapshot, Some(WindowsSnapshot::Service(_))) && !marked::gate(&spec.common().id)? {
-            return Ok(WriteOutcome::Raced);
-        }
-        // Before any change: a person may take a while to answer, and `snapshot` was read before.
+        // First: a person may take a while to answer, and `snapshot` was read before.
         let Answer::Known(logon) = self.logon(spec, definition)? else {
             return Ok(WriteOutcome::Raced);
         };

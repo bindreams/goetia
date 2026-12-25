@@ -1,7 +1,9 @@
 //! An `install` over a service that is marked for deletion. SCM keeps the record of a deleted service until the service
 //! stops and its last handle closes, and for some milliseconds after that (measured: up to 22), and meanwhile answers
 //! every read as for an installed one. Such a service that has stopped is about to go, so an install takes the id for
-//! free, and waits for the record to go before it asks for or changes anything ([`gate`]).
+//! free, and waits for the record to go before it asks for anything, takes the install lock or makes anything
+//! ([`gate`]). A service that another program deletes after this look, or a stranger's marked one that stops after it,
+//! is not waited for: the create then fails with Windows' 1072.
 
 use std::io::{self, Write};
 use std::thread;
@@ -50,45 +52,7 @@ pub(super) fn look(id: &Id) -> Result<Record<Service>> {
     })
 }
 
-/// Whether an install that read no service at `id` may go on to write. `false` when the id has to be read again: there
-/// is a service after all, or this waited for a dead one, saying so on stderr. [`Error::MarkedForDeletion`] if the
-/// dead one is still there after [`Budget::DEFAULT`]: what keeps it is then another program's handle, which may never
-/// close.
-pub(super) fn gate(id: &Id) -> Result<bool> {
-    let limit = Budget::DEFAULT.start();
-    clear_once_gone(
-        id.as_str(),
-        || look(id),
-        || say_waiting(id.as_str(), &mut io::stderr()),
-        || pause(limit),
-    )
-}
-
-/// [`gate`] over `look`, with `waiting` run once, at the first look that finds a dead service, and `again` asked before
-/// each further look: `false` gives up.
-fn clear_once_gone<S>(
-    id: &str,
-    mut look: impl FnMut() -> Result<Record<S>>,
-    waiting: impl FnOnce(),
-    mut again: impl FnMut() -> bool,
-) -> Result<bool> {
-    match look()? {
-        Record::Absent => return Ok(true),
-        Record::Standing { .. } => return Ok(false),
-        Record::Dead => waiting(),
-    }
-    while again() {
-        if !matches!(look()?, Record::Dead) {
-            return Ok(false);
-        }
-    }
-    Err(Error::MarkedForDeletion {
-        id: id.to_string(),
-        kept_by: RecordHolder::Handle,
-    })
-}
-
-/// What an install knows of whether it writes, once the gate let it on.
+/// What an install knows of whether it writes, once [`gate`] let it go on.
 pub(super) enum Writes<W> {
     /// The gate asked, and this is the answer.
     Asked(bool),
@@ -96,17 +60,67 @@ pub(super) enum Writes<W> {
     Unasked(W),
 }
 
-/// Stub.
-#[allow(dead_code)]
+impl<W: FnOnce() -> Result<bool>> Writes<W> {
+    /// The answer, asked for only if the gate did not.
+    pub(super) fn answer(self) -> Result<bool> {
+        match self {
+            Writes::Asked(answer) => Ok(answer),
+            Writes::Unasked(writes) => writes(),
+        }
+    }
+}
+
+/// Lets an install of `id` go on once it can: the first thing an install does. Over a service that is marked for
+/// deletion, `writes` says whether the install writes. If it fails, that is the error: it refuses goetia's own service
+/// that has not stopped. An install that writes waits, saying so on stderr, until no dead service is found.
+/// [`Error::MarkedForDeletion`] if one is still there after [`Budget::DEFAULT`]: what keeps it is then another
+/// program's handle, which may never close.
+///
+/// A service that is marked and runs counts too: it may stop at any time, and is dead then.
+pub(super) fn gate<W: FnOnce() -> Result<bool>>(id: &Id, writes: W) -> Result<Writes<W>> {
+    // From the first pause: `writes` may take long.
+    let mut limit = None;
+    gate_over(
+        id.as_str(),
+        || look(id),
+        writes,
+        || say_waiting(id.as_str(), &mut io::stderr()),
+        || pause(*limit.get_or_insert_with(|| Budget::DEFAULT.start())),
+    )
+}
+
+/// [`gate`] over `look`, with `waiting` run once, before the first pause, and `again` asked before each further look:
+/// `false` gives up.
 fn gate_over<S, W: FnOnce() -> Result<bool>>(
-    _id: &str,
+    id: &str,
     mut look: impl FnMut() -> Result<Record<S>>,
     writes: W,
-    _waiting: impl FnOnce(),
-    _again: impl FnMut() -> bool,
+    waiting: impl FnOnce(),
+    mut again: impl FnMut() -> bool,
 ) -> Result<Writes<W>> {
-    look()?;
-    Ok(Writes::Unasked(writes))
+    // A `let`, so that the service is closed before `writes` is asked: an open one would keep the record.
+    let marked = match look()? {
+        Record::Absent => false,
+        Record::Dead => true,
+        Record::Standing { marked, .. } => marked,
+    };
+    if !marked {
+        return Ok(Writes::Unasked(writes));
+    }
+    let answer = writes()?;
+    if answer && matches!(look()?, Record::Dead) {
+        waiting();
+        while again() {
+            if !matches!(look()?, Record::Dead) {
+                return Ok(Writes::Asked(answer));
+            }
+        }
+        return Err(Error::MarkedForDeletion {
+            id: id.to_string(),
+            kept_by: RecordHolder::Handle,
+        });
+    }
+    Ok(Writes::Asked(answer))
 }
 
 /// Writes the notice to `out`, ignoring a failed write: a closed stderr must not fail a wait that succeeds.
