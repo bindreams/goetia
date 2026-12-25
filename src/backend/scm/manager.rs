@@ -713,7 +713,8 @@ impl Scm {
 
     /// The service stopped and deleted, with its process held (`hold`) for the caller to wait for.
     fn service_remove(&self, id: &Id, answer: &ShimAnswer, hold: bool) -> Result<Uninstalled> {
-        let scm = open_scm_for(id, "uninstall").map_err(|e| uninstall_failed(id, &UninstallFailure::Untouched, e))?;
+        let scm = open_scm_for(id, "uninstall")
+            .map_err(|e| uninstall_failed(id, RunInFlight::Stop, &UninstallFailure::Untouched, e))?;
         uninstall_locked(&scm, id, answer, hold)
     }
 
@@ -1984,7 +1985,12 @@ fn uninstall_locked(scm: &WinServiceManager, id: &Id, answer: &ShimAnswer, hold:
                 &format!("open `{id}` before uninstall"),
                 e,
             );
-            return Err(uninstall_failed(id, &UninstallFailure::Untouched, refused));
+            return Err(uninstall_failed(
+                id,
+                RunInFlight::Stop,
+                &UninstallFailure::Untouched,
+                refused,
+            ));
         }
     };
 
@@ -2019,7 +2025,12 @@ fn uninstall_locked(scm: &WinServiceManager, id: &Id, answer: &ShimAnswer, hold:
                 &format!("open `{id}` to delete it"),
                 winapi_io(e),
             );
-            return Err(uninstall_failed(id, &UninstallFailure::Delete { previous }, refused));
+            return Err(uninstall_failed(
+                id,
+                RunInFlight::Stop,
+                &UninstallFailure::Delete { previous },
+                refused,
+            ));
         }
     };
     match service.delete() {
@@ -2027,6 +2038,7 @@ fn uninstall_locked(scm: &WinServiceManager, id: &Id, answer: &ShimAnswer, hold:
         Err(e) if is_not_found(&e) || is_marked_for_delete(&e) => Ok(Uninstalled::Deleted { process }),
         Err(e) => Err(uninstall_failed(
             id,
+            RunInFlight::Stop,
             &UninstallFailure::Delete { previous },
             to_error(&format!("delete service `{id}`"), e),
         )),
@@ -2072,7 +2084,7 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
         Err(SettleError::Other(e)) => Err(e),
         Err(SettleError::Hold { error, stop }) => {
             let state = UninstallFailure::HoldFailed { marked, stop, previous };
-            return Err(uninstall_failed(id, &state, error));
+            return Err(uninstall_failed(id, RunInFlight::Stop, &state, error));
         }
     };
     // Ends the held shim process before the failure is reported.
@@ -2090,9 +2102,22 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
                 (false, true) => UninstallFailure::AlreadyMarked,
                 (false, false) => UninstallFailure::Stop { previous },
             };
-            Err(uninstall_failed(id, &state, Error::os(format!("stop `{id}`"), e)))
+            Err(uninstall_failed(
+                id,
+                RunInFlight::Stop,
+                &state,
+                Error::os(format!("stop `{id}`"), e),
+            ))
         }
     }
+}
+
+/// Whether an uninstall leaves the run of the service `actor` watches: under [`RunInFlight::Leave`], in any state but
+/// `STOPPED`, whatever its process is doing. Asked once the service is disabled, so that a `STOPPED` stays one. It
+/// registers and waits for nothing.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn leaves_run<A: super::wait::ScmActor>(_actor: &mut A, _in_flight: RunInFlight) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 /// How far a successful [`uninstall_locked`] got.
@@ -2544,7 +2569,12 @@ fn disable_before_delete(scm: &WinServiceManager, id: &Id) -> Result<Disabled> {
                 &format!("open `{id}` to disable it"),
                 winapi_io(e),
             );
-            return Err(uninstall_failed(id, &UninstallFailure::Untouched, refused));
+            return Err(uninstall_failed(
+                id,
+                RunInFlight::Stop,
+                &UninstallFailure::Untouched,
+                refused,
+            ));
         }
     };
     let previous = match service.query_config() {
@@ -2560,6 +2590,7 @@ fn disable_before_delete(scm: &WinServiceManager, id: &Id) -> Result<Disabled> {
         // fails, so this claims only that the delete did not happen.
         Err(e) => Err(uninstall_failed(
             id,
+            RunInFlight::Stop,
             &UninstallFailure::DisableFailed,
             Error::os(format!("disable `{id}` before uninstall"), e),
         )),
@@ -2580,6 +2611,14 @@ enum UninstallFailure {
     /// The stop itself failed on a service someone else had marked for deletion, so `uninstall` did not
     /// delete or disable it. Its wait may already have sent a STOP before it failed.
     AlreadyMarked,
+    /// A run was left in flight ([`leaves_run`]) and the delete failed, or the state that says whether there is one
+    /// could not be read. No STOP was sent. Unless `marked` (the service was marked for deletion before) it is
+    /// disabled, with `previous` its start type before.
+    #[cfg_attr(not(test), allow(dead_code))]
+    RunLeft {
+        marked: bool,
+        previous: Option<ServiceStartType>,
+    },
     /// goetia's own hold of the service's process failed (see [`uninstall_stop_on`]); the stop did not
     /// fail. `marked` is whether someone else had marked the service for deletion, which leaves it
     /// undisabled; otherwise it is disabled, with `previous` its start type before.
@@ -2599,7 +2638,7 @@ enum UninstallFailure {
 
 /// An `uninstall` that failed with `cause`, led by what it left behind, with the retry or the remedy that applies to
 /// that state as hints. None claims a state it is not in.
-fn uninstall_failed(id: &Id, state: &UninstallFailure, cause: Error) -> Error {
+fn uninstall_failed(id: &Id, _in_flight: RunInFlight, state: &UninstallFailure, cause: Error) -> Error {
     let again = || Hint::new(format!("Run `goetia daemon uninstall {id}` again"));
     let kill = format!("If the service does not accept STOP, run `goetia daemon kill {id}`");
     let disabled = |previous| {
@@ -2636,6 +2675,18 @@ fn uninstall_failed(id: &Id, state: &UninstallFailure, cause: Error) -> Error {
                 format!("`{id}` is stopped and disabled, but was not deleted{was}"),
                 hints,
             )
+        }
+        UninstallFailure::RunLeft { marked: true, .. } => {
+            (marked_by_another("it stops and its last handle closes"), vec![again()])
+        }
+        UninstallFailure::RunLeft {
+            marked: false,
+            previous,
+        } => {
+            let (text, restore) = disabled(*previous);
+            let mut hints = vec![again()];
+            hints.extend(restore);
+            (text, hints)
         }
         UninstallFailure::AlreadyMarked => (
             marked_by_another("it stops and its last handle closes"),

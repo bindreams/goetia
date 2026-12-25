@@ -4512,6 +4512,34 @@ fn an_uninstall_replaces_the_process_it_held_only_with_another_it_holds() {
     }
 }
 
+/// `Leave` leaves a service that has a run in any state, and nothing is registered, sent or waited for to know it: SCM
+/// is read once. A stopped service has no run to leave, and `Stop` never leaves one, so SCM is not asked.
+#[cfg(windows)]
+#[skuld::test]
+fn only_a_no_stop_uninstall_of_a_service_that_has_not_stopped_leaves_its_run() {
+    use crate::backend::scm::manager::leaves_run;
+    use crate::manager::RunInFlight;
+
+    let states = [
+        (QueriedState::Stopped, false),
+        (QueriedState::StartPending, true),
+        (QueriedState::StopPending, true),
+        (QueriedState::Running, true),
+        (QueriedState::ContinuePending, true),
+        (QueriedState::PausePending, true),
+        (QueriedState::Paused, true),
+    ];
+    for (state, left) in states {
+        let mut fake = FakeScm::new([]).queried(state, true);
+        assert_eq!(leaves_run(&mut fake, RunInFlight::Leave).unwrap(), left, "{state:?}");
+        assert_eq!(fake.log, ["query_status"], "{state:?}");
+
+        let mut fake = FakeScm::new([]);
+        assert!(!leaves_run(&mut fake, RunInFlight::Stop).unwrap(), "{state:?}");
+        assert!(fake.log.is_empty(), "{state:?}: {:?}", fake.log);
+    }
+}
+
 /// A failed hold is goetia's own doing, never the marker's or the service's refusal of STOP: one sentence says so, marked or not, and says what goetia knows of the STOP.
 #[cfg(windows)]
 #[skuld::test]
@@ -4565,7 +4593,7 @@ fn an_uninstall_whose_hold_failed_says_what_is_known_of_the_stop_marked_or_not()
     };
 
     let [(_, answer), ..] = answers();
-    let marked_left = "`frpc` was already marked for deletion by someone else, so `uninstall` did not disable or \
+    let marked_left = "`frpc` was already marked for deletion, so `uninstall` did not disable or \
                        delete it. It is removed once it stops and its last handle closes";
     let retry = "Run `goetia daemon uninstall frpc` again. If it fails the same way, run `sc.exe stop frpc` first";
     let wait_then_retry = "Wait until the service has stopped, then run `goetia daemon uninstall frpc` again";
@@ -4670,11 +4698,7 @@ fn an_uninstall_over_a_service_that_stops_accepting_stop_is_a_stop_failure_wheth
                 !said.contains("goetia's own"),
                 "the failure is the service's: {cell}: {said}"
             );
-            assert_eq!(
-                said.contains("marked for deletion by someone else"),
-                marked,
-                "{cell}: {said}"
-            );
+            assert_eq!(said.contains("already marked for deletion"), marked, "{cell}: {said}");
             assert_eq!(said.contains("is now disabled"), !marked, "{cell}: {said}");
         }
     }

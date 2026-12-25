@@ -789,27 +789,6 @@ fn new_has_no_provider() {
         .expect("a managed service needs none");
 }
 
-/// `Leave` is built for a task and not yet for a service: a service is refused as an invalid request that names the
-/// flag and says nothing was changed.
-#[skuld::test]
-fn leaving_a_service_run_is_refused_naming_the_flag_and_that_nothing_was_changed() {
-    let id = Id::try_from("frpc").unwrap();
-    let snapshot = WindowsSnapshot::Service(ScmSnapshot::new(
-        id,
-        Ok(blob_of(crate::spec::Protocol::Plain)),
-        Default::default(),
-    ));
-
-    match Backend::uninstall(&Scm::new(), snapshot, RunInFlight::Leave, &mut ()) {
-        Err(Error::Invalid { message, .. }) => {
-            assert!(message.contains("--no-stop"), "{message}");
-            assert!(message.contains("not built for a Windows service yet"), "{message}");
-            assert!(message.contains("nothing was changed"), "{message}");
-        }
-        other => panic!("expected a refusal, got {other:?}"),
-    }
-}
-
 /// With no provider there is nothing of the manager's own to sweep, so the retry of an uninstall
 /// for an absent id succeeds without taking the machine-wide lock or reading anything: a library
 /// caller that is not elevated keeps getting `NotInstalled` from `uninstall`. (A regression would
@@ -1456,7 +1435,7 @@ fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
     let disabled = "`frpc` was not deleted and is now disabled, so `goetia daemon start frpc` fails";
     let marked = |goes: &str| {
         format!(
-            "`frpc` was already marked for deletion by someone else, so `uninstall` did not disable or delete it. It is \
+            "`frpc` was already marked for deletion, so `uninstall` did not disable or delete it. It is \
              removed once {goes}"
         )
     };
@@ -1579,11 +1558,59 @@ fn a_failed_uninstall_says_what_it_left_and_what_to_do() {
 
     for (state, text, hints) in rows {
         let cause = Error::os("stop `frpc`", std::io::Error::other("no answer"));
-        let error = uninstall_failed(&Id::try_from("frpc").unwrap(), &state, cause);
+        let error = uninstall_failed(&Id::try_from("frpc").unwrap(), RunInFlight::Stop, &state, cause);
         let hints: String = hints.iter().map(|hint| format!(". {hint}")).collect();
         assert_eq!(
             error.report().to_string(),
             format!("{text}: failed to stop `frpc`: no answer{hints}")
+        );
+    }
+}
+
+/// The retry of a failed `--no-stop` uninstall keeps the flag, or it would stop the run it was asked to leave. One whose
+/// service was not deleted under a run does not say that the service has stopped, and does not name `kill`.
+#[skuld::test]
+fn a_failed_no_stop_uninstall_is_retried_with_no_stop() {
+    let again = "Run `goetia daemon uninstall --no-stop frpc` again";
+    let enable = "To keep the service, run `goetia daemon enable frpc` to set its start type again";
+    let disabled = "`frpc` was not deleted and is now disabled, so `goetia daemon start frpc` fails";
+    let marked = "`frpc` was already marked for deletion, so `uninstall` did not disable or delete it. It is removed \
+                  once it stops and its last handle closes";
+    let rows = [
+        (
+            UninstallFailure::Untouched,
+            "`frpc` was not deleted and nothing about it was changed".to_string(),
+            vec![again],
+        ),
+        (
+            UninstallFailure::DisableFailed,
+            "`frpc` was not deleted, and its start type may have changed".to_string(),
+            vec![again],
+        ),
+        (
+            UninstallFailure::RunLeft {
+                marked: false,
+                previous: Some(ServiceStartType::AutoStart),
+            },
+            format!("{disabled}. Its start type was automatic"),
+            vec![again, enable],
+        ),
+        (
+            UninstallFailure::RunLeft {
+                marked: true,
+                previous: None,
+            },
+            marked.to_string(),
+            vec![again],
+        ),
+    ];
+    for (state, text, hints) in rows {
+        let cause = Error::os("query `frpc`", std::io::Error::other("no answer"));
+        let error = uninstall_failed(&Id::try_from("frpc").unwrap(), RunInFlight::Leave, &state, cause);
+        let hints: String = hints.iter().map(|hint| format!(". {hint}")).collect();
+        assert_eq!(
+            error.report().to_string(),
+            format!("{text}: failed to query `frpc`: no answer{hints}")
         );
     }
 }

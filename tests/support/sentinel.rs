@@ -50,7 +50,7 @@ pub const PRINT_AND_EXIT: &str = "--goetia-print-and-exit";
 #[cfg(windows)]
 pub const RUN_UNTIL_RELEASED: &str = "--goetia-run-until-released";
 
-/// `<exe> --goetia-uninstall-self-then-release <goetia> <id> <port> <file>`: a run that removes its own task. It runs
+/// `<exe> --goetia-uninstall-self-then-release <goetia> <id> <port> <file>`: a run that removes its own daemon. It runs
 /// `<goetia> daemon uninstall --no-stop <id>` and waits for it, connects to the test's listener, sends its pid, the
 /// uninstall's exit code and its output (the first two on a line each), and shuts its writing half down; then blocks
 /// reading the connection until the test closes its end, writes `<file>` and exits 0. The test chooses when the run
