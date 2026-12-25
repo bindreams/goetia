@@ -5,10 +5,11 @@
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-use windows_sys::Win32::Foundation::ERROR_NO_TOKEN;
+use windows_sys::Win32::Foundation::{ERROR_NO_TOKEN, LUID};
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, SID_AND_ATTRIBUTES, SecurityImpersonation,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY, TokenImpersonation,
+    AdjustTokenPrivileges, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, LUID_AND_ATTRIBUTES,
+    LookupPrivilegeValueW, SE_BACKUP_NAME, SE_RESTORE_NAME, SID_AND_ATTRIBUTES, SecurityImpersonation,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenImpersonation,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken, SetThreadToken,
@@ -144,6 +145,46 @@ pub(crate) fn restricted_token_copy(flags: u32, disable: &mut [Sid], access: u32
 /// A copy of this process's token with every privilege removed, as an unelevated user has.
 pub(crate) fn token_without_privileges() -> OwnedHandle {
     restricted_token_copy(DISABLE_MAX_PRIVILEGE, &mut [], TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY)
+}
+
+/// Disables the privileges to back up and restore files in this process, for as long as it runs. An MSYS shell (Git Bash,
+/// so the CI step that runs the tests) starts its children with both enabled, and then no DACL keeps this process from
+/// reading a file.
+pub(crate) fn disable_backup_privileges() -> io::Result<()> {
+    let token = open_process_token(TOKEN_ADJUST_PRIVILEGES)?;
+    for name in [SE_BACKUP_NAME, SE_RESTORE_NAME] {
+        let mut luid = LUID {
+            LowPart: 0,
+            HighPart: 0,
+        };
+        // SAFETY: a pointer to a local, and the constant name of a privilege.
+        if unsafe { LookupPrivilegeValueW(std::ptr::null(), name, &mut luid) } == 0 {
+            return Err(within("LookupPrivilegeValueW", io::Error::last_os_error()));
+        }
+        let disabled = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: 0,
+            }],
+        };
+        // SAFETY: `token` is live; `disabled` outlives the call and the optional outputs are null.
+        let ok = unsafe {
+            AdjustTokenPrivileges(
+                token.as_raw_handle(),
+                0,
+                &disabled,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        // A token that does not hold the privilege is a success too.
+        if ok == 0 {
+            return Err(within("AdjustTokenPrivileges", io::Error::last_os_error()));
+        }
+    }
+    Ok(())
 }
 
 /// The calling thread's own token, opened with `access`, if it has one (a test thread starts

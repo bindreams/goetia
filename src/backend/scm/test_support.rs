@@ -147,7 +147,8 @@ pub(crate) fn set_dacl(
 /// and Administrators full control is set, so that the test's directory can be removed: this account owns it, or is
 /// elevated.
 /// The handle that does both is opened, not following a link, before the DACL is narrowed, so the restore needs
-/// nothing the narrowed DACL grants.
+/// nothing the narrowed DACL grants. The DACL binds this process, whatever shell started it
+/// ([`disable_backup_privileges`](crate::elevation::test_support::disable_backup_privileges)).
 #[cfg(windows)]
 pub(crate) struct NarrowedDacl(std::fs::File);
 
@@ -159,6 +160,7 @@ impl NarrowedDacl {
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL, WRITE_DAC,
         };
 
+        crate::elevation::test_support::disable_backup_privileges().unwrap();
         let file = std::fs::OpenOptions::new()
             .access_mode(WRITE_DAC | READ_CONTROL)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
