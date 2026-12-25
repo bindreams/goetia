@@ -36,9 +36,9 @@
 //! `DeleteService` on a running service only *marks* it for deletion: the record survives until
 //! every `SC_HANDLE` closes and the service stops, so the next `install` would be refused
 //! ([`Error::MarkedForDeletion`]). Even the record of a stopped service can outlive its last handle by some
-//! milliseconds; `marked` is what an `install` does then. A restart policy adds a race: SCM can start the service
-//! between any read of its state and a later call. `uninstall_locked` therefore opens its wait
-//! actor first, sets the start type to `SERVICE_DISABLED` (a disabled service's recovery restart
+//! milliseconds; an `install` waits for it to go before it changes anything (`marked`). A restart policy adds a
+//! race: SCM can start the service between any read of its state and a later call. `uninstall_locked` therefore
+//! opens its wait actor first, sets the start type to `SERVICE_DISABLED` (a disabled service's recovery restart
 //! fails with `ERROR_SERVICE_DISABLED` and `StartService` is refused, so a restart queued or made
 //! after the disable starts nothing; a disable that lands once an attempt has begun does not stop
 //! it, P23), stops whatever runs, including a start that had already begun, and only
@@ -128,6 +128,7 @@ use windows_sys::Win32::System::Services::{
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
 use self::identity::{Answer, DaemonAccount};
+use self::marked::Record;
 use self::registry::RegistryReadOutcome;
 use self::service_log::LogMark;
 use self::task::{Com, Purpose, TaskApi, TaskRun, TaskSnapshot, combined, refuse_held_records_at, task_beside, which};
@@ -161,7 +162,9 @@ use crate::backend::{
 };
 use crate::blob::Blob;
 use crate::decide::{ExternalConfig, Outcome};
-use crate::error::{Error, PromptAbsence, Reason, Result, StartAccount, carried_composite, os_error_in, target_failed};
+use crate::error::{
+    Error, PromptAbsence, Reason, RecordHolder, Result, StartAccount, carried_composite, os_error_in, target_failed,
+};
 use crate::manager::budget::{self, Deadline};
 use crate::manager::log_tail::with_log;
 use crate::manager::{Budget, DaemonStatus, Installed, RunInFlight, State, Status, Step};
@@ -550,24 +553,26 @@ impl Scm {
         }
     }
 
-    /// [`Self::service_read`] for an install, to which a service marked for deletion is not installed, whoever's it is
-    /// ([`marked::stands`]). The mark and the state are read while the service is open, so that they are of one record,
-    /// and it is closed before this answers that there is none: its handle would keep the record from going.
+    /// [`Self::service_read`] for an install, to which a dead service is not installed, whoever's it was
+    /// ([`marked::look`]). One of goetia's that is marked for deletion and has not stopped is
+    /// [`Error::MarkedForDeletion`]; a stranger's, or another daemon's, is refused as it is without the mark.
     fn service_read_for_install(&self, id: &Id) -> Result<ReadOutcome<ScmSnapshot>> {
-        let Some(service) = open_to_classify(id)? else {
-            return Ok(ReadOutcome::Absent);
+        let (service, marked) = match marked::look(id)? {
+            Record::Absent | Record::Dead => return Ok(ReadOutcome::Absent),
+            Record::Standing { service, marked } => (service, marked),
         };
-        let marked = held_service(id.as_str(), registry::read_marked(id.as_str())?)?;
-        let state = || {
-            let status = service.query_status();
-            status
-                .map(|status| status.current_state)
-                .map_err(|e| service_undetermined(id.as_str(), &format!("query status for `{id}`"), e))
-        };
-        if !marked::stands(id.as_str(), marked, state)? {
-            return Ok(ReadOutcome::Absent);
+        let read = classify_service(id, service)?;
+        match &read {
+            ReadOutcome::Marked(snapshot)
+                if marked && snapshot.blob().map_or(true, |blob| blob.spec.common().id == *id) =>
+            {
+                Err(Error::MarkedForDeletion {
+                    id: id.to_string(),
+                    kept_by: RecordHolder::Service,
+                })
+            }
+            _ => Ok(read),
         }
-        classify_service(id, service)
     }
 
     /// SCM has no drop-in mechanism: everything goetia writes lives under the service's own key.
@@ -881,7 +886,7 @@ impl Backend for Scm {
 
     /// A service's install reads what is at its id with Task Scheduler's failure to be read set
     /// aside: a machine whose Task Scheduler is unusable still installs a new service. For either kind, a service
-    /// marked for deletion is not there, or refuses the install while it has not stopped.
+    /// that is marked for deletion and stopped is not there, and [`Self::write`] waits for its record to go.
     fn read_for_install(&self, spec: &DaemonSpec) -> Result<ReadOutcome<WindowsSnapshot>> {
         let id = &spec.common().id;
         which(
@@ -913,7 +918,12 @@ impl Backend for Scm {
         scope: &mut Option<InstallLock>,
         _reservation: &mut (),
     ) -> Result<WriteOutcome> {
-        // First: a person may take a while to answer, and `snapshot` was read before.
+        // Before anything is asked or changed: `snapshot` does not say that a dead service is still at the id, and a
+        // task that becomes a service is removed before the service is created.
+        if !matches!(snapshot, Some(WindowsSnapshot::Service(_))) && !marked::gate(&spec.common().id)? {
+            return Ok(WriteOutcome::Raced);
+        }
+        // Before any change: a person may take a while to answer, and `snapshot` was read before.
         let Answer::Known(logon) = self.logon(spec, definition)? else {
             return Ok(WriteOutcome::Raced);
         };
@@ -1710,9 +1720,8 @@ fn apply_gated(
     let service = if create {
         let scm = open_scm(ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
         let info = service_info(reg, account, password, None);
-        marked::create(&reg.name, || {
-            scm.create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG)
-        })?
+        scm.create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_CONFIG)
+            .map_err(|e| to_error(&format!("create service `{}`", reg.name), e))?
     } else {
         let scm = open_scm(ServiceManagerAccess::CONNECT)?;
         let service = scm
@@ -1903,8 +1912,8 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// a start had already begun, the wait lets it finish and then stops it. The service is not marked
 /// for deletion until then, so notifications work on it. With the wait actor closed and no other
 /// handle open, SCM removes the record shortly after the delete, not necessarily before this returns
-/// (measured: up to 17 ms), so a call right after can still open it; an `install` waits for it to go
-/// ([`marked`]). `Budget::Unbounded` throughout:
+/// (measured: up to 17 ms), so a call right after can still open it; an `install` of the id waits
+/// for it to go before it changes anything ([`marked::gate`]). `Budget::Unbounded` throughout:
 /// `uninstall` has no `--timeout`, and bounding the stop would turn a slow-stopping service into a
 /// failed uninstall where today it succeeds.
 ///

@@ -1,56 +1,102 @@
 //! An `install` over a service that is marked for deletion. SCM keeps the record of a deleted service until the service
-//! stops and its last handle closes, and for some milliseconds after that (measured: up to 17), and meanwhile answers
-//! every read as for an installed one. Such a service is about to go, so an install that finds it stopped creates a new
-//! one, which SCM refuses with `ERROR_SERVICE_MARKED_FOR_DELETE` until the old record is gone.
+//! stops and its last handle closes, and for some milliseconds after that (measured: up to 22), and meanwhile answers
+//! every read as for an installed one. Such a service that has stopped is about to go, so an install takes the id for
+//! free, and waits for the record to go before it asks for or changes anything ([`gate`]).
 
+use std::io::{self, Write};
 use std::thread;
 use std::time::Duration;
 
-use windows_service::service::ServiceState;
+use windows_service::service::{Service, ServiceState};
 
-use super::{is_marked_for_delete, to_error};
+use super::{held_service, open_to_classify, registry, service_undetermined};
 use crate::error::{Error, RecordHolder, Result};
 use crate::manager::Budget;
 use crate::manager::budget::Deadline;
+use crate::spec::Id;
 
-/// Whether the service `id`, which SCM has open, is one an install finds installed: `false` for one that is `marked`
-/// for deletion and stopped, which is as good as gone. A marked one in any other state is
-/// [`Error::MarkedForDeletion`]: its record stays until it stops. `state` is read only for a marked service.
-#[allow(dead_code)]
-pub(super) fn stands(id: &str, marked: bool, state: impl FnOnce() -> Result<ServiceState>) -> Result<bool> {
-    if !marked {
-        return Ok(true);
-    }
-    match state()? {
-        ServiceState::Stopped => Ok(false),
-        _ => Err(Error::MarkedForDeletion {
-            id: id.to_string(),
-            kept_by: RecordHolder::Service,
-        }),
+/// What SCM has at an id, to an install.
+#[derive(Debug)]
+pub(super) enum Record<S> {
+    /// No service.
+    Absent,
+    /// A stopped service that is marked for deletion, whoever's it was. It is closed: a handle would keep the record.
+    Dead,
+    /// Any other service, open; `marked` if it is marked for deletion and has not stopped.
+    Standing { service: S, marked: bool },
+}
+
+impl<S> Record<S> {
+    /// The record of `service`, which SCM has open. `state` is read only for a `marked` one.
+    fn of(service: S, marked: bool, state: impl FnOnce(&S) -> Result<ServiceState>) -> Result<Self> {
+        if marked && state(&service)? == ServiceState::Stopped {
+            return Ok(Record::Dead);
+        }
+        Ok(Record::Standing { service, marked })
     }
 }
 
-/// The service `id`, made by `create`. While the record of a deleted service of that id is still there it says on
-/// stderr that it waits, and tries again. [`Error::MarkedForDeletion`] once [`Budget::DEFAULT`] is over: what keeps the
-/// record is then another program's handle, which may never close.
-pub(super) fn create<T>(id: &str, create: impl FnMut() -> windows_service::Result<T>) -> Result<T> {
+/// Looks at `id`. The mark and the state are read while the service is open, so that they are of one record.
+pub(super) fn look(id: &Id) -> Result<Record<Service>> {
+    let Some(service) = open_to_classify(id)? else {
+        return Ok(Record::Absent);
+    };
+    let marked = held_service(id.as_str(), registry::read_marked(id.as_str())?)?;
+    Record::of(service, marked, |service| {
+        service
+            .query_status()
+            .map(|status| status.current_state)
+            .map_err(|e| service_undetermined(id.as_str(), &format!("query status for `{id}`"), e))
+    })
+}
+
+/// Whether an install that read no service at `id` may go on to write. `false` when the id has to be read again: there
+/// is a service after all, or this waited for a dead one, saying so on stderr. [`Error::MarkedForDeletion`] if the
+/// dead one is still there after [`Budget::DEFAULT`]: what keeps it is then another program's handle, which may never
+/// close.
+pub(super) fn gate(id: &Id) -> Result<bool> {
     let limit = Budget::DEFAULT.start();
-    create_once_gone(
-        create,
-        || eprintln!("waiting for Windows to finish removing `{id}`"),
+    clear_once_gone(
+        id.as_str(),
+        || look(id),
+        || say_waiting(id.as_str(), &mut io::stderr()),
         || pause(limit),
     )
-    .map_err(|e| to_error(&format!("create service `{id}`"), e))?
-    .ok_or_else(|| Error::MarkedForDeletion {
+}
+
+/// [`gate`] over `look`, with `waiting` run once, at the first look that finds a dead service, and `again` asked before
+/// each further look: `false` gives up.
+fn clear_once_gone<S>(
+    id: &str,
+    mut look: impl FnMut() -> Result<Record<S>>,
+    waiting: impl FnOnce(),
+    mut again: impl FnMut() -> bool,
+) -> Result<bool> {
+    match look()? {
+        Record::Absent => return Ok(true),
+        Record::Standing { .. } => return Ok(false),
+        Record::Dead => waiting(),
+    }
+    while again() {
+        if !matches!(look()?, Record::Dead) {
+            return Ok(false);
+        }
+    }
+    Err(Error::MarkedForDeletion {
         id: id.to_string(),
         kept_by: RecordHolder::Handle,
     })
 }
 
-/// The pace of [`create`]'s tries. Each try decides; the pace only keeps the loop from spinning.
+/// Writes the notice to `out`, ignoring a failed write: a closed stderr must not fail a wait that succeeds.
+fn say_waiting(id: &str, out: &mut impl Write) {
+    let _ = writeln!(out, "waiting for Windows to finish removing the old service `{id}`");
+}
+
+/// The pace of [`gate`]'s looks. Each look decides; the pace only keeps the loop from spinning.
 const PACE: Duration = Duration::from_millis(10);
 
-/// Pauses before another try, or `false` if `limit` is over. The last pause ends at `limit`, so a try follows it.
+/// Pauses before another look, or `false` if `limit` is over. The last pause ends at `limit`, so a look follows it.
 fn pause(limit: Deadline) -> bool {
     if limit.expired() {
         return false;
@@ -58,56 +104,6 @@ fn pause(limit: Deadline) -> bool {
     thread::sleep(limit.remaining().map_or(PACE, |left| left.min(PACE)));
     true
 }
-
-/// What `create` answers once SCM no longer refuses it with `ERROR_SERVICE_MARKED_FOR_DELETE`, or `None` when `again`,
-/// asked after each such refusal, says to give up. `waiting` runs once, at the first refusal.
-fn create_once_gone<T>(
-    mut create: impl FnMut() -> windows_service::Result<T>,
-    waiting: impl FnOnce(),
-    mut again: impl FnMut() -> bool,
-) -> windows_service::Result<Option<T>> {
-    let mut waiting = Some(waiting);
-    loop {
-        match create() {
-            Err(e) if is_marked_for_delete(&e) => {}
-            answer => return answer.map(Some),
-        }
-        if let Some(waiting) = waiting.take() {
-            waiting();
-        }
-        if !again() {
-            return Ok(None);
-        }
-    }
-}
-
-#[derive(Debug)]
-#[allow(dead_code)]
-pub(super) enum Record<S> {
-    Absent,
-    Dead,
-    Standing { service: S, marked: bool },
-}
-
-#[allow(dead_code)]
-impl<S> Record<S> {
-    fn of(service: S, _marked: bool, _state: impl FnOnce(&S) -> Result<ServiceState>) -> Result<Self> {
-        Ok(Record::Standing { service, marked: false })
-    }
-}
-
-#[allow(dead_code)]
-fn clear_once_gone<S>(
-    _id: &str,
-    mut look: impl FnMut() -> Result<Record<S>>,
-    _waiting: impl FnOnce(),
-    _again: impl FnMut() -> bool,
-) -> Result<bool> {
-    look().map(|_| true)
-}
-
-#[allow(dead_code)]
-fn say_waiting(_id: &str, _out: &mut impl std::io::Write) {}
 
 #[cfg(test)]
 #[path = "marked_tests.rs"]

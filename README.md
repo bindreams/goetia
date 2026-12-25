@@ -1974,12 +1974,14 @@ service because it is marked for deletion. A service deleted while a `stop` or
 
 Windows removes a deleted service some milliseconds after `uninstall` returns, or
 later if another program, such as the Services console, has it open. An `install`
-of the same id says on stderr that it is waiting for that, and creates the
-service once the old one is gone. If the old one is still there after 10 s,
-`install` fails and nothing is installed: close the program that has the service
-open and run `install` again. An `install` over a service that was deleted while
-it runs and has not stopped is refused at once: run `goetia daemon stop <id>`
-first.
+of the same id, as a service or as a task, changes nothing until the old service
+is gone, and says on stderr when it has to wait for that. A task that is being
+changed into a service stays installed until the wait ends. If the old service is
+still there after 10 s, `install` fails and nothing is installed or removed: close
+the program that has the service open and run `install` again.
+
+An `install` over a daemon's service that was deleted while it runs and has not
+stopped is refused at once: run `goetia daemon stop <id>` first.
 
 After upgrading goetia, run `goetia daemon install` again for every daemon
 installed by an older version. `protocol: plain` services registered before this

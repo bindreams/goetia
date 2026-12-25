@@ -1,7 +1,5 @@
 //! Pure: nothing here asks SCM. The real one is asked by `tests/scm_integration/managed.rs`.
 
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SERVICE_MARKED_FOR_DELETE};
-
 use super::*;
 
 const ALL_STATES: [ServiceState; 7] = [
@@ -141,64 +139,4 @@ fn the_wait_names_the_old_service_and_ignores_a_closed_stderr() {
         String::from_utf8(out).expect("text"),
         "waiting for Windows to finish removing the old service `x`\n"
     );
-}
-
-fn refused(code: u32) -> windows_service::Result<u32> {
-    Err(windows_service::Error::Winapi(std::io::Error::from_raw_os_error(
-        code as i32,
-    )))
-}
-
-/// What [`create_once_gone`] makes of a create that gives these `answers` in turn, and of `again` that gives these;
-/// with how often it said that it waits. An answer not stated fails the test, and so does one not used.
-fn created(
-    answers: Vec<windows_service::Result<u32>>,
-    again: Vec<bool>,
-) -> (windows_service::Result<Option<u32>>, usize) {
-    let (mut answers, mut again) = (answers.into_iter(), again.into_iter());
-    let mut said = 0;
-    let made = create_once_gone(
-        || answers.next().expect("a stated answer"),
-        || said += 1,
-        || again.next().expect("a stated `again`"),
-    );
-    assert_eq!((answers.count(), again.count()), (0, 0), "answers that were not used");
-    (made, said)
-}
-
-#[skuld::test]
-fn a_create_that_succeeds_at_once_waits_for_nothing() {
-    let (made, said) = created(vec![Ok(7)], vec![]);
-
-    assert_eq!((made.expect("created"), said), (Some(7), 0));
-}
-
-#[skuld::test]
-fn a_create_is_tried_again_until_the_old_record_is_gone() {
-    let marked = || refused(ERROR_SERVICE_MARKED_FOR_DELETE);
-
-    let (made, said) = created(vec![marked(), marked(), Ok(7)], vec![true, true]);
-
-    assert_eq!((made.expect("created"), said), (Some(7), 1));
-}
-
-#[skuld::test]
-fn a_create_refused_until_the_limit_makes_nothing() {
-    let marked = || refused(ERROR_SERVICE_MARKED_FOR_DELETE);
-
-    let (made, said) = created(vec![marked(), marked()], vec![true, false]);
-
-    assert_eq!((made.expect("the limit is no failure of the create"), said), (None, 1));
-}
-
-#[skuld::test]
-fn any_other_refusal_of_a_create_ends_it_at_once() {
-    let denied = || refused(ERROR_ACCESS_DENIED);
-    let is_denied = |made| matches!(made, Err(e) if super::super::is_access_denied(&e));
-
-    let (first, _) = created(vec![denied()], vec![]);
-    let (later, _) = created(vec![refused(ERROR_SERVICE_MARKED_FOR_DELETE), denied()], vec![true]);
-
-    assert!(is_denied(first));
-    assert!(is_denied(later));
 }

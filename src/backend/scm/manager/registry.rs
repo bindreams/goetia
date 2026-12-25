@@ -573,7 +573,8 @@ pub fn read_registered_image(services: &ServicesRoot<'_>, name: &str) -> Result<
 
 /// Whether SCM has marked the service `name` for deletion. Its record then outlives the delete until the service has
 /// stopped and its last handle has closed, and answers SCM's reads as an installed service's does, so this value is
-/// how a read tells the two apart. [`registry_undetermined`] when it cannot be read.
+/// how a read tells the two apart. `false`, not known to be marked, for a service whose own key denies the reader,
+/// which [`read_parameters`] reads as any other. [`registry_undetermined`] for every other failure.
 pub fn read_marked(name: &str) -> Result<RegistryReadOutcome<bool>> {
     read_marked_in(&ServicesRoot::new(&open_services(name)?), name)
 }
@@ -585,10 +586,10 @@ fn read_marked_in(services: &ServicesRoot<'_>, name: &str) -> Result<RegistryRea
     read_settled(
         || service_stands_in(services, name),
         |f| registry_undetermined(name, &f.op, &f.path, f.source),
-        || {
-            let key = counted::open_child(services.0, &Name::new(name), KEY_READ, LinkHandling::Followed)
-                .map_err(|e| Stop::at_open(failure("open", &path, e), None))?;
-            marked(&key, &path).map_err(Stop::mid_read)
+        || match counted::open_child(services.0, &Name::new(name), KEY_READ, LinkHandling::Followed) {
+            Ok(key) => marked(&key, &path).map_err(Stop::mid_read),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+            Err(e) => Err(Stop::at_open(failure("open", &path, e), None)),
         },
     )
 }
