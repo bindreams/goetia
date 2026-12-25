@@ -751,8 +751,7 @@ fn a_killed_never_restart_daemon_stays_down(#[fixture(launchd_group)] _group: &G
     });
 }
 
-/// After `kill`, `start` sees the restart the policy made, or makes it now by loading the job again, and returns
-/// `Ok`.
+/// After `kill`, `start` sees the restart the policy made, or waits out the restart delay for it, and returns `Ok`.
 #[skuld::test]
 fn a_start_after_a_kill_sees_the_restart(#[fixture(launchd_group)] _group: &Group) {
     let mgr = Launchd::new();
@@ -1354,10 +1353,11 @@ fn a_second_stop_over_a_job_already_going_away_succeeds_once_it_is_gone(#[fixtur
     assert!(!is_loaded(&id), "the job is still loaded after the second stop");
 }
 
-/// The reload drops the restart delay with the old job, so the launch at the load comes at once. The second
-/// connection proves that the `Ok` is of a new run.
+/// launchd holds the job's next launch, an hour away, and `start` leaves it to launchd. `restart` boots the job out,
+/// and the delay goes with it: the second connection can only come from that load.
+#[cfg(feature = "cli")]
 #[skuld::test]
-fn a_start_of_a_job_in_its_restart_delay_launches_it_now(#[fixture(launchd_group)] _group: &Group) {
+fn a_start_of_a_job_in_its_restart_delay_waits_and_a_restart_runs_it(#[fixture(launchd_group)] _group: &Group) {
     let mgr = Launchd::new();
     let id = support::random_test_id();
     // Reports each run and exits at once, so launchd holds a restart behind the delay.
@@ -1393,8 +1393,16 @@ fn a_start_of_a_job_in_its_restart_delay_launches_it_now(#[fixture(launchd_group
             && print_field(&printed, "state = ") == Some("spawn scheduled")
     });
 
-    mgr.start(&spec.common().id, Budget::DEFAULT).expect("start");
-    listener.accept("the run that start asked for");
+    let waited = mgr
+        .start(&spec.common().id, Budget::Bounded(Duration::from_millis(500)))
+        .expect_err("the restart is an hour away");
+    assert!(
+        matches!(waited, goetia::Error::WaitTimeout { awaited: "running", .. }),
+        "{waited:?}"
+    );
+
+    goetia(&["restart", &id]).expect_ok();
+    listener.accept("the run that restart asked for");
 }
 
 /// A program of a test's own, in a directory removed with it. The path has no symlinks, as launchd shows it.
