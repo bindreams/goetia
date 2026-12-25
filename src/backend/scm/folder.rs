@@ -328,6 +328,8 @@ fn held_as_made(program_data: &Path, own: OwnFolder) -> Result<FolderOutcome> {
 ///
 /// The owner must be Administrators and not another trusted account: no other account can make them the owner, so the
 /// owner alone tells a folder that somebody took over ([`taking_and_moving_aside_command`]), whatever its entries are.
+/// Another account can still rename a folder that they own already to `Goetia`, if it may change that folder: nothing here
+/// tells such a folder from goetia's.
 fn may_be_taken_over(program_data: &Path, own: OwnFolder, (actual, unknown): &(ObjectSecurity, Vec<u8>)) -> bool {
     own == OwnFolder::Goetia
         && unknown.is_empty()
