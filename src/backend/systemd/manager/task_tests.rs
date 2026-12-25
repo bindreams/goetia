@@ -8,6 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::super::UNIT_DIR;
 use super::super::busctl::Busctl;
+use super::super::getent::Getent;
 use super::super::journal::fake::Fake as JournalFake;
 use super::super::journal::{DEACTIVATED, Entry as JournalEntry, MAIN_PROCESS_EXITED, STARTING};
 use super::super::manager_tests::QuarantineSweep;
@@ -482,12 +483,13 @@ pub(in crate::backend::systemd::manager) fn enqueued(verb: &str, n: u32) -> Entr
     )
 }
 
-/// A manager over stated `systemctl`, `busctl` and journal.
+/// A manager over stated `systemctl`, `busctl` and journal, that must not reach `getent`.
 pub(in crate::backend::systemd::manager) fn manager(systemctl: &Fake, busctl: Fake, journal: JournalFake) -> Systemd {
     Systemd::with_seams(
         Systemctl::new(Box::new(systemctl.clone()), booted),
         Busctl::new(Box::new(busctl), booted),
         Arc::new(journal),
+        Getent::new(Box::new(Fake::new([]))),
     )
 }
 

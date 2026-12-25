@@ -1,7 +1,5 @@
 use std::fs;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use skuld::temp_dir;
 
@@ -16,14 +14,14 @@ fn no_account() -> Option<AccountKey> {
     Some(AccountKey::Name("ghost".to_string()))
 }
 
-/// Looks, for `code`, at a start of `program` in `cwd` as an account that exists.
+/// Looks, for `code`, at a start of `program` in `cwd`.
 fn found(code: StartCode, program: &Path, cwd: Option<&Path>) -> Option<Finding> {
     let start = Start {
-        missing_account: Box::new(|| None),
-        cwd: Cwd::used(cwd, cwd),
+        missing_account: None,
+        cwd: Cwd::of(cwd),
         programs: vec![program.to_path_buf()],
     };
-    diagnose(code, start, never())
+    diagnose(code, never(), |_| Some(start))
 }
 
 #[skuld::test]
@@ -53,7 +51,8 @@ fn the_code_picks_the_check() {
         (Shim(1066), &[]),
         (StartService(2), &[Program]),
         (StartService(216), &[ProgramFormat]),
-        (StartService(1069), &[Account]),
+        // A logon: its account is looked up apart.
+        (StartService(1069), &[]),
         // Not seen of a missing image.
         (StartService(3), &[]),
         (StartService(1053), &[]),
@@ -65,21 +64,31 @@ fn the_code_picks_the_check() {
 }
 
 #[skuld::test]
-fn an_account_that_does_not_exist_is_found() {
-    let start = || Start {
-        missing_account: Box::new(no_account),
-        cwd: Cwd::Default,
-        programs: vec![],
-    };
-    for code in [StartCode::Systemd(Exit::Code(217)), StartCode::StartService(1069)] {
-        let account = AccountKey::Name("ghost".to_string());
-        assert_eq!(
-            diagnose(code, start(), never()),
-            Some(Finding::AccountNotFound { account }),
-            "{code:?}"
-        );
+fn an_account_that_was_not_found_is_named_where_the_code_is_about_it() {
+    type Look = fn() -> Option<AccountKey>;
+    let account = AccountKey::Name("ghost".to_string());
+    let looks: [(i32, Option<Look>, Option<Finding>); 4] = [
+        (217, Some(no_account), Some(Finding::AccountNotFound { account })),
+        (217, Some(|| None), None),
+        (217, None, None),
+        (203, Some(|| panic!("203 is not about the account")), None),
+    ];
+    for (code, look, finding) in looks {
+        let start = Start {
+            missing_account: look.map(|look| Box::new(look) as _),
+            cwd: Cwd::Default,
+            programs: vec![],
+        };
+        let code = StartCode::Systemd(Exit::Code(code));
+        assert_eq!(diagnose(code, never(), |_| Some(start)), finding, "{code:?}");
     }
-    assert_eq!(diagnose(StartCode::Systemd(Exit::Code(203)), start(), never()), None);
+}
+
+/// What the manager started is asked for only where there is something to look at in it.
+#[skuld::test]
+fn a_code_with_no_checks_asks_for_nothing() {
+    let asked = |_| panic!("a code that says nothing was looked into");
+    assert_eq!(diagnose(StartCode::StartService(1053), never(), asked), None);
 }
 
 #[skuld::test]
@@ -125,47 +134,73 @@ fn a_78_is_about_the_cwd_and_then_the_program(#[fixture(temp_dir)] dir: &Path) {
 fn a_program_that_windows_did_not_run_is_missing_or_no_program(#[fixture(temp_dir)] dir: &Path) {
     let (short, long) = (dir.join("a"), dir.join("a b.exe"));
     let start = || Start {
-        missing_account: Box::new(|| None),
+        missing_account: None,
         cwd: Cwd::Default,
         programs: vec![short.clone(), long.clone()],
     };
     let missing = Some(Finding::ProgramMissing { path: short.clone() });
     for code in [StartCode::StartService(216), StartCode::Shim(216)] {
-        assert_eq!(diagnose(code, start(), never()), missing, "{code:?}");
+        assert_eq!(diagnose(code, never(), |_| Some(start())), missing, "{code:?}");
     }
 
     fs::write(&long, "not a program").unwrap();
 
     for code in [StartCode::StartService(216), StartCode::Shim(216)] {
         let finding = Some(Finding::NotAProgram { path: long.clone() });
-        assert_eq!(diagnose(code, start(), never()), finding, "{code:?}");
+        assert_eq!(diagnose(code, never(), |_| Some(start())), finding, "{code:?}");
     }
     let nothing_named = Start {
         programs: vec![],
         ..start()
     };
-    assert_eq!(diagnose(StartCode::Shim(216), nothing_named, never()), None);
+    assert_eq!(diagnose(StartCode::Shim(216), never(), |_| Some(nothing_named)), None);
 }
 
-/// The lookup of an account can ask a server that does not answer. The refusal is then told as it is. The test ends the
-/// lookup.
+/// The look ends with the start's own time, and in any case within [`Budget::DEFAULT`]. What `start` asks has the same
+/// deadline as the look.
 #[skuld::test]
-fn a_look_that_does_not_answer_finds_nothing() {
-    let (release, held) = mpsc::channel::<()>();
-    let caller = thread::current().id();
-    let start = Start {
-        missing_account: Box::new(move || {
-            // A look on the caller's own thread could only be waited for.
-            if thread::current().id() != caller {
-                _ = held.recv();
-            }
-            no_account()
-        }),
-        cwd: Cwd::Default,
-        programs: vec![],
+fn a_look_has_the_starts_time_and_at_most_the_default(#[fixture(temp_dir)] dir: &Path) {
+    let Budget::Bounded(most) = Budget::DEFAULT else {
+        panic!("the default is bounded");
     };
-    let soon = Budget::Bounded(Duration::from_millis(50)).start();
+    let gone = dir.join("gone");
+    let handed = |deadline: Deadline| {
+        let mut handed = None;
+        let finding = diagnose(StartCode::Systemd(Exit::Code(203)), deadline, |deadline| {
+            handed = deadline.at();
+            Some(Start {
+                missing_account: None,
+                cwd: Cwd::Default,
+                programs: vec![gone.clone()],
+            })
+        });
+        (handed.expect("a look is bounded"), finding)
+    };
+    let missing = Some(Finding::ProgramMissing { path: gone.clone() });
 
-    assert_eq!(diagnose(StartCode::StartService(1069), start, soon), None);
-    drop(release);
+    for longer in [never(), Budget::Bounded(most * 100).start()] {
+        let before = Instant::now();
+        let (at, finding) = handed(longer);
+        assert!((before + most..=Instant::now() + most).contains(&at), "{longer:?}");
+        assert_eq!(finding, missing);
+    }
+
+    let shorter = Budget::Bounded(most / 2).start();
+    assert_eq!(handed(shorter), (shorter.at().expect("bounded"), missing));
+
+    let spent = Budget::Bounded(Duration::ZERO).start();
+    assert_eq!(handed(spent), (spent.at().expect("bounded"), None));
+}
+
+/// Each code is told as the manager gives it.
+#[skuld::test]
+fn the_code_of_a_refusal_is_the_managers() {
+    for (code, said) in [
+        (StartCode::Systemd(Exit::Code(203)), "exit code 203"),
+        (StartCode::Launchd78, "exit code 78"),
+        (StartCode::Shim(267), "exit code 267"),
+        (StartCode::StartService(2), "os error 2"),
+    ] {
+        assert_eq!(RefusalCode::from(code).to_string(), said);
+    }
 }

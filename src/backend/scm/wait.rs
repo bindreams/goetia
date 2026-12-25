@@ -864,8 +864,8 @@ impl FailedStart {
         carry(io::ErrorKind::Other, FailedStart::Stopped { exit, means })
     }
 
-    /// The code that says why a service of `kind` did not start. A code that a service gave which is its own program
-    /// means whatever that program says.
+    /// The code that says why a service of `kind` did not start. A code from a service that is its own program means
+    /// whatever that program says.
     pub(crate) fn code(&self, kind: ShimKind) -> Option<StartCode> {
         match self {
             FailedStart::Stopped {

@@ -14,7 +14,7 @@ fn file(dir: &Path, name: &str, text: &str, mode: u32) -> PathBuf {
 }
 
 fn read(program: &Path, cwd: Option<&Path>) -> Option<Finding> {
-    super::program(&[program.to_path_buf()], &Cwd::used(cwd, cwd))
+    super::program(&[program.to_path_buf()], &Cwd::of(cwd))
 }
 
 #[skuld::test]
@@ -151,8 +151,8 @@ fn a_relative_interpreter_is_looked_for_in_the_root_directory_with_no_cwd(#[fixt
     assert!(read(&program, Some(dir)).is_some());
 }
 
-/// A refused look says nothing of what is there. Root is refused nothing here, so a run as root sees a directory with
-/// what the account could not.
+/// A refused look says nothing of what is there. Root is refused nothing here, so a run as root expects a finding for
+/// each.
 #[skuld::test]
 fn a_check_that_fails_finds_nothing(#[fixture(temp_dir)] dir: &Path) {
     /// Gives the directory its permissions back, so that it can be removed.
@@ -170,14 +170,16 @@ fn a_check_that_fails_finds_nothing(#[fixture(temp_dir)] dir: &Path) {
     let _open_again = Searchable(&closed);
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
 
-    let found = [&hidden, &closed.join("gone"), &unreadable, &script].map(|program| read(program, None));
+    let gone = closed.join("gone");
+    let programs = [&hidden, &gone, &unreadable, &script].map(|program| read(program, None));
+    let formats = [&hidden, &gone].map(|program| super::super::format(std::slice::from_ref(program)));
+    let cwd = super::super::directory(&gone);
 
+    let found: Vec<_> = programs.into_iter().chain(formats).chain([cwd]).collect();
     if nix::unistd::geteuid().is_root() {
         assert!(found.iter().all(Option::is_some), "{found:?}");
     } else {
-        assert_eq!(found, [None, None, None, None]);
-        let cwd = super::super::directory(&closed.join("gone"));
-        assert_eq!(cwd, None);
+        assert!(found.iter().all(Option::is_none), "{found:?}");
     }
 }
 

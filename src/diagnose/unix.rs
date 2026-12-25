@@ -14,7 +14,7 @@ use crate::error::Finding;
 /// What is wrong with the program, which is the first of `programs`: Unix takes a path for one file alone.
 /// An interpreter's path can be relative to `cwd`.
 ///
-/// The file is not executable if nobody has an execute bit: which account has one that it cannot use is not looked at.
+/// Only a file with no execute bit is called not executable: whether the daemon's account may use one is not looked at.
 pub(super) fn program(programs: &[PathBuf], cwd: &Cwd) -> Option<Finding> {
     let path = programs.first()?.clone();
     match look(&path)? {

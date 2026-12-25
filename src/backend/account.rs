@@ -49,8 +49,8 @@ pub(crate) fn resolve_account(user: &User) -> Result<Account> {
             let found = nix::unistd::User::from_name(name).map_err(|e| Error::AccountLookup {
                 what: AccountFault::LookupFailed {
                     account: AccountKey::Name(name.clone()),
+                    source: e.into(),
                 },
-                source: Some(e.into()),
             })?;
             match found {
                 Some(found) => Ok(found.into()),
@@ -59,7 +59,6 @@ pub(crate) fn resolve_account(user: &User) -> Result<Account> {
         }
         User::Id(AccountId::Sid(sid)) => Err(Error::AccountLookup {
             what: AccountFault::SidOnUnix { sid: sid.clone() },
-            source: None,
         }),
     }
 }
@@ -69,8 +68,8 @@ pub(crate) fn find_uid(uid: u32) -> Result<Option<Account>> {
     let found = nix::unistd::User::from_uid(Uid::from_raw(uid)).map_err(|e| Error::AccountLookup {
         what: AccountFault::LookupFailed {
             account: AccountKey::Uid(uid),
+            source: e.into(),
         },
-        source: Some(e.into()),
     })?;
     Ok(found.map(Account::from))
 }

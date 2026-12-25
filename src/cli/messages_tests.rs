@@ -12,7 +12,8 @@ use crate::backend::systemd::manager::unreadable_last_run;
 use crate::cli::ExitCode;
 use crate::error::error_tests::{exit_status, os};
 use crate::error::{
-    AccountKey, Finding, KillProgress, LaunchEnd, MissingLogFolder, StartAccount, StartDoubt, kill_unconfirmed, within,
+    AccountKey, Finding, KillProgress, LaunchEnd, MissingLogFolder, RefusalCode, StartAccount, StartDoubt,
+    kill_unconfirmed, within,
 };
 use crate::manager::{Excerpt, Exit, LogTail, NoLog};
 use crate::message::Styling;
@@ -233,10 +234,10 @@ fn failed_starts() -> Vec<(Error, &'static str, ExitCode)> {
 
 /// The starts whose cause goetia found: one whole line for each backend, with the code its manager gave.
 fn diagnosed_starts() -> Vec<(Error, &'static str)> {
-    let diagnosed = |finding, code: Option<i32>, refusal| {
+    let diagnosed = |finding, code, refusal| {
         Box::new(Error::Diagnosed {
             finding,
-            code: code.map(Exit::Code),
+            code,
             refusal: Box::new(refusal),
         })
     };
@@ -244,6 +245,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
         id: "prometheus".to_string(),
         account: StartAccount::Manager(said),
     };
+    let exited = |code| RefusalCode::Exit(Exit::Code(code));
     let win32 = |code| Error::RawOs {
         os: std::io::Error::from_raw_os_error(code),
     };
@@ -259,7 +261,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                 Finding::NotExecutable {
                     path: "/opt/prometheus/run".into(),
                 },
-                Some(203),
+                exited(203),
                 job_failed,
             )),
             "`prometheus` did not start: /opt/prometheus/run is not executable. (exit code 203)",
@@ -270,7 +272,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                 Finding::DirectoryMissing {
                     path: r"C:\srv\prometheus".into(),
                 },
-                Some(267),
+                exited(267),
                 os("wait", "/p", "denied"),
             )),
             r"`prometheus` did not start: its `cwd` C:\srv\prometheus does not exist. (exit code 267)",
@@ -281,7 +283,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                 Finding::ProgramMissing {
                     path: r"C:\bin\prometheus.exe".into(),
                 },
-                None,
+                RefusalCode::Os(2),
                 win32(2),
             )),
             r"`prometheus` did not start: C:\bin\prometheus.exe does not exist. (os error 2)",
@@ -294,7 +296,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                     Finding::NotAProgram {
                         path: r"C:\bin\prometheus.exe".into(),
                     },
-                    None,
+                    RefusalCode::Os(216),
                     win32(216),
                 ),
             ),
@@ -307,7 +309,7 @@ fn diagnosed_starts() -> Vec<(Error, &'static str)> {
                     Finding::AccountNotFound {
                         account: AccountKey::Name(r".\metrics".to_string()),
                     },
-                    None,
+                    RefusalCode::Os(1069),
                     win32(1069),
                 ),
             },
