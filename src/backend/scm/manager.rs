@@ -1968,7 +1968,9 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
     mut hold: Option<impl FnMut() -> Result<HoldOutcome<P>>>,
     end: impl FnOnce(P) -> std::result::Result<EndProcessOutcome<P>, ProcessWaitFailure>,
 ) -> Result<HoldOutcome<P>> {
-    // Taken again for each STOP the loop sends, so the one kept is the process that STOP is for.
+    // Taken again for each STOP the loop sends, so the one kept is the process that STOP is for. The service
+    // can stop just before a later hold, which then finds none: the process held before is still the one
+    // that ran it, and may not have exited yet.
     let mut process = HoldOutcome::NoProcess;
     let settled = super::wait::settle_and_stop(actor, Budget::Unbounded.start(), answer.judges_stop_record(), |_| {
         let Some(hold) = hold.as_mut() else {
@@ -1976,6 +1978,7 @@ pub(super) fn uninstall_stop_on<A: super::wait::ScmActor, P>(
         };
         match hold()? {
             HoldOutcome::Expired { .. } => unreachable!("an unbounded deadline never expires"),
+            HoldOutcome::NoProcess => Ok(()),
             held => {
                 process = held;
                 Ok(())
