@@ -29,7 +29,7 @@ use crate::backend::scm::test_support::{
 use crate::blob::Blob;
 use crate::decide::{self, ExternalConfig, Ownership};
 use crate::elevation::test_support::process_user_sid;
-use crate::error::{AccountKey, OwnFolderKind, PromptAbsence, PromptError};
+use crate::error::{AccountKey, Hint, OwnFolderKind, PromptAbsence, PromptError};
 use crate::manager::{ServiceManager, State};
 use crate::spec::{AccountId, DaemonKind, User};
 use crate::testing::groups::{Group, scm_group};
@@ -40,6 +40,10 @@ fn id() -> Id {
 
 const PATH: &str = r"\Goetia\nightly";
 const ID: &str = "nightly";
+
+/// What is said of an account change that failed after it deleted the old task.
+const NOT_RECREATED: &str =
+    "`nightly` is not installed: its old task was removed, and installing it as another account failed";
 
 fn blob(spec: &DaemonSpec) -> Blob {
     Blob {
@@ -1327,13 +1331,15 @@ fn a_failure_after_the_delete_says_what_it_left() {
         let Error::Step { what, source, .. } = &failed else {
             panic!("armed={armed}: a failure after the delete is told as what it left: {failed:?}")
         };
-        assert!(what.contains("old task") && what.contains("already removed"), "{what}");
-        assert!(what.contains("nothing is installed"), "{what}");
-        assert!(what.contains("re-run install"), "{what}");
+        assert_eq!(what, NOT_RECREATED);
         assert_eq!(
-            what.contains("goetia daemon enable nightly"),
-            armed,
-            "armed={armed}: only a task that was armed is told to be enabled: {what}"
+            failed.hints(),
+            [Hint::new(if armed {
+                "Install again, then run `goetia daemon enable nightly`: the old task was armed"
+            } else {
+                "Install again"
+            })],
+            "armed={armed}: only a task that was armed is told to be enabled"
         );
         assert!(matches!(**source, Error::Os { .. }), "{source:?}");
         assert!(failed.report().to_string().contains("denied"), "{}", failed.report());
@@ -1365,10 +1371,7 @@ fn a_failure_after_the_delete_says_what_it_left() {
     let Error::Step { what, .. } = &failed else {
         panic!("a failure after the delete is told as what it left: {failed:?}")
     };
-    assert!(
-        what.contains("already removed") && what.contains("re-run install"),
-        "{what}"
-    );
+    assert_eq!(what, NOT_RECREATED);
     assert!(
         failed.report().to_string().contains("run records"),
         "{}",
@@ -2050,12 +2053,12 @@ fn what_the_records_will_refuse_is_refused_before_the_delete() {
         ),
         (
             "a link at the log",
-            "is a link, which goetia did not make; delete it and install the daemon again",
+            "is a link, which goetia did not make. Delete it, then install the daemon again",
             |e, _| matches!(e, Error::Os { .. }),
         ),
         (
             "a delete pending at the log",
-            "is being deleted while something still has it open",
+            "is being deleted while a run of the daemon, or a program reading the log, still has it open",
             |e, _| matches!(e, Error::Os { .. }),
         ),
     ];
@@ -3437,8 +3440,13 @@ fn arming_is_refused_naming(snapshot: &TaskSnapshot, armed: bool, registered: &s
 
     let text = refused.report().to_string();
     assert!(
-        text.contains(registered) && text.contains("install --force"),
-        "names the registered account and the remedy: {text}"
+        text.ends_with(&format!(
+            "`{}` is registered for `{registered}`, which is not the account its user names now. Run `goetia daemon \
+             install --force` to register the task for the account its `user:` names. If that account does not exist, \
+             change `user:` first",
+            id()
+        )),
+        "{text}"
     );
     assert_eq!(fake.calls(), [], "nothing was sent to Task Scheduler");
 }
@@ -3786,7 +3794,7 @@ fn enable_of_a_task_still_shown_that_task_scheduler_calls_missing_fails() {
     fake.finish();
 }
 
-/// Under the marker ([`unfinished_change`]) `enable` and `disable` refuse before the password is asked for, send
+/// Under the marker ([`UNFINISHED_CHANGE`](crate::backend::scm::runs::UNFINISHED_CHANGE)) `enable` and `disable` refuse before the password is asked for, send
 /// nothing to Task Scheduler and leave the marker.
 fn arming_is_refused_while_the_marker_stands(armed: bool) {
     let spec = task_spec(Some("30 3 * * *"));
@@ -3802,8 +3810,10 @@ fn arming_is_refused_while_the_marker_stands(armed: bool) {
 
     let text = refused.report().to_string();
     assert!(
-        text.contains("`nightly` is being, or did not finish being, installed or uninstalled")
-            && text.contains("goetia daemon uninstall nightly"),
+        text.ends_with(
+            "`nightly`: an install or uninstall of it is under way or did not finish. If nothing is doing that now, \
+             install again with `--force`, or run `goetia daemon uninstall nightly`"
+        ),
         "{text}"
     );
     assert_eq!(fake.calls(), [], "nothing was sent to Task Scheduler");

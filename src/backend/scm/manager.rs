@@ -152,7 +152,7 @@ use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::shim::marker;
 use crate::backend::scm::shim::provider::{ShimProvider, require_absolute};
 use crate::backend::scm::shim::sweep::{
-    ProviderFolder, SweepFailure, left_behind_text, normalise, referenced_hosts, second_folder, sweep_folder,
+    LeftBehind, ProviderFolder, SweepFailure, left_behind, normalise, referenced_hosts, second_folder, sweep_folder,
 };
 use crate::backend::scm::sid::Sid;
 use crate::backend::scm::wide::{units_until_nul, wide_null_cut};
@@ -2271,9 +2271,8 @@ fn unwaited(id: &Id, reason: std::io::Error, error: Error) -> Error {
 fn unconfirmed_stop(id: &Id, pid: u32, budget: Budget) -> Error {
     Error::Step {
         what: format!(
-            "goetia could not hold `{id}`'s process before the time ran out (SCM still named process {pid}, which \
-             was gone), so it cannot confirm that the service's process exited, whether or not SCM reports the \
-             service stopped"
+            "SCM still named process {pid}, which was gone, when the time ran out, so goetia cannot confirm that the \
+             process of `{id}` exited"
         ),
         hints: Vec::new(),
         source: Box::new(budget::timed_out(id.as_str(), "stopped", budget)),
@@ -2347,7 +2346,7 @@ impl Scm {
     /// provider it is told beside a failure of the cleanup, see [`finished_cleanup`].
     ///
     /// A failure here leaves the service deleted, and says so, naming each file that remains and
-    /// what removes it: see [`left_behind_text`]. A file kept because a service names it or a process
+    /// what removes it: see [`left_behind`]. A file kept because a service names it or a process
     /// runs it is in use, and is skipped without an error: the next sweep removes it once it is free.
     fn finish_uninstall(&self, id: &Id, host: Result<PathBuf>, process: HoldOutcome<Held>) -> Result<()> {
         let (host, unread) = match host {
@@ -2433,7 +2432,7 @@ impl Scm {
 }
 
 /// The result of the cleanup of an uninstall that deleted `id`: `Ok` when every sweep succeeded, and
-/// otherwise the failures, led by what remains (see [`left_behind_text`]). `unknown` is why the
+/// otherwise the failures, led by what remains (see [`left_behind`]). `unknown` is why the
 /// provider's folder could not be named: it is no failure of its own, and is told as context of one
 /// that is. Not when `provider_failed`, the provider's own sweep having failed: the stock providers
 /// fail it on that same cause, which is then already among `failures`.
@@ -2454,9 +2453,10 @@ fn finished_cleanup(
             }),
             None => failure.error,
         };
+        let LeftBehind { text, hint } = left_behind(id, provider, unswept, &files);
         Err(Error::Step {
-            what: left_behind_text(id, provider, unswept, &files),
-            hints: Vec::new(),
+            what: text,
+            hints: hint.into_iter().collect(),
             source: cause,
         })
     })
@@ -2541,108 +2541,124 @@ enum UninstallFailure {
     },
 }
 
-/// An `uninstall` that failed with `cause`, led by what it left behind. Every state names the retry
-/// or the remedy that applies to it, and none claims a state it is not in.
+/// An `uninstall` that failed with `cause`, led by what it left behind, with the retry or the remedy that applies to
+/// that state as hints. None claims a state it is not in.
 fn uninstall_failed(id: &Id, state: &UninstallFailure, cause: Error) -> Error {
-    let kill = format!("if the service does not accept STOP, run `goetia daemon kill {id}`");
-    let what = match state {
-        UninstallFailure::Untouched => format!(
-            "`{id}` was NOT deleted and nothing about it was changed. Re-run \
-             `goetia daemon uninstall {id}` to retry"
+    let again = format!("Run `goetia daemon uninstall {id}` again");
+    let kill = format!("If the service does not accept STOP, run `goetia daemon kill {id}`");
+    let disabled = |previous| {
+        let (was, restore) = previous_start_type(id, previous);
+        let text = format!("`{id}` was not deleted and is now disabled, so `goetia daemon start {id}` fails{was}");
+        (text, restore)
+    };
+    let marked_by_another = |goes: &str| {
+        format!(
+            "`{id}` was already marked for deletion by someone else, so `uninstall` did not disable or delete it. It is \
+             removed once {goes}"
+        )
+    };
+    let (what, hints) = match state {
+        UninstallFailure::Untouched => (
+            format!("`{id}` was not deleted and nothing about it was changed"),
+            vec![again],
         ),
-        UninstallFailure::DisableFailed => format!(
-            "`{id}` was NOT deleted, and the disable that precedes the delete failed, so its start type \
-             may have changed. Re-run `goetia daemon uninstall {id}` to retry"
+        UninstallFailure::DisableFailed => (
+            format!("`{id}` was not deleted, and its start type may have changed"),
+            vec![again],
         ),
-        UninstallFailure::Stop { previous } => format!(
-            "`{id}` could not be stopped. It was NOT deleted and is now disabled, so \
-             `goetia daemon start {id}` fails.{} Re-run `goetia daemon uninstall {id}` to retry; {kill} first",
-            previous_start_type(id, *previous)
-        ),
-        UninstallFailure::Delete { previous } => format!(
-            "`{id}` is stopped and disabled but was NOT deleted.{} Re-run \
-             `goetia daemon uninstall {id}` to retry",
-            previous_start_type(id, *previous)
-        ),
-        UninstallFailure::AlreadyMarked => format!(
-            "`{id}` could not be stopped. It was already marked for deletion by someone else, \
-             so `uninstall` did not delete it. It is removed once it stops and its last handle closes; {kill}"
-        ),
-        UninstallFailure::HoldFailed { marked, stop, previous } => {
-            // `sc.exe stop` of a service already stopping is refused (1061), so it is told to wait.
-            let sent = match stop {
-                StopSent::None => "It sent no STOP.",
-                StopSent::Maybe => "A STOP it sent was refused and may have been delivered; it sent none after that.",
-                StopSent::UnderWay => "The service was already stopping (STOP_PENDING), so it sent no STOP.",
-            };
-            let remedy = match stop {
-                StopSent::None | StopSent::Maybe => format!(
-                    "Re-run `goetia daemon uninstall {id}`; if it fails the same way, stop the service \
-                     (`sc.exe stop {id}`) and re-run"
-                ),
-                StopSent::UnderWay => {
-                    format!("Wait for the service to stop, then re-run `goetia daemon uninstall {id}`")
-                }
-            };
-            let left = if *marked {
-                "The service is marked for deletion by someone else, so goetia did not disable or delete it; \
-                 it is removed once it stops and its last handle closes."
-                    .to_string()
-            } else {
-                format!(
-                    "The service was NOT deleted and is now disabled, so `goetia daemon start {id}` fails.{}",
-                    previous_start_type(id, *previous)
-                )
-            };
-            format!(
-                "`{id}`'s uninstall stopped: goetia could not hold its process to wait for its exit. {sent} \
-                 {left} {remedy}"
+        UninstallFailure::Stop { previous } => {
+            let (text, restore) = disabled(*previous);
+            let mut hints = vec![again, format!("{kill} first")];
+            hints.extend(restore);
+            (text, hints)
+        }
+        UninstallFailure::Delete { previous } => {
+            let (was, restore) = previous_start_type(id, *previous);
+            let mut hints = vec![again];
+            hints.extend(restore);
+            (
+                format!("`{id}` is stopped and disabled, but was not deleted{was}"),
+                hints,
             )
         }
-        UninstallFailure::DaemonMayRun { previous, marked } => {
-            let left = if *marked {
-                "It was already marked for deletion by someone else, so `uninstall` did not delete it; \
-                 it is removed once its last handle closes."
-                    .to_string()
+        UninstallFailure::AlreadyMarked => (marked_by_another("it stops and its last handle closes"), vec![kill]),
+        UninstallFailure::HoldFailed { marked, stop, previous } => {
+            let (left, restore) = if *marked {
+                (marked_by_another("it stops and its last handle closes"), None)
             } else {
-                format!(
-                    "It was NOT deleted and is now disabled, so `goetia daemon start {id}` fails.{} \
-                     `uninstall` fails the same while that record stands and has no option that deletes over \
-                     it. If you know the process tree is gone, `sc.exe delete {id}` removes the service.",
-                    previous_start_type(id, *previous)
-                )
+                disabled(*previous)
             };
-            format!(
-                "`{id}` is stopped, but SCM recorded `(0, 1003)`, the code goetia-shim records when it could \
-                 not end the daemon's process tree, so the daemon may still be running. {left}"
+            let sent = match stop {
+                StopSent::None => "No STOP was sent",
+                StopSent::Maybe => "A STOP was sent and refused, and may have been delivered. None was sent after it",
+                StopSent::UnderWay => "The service was already stopping, so no STOP was sent",
+            };
+            // `sc.exe stop` of a service already stopping is refused (1061), so it is told to wait.
+            let mut hints = vec![match stop {
+                StopSent::None | StopSent::Maybe => {
+                    format!("{again}. If it fails the same way, run `sc.exe stop {id}` first")
+                }
+                StopSent::UnderWay => {
+                    format!("Wait until the service has stopped, then run `goetia daemon uninstall {id}` again")
+                }
+            }];
+            hints.extend(restore);
+            (
+                format!("{left}. {sent}. The service's process could not be held to wait for its exit"),
+                hints,
+            )
+        }
+        UninstallFailure::DaemonMayRun { marked: true, .. } => {
+            (marked_by_another("its last handle closes"), Vec::new())
+        }
+        UninstallFailure::DaemonMayRun {
+            previous,
+            marked: false,
+        } => {
+            let (text, restore) = disabled(*previous);
+            let mut hints = vec![format!(
+                "If you know that the daemon's processes are gone, run `sc.exe delete {id}`"
+            )];
+            hints.extend(restore);
+            (
+                format!("{text}. `uninstall` fails the same way while SCM holds the record of this stop"),
+                hints,
             )
         }
     };
     Error::Step {
         what,
-        hints: Vec::new(),
+        hints,
         source: Box::new(cause),
     }
 }
 
-/// The sentence naming the start type `uninstall` found and the command that sets it again, with its
-/// leading space; empty when the type could not be read. A `Disabled` found is not the original: an
-/// earlier `uninstall` probably set it, and nothing records what it replaced.
-fn previous_start_type(id: &Id, previous: Option<ServiceStartType>) -> String {
+/// The start type `uninstall` found, as a sentence to follow another, and the hint that sets it again; empty when the
+/// type could not be read. A `Disabled` found is not the original: an earlier `uninstall` probably set it, and nothing
+/// records what it replaced.
+fn previous_start_type(id: &Id, previous: Option<ServiceStartType>) -> (String, Option<String>) {
     let (name, command) = match previous {
-        None => return String::new(),
+        None => return (String::new(), None),
         Some(ServiceStartType::Disabled) => {
-            return format!(
-                " Its original start type is unknown, because an earlier `uninstall` probably disabled it; \
-                 `goetia daemon enable {id}` or `goetia daemon disable {id}` sets one."
+            return (
+                ". Its original start type is unknown, because an earlier `uninstall` probably disabled it".to_string(),
+                Some(format!(
+                    "To keep the service, run `goetia daemon enable {id}` or `goetia daemon disable {id}` to set a start \
+                     type"
+                )),
             );
         }
-        Some(ServiceStartType::AutoStart) => ("automatic", format!("`goetia daemon enable {id}`")),
-        Some(ServiceStartType::OnDemand) => ("manual", format!("`goetia daemon disable {id}`")),
-        Some(ServiceStartType::SystemStart) => ("system", format!("`sc.exe config {id} start= system`")),
-        Some(ServiceStartType::BootStart) => ("boot", format!("`sc.exe config {id} start= boot`")),
+        Some(ServiceStartType::AutoStart) => ("automatic", format!("goetia daemon enable {id}")),
+        Some(ServiceStartType::OnDemand) => ("manual", format!("goetia daemon disable {id}")),
+        Some(ServiceStartType::SystemStart) => ("system", format!("sc.exe config {id} start= system")),
+        Some(ServiceStartType::BootStart) => ("boot", format!("sc.exe config {id} start= boot")),
     };
-    format!(" Its start type was {name}; {command} sets it again.")
+    (
+        format!(". Its start type was {name}"),
+        Some(format!(
+            "To keep the service, run `{command}` to set its start type again"
+        )),
+    )
 }
 
 // shared helpers ======================================================================================================
@@ -2748,7 +2764,7 @@ fn to_error(context: &str, e: windows_service::Error) -> Error {
 /// disk sends the reader somewhere useless.
 fn undetermined(id: &str, reason: Error, access_denied: bool) -> Error {
     let recovery = if access_denied {
-        "Run it as Administrator"
+        "Run the command as Administrator"
     } else {
         "Resolve that failure and run the command again"
     };
@@ -2923,7 +2939,7 @@ fn unreadable_aggregate(unreadable: Vec<Unreadable>) -> Option<Installed> {
         },
         _ => Installed::Undetermined {
             name: None,
-            reason: Reason::said(unreadable_notice(count)),
+            reason: unreadable_notice(count),
         },
     })
 }
@@ -2983,16 +2999,15 @@ fn unreadable_parts(name: String, e: Error) -> Unreadable {
 /// `recovery` is [`undetermined`]'s own choice, carried rather than re-worded: that function
 /// conditions the remedy on whether the failure was a denial precisely because "elevation is advice
 /// only a permission boundary earns", and an entry standing for one read has the same errno in hand
-/// that `status` does. Offering elevation unconditionally here told an already-elevated host to
-/// re-run elevated over a corrupt hive, while `status <same-id>` told it to fix the hive.
+/// that `status` does. Elevation offered unconditionally would be useless advice over a corrupt hive.
 /// [`unreadable_notice`]'s hedge is reasoning about a *count* — hundreds of causes, one entry — and
 /// does not reach a count of one.
 fn named_unreadable_notice(detail: Error, recovery: Option<&str>) -> Reason {
-    let after = match recovery {
-        Some(recovery) => format!(" — so whether this service is one of goetia's is unknown; {recovery}."),
-        None => " — so whether this service is one of goetia's is unknown.".to_string(),
-    };
-    Reason::around("", detail, after)
+    let reason = Reason::around("", detail, ", so whether this service is one of goetia's is unknown");
+    match recovery {
+        Some(recovery) => reason.with_hint(recovery),
+        None => reason,
+    }
 }
 
 /// The text [`unreadable_aggregate`]'s *unnamed* entry carries: how many
@@ -3009,9 +3024,11 @@ fn named_unreadable_notice(detail: Error, recovery: Option<&str>) -> Reason {
 /// which is exactly what the per-id path avoids by carrying two separate
 /// recoveries. Elevation is offered as the usual remedy, not as the
 /// diagnosis.
-fn unreadable_notice(count: usize) -> String {
+fn unreadable_notice(count: usize) -> Reason {
     debug_assert!(count > 1, "one service is named, not counted: see unreadable_aggregate");
-    format!(
-        "{count} services could not be inspected (their registry Parameters could not be read). Ownership is unknown for them, so a Goetia daemon may be missing from this list; on an unelevated run, re-running elevated is the usual remedy."
-    )
+    Reason::said(format!(
+        "{count} services could not be inspected: their registry `Parameters` could not be read. Whether they are \
+         goetia's is unknown, so a goetia daemon may be missing from this list"
+    ))
+    .with_hint("If the command did not run as Administrator, run it as Administrator")
 }

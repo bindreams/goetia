@@ -34,10 +34,10 @@ use crate::spec::Id;
 /// on (a missing logon right or a changed password starts nothing and raises nothing), or its program may have
 /// outlived a stop (see the module doc of `shim::run::task`). The task's last result is not read, since a later
 /// run overwrites it.
-pub(super) const UNRECORDED: &str = "it left no record: its program may have run and failed to record, its shim \
-     may have started no program, it may have been killed or failed to log on, or its program was still running \
-     about a second after a stop, when Windows ends the shim together with it before anything could be \
-     recorded; the task's log and the Event Log may say more";
+pub(super) const UNRECORDED: &str = "it left no record, so its program may or may not have run";
+
+/// The hint of [`UNRECORDED`].
+const SEE_THE_LOGS: &str = "See the task's log and the Event Log";
 
 // Which run ===========================================================================================================
 
@@ -173,11 +173,11 @@ where
             }
             Following::Ended(instance) => instance,
             Following::Done(record) => return exit_of(&id, record.outcome),
-            Following::Unrecorded => return Err(unrecorded(&id, UNRECORDED, None)),
+            Following::Unrecorded => return Err(no_record(&id)),
         };
         match pin.read_final(&instance) {
             Ok(Some(record)) => exit_of(&id, record.outcome),
-            Ok(None) => Err(unrecorded(&id, UNRECORDED, None)),
+            Ok(None) => Err(no_record(&id)),
             Err(e) => Err(unrecorded(
                 &id,
                 "its record could not be read",
@@ -196,11 +196,22 @@ fn exit_of(id: &Id, outcome: RunOutcome) -> Result<Exit> {
     }
 }
 
+/// A run that has no record of its end.
+fn no_record(id: &Id) -> Error {
+    Error::RunUnrecorded {
+        id: id.to_string(),
+        reason: UNRECORDED.to_owned(),
+        hints: vec![SEE_THE_LOGS.to_owned()],
+        source: None,
+    }
+}
+
 /// A run whose exit was not recorded, for `reason`, which `source` (the failure that left it so) follows.
 fn unrecorded(id: &Id, reason: &str, source: Option<Error>) -> Error {
     Error::RunUnrecorded {
         id: id.to_string(),
         reason: reason.to_owned(),
+        hints: Vec::new(),
         source: source.map(Box::new),
     }
 }

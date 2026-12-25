@@ -1962,7 +1962,7 @@ fn status_reports_undetermined_for_a_dropin_directory_it_cannot_read(#[fixture(s
         "the message must name the path that could not be read: {context}"
     );
     assert!(
-        stdout.contains("Run it as root"),
+        stdout.contains("Run the command as root"),
         "and say what would make it readable: {context}"
     );
     assert!(
@@ -2088,7 +2088,7 @@ fn status_reports_undetermined_for_a_fragment_it_cannot_read(#[fixture(systemd_g
         stdout.contains(&format!("{}.service", guard.id())),
         "the message must name the path that could not be read: {context}"
     );
-    assert!(stdout.contains("Run it as root"), "{context}");
+    assert!(stdout.contains("Run the command as root"), "{context}");
 }
 
 // Every drop-in systemd reads is drift ================================================================================

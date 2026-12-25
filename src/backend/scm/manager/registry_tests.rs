@@ -325,9 +325,13 @@ fn a_parameters_read_that_did_not_complete_is_undetermined() {
             "{rendered}: the reason must name the key: {reason}"
         );
         assert_eq!(
-            recovery.contains("as Administrator"),
-            wants_elevation,
-            "{rendered}: {recovery}"
+            recovery,
+            if wants_elevation {
+                "Run the command as Administrator"
+            } else {
+                "Resolve that failure and run the command again"
+            },
+            "{rendered}"
         );
     }
 }

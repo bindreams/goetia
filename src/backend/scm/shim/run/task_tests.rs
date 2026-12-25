@@ -624,7 +624,7 @@ fn refused_shim_opens_no_log() {
     assert_eq!(Run::default_log_holds(&calls), 0);
     assert!(
         matches!(calls.as_slice(), [ChannelCall::EventLog { severity: Severity::Error, line }]
-            if line.contains("is being, or did not finish being, installed or uninstalled")),
+            if line.contains("an install or uninstall of it is under way or did not finish")),
         "the refusal is told to the Event Log alone: {calls:?}"
     );
 }
@@ -659,8 +659,11 @@ fn shim_refused_by_the_marker_of_a_refused_change_logs_it() {
                 "goetia-shim[{ID}]: hold the run records {}: ",
                 run.records_dir().display()
             ))
-            && failures[0].contains("is being, or did not finish being, installed or uninstalled")
-            && failures[0].ends_with(": no program was started"),
+            && failures[0].ends_with(&format!(
+                "are closed to a new pin: an install or uninstall of it is under way or did not finish: no program was \
+                 started. If nothing is doing that now, install again with `--force`, or run `goetia daemon uninstall \
+                 {ID}`"
+            )),
         "{failures:?}"
     );
 }

@@ -220,7 +220,7 @@ fn an_undetermined_start_leg_keeps_its_read_under_the_stop_clause() {
     let undetermined = Error::Undetermined {
         id: "frpc".to_string(),
         reason: Box::new(Error::os("read", std::io::Error::other("denied"))),
-        recovery: "Run it as root".to_string(),
+        recovery: "Run the command as root".to_string(),
     };
 
     let e = after_start_failed(&id, Some(Budget::DEFAULT), undetermined);
@@ -229,7 +229,7 @@ fn an_undetermined_start_leg_keeps_its_read_under_the_stop_clause() {
     assert_eq!(
         e.report().to_string(),
         "cannot tell whether `frpc` is installed: the stop succeeded, but the start is not confirmed: failed to read: \
-         denied. Run it as root"
+         denied. Run the command as root"
     );
 }
 
@@ -241,7 +241,7 @@ fn an_undetermined_start_leg_after_an_unwaited_stop_says_so_before_the_read_and_
     let undetermined = Error::Undetermined {
         id: "frpc".to_string(),
         reason: Box::new(Error::os("read", std::io::Error::other("denied"))),
-        recovery: "Run it as root".to_string(),
+        recovery: "Run the command as root".to_string(),
     };
 
     let e = after_start_failed(&id, Some(Budget::Immediate), undetermined);
@@ -249,7 +249,7 @@ fn an_undetermined_start_leg_after_an_unwaited_stop_says_so_before_the_read_and_
     assert_eq!(
         e.report().to_string(),
         "cannot tell whether `frpc` is installed: the stop was issued without waiting for it, and the \
-         start that followed was not determined: failed to read: denied. Run it as root"
+         start that followed was not determined: failed to read: denied. Run the command as root"
     );
 }
 

@@ -273,9 +273,10 @@ impl Store {
         Error::Undetermined {
             id: id.as_str().to_string(),
             reason: Box::new(opaque_reason()),
-            recovery: "Run it with enough privilege to read the artifact. If it is unreadable at any privilege \
+            recovery:
+                "Run the command with enough privilege to read the artifact. If it is unreadable at any privilege \
                        level, repair or remove it out of band"
-                .to_string(),
+                    .to_string(),
         }
     }
 }

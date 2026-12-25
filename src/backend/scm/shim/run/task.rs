@@ -66,7 +66,7 @@ use crate::backend::scm::manager::task::clock::file_time_of;
 use crate::backend::scm::manager::task::{Com, TaskApi};
 use crate::backend::scm::runs::{Pin, RunOutcome, RunRecord, Runs, stopping_name};
 use crate::backend::scm::task_xml::{TaskXml, Token, ending, extract_from_data};
-use crate::error::{Chain, Error};
+use crate::error::{Advice, Chain, Error};
 use crate::spec::{DaemonSpec, Id};
 
 /// What a task ends with when a stop ended it: `STATUS_CONTROL_C_EXIT`, which a console program
@@ -185,9 +185,10 @@ pub(super) fn run_in(
         Err(e) => {
             return end(SpecStop {
                 message: format!(
-                    "hold the run records {}: {}: no program was started",
+                    "hold the run records {}: {}: no program was started{}",
                     runs.dir().display(),
-                    Chain(&e)
+                    Chain(&e),
+                    Advice(&e)
                 ),
                 reported: Reported::shim_failure(e.raw_os_error()),
             });

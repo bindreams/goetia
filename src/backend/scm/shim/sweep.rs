@@ -235,6 +235,13 @@ impl ProviderFolder {
     }
 }
 
+/// What an uninstall that could not clean up left, and the retry, where it has one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LeftBehind {
+    pub(crate) text: String,
+    pub(crate) hint: Option<String>,
+}
+
 /// What an uninstall says when it deleted the service `id` but could not clean up: which shim files
 /// remain, and what removes them. `files` are those the failure names (none when it failed before
 /// it tried to delete any, and then any file the service used may remain, in `second_folder`, the
@@ -245,15 +252,15 @@ impl ProviderFolder {
 /// uses that folder, and with no provider, or one that sweeps no folder, nothing is retried at all.
 /// For a provider whose folder is [`Unknown`](ProviderFolder::Unknown) nothing is promised either:
 /// its sweep fails for the same cause.
-pub(crate) fn left_behind_text(
+pub(crate) fn left_behind(
     id: impl std::fmt::Display,
     provider: &ProviderFolder,
     second_folder: Option<&Path>,
     files: &[PathBuf],
-) -> String {
+) -> LeftBehind {
     let provider_folder = provider.path();
     let in_providers = |folder: &Path| provider_folder.is_some_and(|provider| same_path(provider, folder));
-    let retry = format!("Re-run `goetia daemon uninstall {id}` to retry");
+    let retry = |what: &str| format!("Run `goetia daemon uninstall {id}` again to retry {what}");
     let elsewhere = "the next install or uninstall of a manager whose provider uses that folder removes";
     let list = |paths: &[&Path]| {
         paths
@@ -271,35 +278,32 @@ pub(crate) fn left_behind_text(
         ProviderFolder::At(_) => None,
     };
     if files.is_empty() {
-        let mut said = format!("`{id}` was deleted, but the shim files it used were not cleaned up.");
-        if no_retry.is_none() {
-            said.push_str(&format!(
-                " {retry} what is in the folder this program's shim provider uses."
-            ));
-        }
+        let mut text = format!("`{id}` was deleted, but the shim files it used were not cleaned up");
         let tail = match (no_retry, second_folder.filter(|folder| !in_providers(folder))) {
             (None, None) => None,
             (None, Some(folder)) => Some(format!(
-                " What is in `{}` is not retried by that command: {elsewhere} it.",
+                ". Another `uninstall` does not retry what is in `{}`: {elsewhere} it",
                 folder.display()
             )),
-            (Some(why), None) => Some(format!(" Nothing is retried, since {why}.")),
+            (Some(why), None) => Some(format!(". Nothing is retried, since {why}")),
             (Some(why), Some(folder)) => Some(format!(
-                " What is in `{}` is not retried, since {why}: {elsewhere} it.",
+                ". What is in `{}` is not retried, since {why}: {elsewhere} it",
                 folder.display()
             )),
         };
-        said.extend(tail);
-        return said;
+        text.extend(tail);
+        return LeftBehind {
+            text,
+            hint: no_retry
+                .is_none()
+                .then(|| retry("what is in the folder this program's shim provider uses")),
+        };
     }
     let all: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let mut said = format!("`{id}` was deleted, but {} could not be removed.", list(&all));
+    let mut text = format!("`{id}` was deleted, but {} could not be removed", list(&all));
     let (inside, outside): (Vec<&Path>, Vec<&Path>) = all
         .into_iter()
         .partition(|file| in_providers(file) || file.parent().is_some_and(in_providers));
-    if !inside.is_empty() {
-        said.push_str(&format!(" {retry} {}.", list(&inside)));
-    }
     if !outside.is_empty() {
         let (is, them) = if outside.len() == 1 {
             ("is", "it")
@@ -309,13 +313,16 @@ pub(crate) fn left_behind_text(
         let why = match no_retry {
             Some(why) => format!("{} {is} not retried, since {why}", list(&outside)),
             None => format!(
-                "{} {is} not in the folder this program's shim provider uses, so that command does not retry {them}",
+                "{} {is} not in the folder this program's shim provider uses, so another `uninstall` does not retry {them}",
                 list(&outside)
             ),
         };
-        said.push_str(&format!(" {why}: {elsewhere} {them}."));
+        text.push_str(&format!(". {why}: {elsewhere} {them}"));
     }
-    said
+    LeftBehind {
+        text,
+        hint: (!inside.is_empty()).then(|| retry(&list(&inside))),
+    }
 }
 
 #[cfg(windows)]
@@ -326,6 +333,7 @@ mod system {
     use std::fs;
     use std::io;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 
@@ -339,7 +347,7 @@ mod system {
     use crate::backend::scm::manager::task::TaskApi;
     use crate::backend::scm::manager::{open_scm, read_image_through_scm, registry};
     use crate::backend::scm::task_xml::TaskXml;
-    use crate::error::{Error, Reason, Result};
+    use crate::error::{Error, Result};
     use crate::manager::Installed;
 
     /// `path` as one spelling of the file it names, so that two spellings compare equal: the final
@@ -381,7 +389,12 @@ mod system {
                 Err(e) => failed.push(e),
             }
         });
-        scan_outcome(hosts, failed, unfinished, "read which services run which host")
+        scan_outcome(
+            hosts,
+            failed,
+            unfinished,
+            "could not read which services run which host",
+        )
     }
 
     /// What a registered `image` (a service's `ImagePath`, a task's `Command`) references, as paths.
@@ -426,7 +439,7 @@ mod system {
             }
             Err(e) => failed.push(e),
         }
-        scan_outcome(hosts, failed, None, "read which tasks run which host")
+        scan_outcome(hosts, failed, None, "could not read which tasks run which host")
     }
 
     /// What a pass over the services found, or, when any read failed or the enumeration did not
@@ -472,15 +485,14 @@ mod system {
     /// `list` entry it leaves behind.
     pub(super) fn why_unfinished(entry: Installed) -> Error {
         match entry {
-            Installed::Undetermined {
-                reason: Reason::Around { error, .. } | Reason::Failed(error),
-                ..
-            } => Error::Kept(error),
-            // The exact text: the report escapes it for a person, and `--json` reports it as it is.
-            Installed::Undetermined { reason, .. } => Error::os(
-                "enumerate the services",
-                io::Error::other(reason.unescaped().to_string()),
-            ),
+            Installed::Undetermined { reason, .. } => match reason.error() {
+                Some(error) => Error::Kept(Arc::clone(error)),
+                // The exact text: the report escapes it for a person, and `--json` reports it as it is.
+                None => Error::os(
+                    "enumerate the services",
+                    io::Error::other(reason.unescaped().to_string()),
+                ),
+            },
             _ => Error::os(
                 "enumerate the services",
                 io::Error::other("the enumeration did not finish"),

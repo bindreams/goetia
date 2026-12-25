@@ -368,7 +368,7 @@ pub(super) fn scan_tasks(tasks: &dyn TaskApi, held: impl Fn(&str) -> bool) -> Sc
             }
             Err(e) => scan.reported.push(Installed::Undetermined {
                 name: Some(name),
-                reason: Reason::around("", e, " — so whether this task is one of goetia's is unknown."),
+                reason: Reason::around("", e, ", so whether this task is one of goetia's is unknown"),
             }),
         }
     }

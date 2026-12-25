@@ -468,7 +468,7 @@ fn the_opaque_recovery_names_both_causes_and_not_uninstall() {
     };
 
     assert!(
-        recovery.contains("Run it with enough privilege"),
+        recovery.contains("Run the command with enough privilege"),
         "recovery must offer running it with more privilege: {recovery}"
     );
     assert!(

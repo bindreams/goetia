@@ -519,7 +519,7 @@ fn marker(dirs: &[(PathBuf, String)]) -> String {
 /// permission boundary earns, and offering it for a failing disk sends the user somewhere useless.
 fn undetermined(id: &str, op: &str, path: &Path, source: io::Error) -> Error {
     let recovery = if source.kind() == io::ErrorKind::PermissionDenied {
-        "Run it as root (or under sudo)"
+        "Run the command as root (or under sudo)"
     } else {
         "Resolve that failure and run the command again"
     };

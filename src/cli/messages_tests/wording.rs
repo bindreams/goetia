@@ -505,6 +505,7 @@ fn what_a_run_in_the_way_prevents() {
             Error::RunUnrecorded {
                 id: id(),
                 reason: "the kernel did not report it".to_string(),
+                hints: Vec::new(),
                 source: None,
             },
             "The exit status of the run of `x` is not known: the kernel did not report it.",

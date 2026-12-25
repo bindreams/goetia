@@ -336,13 +336,22 @@ fn a_failure_from_an_error_names_no_file() {
     assert!(failure.not_deleted.is_empty());
 }
 
-const RETRY: &str = "Re-run `goetia daemon uninstall frpc`";
-const NEXT: &str = "the next install or uninstall of a manager whose provider uses that folder";
+const FAILED: &str = "`frpc` was deleted, but the shim files it used were not cleaned up";
+const NEXT: &str = "the next install or uninstall of a manager whose provider uses that folder removes";
+const RETRY_ALL: &str =
+    "Run `goetia daemon uninstall frpc` again to retry what is in the folder this program's shim provider uses";
 
-fn text(provider: Option<&str>, second_folder: &str, files: &[&str]) -> String {
+fn left(provider: Option<&str>, second_folder: &str, files: &[&str]) -> LeftBehind {
     let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
     let provider = provider.map_or(ProviderFolder::None, |folder| ProviderFolder::At(PathBuf::from(folder)));
-    left_behind_text("frpc", &provider, Some(Path::new(second_folder)), &files)
+    left_behind("frpc", &provider, Some(Path::new(second_folder)), &files)
+}
+
+fn says(text: impl Into<String>, hint: Option<&str>) -> LeftBehind {
+    LeftBehind {
+        text: text.into(),
+        hint: hint.map(String::from),
+    }
 }
 
 /// A provider whose folder is not known is not the absence of one, but nothing is promised retried
@@ -351,107 +360,140 @@ fn text(provider: Option<&str>, second_folder: &str, files: &[&str]) -> String {
 fn a_provider_whose_folder_is_not_known_is_promised_no_retry() {
     let unknown = |second: Option<&str>, files: &[&str]| {
         let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
-        left_behind_text("frpc", &ProviderFolder::Unknown, second.map(Path::new), &files)
+        left_behind("frpc", &ProviderFolder::Unknown, second.map(Path::new), &files)
     };
 
     assert_eq!(
         unknown(Some("/q/Other"), &["/q/Other/b.exe", "/p/a.exe"]),
-        "`frpc` was deleted, but `/q/Other/b.exe`, `/p/a.exe` could not be removed. `/q/Other/b.exe`, \
-         `/p/a.exe` are not retried, since the folder this program's shim provider uses is not known: the \
-         next install or uninstall of a manager whose provider uses that folder removes them."
+        says(
+            "`frpc` was deleted, but `/q/Other/b.exe`, `/p/a.exe` could not be removed. `/q/Other/b.exe`, \
+             `/p/a.exe` are not retried, since the folder this program's shim provider uses is not known: the \
+             next install or uninstall of a manager whose provider uses that folder removes them",
+            None
+        )
     );
     assert_eq!(
         unknown(None, &["/p/a.exe"]),
-        "`frpc` was deleted, but `/p/a.exe` could not be removed. `/p/a.exe` is not retried, since the folder \
-         this program's shim provider uses is not known: the next install or uninstall of a manager whose \
-         provider uses that folder removes it."
+        says(
+            "`frpc` was deleted, but `/p/a.exe` could not be removed. `/p/a.exe` is not retried, since the folder \
+             this program's shim provider uses is not known: the next install or uninstall of a manager whose \
+             provider uses that folder removes it",
+            None
+        )
     );
 
     // No file named.
     assert_eq!(
         unknown(Some("/q/Other"), &[]),
-        "`frpc` was deleted, but the shim files it used were not cleaned up. What is in `/q/Other` is not \
-         retried, since the folder this program's shim provider uses is not known: the next install or \
-         uninstall of a manager whose provider uses that folder removes it."
+        says(
+            format!(
+                "{FAILED}. What is in `/q/Other` is not retried, since the folder this program's shim provider uses \
+                 is not known: {NEXT} it"
+            ),
+            None
+        )
     );
     assert_eq!(
         unknown(None, &[]),
-        "`frpc` was deleted, but the shim files it used were not cleaned up. Nothing is retried, since the \
-         folder this program's shim provider uses is not known."
+        says(
+            format!("{FAILED}. Nothing is retried, since the folder this program's shim provider uses is not known"),
+            None
+        )
     );
 }
 
 #[skuld::test]
 fn a_file_in_the_providers_folder_is_retried_by_running_uninstall_again() {
-    let said = text(Some("/p/Goetia"), "/p/Goetia", &["/P/goetia/a.exe"]);
-
-    assert!(said.contains("/P/goetia/a.exe"), "{said}");
-    assert!(said.contains(RETRY), "{said}");
-    assert!(!said.contains(NEXT), "{said}");
+    assert_eq!(
+        left(Some("/p/Goetia"), "/p/Goetia", &["/P/goetia/a.exe"]),
+        says(
+            "`frpc` was deleted, but `/P/goetia/a.exe` could not be removed",
+            Some("Run `goetia daemon uninstall frpc` again to retry `/P/goetia/a.exe`")
+        )
+    );
 }
 
 #[skuld::test]
 fn a_file_outside_the_providers_folder_is_not_promised_a_retry() {
-    let said = text(Some("/p/Goetia"), "/q/Other", &["/q/Other/b.exe"]);
-
-    assert!(said.contains("/q/Other/b.exe"), "{said}");
-    assert!(said.contains(NEXT), "{said}");
-    assert!(!said.contains(RETRY), "{said}");
+    assert_eq!(
+        left(Some("/p/Goetia"), "/q/Other", &["/q/Other/b.exe"]),
+        says(
+            format!(
+                "`frpc` was deleted, but `/q/Other/b.exe` could not be removed. `/q/Other/b.exe` is not in the folder \
+                 this program's shim provider uses, so another `uninstall` does not retry it: {NEXT} it"
+            ),
+            None
+        )
+    );
 }
 
 #[skuld::test]
 fn files_in_both_get_each_their_own_advice() {
-    let said = text(Some("/p/Goetia"), "/q/Other", &["/p/Goetia/a.exe", "/q/Other/b.exe"]);
-
-    assert!(said.contains(RETRY) && said.contains(NEXT), "{said}");
+    assert_eq!(
+        left(Some("/p/Goetia"), "/q/Other", &["/p/Goetia/a.exe", "/q/Other/b.exe"]),
+        says(
+            format!(
+                "`frpc` was deleted, but `/p/Goetia/a.exe`, `/q/Other/b.exe` could not be removed. `/q/Other/b.exe` is \
+                 not in the folder this program's shim provider uses, so another `uninstall` does not retry it: {NEXT} it"
+            ),
+            Some("Run `goetia daemon uninstall frpc` again to retry `/p/Goetia/a.exe`")
+        )
+    );
 }
 
 #[skuld::test]
 fn with_no_provider_nothing_is_retried() {
-    let said = text(None, "/q/Other", &["/q/Other/b.exe"]);
-
     assert_eq!(
-        said,
-        "`frpc` was deleted, but `/q/Other/b.exe` could not be removed. `/q/Other/b.exe` is not retried, since no shim \
-         provider of this program sweeps a folder: the next install or uninstall of a manager whose provider uses \
-         that folder removes it."
+        left(None, "/q/Other", &["/q/Other/b.exe"]),
+        says(
+            format!(
+                "`frpc` was deleted, but `/q/Other/b.exe` could not be removed. `/q/Other/b.exe` is not retried, since \
+                 no shim provider of this program sweeps a folder: {NEXT} it"
+            ),
+            None
+        )
     );
 }
 
 #[skuld::test]
 fn with_no_provider_and_no_folder_named_nothing_is_retried_and_it_says_so() {
     assert_eq!(
-        left_behind_text("frpc", &ProviderFolder::None, None, &[]),
-        "`frpc` was deleted, but the shim files it used were not cleaned up. Nothing is retried, since no shim provider of \
-         this program sweeps a folder."
+        left_behind("frpc", &ProviderFolder::None, None, &[]),
+        says(
+            format!("{FAILED}. Nothing is retried, since no shim provider of this program sweeps a folder"),
+            None
+        )
     );
 }
 
 /// The default folder itself, which is what a failed removal of it names, is the provider's.
 #[skuld::test]
 fn the_providers_folder_itself_is_in_it() {
-    let said = text(Some("/p/Goetia"), "/p/Goetia", &["/p/Goetia"]);
-
-    assert!(said.contains(RETRY), "{said}");
+    assert_eq!(
+        left(Some("/p/Goetia"), "/p/Goetia", &["/p/Goetia"]).hint.as_deref(),
+        Some("Run `goetia daemon uninstall frpc` again to retry `/p/Goetia`")
+    );
 }
 
 #[skuld::test]
 fn a_failure_that_names_no_file_says_where_the_files_may_be() {
-    let same = text(Some("/p/Goetia"), "/p/Goetia", &[]);
-    assert!(same.contains(RETRY) && !same.contains(NEXT), "{same}");
-
-    let other = text(Some("/p/Goetia"), "/q/Other", &[]);
-    assert!(
-        other.contains(RETRY) && other.contains(NEXT) && other.contains("/q/Other"),
-        "{other}"
-    );
-
-    let none = text(None, "/q/Other", &[]);
+    assert_eq!(left(Some("/p/Goetia"), "/p/Goetia", &[]), says(FAILED, Some(RETRY_ALL)));
     assert_eq!(
-        none,
-        "`frpc` was deleted, but the shim files it used were not cleaned up. What is in `/q/Other` is not retried, \
-         since no shim provider of this program sweeps a folder: the next install or uninstall of a manager whose \
-         provider uses that folder removes it."
+        left(Some("/p/Goetia"), "/q/Other", &[]),
+        says(
+            format!("{FAILED}. Another `uninstall` does not retry what is in `/q/Other`: {NEXT} it"),
+            Some(RETRY_ALL)
+        )
+    );
+    assert_eq!(
+        left(None, "/q/Other", &[]),
+        says(
+            format!(
+                "{FAILED}. What is in `/q/Other` is not retried, since no shim provider of this program sweeps a \
+                 folder: {NEXT} it"
+            ),
+            None
+        )
     );
 }
 
@@ -459,9 +501,10 @@ fn a_failure_that_names_no_file_says_where_the_files_may_be() {
 /// only the provider's folder is the one to retry.
 #[skuld::test]
 fn a_folder_this_uninstall_does_not_sweep_is_not_named() {
-    let said = left_behind_text("frpc", &ProviderFolder::At(PathBuf::from("/p/Goetia")), None, &[]);
-
-    assert!(said.contains(RETRY) && !said.contains(NEXT), "{said}");
+    assert_eq!(
+        left_behind("frpc", &ProviderFolder::At(PathBuf::from("/p/Goetia")), None, &[]),
+        says(FAILED, Some(RETRY_ALL))
+    );
 }
 
 fn second(host: &str, provider: Option<&str>, default: &str) -> Option<PathBuf> {

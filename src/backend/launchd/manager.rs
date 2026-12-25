@@ -216,7 +216,7 @@ fn locate(dirs: Dirs, id: &str, stem: &str) -> Result<Option<Location>> {
 /// boundary earns.
 fn undetermined(id: &str, op: &str, path: &Path, source: io::Error) -> Error {
     let recovery = if source.kind() == io::ErrorKind::PermissionDenied {
-        "Run it as root (or under sudo)"
+        "Run the command as root (or under sudo)"
     } else {
         "Resolve that failure and run the command again"
     };

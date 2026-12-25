@@ -487,16 +487,19 @@ fn a_remedy_is_a_hint_and_report_keeps_it_inline() {
     let undetermined = || Error::Undetermined {
         id: "x".to_string(),
         reason: Box::new(os("read", "/p", "denied")),
-        recovery: "Run it as root".to_string(),
+        recovery: "Run the command as root".to_string(),
     };
     let text = "cannot tell whether `x` is installed: failed to read /p: denied";
-    assert_eq!(undetermined().report().to_string(), format!("{text}. Run it as root"));
+    assert_eq!(
+        undetermined().report().to_string(),
+        format!("{text}. Run the command as root")
+    );
 
     let about = About::new("x", Verb::Start);
     let line = "[ERROR] Cannot tell whether `x` is installed: failed to read /p: denied\n";
     assert_eq!(
         printed(Some(about), &undetermined()),
-        format!("{line}Hint: Run it as root.\n")
+        format!("{line}Hint: Run the command as root.\n")
     );
     let twice = Error::Both {
         first: Box::new(with_tail(undetermined())),
@@ -505,7 +508,7 @@ fn a_remedy_is_a_hint_and_report_keeps_it_inline() {
     assert_eq!(
         printed(Some(about), &twice),
         format!(
-            "[ERROR] C{0}; then: c{0}\n    Goetia keeps no log of `prometheus`\nHint: Run it as root.\n",
+            "[ERROR] C{0}; then: c{0}\n    Goetia keeps no log of `prometheus`\nHint: Run the command as root.\n",
             &text[1..]
         )
     );

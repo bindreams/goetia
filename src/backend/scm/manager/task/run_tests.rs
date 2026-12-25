@@ -6,13 +6,14 @@ use std::io;
 use std::path::Path;
 
 use super::super::support::{
-    Machine, PATH, id, instance, instance_id, pins_in, record, records, scm, shim_writes, shim_writes_stopping,
-    snapshot_of,
+    MAY_STILL_RUN, Machine, PATH, id, instance, instance_id, pins_in, record, records, scm, shim_writes,
+    shim_writes_stopping, snapshot_of,
 };
 use super::*;
 use crate::backend::scm::manager::task::fake::{Call, Fake};
 use crate::backend::scm::runs::RunOutcome;
 use crate::backend::scm::test_support::{directory_with_a_file, task_spec};
+use crate::error::Hint;
 use crate::spec::{DaemonSpec, TaskSpec};
 
 fn named(n: u8, pid: u32) -> Started {
@@ -494,13 +495,8 @@ fn wait_is_unrecorded_when_the_process_ended_and_no_record_exists() {
         matches!(&failed, Error::RunUnrecorded { reason, .. } if reason == UNRECORDED),
         "{failed:?}"
     );
-    assert_eq!(
-        UNRECORDED,
-        "it left no record: its program may have run and failed to record, its shim may have started no \
-         program, it may have been killed or failed to log on, or its program was still running about a second \
-         after a stop, when Windows ends the shim together with it before anything could be recorded; the \
-         task's log and the Event Log may say more"
-    );
+    assert_eq!(UNRECORDED, "it left no record, so its program may or may not have run");
+    assert_eq!(failed.hints(), [Hint::new("See the task's log and the Event Log")]);
 }
 
 #[skuld::test]
@@ -531,7 +527,7 @@ fn exited_stopped_and_incomplete_records_map_to_their_results() {
             None => {
                 let failed = waited.unwrap_err();
                 let report = failed.report().to_string();
-                assert!(report.contains("could not end the program's process tree"), "{report}");
+                assert!(report.contains(MAY_STILL_RUN), "{report}");
             }
         }
     }

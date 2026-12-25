@@ -214,6 +214,19 @@ impl fmt::Display for Chain<'_> {
     }
 }
 
+/// The hints of an error and its causes, each a sentence that follows a line [`Chain`] wrote the error in; nothing where
+/// there are none. A log line takes them this way: it is all its reader has.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct Advice<'a>(pub(crate) &'a (dyn std::error::Error + 'static));
+
+impl fmt::Display for Advice<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut hints = Vec::new();
+        write_chain(self.0, &mut Sink::without_stderr(&mut String::new()), &mut hints)?;
+        hints.iter().try_for_each(|hint| write!(f, ". {hint}"))
+    }
+}
+
 pub(super) type Dyn = dyn std::error::Error + 'static;
 
 // The shape of an error ===============================================================================================
@@ -342,8 +355,9 @@ pub(super) enum Shape<'a> {
 pub(super) struct Node<'a> {
     /// The error itself, as it is after [`parts`] has looked through what carries it.
     pub(super) error: &'a Dyn,
-    /// The goetia error this is, which knows its hints and its stderr.
+    /// The goetia error this is, which knows its stderr.
     pub(super) ours: Option<&'a Error>,
+    pub(super) hints: Vec<Hint<'a>>,
     pub(super) shape: Shape<'a>,
     pub(super) source: Option<&'a Dyn>,
 }
@@ -401,6 +415,7 @@ pub(super) fn parts<'a>(e: &'a Dyn) -> Node<'a> {
         Seen::Composite(composite) => Node {
             error: composite,
             ours: None,
+            hints: composite.hints(),
             shape: Shape::Pieces(composite.pieces()),
             source: composite.source(),
         },
@@ -409,6 +424,7 @@ pub(super) fn parts<'a>(e: &'a Dyn) -> Node<'a> {
             Node {
                 error,
                 ours: Some(ours),
+                hints: ours.hints(),
                 shape: ours.pieces().map_or(Shape::Own, Shape::Pieces),
                 source: error.source(),
             }
@@ -416,6 +432,7 @@ pub(super) fn parts<'a>(e: &'a Dyn) -> Node<'a> {
         Seen::Other(error) => Node {
             error,
             ours: None,
+            hints: Vec::new(),
             shape: if error.is::<cosca::error::Error>() {
                 Shape::Cosca
             } else {
@@ -437,7 +454,7 @@ pub(super) fn parts<'a>(e: &'a Dyn) -> Node<'a> {
 /// walk shows only the first member of a list and never a `cleanup`.
 pub(super) fn write_chain<'a>(e: &'a Dyn, out: &mut Sink, hints: &mut Vec<Hint<'a>>) -> fmt::Result {
     let node = parts(e);
-    for hint in node.ours.map(Error::hints).unwrap_or_default() {
+    for hint in node.hints {
         if !hints.contains(&hint) {
             hints.push(hint);
         }
@@ -507,7 +524,7 @@ pub(crate) fn os_error_in(e: &Dyn) -> Option<i32> {
 }
 
 /// Hands `hints` to a sink that takes them, and writes each with [`Sink::write_hint`] to one that does not.
-fn write_hints(out: &mut Sink, hints: &[Hint]) -> fmt::Result {
+pub(super) fn write_hints(out: &mut Sink, hints: &[Hint]) -> fmt::Result {
     if let Some(taken) = &mut out.hints {
         for hint in hints {
             if !taken.contains(hint) {

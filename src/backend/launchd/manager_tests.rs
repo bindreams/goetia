@@ -534,7 +534,7 @@ fn the_launchd_undetermined_recovery_names_both_causes_and_not_uninstall() {
         assert_eq!(
             recovery,
             if wants_elevation {
-                "Run it as root (or under sudo)"
+                "Run the command as root (or under sudo)"
             } else {
                 "Resolve that failure and run the command again"
             },

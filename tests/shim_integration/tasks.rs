@@ -283,7 +283,7 @@ fn a_program_with_no_console_that_never_exits_is_recorded_stopped_and_ended_with
 }
 
 /// A console program that never leaves its handler for the close event (see the module doc of `shim::run::task`):
-/// nothing is recorded. `stop` succeeds, `run` says the run left no record and why, and nothing of the tree is left.
+/// nothing is recorded. `stop` succeeds, `run` says the run left no record, and nothing of the tree is left.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_console_program_that_never_leaves_its_handler_leaves_no_record_and_is_ended_with_the_shim(
     #[fixture(scm_group)] _group: &Group,
@@ -305,7 +305,7 @@ fn a_console_program_that_never_leaves_its_handler_leaves_no_record_and_is_ended
         failed
             .report()
             .to_string()
-            .contains("its program was still running about a second after a stop"),
+            .contains("it left no record, so its program may or may not have run"),
         "{}\n{left}",
         failed.report()
     );

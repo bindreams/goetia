@@ -7,8 +7,8 @@ use std::time::Duration;
 use windows::Win32::Foundation::SCHED_E_TASK_NOT_RUNNING;
 
 use super::super::support::{
-    Denied, Machine, PATH, id, instance, instance_id, linked_records, pins_in, record, records, scm, shim_writes,
-    snapshot_of,
+    Denied, MAY_STILL_RUN, Machine, PATH, id, instance, instance_id, linked_records, pins_in, record, records, scm,
+    shim_writes, snapshot_of,
 };
 use super::*;
 use crate::backend::Backend;
@@ -77,7 +77,7 @@ fn stop_sends_the_stop_then_waits_for_the_process_and_reports_an_incomplete_reco
     let failed = stopped(&fake, &mut machine, &runs, Budget::Unbounded).unwrap_err();
 
     let report = failed.report().to_string();
-    assert!(report.contains("could not end the program's process tree"), "{report}");
+    assert!(report.contains(MAY_STILL_RUN), "{report}");
     assert_eq!(
         fake.calls(),
         [instances_call(), instances_call(), instances_call(), stop_call(1)]
@@ -280,7 +280,7 @@ fn a_later_runs_write_does_not_prune_an_earlier_runs_incomplete_stop_before_it_i
     let failed = stopped(&fake, &mut machine, &runs, Budget::Unbounded).unwrap_err();
 
     let report = failed.report().to_string();
-    assert!(report.contains("could not end the program's process tree"), "{report}");
+    assert!(report.contains(MAY_STILL_RUN), "{report}");
     fake.finish();
 }
 
@@ -349,7 +349,7 @@ fn a_stop_while_the_records_are_being_removed_fails_and_says_so() {
     let failed = during.expect("the removal waited").unwrap_err();
     let report = failed.report().to_string();
     assert!(
-        report.contains("`nightly` is being, or did not finish being, installed or uninstalled"),
+        report.contains("the run records of `nightly` are closed to a new pin: an install or uninstall of it is under way or did not finish"),
         "{report}"
     );
     assert!(!fake.calls().iter().any(|call| matches!(call, Call::Stop(..))));

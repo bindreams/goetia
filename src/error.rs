@@ -14,7 +14,7 @@ mod reason;
 mod report;
 mod within;
 
-pub(crate) use composite::{Composite, carried_composite, carry};
+pub(crate) use composite::{Composite, advised, carried_composite, carry};
 #[cfg(windows)]
 pub(crate) use debug_privilege::debug_privilege_also_failed;
 #[cfg(feature = "cli")]
@@ -26,6 +26,8 @@ pub(crate) use escape::escape_keeping_layout;
 pub(crate) use escape::is_escaped;
 pub use finding::{AccountFault, AccountKey, Finding};
 pub use reason::Reason;
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use report::Advice;
 #[cfg(any(unix, windows))]
 pub(crate) use report::find;
 #[cfg(windows)]
@@ -743,6 +745,8 @@ pub enum Error {
     RunUnrecorded {
         id: String,
         reason: String,
+        /// What to do about it, each a hint of its own.
+        hints: Vec<String>,
         #[source]
         source: Option<Box<Error>>,
     },
@@ -1183,6 +1187,7 @@ impl Error {
             | Error::ProcessWaitTimeout { hints, .. }
             | Error::RequestInDoubt { hints, .. }
             | Error::Step { hints, .. }
+            | Error::RunUnrecorded { hints, .. }
             | Error::Invalid { hints, .. } => hints.iter().map(Hint::new).collect(),
             Error::ConcurrentChange { .. } | Error::TaskContradiction { .. } => {
                 vec![Hint::new("Run the command again")]
@@ -1353,7 +1358,6 @@ impl Error {
             | Error::RunRecordsTakenOver { .. }
             | Error::RunStateUnknown { .. }
             | Error::RunNotStarted { .. }
-            | Error::RunUnrecorded { .. }
             | Error::NoManager { .. }
             | Error::ElevationRequired { .. }
             | Error::UnsupportedPlatform { .. }
@@ -1789,7 +1793,7 @@ fn stop_then_install(id: &str) -> String {
     format!("Run `goetia daemon stop {id}`, then install again")
 }
 
-const OWN_LOG: &str = "Or remove `logs:` to use goetia's own log";
+pub(crate) const OWN_LOG: &str = "Or remove `logs:` to use goetia's own log";
 
 /// What [`Error::LogFolderMissing`] knows: `missing` is the first folder of `log`'s that does not exist, and
 /// `statements` make it and each missing folder below it so that only administrators and `account` can change them.

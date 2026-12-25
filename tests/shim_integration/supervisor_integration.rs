@@ -185,8 +185,8 @@ fn unreadable_blob_logs_to_fallback_path_and_event_log(#[fixture(scm_group)] _gr
         .expect_err("a shim that cannot decode its own metadata blob must fail to start, not hang");
     let text = err.report().to_string();
     assert!(
-        text.contains("failed start") && text.contains("could not be read"),
-        "the start failure does not say the blob could not be read: {text}"
+        text.contains("did not start: goetia-shim refused to start it, and its log says why"),
+        "the start failure does not say the shim refused: {text}"
     );
 
     // The shim's refusal: Win32 0, which SCM's recovery never restarts, and its own specific code.

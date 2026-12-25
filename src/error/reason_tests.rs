@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::Line;
 use crate::error::error_tests::{not_installed, os, undetermined};
 
 #[skuld::test]
@@ -38,6 +39,25 @@ fn a_reason_around_an_error_prints_the_remedy_after_its_closing_words() {
         .to_string(),
         "scan failed (cannot tell whether `x` is installed: failed to read /p: denied). Ownership is \
          unknown. re-run as root"
+    );
+}
+
+/// What to do about it comes after the words, and after the hints of the error in them.
+#[skuld::test]
+fn a_reasons_own_hint_is_printed_last() {
+    assert_eq!(
+        Reason::said("present in both").with_hint("Remove one").to_string(),
+        "present in both. Remove one"
+    );
+    let around = Reason::around("", undetermined("re-run as root"), ", so nothing is known").with_hint("Look");
+    assert_eq!(
+        around.to_string(),
+        "cannot tell whether `x` is installed: failed to read /p: denied, so nothing is known. re-run as root. Look"
+    );
+    assert!(matches!(around.cause(), Some(Error::Undetermined { .. })));
+    assert_eq!(
+        Line::of(|sink| around.write_to(sink)).hints,
+        [Hint::new("re-run as root"), Hint::new("Look")]
     );
 }
 

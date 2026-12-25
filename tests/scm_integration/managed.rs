@@ -484,9 +484,8 @@ fn uninstall_errors_when_service_will_not_stop(#[fixture(scm_group)] _group: &Gr
     let text = err.report().to_string();
     assert!(
         text.contains("does not accept STOP")
-            && text.contains("NOT deleted")
-            && text.contains("now disabled")
-            && text.contains("start type was manual")
+            && text.contains("was not deleted and is now disabled")
+            && text.contains("Its start type was manual")
             && text.contains(&format!("goetia daemon disable {id}"))
             && text.contains("goetia daemon kill"),
         "error should say why, that the service was not deleted and is disabled, the installed start type \
@@ -959,7 +958,10 @@ fn a_logs_in_goetias_log_folder_is_refused_at_install(#[fixture(scm_group)] _gro
 
         let said = refused.report().to_string();
         assert!(said.contains("is inside goetia's own log folder"), "{named}: {said}");
-        assert!(said.contains("remove `logs:`"), "{named}: {said}");
+        assert!(
+            said.contains("Remove `logs:` to use goetia's own log"),
+            "{named}: {said}"
+        );
         let absent = mgr.status(&id_of(&id)).expect_err("nothing was installed");
         assert!(
             matches!(absent.cause(), goetia::Error::NotInstalled { .. }),
@@ -1908,7 +1910,7 @@ fn status_of_a_service_whose_parameters_deny_reading_is_undetermined(#[fixture(s
     };
     assert_eq!(reported, &id);
     assert!(
-        recovery.contains("as Administrator"),
+        recovery.contains("Run the command as Administrator"),
         "a denial is the one cause elevation fixes: {recovery}"
     );
 }
@@ -2211,7 +2213,7 @@ fn status_of_a_service_whose_object_denies_querying_is_undetermined(#[fixture(sc
     };
     assert_eq!(reported, &id);
     assert!(
-        recovery.contains("as Administrator"),
+        recovery.contains("Run the command as Administrator"),
         "a denial is the one cause elevation fixes: {recovery}"
     );
 }
@@ -2278,12 +2280,12 @@ fn uninstall_of_a_service_that_denies_a_step_fails_as_the_verb_and_leaves_it_ins
         (
             "DC",
             Denied::service_change_config,
-            "was NOT deleted and nothing about it was changed",
+            "was not deleted and nothing about it was changed",
         ),
         (
             "SD",
             Denied::service_delete,
-            "is stopped and disabled but was NOT deleted",
+            "is stopped and disabled, but was not deleted",
         ),
     ];
     for (denied_right, deny, says) in cases {

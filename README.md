@@ -2137,17 +2137,17 @@ recorded the incomplete stop below. A `stop` of a
 running service that does not accept one fails and names `goetia daemon kill`;
 it does not wait. A `stop` (or the stop of a `restart`) that arrives while SCM is
 starting the service, as in a restart after a failure, fails and says the STOP
-was not delivered and is not queued, and to run `stop` again once the service is
+was not delivered, and to run the command again once the service is
 running; if the service accepts STOP by the time `stop` looks, it says the STOP
-was not delivered and to run `stop` again. A `stop` that sees the service
+was not delivered and to run the command again. A `stop` that sees the service
 running or starting again after it began to stop (SCM restarted it after a
 failure, under its restart policy) fails and says so, and to run `stop` again;
 it does not wait for the restart. SCM treats the `STOPPED` that follows as it
 would one that follows `running`: a failure is restarted per `restart:`, a
 stop is not.
 
-A `stop` that finds that record fails: it exits non-zero and says the command's
-process tree may still be running. So does the stop of a `restart`, which then
+A `stop` that finds that record fails: it exits non-zero and says the daemon
+may still be running. So does the stop of a `restart`, which then
 does not start. A `stop` with `--timeout 0`, and the stop of
 `restart --timeout 0`, do not wait for the stop, and do not read the record.
 `goetia daemon uninstall` stops the service first and refuses to
@@ -2889,7 +2889,7 @@ and launchd it is facts only, and any remedy belongs to the per-id
 `errors[].message`. SCM appends one: a named entry carries the same remedy
 `status <that-id>` gives for the same failed read — one denied read gets one
 sentence, whichever verb asked — and an aggregate, having no single errno to
-go on, names re-running elevated as the usual one.
+go on, says to run the command as Administrator if it did not run so.
 
 A standing non-empty `undetermined` is not unique to Windows. An unelevated
 `goetia daemon list` on Linux carries one named entry per unit it cannot open,

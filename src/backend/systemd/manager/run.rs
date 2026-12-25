@@ -516,6 +516,7 @@ impl Run {
         Error::RunUnrecorded {
             id: self.id.to_string(),
             reason,
+            hints: Vec::new(),
             source: source.map(Box::new),
         }
     }

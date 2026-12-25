@@ -372,8 +372,13 @@ fn a_directory_at_the_log_s_name_is_refused_as_a_directory() {
         .to_string();
 
     assert!(refused.contains(&log.display().to_string()), "{refused}");
-    assert!(refused.contains("is a directory"), "{refused}");
-    assert!(!refused.contains("being deleted"), "{refused}");
+    assert_eq!(
+        refused,
+        format!(
+            "use the default log: {} is a directory, which goetia did not make. Remove it, then install the daemon again",
+            log.display()
+        )
+    );
 }
 
 /// A link at the log's name that the install's open refuses with access denied, as it does a directory it cannot
@@ -392,8 +397,13 @@ fn a_link_to_a_directory_at_the_log_s_name_is_refused_as_a_link() {
         .to_string();
 
     assert!(refused.contains(&log.display().to_string()), "{refused}");
-    assert!(refused.contains("is a link"), "{refused}");
-    assert!(!refused.contains("is a directory"), "{refused}");
+    assert_eq!(
+        refused,
+        format!(
+            "use the default log: {} is a link, which goetia did not make. Delete it, then install the daemon again",
+            log.display()
+        )
+    );
 }
 
 /// A file whose permissions refuse the install even the attributes is no file with a delete pending: it is what
@@ -505,14 +515,14 @@ fn a_log_that_is_being_deleted_while_a_run_writes_it_is_refused_with_the_way_out
         .report()
         .to_string();
 
-    assert!(refused.contains(&log.display().to_string()), "{refused}");
-    assert!(
-        refused.contains(
-            "being deleted while something still has it open (a run of the daemon, or a program reading the log)"
-        ),
-        "{refused}"
+    assert_eq!(
+        refused,
+        format!(
+            "use the default log: {} is being deleted while a run of the daemon, or a program reading the log, still \
+             has it open. End that, then install the daemon again",
+            log.display()
+        )
     );
-    assert!(refused.contains("end that, then install the daemon again"), "{refused}");
 }
 
 /// A tag that names no other file is data on this one, which the install sets the permissions of like any.
@@ -713,11 +723,9 @@ fn a_logs_in_the_logs_folder_is_refused_whichever_file_it_names() {
         assert!(said.contains("is inside goetia's own log folder"), "{said}");
         assert!(said.contains(&named.display().to_string()), "{said}");
         assert!(said.contains(&folder.display().to_string()), "{said}");
-        assert!(said.contains("remove `logs:` to use the default log"), "{said}");
     }
 }
 
-/// The refusal reads as one sentence, with single spaces.
 #[skuld::test]
 fn the_refusal_says_what_it_refuses_and_the_way_out() {
     let (dir, log) = program_data_with_logs();
@@ -726,7 +734,8 @@ fn the_refusal_says_what_it_refuses_and_the_way_out() {
     let said = refusal_of(&dir, &log).expect("refused");
 
     let expected = format!(
-        "`logs: {}` is inside goetia's own log folder {}; remove `logs:` to use the default log, or name a file elsewhere",
+        "`logs: {}` is inside goetia's own log folder {}. Remove `logs:` to use goetia's own log, or name a file \
+         elsewhere",
         log.display(),
         folder.display()
     );

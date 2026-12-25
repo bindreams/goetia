@@ -79,6 +79,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::RunUnrecorded {
             id: id(),
             reason: "because".to_string(),
+            hints: Vec::new(),
             source: None,
         },
     ];
@@ -392,6 +393,7 @@ fn an_unrecorded_run_says_its_reason_and_returns_the_failed_read_as_its_source()
     let said = Error::RunUnrecorded {
         id: "x".to_string(),
         reason: "why".to_string(),
+        hints: Vec::new(),
         source: None,
     };
     assert_eq!(said.to_string(), "the exit status of the run of `x` is not known: why");
@@ -400,6 +402,7 @@ fn an_unrecorded_run_says_its_reason_and_returns_the_failed_read_as_its_source()
     let read = Error::RunUnrecorded {
         id: "x".to_string(),
         reason: "its record could not be read".to_string(),
+        hints: Vec::new(),
         source: Some(Box::new(Error::blob("unreadable"))),
     };
     assert_eq!(
@@ -2306,6 +2309,7 @@ fn error_messages_and_exit_class() {
             Error::RunUnrecorded {
                 id: id(),
                 reason: "the journal has no exit".to_string(),
+                hints: Vec::new(),
                 source: None,
             },
             "the exit status of the run of `nightly` is not known: the journal has no exit",

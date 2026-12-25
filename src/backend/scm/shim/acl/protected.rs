@@ -371,8 +371,7 @@ mod system {
         };
         Error::Step {
             what: format!(
-                "refusing `{}`: it appeared after goetia found it missing, so goetia did not make it and cannot \
-                 vouch for it",
+                "refusing `{}`: it appeared after goetia found it missing, so goetia did not make it",
                 path.display()
             ),
             hints: Vec::new(),
