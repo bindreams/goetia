@@ -13,8 +13,8 @@ pub use crate::backend::scm::shim::standalone::StandaloneShim;
 pub use crate::backend::scm::shim::sweep::SweepFailure;
 
 /// What a program that hosts the shim calls **first** in its own `main`, before it parses its arguments or does
-/// anything else, whether or not it then calls [`main`]. On Windows a service whose stop asks the daemon to exit
-/// (every `send-signal` but `kill` and `wm-close`) does so through a copy of the host program that cosca starts as a
+/// anything else, whether or not it then calls [`main`]. On Windows a service whose stop sends the daemon a
+/// console event (every `send-signal` but `kill` and `wm-close`) does so through a copy of the host program that cosca starts as a
 /// console-event proxy; the copy runs the host's `main` from the top, and this call is what turns it into the proxy
 /// and ends it. A host that did not make the call is refused when the service starts, with an error that names it.
 /// A host that makes it late, after code of its own, runs that code in every copy. This is `cosca::init_helpers`,

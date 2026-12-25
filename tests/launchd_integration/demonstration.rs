@@ -128,17 +128,18 @@ fn the_demonstration_runs_through_the_binary(#[fixture(launchd_group)] _group: &
     assert_eq!(run.stdout, "a-known-line\n", "{run}");
 
     // 4b. Without a `logs` file launchd keeps no output: `run` still returns the program's exit, and says
-    // on stdout why it shows nothing.
+    // on stderr why it shows nothing.
     manifest.command = sh("echo not-shown; exit 4");
     manifest.logs = None;
     cli.install(&manifest);
     let run = cli.run(&["daemon", "run", &id]);
     assert_eq!(run.code, Some(4), "{run}");
     assert_eq!(
-        run.stdout,
-        format!("note: `{id}` has no `logs` file, so its output is not shown; waiting for the run to end\n"),
+        run.stderr,
+        format!("[INFO] `{id}` has no `logs` file, so its output is not shown. Waiting for the run to end.\n"),
         "{run}"
     );
+    assert_eq!(run.stdout, "", "{run}");
 
     // 5. `uninstall` removes it.
     cli.daemon(&["uninstall", &id]);

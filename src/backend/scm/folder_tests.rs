@@ -307,14 +307,14 @@ const MAY_NOT_BE_READ: &str = "goetia may not read its owner and permissions (ac
 const NO_FOLDER: &str = "it is a link or not a folder";
 
 /// What a refusal says to do once a link or a file that hid what goetia keeps for the daemons is deleted.
-const REINSTALL: &str = "reinstall every daemon";
+const REINSTALL: &str = "install every daemon again";
 
 /// Goetia's own permissions and an entry for one property of a directory service's object: type 5.
 const WITH_AN_UNKNOWN_ENTRY: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;WD)\
      (OA;;FR;bf967aba-0de6-11d0-a285-00aa003049e2;;BU)";
 
 /// What a refusal lists of that entry.
-const UNKNOWN_ENTRY: &str = "  - should not be there: an entry of a kind goetia does not know (type 5)";
+const UNKNOWN_ENTRY: &str = "- should not be there: an entry of a kind goetia does not know (type 5)";
 
 /// Permissions that let Administrators and the owner read the attributes, and not the owner or the permissions.
 const NOT_READABLE: &str = "D:P(A;OICI;FA;;;SY)(A;;0x80;;;BA)(A;;0x80;;;OW)";
@@ -496,14 +496,12 @@ fn starts() -> Vec<Start> {
     let (users, administrators, everyone) = (users(), name(5, &[32, 544]), name(1, &[0]));
     let creator_owner = name(3, &[0]);
     let all = "(this folder and everything in it)";
-    let inherits =
-        "  - inheritance is on: the folder takes permissions from the folder it is in; goetia turns that off";
-    let owner_is_users = format!("  - owner: {users}; goetia sets {administrators}");
-    let only_reads =
-        |name: &str| format!("  - should not be there: {name} allowed: read permissions (this folder only)");
+    let inherits = "- inheritance is on: the folder takes permissions from the folder it is in; goetia turns that off";
+    let owner_is_users = format!("- owner: {users}; goetia sets {administrators}");
+    let only_reads = |name: &str| format!("- should not be there: {name} allowed: read permissions (this folder only)");
     let (administrators_only_read, owner_only_reads) = (only_reads(&administrators), only_reads(&name(3, &[4])));
-    let users_modify = format!("  - should not be there: {users} allowed: modify {all}");
-    let no_everyone = format!("  - missing: {everyone} allowed: read and execute {all}");
+    let users_modify = format!("- should not be there: {users} allowed: modify {all}");
+    let no_everyone = format!("- missing: {everyone} allowed: read and execute {all}");
     vec![
         Start {
             name: "made by goetia 0.4.0",
@@ -512,12 +510,12 @@ fn starts() -> Vec<Start> {
             said: Some(vec![
                 inherits.to_string(),
                 format!(
-                    "  - should not be there: {creator_owner} allowed: full control (everything in it, not the folder \
+                    "- should not be there: {creator_owner} allowed: full control (everything in it, not the folder \
                      itself)"
                 ),
-                format!("  - should not be there: {users} allowed: read and execute {all}"),
+                format!("- should not be there: {users} allowed: read and execute {all}"),
                 format!(
-                    "  - should not be there: {users} allowed: create files, create folders, write extended \
+                    "- should not be there: {users} allowed: create files, create folders, write extended \
                      attributes, write attributes (this folder and the folders in it)"
                 ),
                 no_everyone.clone(),
@@ -543,7 +541,7 @@ fn starts() -> Vec<Start> {
                 None
             },
             said: Some(vec![
-                format!("  - owner: {}; goetia sets {administrators}", name(5, &[18])),
+                format!("- owner: {}; goetia sets {administrators}", name(5, &[18])),
                 inherits.to_string(),
             ]),
             remedy: Remedy::Move,
@@ -605,7 +603,7 @@ fn starts() -> Vec<Start> {
                 ))
             },
             said: Some(vec![format!(
-                "  - should not be there: {administrators} denied: create files (this folder only)"
+                "- should not be there: {administrators} denied: create files (this folder only)"
             )]),
             remedy: Remedy::TakeOver,
         },
@@ -619,7 +617,7 @@ fn starts() -> Vec<Start> {
                 ))
             },
             said: Some(vec![format!(
-                "  - should not be there: S-1-5-21-1-2-3-1001 allowed: full control {all}"
+                "- should not be there: S-1-5-21-1-2-3-1001 allowed: full control {all}"
             )]),
             remedy: Remedy::Move,
         },
@@ -628,7 +626,7 @@ fn starts() -> Vec<Start> {
             inheriting: false,
             change: |goetia| Some(NarrowedDacl::new(goetia, "D:NO_ACCESS_CONTROL")),
             said: Some(vec![
-                "  - the folder has no permission list, so every account has full control".to_string(),
+                "- the folder has no permission list, so every account has full control".to_string(),
             ]),
             remedy: Remedy::Move,
         },
@@ -757,7 +755,7 @@ fn a_refusal_says_what_differs_and_prints_one_command(#[fixture(scm_group)] _gro
 
         for line in start.said.iter().flatten() {
             assert!(
-                said.lines().any(|l| l == line),
+                said.lines().any(|l| l.trim_start() == line),
                 "{}: no `{line}` in: {said}",
                 start.name
             );
@@ -811,7 +809,11 @@ fn a_refusal_lists_nothing_that_is_as_made(#[fixture(scm_group)] _group: &Group)
 
     let said = refusal(dir.path());
 
-    assert_eq!(said.lines().filter(|l| l.starts_with("  - ")).count(), 1, "{said}");
+    assert_eq!(
+        said.lines().filter(|l| l.trim_start().starts_with("- ")).count(),
+        1,
+        "{said}"
+    );
 }
 
 /// After the command, pasted into either shell, the next install passes from every way `Goetia` can differ, and what was
@@ -1161,7 +1163,7 @@ fn a_goetia_folder_at_a_path_longer_than_max_path_is_held_to_how_it_is_made() {
     let said = refusal(&program_data);
 
     assert!(said.contains(&format!("refusing {}:", goetia.display())), "{said}");
-    assert!(said.contains("  - inheritance is on"), "{said}");
+    assert!(said.contains("- inheritance is on"), "{said}");
 }
 
 /// `Goetia` is made in the folder that was judged, and in no other: not where a mount point leads that the folder
@@ -1270,7 +1272,7 @@ fn a_folder_changed_while_it_is_judged_is_refused_with_the_command(#[fixture(scm
 
         let said = refusal_of_a_folder_changed_while_judged(dir.path(), folders, |changed| set_owner(changed, USERS));
 
-        assert!(said.contains(&format!("  - owner: {};", users())), "{said}");
+        assert!(said.contains(&format!("- owner: {};", users())), "{said}");
         assert_eq!(printed_statements(&said).len(), 1, "{said}");
     }
 }

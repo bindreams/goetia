@@ -387,8 +387,13 @@ fn a_directory_at_the_log_s_name_is_refused_as_a_directory() {
         .to_string();
 
     assert!(refused.contains(&log.display().to_string()), "{refused}");
-    assert!(refused.contains("is a directory"), "{refused}");
-    assert!(!refused.contains("being deleted"), "{refused}");
+    assert_eq!(
+        refused,
+        format!(
+            "failed to use the default log: {} is a directory, which goetia did not make. Remove it, then install the daemon again",
+            log.display()
+        )
+    );
 }
 
 /// A link at the log's name that the install's open refuses with access denied, as it does a directory it cannot
@@ -407,8 +412,13 @@ fn a_link_to_a_directory_at_the_log_s_name_is_refused_as_a_link() {
         .to_string();
 
     assert!(refused.contains(&log.display().to_string()), "{refused}");
-    assert!(refused.contains("is a link"), "{refused}");
-    assert!(!refused.contains("is a directory"), "{refused}");
+    assert_eq!(
+        refused,
+        format!(
+            "failed to use the default log: {} is a link, which goetia did not make. Delete it, then install the daemon again",
+            log.display()
+        )
+    );
 }
 
 /// A file whose permissions refuse the install even the attributes is no file with a delete pending: it is what
@@ -520,14 +530,14 @@ fn a_log_that_is_being_deleted_while_a_run_writes_it_is_refused_with_the_way_out
         .report()
         .to_string();
 
-    assert!(refused.contains(&log.display().to_string()), "{refused}");
-    assert!(
-        refused.contains(
-            "being deleted while something still has it open (a run of the daemon, or a program reading the log)"
-        ),
-        "{refused}"
+    assert_eq!(
+        refused,
+        format!(
+            "failed to use the default log: {} is being deleted while a run of the daemon, or a program reading the log, still \
+             has it open. End that, then install the daemon again",
+            log.display()
+        )
     );
-    assert!(refused.contains("end that, then install the daemon again"), "{refused}");
 }
 
 /// A tag that names no other file is data on this one, which the install sets the permissions of like any.
@@ -728,11 +738,9 @@ fn a_logs_in_the_logs_folder_is_refused_whichever_file_it_names() {
         assert!(said.contains("is inside goetia's own log folder"), "{said}");
         assert!(said.contains(&named.display().to_string()), "{said}");
         assert!(said.contains(&folder.display().to_string()), "{said}");
-        assert!(said.contains("remove `logs:` to use the default log"), "{said}");
     }
 }
 
-/// The refusal reads as one sentence, with single spaces.
 #[skuld::test]
 fn the_refusal_says_what_it_refuses_and_the_way_out() {
     let (dir, log) = program_data_with_logs();
@@ -741,7 +749,8 @@ fn the_refusal_says_what_it_refuses_and_the_way_out() {
     let said = refusal_of(&dir, &log).expect("refused");
 
     let expected = format!(
-        "`logs: {}` is inside goetia's own log folder {}; remove `logs:` to use the default log, or name a file elsewhere",
+        "`logs: {}` is inside goetia's own log folder {}. Remove `logs:` to use goetia's own log, or name a file \
+         elsewhere",
         log.display(),
         folder.display()
     );
@@ -922,4 +931,161 @@ fn a_held_log_is_deleted_when_its_name_is_deleted_and_not_when_it_is_moved() {
 
     fs::remove_file(&moved).unwrap();
     assert!(is_deleted(&held).unwrap(), "its name was deleted");
+}
+
+// A log opened to be read ---------------------------------------------------------------------------------------------
+
+/// What is read of the log at `path`; `None` where there is none.
+fn read(path: &Path) -> io::Result<Option<String>> {
+    open_for_reading(path)?
+        .map(|LogFile { mut file, .. }| {
+            let mut text = String::new();
+            file.read_to_string(&mut text).map(|_| text)
+        })
+        .transpose()
+}
+
+/// A log is read while the shim holds it, through a folder that is a link too.
+#[skuld::test]
+fn a_log_is_read_through_a_folder_that_is_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, link) = (dir.path().join("logs"), dir.path().join("link"));
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(&link).unwrap();
+    make_mount_point(&link, &folder);
+    let log = folder.join("own.log");
+    let AppendOutcome::Opened(mut held) = open_appending(&log, true).unwrap() else {
+        panic!("a file");
+    };
+    held.write_all(b"a line\n").unwrap();
+
+    for path in [log, link.join("own.log")] {
+        assert_eq!(read(&path).unwrap().as_deref(), Some("a line\n"), "{}", path.display());
+    }
+}
+
+/// A name Windows changes as it opens it (it drops a dot and a space at the end) is the file the shim wrote by it.
+#[skuld::test]
+fn a_log_is_read_at_the_path_the_shim_wrote_it_by() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["dot.log.", "space.log ", "both.log. ."] {
+        let path = dir.path().join(name);
+        let AppendOutcome::Opened(mut log) = open_appending(&path, true).unwrap() else {
+            panic!("{name:?} is a link");
+        };
+        writeln!(log, "a line").unwrap();
+
+        assert_eq!(read(&path).unwrap().as_deref(), Some("a line\n"), "{name:?}");
+    }
+}
+
+/// No file and no folder are no log.
+#[skuld::test]
+fn a_log_that_is_not_there_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in ["x.log", r"missing\x.log"] {
+        assert_eq!(read(&dir.path().join(path)).unwrap(), None, "{path}");
+    }
+}
+
+/// A share that is not there says nothing of the log on it, which may be there and hold lines.
+#[skuld::test]
+fn a_log_on_a_share_that_cannot_be_reached_is_an_error() {
+    let share = format!(r"\\localhost\goetia-no-share-{}", std::process::id());
+    let opened = read(&Path::new(&share).join("x.log"));
+    assert!(opened.is_err(), "{opened:?}");
+}
+
+/// A device's name in a folder is the device on some versions of Windows and a file that is not there on others.
+#[skuld::test]
+fn a_devices_name_in_a_folder_opens_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = open_for_reading(&dir.path().join("NUL"));
+    assert!(!matches!(opened, Ok(Some(_))), "{opened:?}");
+}
+
+/// What the shim does not write is not read: a link at the name, and a folder.
+#[skuld::test]
+fn a_log_that_is_a_link_or_a_folder_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    fs::write(&target, "").unwrap();
+    let (link, folder) = (dir.path().join("link"), dir.path().join("folder"));
+    fs::write(&link, "").unwrap();
+    set_reparse_point(&link, A_LINK_TAG, &[]);
+    fs::create_dir(&folder).unwrap();
+
+    let refused = read(&link).unwrap_err().to_string();
+    assert!(refused.contains("is a link"), "{refused}");
+    read(&folder).unwrap_err();
+}
+
+/// The server's end of a named pipe that no client has opened.
+struct PipeServer {
+    name: String,
+    pipe: File,
+}
+
+impl PipeServer {
+    fn new() -> PipeServer {
+        use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_NOWAIT, PIPE_TYPE_BYTE};
+
+        let name = format!("goetia-log-{}", std::process::id());
+        let wide = crate::backend::scm::wide::wide_null(format!(r"\\.\pipe\{name}")).unwrap();
+        // SAFETY: `wide` is NUL-terminated; no security attributes. The handle is checked, then owned.
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_NOWAIT,
+                1,
+                0,
+                0,
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert_ne!(pipe, INVALID_HANDLE_VALUE, "{}", io::Error::last_os_error());
+        // SAFETY: a valid handle `CreateNamedPipeW` just returned and nothing else owns.
+        let pipe = File::from(unsafe { OwnedHandle::from_raw_handle(pipe) });
+        PipeServer { name, pipe }
+    }
+
+    /// Whether a client opened the pipe, one that has closed it included.
+    fn had_a_client(&self) -> bool {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::ERROR_PIPE_LISTENING;
+        use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
+
+        // SAFETY: a live handle of a pipe that does not wait; no overlapped structure is needed for one.
+        let connected = unsafe { ConnectNamedPipe(self.pipe.as_raw_handle().cast(), std::ptr::null_mut()) };
+        connected != 0 || io::Error::last_os_error().raw_os_error() != Some(ERROR_PIPE_LISTENING as i32)
+    }
+}
+
+/// A `logs:` that names a pipe is refused and its server sees no client: a client is a side effect, and a read of it
+/// has no end. The same for a pipe where the folder should be, and for a device.
+#[skuld::test]
+fn a_log_that_is_a_pipe_or_a_device_is_not_opened() {
+    let server = PipeServer::new();
+    let name = &server.name;
+
+    for path in [
+        format!(r"\\.\pipe\{name}"),
+        format!(r"\\?\pipe\{name}"),
+        format!(r"\\localhost\pipe\{name}"),
+        format!(r"\\.\pipe\{name}\x.log"),
+        r"\\.\NUL".to_string(),
+    ] {
+        let opened = open_for_reading(Path::new(&path));
+
+        assert!(!matches!(opened, Ok(Some(_))), "{path}: {opened:?}");
+        assert!(!server.had_a_client(), "{path}");
+    }
+
+    drop(File::open(format!(r"\\.\pipe\{name}")).unwrap());
+    assert!(server.had_a_client(), "the server can tell a client");
 }

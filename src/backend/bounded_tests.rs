@@ -9,6 +9,7 @@ use super::*;
 use crate::backend::standby;
 use crate::backend::test_allowance;
 use crate::manager::budget::Budget;
+use crate::message::Styling;
 
 /// A reservation holding the temp files one child's streams draw.
 fn files() -> Reservation {
@@ -39,6 +40,14 @@ fn a_spawn_error_prints_the_cause_of_the_refusal() {
         SpawnError::MayHaveRun(refusal()).to_string(),
         "an I/O operation failed: make the pipe: the cause"
     );
+}
+
+/// `Strongest` would fail the spawn on a host that cannot set up the strongest mechanism.
+#[skuld::test]
+fn a_command_asks_for_best_effort_containment() {
+    let cmd = command("/bin/echo", &["hi"]).unwrap();
+
+    assert_eq!(cmd.get_contain_mode(), Some(cosca::ContainMode::BestEffort));
 }
 
 // wait_bounded, through `command` =====================================================================================
@@ -557,10 +566,12 @@ fn a_left_request_whose_root_kill_is_refused_says_its_tree_was_sent_the_kill() {
     let child = spawned(command("sleep", &["2147483647"]).unwrap(), Role::Query);
     let _refused = test_hook::kill_fails(|_| io::Error::from_raw_os_error(libc::EACCES).into());
 
-    let warning = end_left(&child.child, Duration::from_millis(50)).expect("the root's kill was refused");
+    let warning = end_left(&child.child, Duration::from_millis(50))
+        .expect("the root's kill was refused")
+        .compose(Styling::Plain);
 
     assert!(
-        warning.starts_with("warning: the kill of a request left running failed, and its tree was sent the kill: "),
+        warning.starts_with("[WARNING] The kill of a request left running failed, and its tree was sent the kill: "),
         "{warning}"
     );
     assert!(warning.contains("Permission denied"), "the refusal is named: {warning}");
@@ -576,11 +587,13 @@ fn a_left_request_whose_root_and_tree_kills_both_fail_says_both() {
     let child = spawned(cmd, Role::Query);
     let _refused = test_hook::kill_fails(|_| io::Error::from_raw_os_error(libc::EACCES).into());
 
-    let warning = end_left(&child.child, Duration::from_millis(50)).expect("the root's kill was refused");
+    let warning = end_left(&child.child, Duration::from_millis(50))
+        .expect("the root's kill was refused")
+        .compose(Styling::Plain);
 
     assert!(
         warning
-            .starts_with("warning: the kill of a request left running failed, and the kill of its tree failed too: "),
+            .starts_with("[WARNING] The kill of a request left running failed, and the kill of its tree failed too: "),
         "{warning}"
     );
     assert!(
@@ -602,15 +615,20 @@ fn a_left_request_whose_tree_kill_fails_says_so() {
     cmd.stdin(cosca::Stdio::null()).unwrap();
     let child = spawned(cmd, Role::Query);
 
-    let warning = end_left(&child.child, Duration::from_millis(50)).expect("the tree's kill failed");
+    let warning = end_left(&child.child, Duration::from_millis(50))
+        .expect("the tree's kill failed")
+        .compose(Styling::Plain);
 
     assert!(
         warning.starts_with(
-            "warning: the root of a request left running was killed or had exited, but the kill of its tree failed: "
+            "[WARNING] The root of a request left running was killed or had exited, but the kill of its tree failed: "
         ),
         "{warning}"
     );
-    assert!(!warning.ends_with("failed: "), "the tree's failure is named: {warning}");
+    assert!(
+        warning.contains("is not supported on"),
+        "the tree's failure is named: {warning}"
+    );
 }
 
 /// A request left running whose root and tree kills both go through says nothing.
@@ -740,10 +758,13 @@ fn the_warning_for_a_left_request_whose_root_kill_is_refused_prints_the_cause() 
         cosca::error::Error::Io(within("send the kill", io::Error::other("the signal was refused")))
     });
 
-    let warning = end_left(&child.child, Duration::from_millis(50)).expect("the root's kill was refused");
+    let warning = end_left(&child.child, Duration::from_millis(50))
+        .expect("the root's kill was refused")
+        .compose(Styling::Plain);
 
     assert!(
-        warning.ends_with("its tree was sent the kill: an I/O operation failed: send the kill: the signal was refused"),
+        warning
+            .ends_with("its tree was sent the kill: an I/O operation failed: send the kill: the signal was refused\n"),
         "{warning}"
     );
 }
@@ -945,10 +966,13 @@ mod refused_kill {
         let child = spawned(command("sleep", &["2147483647"]).unwrap(), Role::Query);
         let _refused = test_hook::kill_fails(|_| eperm());
 
-        let warning = end_left(&child.child, Duration::from_millis(50)).expect("the root's kill was refused");
+        let warning = end_left(&child.child, Duration::from_millis(50))
+            .expect("the root's kill was refused")
+            .compose(Styling::Plain);
 
         assert!(
-            warning.starts_with("warning: the kill of a request left running failed, and its tree was sent the kill: "),
+            warning
+                .starts_with("[WARNING] The kill of a request left running failed, and its tree was sent the kill: "),
             "{warning}"
         );
         assert!(
@@ -1118,7 +1142,7 @@ fn an_uncounted_query_whose_output_nothing_could_take_is_never_run() {
             .err()
             .expect(case);
 
-        assert!(e.to_string().contains("no temp file "), "{case}: {e}");
+        assert!(e.to_string().contains("no temporary file "), "{case}: {e}");
         assert!(e.to_string().contains("so it was not run"), "{case}: {e}");
         assert_eq!(test_hook::spawns(), spawns, "{case}: the child was spawned");
         assert!(!marker.exists(), "{case}: the child ran");
@@ -1162,14 +1186,14 @@ fn a_failure_to_make_what_a_spawn_needs_says_it_was_not_run_and_keeps_its_cause(
     let cause = io::Error::from_raw_os_error(libc::EACCES);
     let cause_text = cause.to_string();
 
-    let e = io_of(not_run("temp file")(cause));
+    let e = io_of(not_run("temporary file")(cause));
 
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(e.to_string(), "no temp file could be made, so it was not run");
+    assert_eq!(e.to_string(), "no temporary file could be made, so it was not run");
     assert_eq!(e.source().expect("the cause is the source").to_string(), cause_text);
     assert_eq!(
         crate::error::Error::spawn("cmd", e).report().to_string(),
-        format!("failed to run `cmd`: no temp file could be made, so it was not run: {cause_text}")
+        format!("failed to run `cmd`: no temporary file could be made, so it was not run: {cause_text}")
     );
 }
 

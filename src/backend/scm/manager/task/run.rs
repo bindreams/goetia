@@ -34,10 +34,10 @@ use crate::spec::Id;
 /// on (a missing logon right or a changed password starts nothing and raises nothing), or its program may have
 /// outlived a stop (see the module doc of `shim::run::task`). The task's last result is not read, since a later
 /// run overwrites it.
-pub(super) const UNRECORDED: &str = "it left no record: its program may have run and failed to record, its shim \
-     may have started no program, it may have been killed or failed to log on, or its program was still running \
-     about a second after a stop, when Windows ends the shim together with it before anything could be \
-     recorded; the task's log and the Event Log may say more";
+pub(super) const UNRECORDED: &str = "it left no record, so its program may or may not have run";
+
+/// The hint of [`UNRECORDED`].
+const SEE_THE_LOGS: &str = "See the task's log and the Event Log";
 
 // Which run ===========================================================================================================
 
@@ -67,7 +67,7 @@ pub(super) fn identify(started: Option<&Started>, live: &[Instance], appeared: &
         // The instance `Run` named, by its GUID and in one place, whatever pid `Run` returned: a listed
         // instance is alive, so it is waited for even if its record has appeared (the shim writes it
         // before the process is gone). Not listed, a record of it is a run that began and ended before
-        // it was asked (`EnginePID` reads `SCHED_E_TASK_NOT_RUNNING`), and that run is ours.
+        // it was asked, and that run is ours.
         if let Some(instance) = live.iter().find(|instance| instance.id == started.id) {
             return Identity::Live {
                 id: started.id,
@@ -173,11 +173,11 @@ where
             }
             Following::Ended(instance) => instance,
             Following::Done(record) => return exit_of(&id, record.outcome),
-            Following::Unrecorded => return Err(unrecorded(&id, UNRECORDED, None)),
+            Following::Unrecorded => return Err(no_record(&id)),
         };
         match pin.read_final(&instance) {
             Ok(Some(record)) => exit_of(&id, record.outcome),
-            Ok(None) => Err(unrecorded(&id, UNRECORDED, None)),
+            Ok(None) => Err(no_record(&id)),
             Err(e) => Err(unrecorded(
                 &id,
                 "its record could not be read",
@@ -196,16 +196,27 @@ fn exit_of(id: &Id, outcome: RunOutcome) -> Result<Exit> {
     }
 }
 
+/// A run that has no record of its end.
+fn no_record(id: &Id) -> Error {
+    Error::RunUnrecorded {
+        id: id.to_string(),
+        reason: UNRECORDED.to_owned(),
+        hints: vec![SEE_THE_LOGS.into()],
+        source: None,
+    }
+}
+
 /// A run whose exit was not recorded, for `reason`, which `source` (the failure that left it so) follows.
 fn unrecorded(id: &Id, reason: &str, source: Option<Error>) -> Error {
     Error::RunUnrecorded {
         id: id.to_string(),
         reason: reason.to_owned(),
+        hints: Vec::new(),
         source: source.map(Box::new),
     }
 }
 
-/// A run that began, whose exit goetia cannot establish because `what` failed with `cause`.
+/// A run that may have begun, whose exit goetia cannot establish because `what` failed with `cause`.
 fn unfollowed(id: &Id, what: &str, cause: Error) -> Error {
     unrecorded(id, &format!("goetia could not {what}"), Some(cause))
 }
@@ -217,6 +228,7 @@ fn lost(id: &Id, source: io::Error) -> Error {
         request: format!("start `{id}` in Task Scheduler"),
         reached: true,
         note: Some("its run could not be waited for".to_string()),
+        hints: Vec::new(),
         source: Box::new(Error::os(
             format!("wait for the process of `{id}`'s run to exit"),
             source,
@@ -235,7 +247,7 @@ impl Scm {
     ///
     /// 1. The pin is taken, which lists the records there are, and the log's length is measured: what
     ///    the request needs, before it is sent. A failure of either is the call's error with nothing sent.
-    /// 2. `Run` is asked for. A failure is the call's error.
+    /// 2. `Run` is asked for. A failure is the call's error; one to read an accepted start is as step 3's.
     /// 3. The runs that are alive are read, and the records that appeared after the pin, and
     ///    [`identify`] says which run was ours. A failure from here is a run that may have begun:
     ///    [`Error::RunUnrecorded`].
@@ -247,8 +259,9 @@ impl Scm {
     ///    Scheduler stops listing an instance a second before its shim ends. The same read ends every run that is
     ///    followed as ended, one whose process was gone at the open included.
     ///
-    /// There is no wait for a pid or for the listing to drop: every listed run has a pid (L1), and
-    /// starts are accepted while an ended run is listed (L2).
+    /// There is no wait here for a pid or for the listing to drop: [`TaskApi::run`](super::api::TaskApi::run) returns
+    /// once the run is no longer queued, every listed run has a pid (L1), and starts are accepted while an ended run is
+    /// listed (L2).
     pub(super) fn task_begin_run_with<P: Processes>(
         &self,
         snapshot: TaskSnapshot,
@@ -266,7 +279,10 @@ impl Scm {
             .map(|path| output::length_of(&path).map(|offset| (path, offset)))
             .transpose()?;
 
-        let started = self.tasks.run(&path)?;
+        let started = self
+            .tasks
+            .run(&path)?
+            .map_err(|e| unfollowed(&id, "tell which run it began", e))?;
 
         let live = live_runs(&*self.tasks, "run", &id, &path, |pid| processes.alive(pid))
             .map_err(|e| unfollowed(&id, "tell which run it began", e))?;

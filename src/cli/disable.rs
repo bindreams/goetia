@@ -6,6 +6,7 @@ use clap::Args as ClapArgs;
 
 use super::ExitCode;
 use super::interactive::InteractiveArgs;
+use super::messages::Verb;
 use super::support::{IdVerbCall, run_id_verb};
 use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
@@ -28,11 +29,11 @@ pub(crate) fn run(
 ) -> ExitCode {
     run_id_verb(
         IdVerbCall {
-            subcommand: "daemon disable",
+            verb: Verb::Disable,
             ids: &args.ids,
             get_manager,
             is_elevated,
-            verb: &|mgr, id| mgr.disable(id),
+            act: &|mgr, id| mgr.disable(id),
             verb_past_tense: "disabled",
             absent_is_success: false,
         },

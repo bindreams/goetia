@@ -110,11 +110,14 @@ fn only_a_permission_denial_recommends_elevation() {
         let reason = reason.report().to_string();
         assert!(reason.contains("x.service.d"), "{rendered}: {reason}");
         assert_eq!(
-            recovery.contains("re-run as root"),
-            wants_elevation,
-            "{rendered}: {recovery}"
+            recovery.text(),
+            if wants_elevation {
+                "Run the command as root (or under sudo)"
+            } else {
+                "Resolve that failure and run the command again"
+            },
+            "{rendered}"
         );
-        assert!(!recovery.contains("uninstall"), "{rendered}: {recovery}");
     }
 }
 
@@ -559,11 +562,9 @@ fn a_recovery_names_its_paths_on_one_line() {
         },
     );
     for recovery in [dropin, residue] {
-        assert!(!recovery.contains('\n'), "{recovery}");
-        assert!(
-            paths.iter().all(|p| recovery.contains(&*p.to_string_lossy())),
-            "{recovery}"
-        );
+        let note = recovery.note.expect("the paths are what is in the way");
+        assert!(!note.contains('\n') && !recovery.hint.text().contains('\n'), "{note}");
+        assert!(paths.iter().all(|p| note.contains(&*p.to_string_lossy())), "{note}");
     }
 }
 
@@ -733,11 +734,18 @@ fn an_unreadable_timer_beside_a_service_is_ignored_and_beside_a_task_is_a_failed
 
 #[skuld::test]
 fn the_foreign_timer_recovery_names_the_timer_unit() {
-    let recovery = foreign_timer_recovery("x");
-
-    assert!(recovery.contains("/etc/systemd/system/x.timer"), "{recovery}");
-    assert!(recovery.contains("systemctl disable --now x.timer"), "{recovery}");
-    assert!(!recovery.contains('\n'), "{recovery}");
+    assert_eq!(
+        foreign_timer_recovery("x"),
+        Recovery {
+            note: Some(
+                "`/etc/systemd/system/x.timer` is not goetia's, and a task needs that name for its schedule"
+                    .to_string()
+            ),
+            hint: "Remove or rename `/etc/systemd/system/x.timer` (`systemctl disable --now x.timer` first, if it is \
+                   enabled), run `systemctl daemon-reload`, then run the command again"
+                .into(),
+        }
+    );
 }
 
 /// A link is named by the unit it is for: a timer's is `<id>.timer`, which `systemctl disable
@@ -762,17 +770,33 @@ fn the_residue_recovery_names_the_unit_of_each_link() {
         )
     };
 
-    assert!(recovery(vec![link(UnitKind::Timer)]).contains("`systemctl disable x.timer`"));
-    assert!(recovery(vec![link(UnitKind::Service)]).contains("`systemctl disable x.service`"));
+    let timer = recovery(vec![link(UnitKind::Timer)]);
+    assert_eq!(
+        timer.hint.text(),
+        "Run `systemctl disable x.timer` to drop an enablement link, and remove a drop-in directory by hand. Then run \
+         `systemctl daemon-reload` and the command again"
+    );
+    assert!(
+        recovery(vec![link(UnitKind::Service)])
+            .hint
+            .text()
+            .contains("`systemctl disable x.service`")
+    );
     assert!(
         recovery(vec![link(UnitKind::Timer), link(UnitKind::Service)])
+            .hint
+            .text()
             .contains("`systemctl disable x.service x.timer`")
     );
     assert!(
-        recovery(Vec::new()).contains("`systemctl disable x.service`"),
+        recovery(Vec::new())
+            .hint
+            .text()
+            .contains("`systemctl disable x.service`"),
         "a drop-in alone: the wording a service always had"
     );
-    assert!(recovery(vec![link(UnitKind::Timer)]).contains("timers.target.wants/x.timer"));
+    let note = timer.note.expect("the link is what is in the way");
+    assert!(note.contains("timers.target.wants/x.timer"), "{note}");
 }
 
 #[skuld::test]

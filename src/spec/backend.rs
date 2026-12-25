@@ -511,10 +511,10 @@ fn warn_on_windows_divergences(spec: &ShapedSpec, out: &mut Vec<Warning>) {
     if spec.cwd.is_some() || spec.logs.is_some() {
         out.push(Warning {
             id: Some(spec.id.clone()),
-            message: "protocol: native has no working-directory or stdout-capture field on Windows SCM; \
-                      `cwd`/`logs` are silently unavailable there, and with no working directory, \
-                      every relative path in an argument resolves against System32"
+            message: "`cwd` and `logs` have no effect on Windows with `protocol: native`, and relative paths in \
+                      arguments resolve against System32"
                 .to_string(),
+            hints: Vec::new(),
         });
     }
 }
@@ -534,9 +534,9 @@ fn warn_on_sub_second_restart_delay(spec: &ShapedSpec, out: &mut Vec<Warning>) {
     out.push(Warning {
         id: Some(spec.id.clone()),
         message: format!(
-            "restart-delay {delay:?} is not a whole number of seconds; launchd's ThrottleInterval \
-             will round it up to {rounded}s"
+            "restart-delay {delay:?} is not a whole number of seconds; launchd rounds it up to {rounded}s"
         ),
+        hints: Vec::new(),
     });
 }
 
@@ -577,9 +577,9 @@ fn warn_on_over_long_restart_delay(spec: &ShapedSpec, out: &mut Vec<Warning>) {
         out.push(Warning {
             id: Some(spec.id.clone()),
             message: format!(
-                "restart-delay {delay:?} exceeds the ~49.71 days SC_ACTION.Delay (a DWORD of milliseconds) can \
-                 express; clamped to {MAX_SC_ACTION_DELAY:?}"
+                "restart-delay {delay:?} is more than Windows can hold; it is shortened to {MAX_SC_ACTION_DELAY:?}"
             ),
+            hints: Vec::new(),
         });
         return;
     }
@@ -588,9 +588,9 @@ fn warn_on_over_long_restart_delay(spec: &ShapedSpec, out: &mut Vec<Warning>) {
         out.push(Warning {
             id: Some(spec.id.clone()),
             message: format!(
-                "restart-delay {delay:?} is not a whole number of milliseconds; SCM stores whole \
-                 milliseconds, so it will be rounded up to {stored:?}"
+                "restart-delay {delay:?} is not a whole number of milliseconds; Windows rounds it up to {stored:?}"
             ),
+            hints: Vec::new(),
         });
     }
 }

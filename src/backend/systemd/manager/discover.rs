@@ -39,8 +39,8 @@ use nix::sys::stat::Mode;
 
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{Decoded, InstalledDefinition, InstalledService, ReadOutcome, Unnamed};
-use crate::decide::ExternalConfig;
-use crate::error::{Error, Result};
+use crate::decide::{ExternalConfig, Recovery};
+use crate::error::{Error, Hint, Result};
 use crate::spec::{DaemonKind, Id};
 
 use super::task::{Body, Fragment, Timer};
@@ -434,13 +434,18 @@ pub(super) fn fragmentless<S>(id: &str) -> ReadResult<ReadOutcome<S>> {
 
 /// How to free an id whose `<id>.timer` is not goetia's, which a task of that id needs for its
 /// schedule.
-pub(super) fn foreign_timer_recovery(id: &str) -> String {
-    format!(
-        "`{}` is not goetia's, and a task needs that name for its schedule: remove or rename it \
-         (`systemctl disable --now {id}.timer` first, if it is enabled), run `systemctl daemon-reload`, \
-         and re-run",
-        unit_path(id, UnitKind::Timer).display()
-    )
+pub(super) fn foreign_timer_recovery(id: &str) -> Recovery {
+    let timer = unit_path(id, UnitKind::Timer);
+    let timer = timer.display();
+    Recovery {
+        note: Some(format!(
+            "`{timer}` is not goetia's, and a task needs that name for its schedule"
+        )),
+        hint: Hint::new(format!(
+            "Remove or rename `{timer}` (`systemctl disable --now {id}.timer` first, if it is enabled), run `systemctl \
+             daemon-reload`, then run the command again"
+        )),
+    }
 }
 
 /// The text of a marked `id` with the drop-in content folded in, and what systemd's drop-in
@@ -488,6 +493,7 @@ pub(super) fn installed(snapshot: &Fragment) -> Result<InstalledDefinition<Units
 pub(super) fn unreadable_dropins(failure: ReadFailure) -> Error {
     Error::Step {
         what: "a drop-in directory could not be read, so what systemd applies to it cannot be compared".to_string(),
+        hints: Vec::new(),
         source: Box::new(failure.into_os_error()),
     }
 }
@@ -518,16 +524,14 @@ fn marker(dirs: &[(PathBuf, String)]) -> String {
 /// permission boundary earns, and offering it for a failing disk sends the user somewhere useless.
 fn undetermined(id: &str, op: &str, path: &Path, source: io::Error) -> Error {
     let recovery = if source.kind() == io::ErrorKind::PermissionDenied {
-        "re-run as root (or under sudo): that read is what tells goetia whether anything is \
-         installed at this id"
+        "Run the command as root (or under sudo)"
     } else {
-        "resolve that failure and re-run: that read is what tells goetia whether anything is \
-         installed at this id"
+        "Resolve that failure and run the command again"
     };
     Error::Undetermined {
         id: id.to_string(),
         reason: Box::new(Error::os_at(op, path, source)),
-        recovery: recovery.to_string(),
+        recovery: recovery.into(),
     }
 }
 
@@ -594,14 +598,15 @@ fn dropin_external_config(id: &str, dirs: &[(PathBuf, String)]) -> ExternalConfi
 
 /// How to resolve a conflict `--force` cannot. Deliberately parallel to [`residue_recovery`], which
 /// says the same thing about the same directories on the path where the fragment is already gone.
-fn dropin_recovery(unclearable: &[&Path]) -> String {
+fn dropin_recovery(unclearable: &[&Path]) -> Recovery {
     let paths = list(unclearable);
-    format!(
-        "systemd applies configuration goetia did not write, from outside `{UNIT_DIR}`: {paths}. \
-         `--force` rewrites `{UNIT_DIR}/<id>.service` (and `<id>.timer`) and clears only `{UNIT_DIR}`'s \
-         own drop-ins, so it cannot resolve this — remove those directories by hand, run `systemctl \
-         daemon-reload`, and re-run."
-    )
+    Recovery {
+        note: Some(format!(
+            "systemd applies configuration goetia did not write, from outside `{UNIT_DIR}`: {paths}. `--force` clears \
+             only `{UNIT_DIR}`'s own drop-ins, so it cannot resolve this"
+        )),
+        hint: "Remove those directories by hand, run `systemctl daemon-reload`, then run the command again".into(),
+    }
 }
 
 /// `kind`'s drop-in directory of `id` (`<id>.service.d`, `<id>.timer.d`): its `*.conf` files under every root in [`DROPIN_SEARCH_DIRS`], per directory so a
@@ -755,7 +760,7 @@ fn list(paths: &[&Path]) -> String {
 ///
 /// `systemctl disable` is told the unit each link is for, by its own name (`{id}.timer` for a
 /// timer's), and the service where there is no link.
-fn residue_recovery(id: &str, residue: &Residue) -> String {
+fn residue_recovery(id: &str, residue: &Residue) -> Recovery {
     let paths = list(&residue.paths());
     let mut units: Vec<String> = UnitKind::ALL
         .into_iter()
@@ -766,13 +771,17 @@ fn residue_recovery(id: &str, residue: &Residue) -> String {
         units.push(unit_name(id, UnitKind::Service));
     }
     let units = units.join(" ");
-    format!(
-        "no `{UNIT_DIR}/{id}.service`, but systemd still applies configuration attached to `{id}`: \
-         {paths}. goetia cannot tell its own leftovers from an administrator's overrides of a unit \
-         shipped elsewhere, so it removes neither — `systemctl disable {units}` drops the \
-         enablement link and a drop-in directory has to go by hand. Then run `systemctl \
-         daemon-reload` and re-run."
-    )
+    Recovery {
+        note: Some(format!(
+            "There is no `{UNIT_DIR}/{id}.service`, but systemd still applies configuration attached to `{id}`: {paths}. \
+             goetia cannot tell its own leftovers from an administrator's overrides of a unit shipped elsewhere, so it \
+             removes neither"
+        )),
+        hint: Hint::new(format!(
+            "Run `systemctl disable {units}` to drop an enablement link, and remove a drop-in directory by hand. Then \
+             run `systemctl daemon-reload` and the command again"
+        )),
+    }
 }
 
 #[cfg(test)]

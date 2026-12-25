@@ -71,15 +71,21 @@
 //!    `Error::Undetermined` for, and leaving an id out is how a listing says nothing is there.
 
 mod busctl;
+mod cause;
 mod dirs;
 mod discover;
+mod getent;
 mod journal;
 mod kill;
 mod run;
 mod standin;
 mod systemctl;
 mod task;
+mod unit_log;
 mod write;
+
+#[cfg(all(test, feature = "cli"))]
+pub(crate) use task::task_tests::unreadable_last_run;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -89,12 +95,13 @@ use std::sync::Arc;
 
 use busctl::Busctl;
 use discover::DROPIN_SEARCH_DIRS;
+use getent::Getent;
 use journal::{Journal, Journalctl};
 pub(crate) use run::{JournalOutput, Run};
-use systemctl::{Held, Systemctl};
+use systemctl::{Held, StartOutcome, Systemctl};
 pub(crate) use task::Fragment;
 
-use crate::backend::created_dirs::{self, CreatedDirs};
+use crate::backend::created_dirs::CreatedDirs;
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{
@@ -102,8 +109,10 @@ use crate::backend::{
     ScanEntry, Standing, WriteOutcome,
 };
 use crate::decide::Outcome;
-use crate::error::{Error, Reason, Result};
-use crate::manager::{Budget, Installed, RunInFlight, State, Status, Step, flow};
+use crate::error::{AccountFault, Error, Reason, Result};
+use crate::manager::log_tail::with_log;
+use crate::manager::{Budget, Installed, LogTail, RunInFlight, State, Status, Step, flow};
+use crate::message::{Label, Message, notice};
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, User};
 
 /// Where systemd looks for system unit files. Never overridden — the integration tests run for real
@@ -113,7 +122,7 @@ const UNIT_DIR: &str = "/etc/systemd/system";
 // Systemd =============================================================================================================
 
 /// The Linux [`ServiceManager`](crate::manager::ServiceManager). Holds no state of its own beyond
-/// how it reaches `systemctl`, `busctl` and the journal: every operation re-derives what it needs from
+/// how it reaches `systemctl`, `busctl`, `getent` and the journal: every operation re-derives what it needs from
 /// the filesystem and the manager, so nothing here can go stale between calls.
 pub struct Systemd {
     /// Shared with the thread that watches a run's start job.
@@ -122,6 +131,8 @@ pub struct Systemd {
     busctl: Busctl,
     /// For a task's last run and its result.
     journal: Arc<dyn Journal>,
+    /// For the account of a start that failed.
+    getent: Getent,
 }
 
 impl Systemd {
@@ -130,22 +141,24 @@ impl Systemd {
     }
 
     /// A manager reaching `systemd` through `systemctl`, which tests build over a stated client, and
-    /// the real `busctl` and journal.
+    /// the real `busctl`, `getent` and journal.
     pub(crate) fn with(systemctl: Systemctl) -> Self {
         Self {
             systemctl: Arc::new(systemctl),
             busctl: Busctl::native(),
             journal: Arc::new(Journalctl::native()),
+            getent: Getent::native(),
         }
     }
 
-    /// A manager over stated `systemctl`, `busctl` and journal.
+    /// A manager over stated `systemctl`, `busctl`, journal and `getent`.
     #[cfg(test)]
-    fn with_seams(systemctl: Systemctl, busctl: Busctl, journal: Arc<dyn Journal>) -> Self {
+    fn with_seams(systemctl: Systemctl, busctl: Busctl, journal: Arc<dyn Journal>, getent: Getent) -> Self {
         Self {
             systemctl: Arc::new(systemctl),
             busctl,
             journal,
+            getent,
         }
     }
 }
@@ -227,7 +240,7 @@ impl Backend for Systemd {
         // with a run in flight stays: systemd adopts the run under the new definition.
         let over_job = snapshot.is_some_and(|old| old.service_text().is_some());
         if let Some(uncleared) = self.release_standin(spec.common().id.as_str(), over_job, reservation)? {
-            created_dirs::report(format_args!("{}", uncleared.report()));
+            notice(&Message::new(Label::Warning, |sink| uncleared.write_report(sink)));
         }
         match outcome {
             Outcome::Create => self.create_units(spec.common().id.as_str(), definition, reservation),
@@ -345,6 +358,8 @@ impl Backend for Systemd {
         self.disable_units(&snapshot).map(|()| EnableOutcome::Done)
     }
 
+    /// A failed start shows the unit's journal only: a `logs` file holds only what the program writes, and a start
+    /// fails on systemd before the program runs.
     fn start(&self, snapshot: Fragment, budget: Budget, reservation: &mut Held) -> Result<()> {
         let id = snapshot.id().as_str();
         // A task's start requests a run and returns: the run's end is not what a start waits for.
@@ -354,7 +369,16 @@ impl Backend for Systemd {
         // Derived at verb entry. It bounds only the wait for the job, never whether the job is
         // enqueued — see `run_verb`.
         let deadline = budget.start();
-        self.systemctl.start_impl(id, budget, deadline, reservation)
+        let started = self.systemctl.start_impl(id, budget, deadline, reservation)?;
+        match started {
+            StartOutcome::Started => Ok(()),
+            StartOutcome::JobFailed { job, failed } => {
+                let unit_log::FailedStart { log, exit } =
+                    unit_log::failed_start(self.journal.as_ref(), id, job, deadline);
+                let failed = self.diagnosed(failed, &snapshot, exit, deadline);
+                Err(with_log(failed, || LogTail(vec![log])))
+            }
+        }
     }
 
     /// One `systemctl restart --no-block`: one job, so no start can overtake
@@ -399,7 +423,7 @@ impl Backend for Systemd {
     }
 
     /// See [`Systemd::begin_run`], which is the journal-less host's stated contract too.
-    fn begin_run(&self, snapshot: Fragment, reservation: &mut Held, _notes: &mut dyn std::io::Write) -> Result<Run> {
+    fn begin_run(&self, snapshot: Fragment, reservation: &mut Held) -> Result<Run> {
         Systemd::begin_run(self, snapshot, reservation)
     }
 }
@@ -559,10 +583,9 @@ fn identity_for(user: &User) -> Result<Identity> {
         User::Root => "0".to_string(),
         User::Name(name) => name.clone(),
         User::Id(AccountId::Uid(uid)) => uid.to_string(),
-        User::Id(AccountId::Sid(_)) => {
+        User::Id(AccountId::Sid(sid)) => {
             return Err(Error::AccountLookup {
-                detail: "a Windows account id (SID) is not a valid user for the systemd backend".to_string(),
-                source: None,
+                what: AccountFault::SidOnUnix { sid: sid.clone() },
             });
         }
     };

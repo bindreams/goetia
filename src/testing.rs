@@ -91,7 +91,8 @@ pub fn sid_for_account_name(account_name: &str) -> Result<Vec<u8>> {
 #[cfg(windows)]
 pub fn printed_statements(text: &str) -> Vec<&str> {
     text.lines()
-        .filter_map(|line| line.strip_prefix(crate::error::PRINTED_STATEMENT_INDENT))
+        .filter_map(|line| line.strip_prefix(crate::message::INDENT))
+        .filter(|line| !line.starts_with(crate::error::LISTED_ITEM))
         .collect()
 }
 
@@ -293,7 +294,7 @@ pub fn run_task(id: &Id) -> Result<()> {
     use crate::backend::scm::instance::TaskPath;
     use crate::backend::scm::manager::task::{Com, TaskApi as _};
 
-    Com.run(&TaskPath::of(id)).map(drop)
+    Com.start(&TaskPath::of(id))
 }
 
 /// The removal's marker of the task `id`'s run records, placed as an uninstall or an account change that

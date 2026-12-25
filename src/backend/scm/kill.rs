@@ -36,11 +36,9 @@ pub enum ReleaseWatch {
 
 /// SCM's way to be woken when it records an exit: what [`KillTarget::await_recorded`] is for SCM.
 pub trait ScmRelease: KillTarget {
-    /// Register to be woken when SCM records the service `STOPPED`. A first registration on a fresh
-    /// handle made while the service is already `STOPPED` wakes at once; one made on any other state
-    /// does not wake until the next entry into `STOPPED`, and neither does a re-arm with the same
-    /// context and buffer on the same handle, whatever the state. So the caller reads the
-    /// service after every arm, as [`await_scm_released`] does, and does not rely on a wake.
+    /// Register to be woken when SCM records the service `STOPPED`. A service that is `STOPPED` already
+    /// may give no wake (see [`ScmActor::arm`](crate::backend::scm::wait::ScmActor::arm)), so the caller
+    /// reads the service after every arm, as [`await_scm_released`] does, and does not rely on one.
     ///
     /// SCM allows one registration per service handle, and the buffer it reports into cannot be
     /// reused until the registration has been woken or cancelled, so this is called only with none
@@ -90,9 +88,9 @@ pub(crate) fn hold_service_process<T: KillTarget>(
 ///
 /// SCM learns of the exit after the process object is signalled, so a read straight after the
 /// termination still shows the pid with the service `RUNNING`. The wake is the service entering
-/// `STOPPED`, which SCM records, with pid 0, before it lets go of the process. SCM wakes a
-/// registration at once only when the service is already in the wanted state, so the read follows
-/// every arm: a release that landed between an earlier read and the arm would never wake it.
+/// `STOPPED`, which SCM records, with pid 0, before it lets go of the process. The read
+/// follows every arm: a release that landed between an earlier read and the arm may never wake it (see
+/// [`ScmActor::arm`](crate::backend::scm::wait::ScmActor::arm)).
 ///
 /// After a wake the pid is read before anything arms again, and only a pid still shown arms: SCM
 /// refuses to watch a marked service it recorded `STOPPED`, and the wake was that record. An
@@ -241,10 +239,7 @@ pub(in crate::backend::scm) mod system {
         /// Says on stderr why nothing returns while `id`'s process runs, and why it is still
         /// running if ending it failed.
         pub(in crate::backend::scm) fn notice(&self, id: &str, terminate_failed: Option<&io::Error>) {
-            eprintln!(
-                "{}",
-                crate::backend::kill::waiting_notice(id, self.pid, terminate_failed)
-            );
+            crate::message::notice(&crate::backend::kill::waiting_notice(id, self.pid, terminate_failed));
         }
 
         /// Ends the process through this handle, never by pid, and does not wait for it: a process

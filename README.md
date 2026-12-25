@@ -19,9 +19,10 @@ specific commit if working ahead of one.
 
 On macOS goetia requires **15+**: nothing older can be tested, since GitHub
 offers no runner for it. On Linux it requires **kernel 5.6+**,
-with `pidfd_open`, `pidfd_send_signal` and `openat2` not blocked by a seccomp
-profile or an LSM: the process library goetia runs `systemctl` with, and holds a
-daemon's process with for `kill`, needs all three. It also requires
+with `pidfd_open`, `pidfd_send_signal`, `openat2` and `clone` with `CLONE_PIDFD`
+not blocked by a seccomp profile or an LSM: the process library goetia runs
+`systemctl` with, and holds a daemon's process with for `kill`, needs all four.
+It also requires
 **systemd 255.1+** (2023), and refuses to install, uninstall, start, stop,
 restart, enable or disable anything on an older one, before writing or running
 anything. It checks both the running systemd and the `systemctl` client. A
@@ -280,19 +281,32 @@ records the end as it does.
   attaches to the daemon's console, and then waits for the daemon's whole process tree to exit for up to
   `timeout` (as long as it takes for `null`) before it ends what is left. A launcher whose worker needs time
   to exit, and whatever a daemon that honoured the event left running, have the `timeout` too. A daemon that
-  had exited when the stop looked is not asked, and what it left in the job is ended at once; one that exits
-  as it is being asked is waited for like one that was asked. `kill` sends nothing and ends
-  the daemon at once. `wm-close` still does too: it sends nothing yet. A stop that asks writes its lines to the
-  daemon's log (the file `logs` names, or the default log when it has none) and to the Windows Event Log: one
-  before the first ask, naming the event and how long the daemon and what it started are given, and one saying
-  how the stop ended: that they exited within the wait, or (a warning) that the daemon's process tree had not
-  been seen to exit when the `timeout` was over and is being ended. The limits:
-  - The event reaches every process that shares the daemon's console, not only the daemon.
-  - A program with no console (a GUI program) cannot be sent the event, so it is ended only when its
-    `timeout` is over; write `send-signal: kill` for one. A stop right after a `start` finds the daemon
-    without its console for a few milliseconds: the shim asks again until the daemon has it, exits, or the
-    `timeout` is over. The pause between asks doubles from 25 ms to 1 s, so with `timeout: null` a program
-    that never has a console is asked again, about once a second, until `goetia daemon kill`.
+  had exited before the event could be sent is not asked, and what it left in the job is ended at once. `kill`
+  sends nothing and ends the daemon at once. `wm-close` posts `WM_CLOSE` instead of a console event, to the
+  visible top-level windows that no other window owns, of the daemon and of whatever it started, and then waits
+  the same way. A stop that asks writes its lines to the daemon's log (the file `logs` names, or the default log
+  when it has none) and to the Windows Event Log: one before the first ask, naming the event (or `WM_CLOSE`) and
+  how long the daemon and what it started are given, and one saying how the stop ended: that they exited within
+  the wait, or (a warning) that the daemon's process tree had not been seen to exit when the `timeout` was over
+  and is being ended. The limits:
+  - `wm-close` asks the windows that are visible when the shim looks. If there are none, it looks again, after a
+    pause that doubles from 25 ms to 1 s, until the daemon shows one, exits, or its `timeout` is over, and then ends
+    it; with `timeout: null` it looks until `goetia daemon kill`. So a program that has closed its window and is
+    still saving can finish. A program that keeps its window hidden or lives in the notification area, and a console
+    program (its console's window is not asked), is never asked and takes its whole `timeout`: write
+    `send-signal: kill`, or `ctrl-c` for a console program.
+  - A window can refuse `WM_CLOSE` (one of higher integrity, or with a message filter). If every visible window
+    refuses, the daemon is ended at once, and the log says why. If only some do, the others are asked and the daemon
+    has its `timeout`, but the log does not say that a window was missed.
+  - A console event reaches every process that shares the daemon's console, not only the daemon.
+  - A program with no console (a GUI program) cannot be sent a console event, so it is ended at once, and the
+    log says why; `send-signal: wm-close` asks one that shows a window. A stop right after a `start` finds the
+    daemon without its console for a few milliseconds: the shim asks again until the daemon has it, exits, or
+    the `timeout` is over.
+  - A 32-bit program with no console, or an x64 one on ARM64, cannot be told from one that is still starting. It
+    is asked again, after a pause that doubles from 25 ms to 1 s, and ended when its `timeout` is over; with
+    `timeout: null` it is asked until `goetia daemon kill`. Write `send-signal: wm-close` for one that shows a
+    window, and `kill` for one that does not.
   - `stop` and `restart` wait the `timeout` plus 10 s, as above. `uninstall` waits up to the `timeout`
     too, holding the machine-wide install lock as it does for any stop, so an `install` or `uninstall` of
     another daemon waits behind it, saying on stderr that it waits for the lock. The uninstall, for
@@ -301,18 +315,25 @@ records the end as it does.
   - The service reports `STOP_PENDING` with a wait hint that covers the `timeout` and the teardown (the
     largest value the field holds for `null`); SCM does nothing when a hint runs out. While the stop waits for
     the daemon's tree it reports `STOP_PENDING` again every 5 s, with the checkpoint one higher; nothing is
-    reported while the ask itself is being made.
+    reported while the ask itself is being made. The copy of the shim host that sends the console event has what is
+    left of the `timeout` to answer, and 20 s at most, with `timeout: null` too; starting and ending that copy come
+    on top. If it has not answered by then, the shim ends it, the log says that the event may have been sent, and
+    the stop goes on to wait for the daemon.
+  - A `goetia daemon kill` while a stop is still asking (its first 20 s; longer for a program that is asked again, as
+    above) can leave that copy running, if it hangs: a `goetia-shim.exe`, or, for a program that hosts the shim
+    itself, a copy of that program, which keeps the program's file in use. End it by hand.
   - **At a system shutdown** a `protocol: plain` service is stopped as `stop` stops it: it accepts `PRESHUTDOWN`,
     and `install` sets its pre-shutdown time from the `stop-action`: the `timeout` plus 10 s, the largest value
     for `null`, 10 s for `kill`. A `protocol: native` service's is its own, which `install` leaves alone, except
     that changing a service from `plain` to `native` puts it back to Windows' default of 10 s, once. Windows waits
     for a `plain` service at least its pre-shutdown time, which is what goetia promises at a shutdown, as long as
-    the service's checkpoint moves: Windows ends a service whose checkpoint stays put for about 45 s. The stop moves
-    it while it waits for the daemon, but not while it is asking the daemon to exit, so an ask that hangs for 45 s
-    ends the service early (both times measured in Server Core containers of Windows Server 2025, build 26100; not measured on other machines).
+    the service's checkpoint moves: Windows ends a service whose checkpoint stays put for about 45 s (both times
+    measured in Server Core containers of Windows Server 2025, build 26100; not measured on other machines). The stop
+    moves it while it waits for the daemon, but not while it is asking the daemon to exit.
     - A service whose `timeout` is `null` and whose daemon does not exit holds the shutdown for as long as the
-      daemon runs (still waited for at 900 s when measured), and the waits of services that do not exit add up.
-      Write a finite `timeout`.
+      daemon runs (still waited for at 900 s when measured), and the waits of services that do not exit add up. That
+      includes a daemon that was never asked because the copy of the shim host hung or because it shows no window
+      under `wm-close`. Write a finite `timeout`.
     - A `stop`, `restart` or `uninstall` of a service that is still in flight when the shutdown begins is cut
       within about two seconds, whatever its `timeout`: a limit of the platform.
     - A task's run at a shutdown is as it was: see [Stopping and killing a task](#stopping-and-killing-a-task).
@@ -364,10 +385,11 @@ Exactly three forms are accepted:
 **Every other `$` is an error.** A `$` not immediately followed by `{` or by
 another `$` is rejected, naming its byte offset — a typo like `$HOME` cannot
 silently become the literal text `$HOME` in a generated service artifact.
-This is one of three places a manifest that was previously accepted can now
+This is one of four places a manifest that was previously accepted can now
 fail — the others are
-[an explicit `null`](#an-explicit-null-is-not-a-way-to-unset-a-field) and
-[an `env` key written twice](#an-env-key-may-not-repeat):
+[an explicit `null`](#an-explicit-null-is-not-a-way-to-unset-a-field),
+[an `env` key written twice](#an-env-key-may-not-repeat) and
+[a bare name in `command[0]`](#paths-in-command):
 **a literal `$` must be written `$$`**, so a `command` argument written
 `$ARGS` becomes `$$ARGS`. Text that already looked like a reference breaks
 differently but needs the same fix: a literal `${A}` now fails with
@@ -538,43 +560,88 @@ The rejection exists because YAML's `null` was not reaching the manifest as
 An `env` key that repeats, or that differs from another only in case, is
 rejected rather than silently keeping one of the two. Case counts because
 Windows looks an environment variable up case-insensitively, so
-`{Path: a, PATH: b}` would reach the daemon as one variable.
+`{Path: a, PATH: b}` would reach the daemon as one variable. On Windows, Windows
+decides which names differ only in case; elsewhere Unicode's lower case does.
+They disagree on a few letters outside ASCII, such as `ß` and `ẞ`, so one host
+can refuse a pair of such names that another accepts.
+
+A `backend-specific:` block may write a base key again: its value wins. In `scm:`
+it wins over the same name in another case too.
 
 ## Paths in `command`
 
-`command[0]` is resolved against the manifest's directory and written back
-absolute, before any backend sees it.
+`command[0]` is the program. goetia writes it into the installed service as a
+full path, and does not search `PATH` for it:
 
-`command[1..]` is not. `execve`, `posix_spawn` and `CreateProcess` all take
-an argument vector as opaque bytes — no launcher on any platform resolves a
-path _inside_ an argument. A relative path in `command[1..]` is therefore
-resolved by the program being launched, against whatever working directory
-that program sees at the time; goetia has no say in it.
+| `command[0]`                            | What goetia does                                                     |
+| --------------------------------------- | -------------------------------------------------------------------- |
+| A full path: `/usr/bin/rclone`          | Uses it as written.                                                  |
+| A relative path: `bin/frpc`, `./rclone` | Resolves it against the manifest's directory, and `install` says so. |
+| A bare name: `rclone`, `rclone.exe`     | Refuses the manifest, in `install`, `diff` and `show -f`.            |
 
-`command[0]` is different because, unlike an argument, it is a field with a
-defined role, and the three platforms disagree about that role for a
-relative value. systemd requires "either an absolute path to an executable
-or a simple file name without any slashes", resolving a bare name against a
-fixed compile-time search path and **never** against `WorkingDirectory=` —
-so a manifest's `bin/frpc` is rejected outright there. A Windows service has
-no working directory of its own at all, and resolves a relative binary
-against `System32`. launchd does neither: it resolves `ProgramArguments[0]`
-against the job's working directory, which is emitted only when `cwd` is
-set, so a relative binary there silently resolves against the default rather
-than being refused. Absolutizing `command[0]` against the manifest's
-directory collapses those three disagreeing rules into one that always
-holds.
+`install` prints an `[INFO]` line on every run that resolves a path, `--dry-run`
+and a run that changes nothing included:
 
-**The dragon is in the default.** Because only `command[0]` is absolutized,
-a manifest that passes a relative path as an _argument_ —
-`command: ["bin/frpc", "-c", "host/frpc.toml"]` — and does not set `cwd`
-inherits whatever working directory the platform defaults to. systemd
+```console
+$ goetia daemon install -f /etc/manifests/service
+[INFO] Normalized command[0] from "bin/frpc" to "/etc/manifests/service/bin/frpc"
+service: up to date
+```
+
+A bare name is one with no `/`, no `\` and no drive (`C:`). One manifest is read
+on every platform, so a name is refused only where every platform would take it
+for a bare one. On Windows, `\tool` and `C:tool` are relative paths: `install`
+resolves them and says so.
+
+The refusal says where a program of that name is, if this host finds one:
+
+```console
+$ goetia daemon install -f /etc/manifests/service
+[ERROR] Cannot resolve command[0] (`rclone`): PATH lookup is not allowed.
+Hint: `rclone` is found in the manifest directory; write `./rclone` to use a relative path.
+Hint: `rclone` is found on PATH as `/opt/homebrew/bin/rclone`; use absolute path to skip lookup.
+```
+
+The `PATH` searched is the one the manifest's `env` sets for this platform, its
+`backend-specific:` block included and `${VAR}` substituted from `.env`, and
+otherwise the one goetia runs with, which under `sudo` is usually not yours. A
+value that cannot be substituted counts as empty. On Windows the system folders
+(`System32`, then the Windows directory) are searched before `PATH`, as Windows
+does, so the hint can name a program in one of them.
+
+A bare name under `backend-specific:` is refused on every host, with hints only
+on the platform it is for.
+
+`install` does not check that the program exists: a start that fails for lack of
+it names it.
+
+`command[1..]` is left as written. `execve`, `posix_spawn` and `CreateProcess`
+all take an argument vector as opaque bytes, and no launcher on any platform
+resolves a path _inside_ an argument. A relative path in `command[1..]` is
+resolved by the program being launched, against whatever working directory that
+program sees at the time.
+
+`command[0]` is different because it is a field with a defined role, and the
+three platforms disagree about that role for a relative value. systemd requires
+"either an absolute path to an executable or a simple file name without any
+slashes", resolving a bare name against a fixed compile-time search path and
+**never** against `WorkingDirectory=`, so a manifest's `bin/frpc` is rejected
+outright there. A Windows service has no working directory of its own at all,
+and resolves a relative binary against `System32`. launchd resolves
+`ProgramArguments[0]` against the job's working directory, which is emitted only
+when `cwd` is set, so a relative binary there silently resolves against the
+default. A full path means the same on all three.
+
+**The dragon is in the default.** A manifest that passes a relative path as an
+_argument_ (`command: ["bin/frpc", "-c", "host/frpc.toml"]`) and does not set
+`cwd` inherits whatever working directory the platform defaults to. systemd
 documents that default, for system instances, as the **root directory**:
 `-c host/frpc.toml` then resolves against `/`, and the daemon starts, cannot
-find its own config, and exits with no indication that a working directory
-was ever the problem. Set `cwd`, or write the argument absolute.
+find its own config, and exits with no indication that a working directory was
+ever the problem. Set `cwd`, or write the argument absolute.
 
-(`cwd` and `logs` are resolved against the manifest's directory too.)
+A relative `cwd` or `logs` is resolved against the manifest's directory too,
+without a message.
 
 ## Directories: `install` makes them under system roots
 
@@ -743,7 +810,7 @@ rejects the Windows-only mistake:
 
 ```console
 $ goetia daemon show -f goetia.yaml
-error: daemon `frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account
+[ERROR] `frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account.
 ```
 
 **`restart: always` is valid in the base spec, and refused when installing on
@@ -755,7 +822,8 @@ in `install` and `install --dry-run`:
 
 ```console
 $ goetia daemon install --dry-run -f goetia.yaml
-error: daemon `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit. To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`
+[ERROR] `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit.
+Hint: To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`.
 ```
 
 Override `restart: always` for Windows:
@@ -910,8 +978,9 @@ elevation, and `--json` is refused.
   follow the other's run, and goetia does not guard it.
 - The output is the program's stdout and stderr merged, in the order it wrote
   them. It comes from the task's `logs` file or, on systemd with no `logs`, the
-  journal. With neither, `run` prints one note that there is no output to show,
-  and waits.
+  journal. With neither, `run` says that there is no output to show, and waits.
+  stdout holds the output and nothing else: what goetia says of the run goes to
+  stderr.
 - The exit status is the program's own: its exit code, or `128` plus the signal
   that ended it (see [Exit codes](#exit-codes)). When goetia could not run the
   task it exits `1`, and when a run began, or may have, and goetia could not
@@ -924,6 +993,13 @@ task's next launch with `launchctl debug`, starts it and watches the process.
 Windows: the host records how each run ended (see
 [the service host](#the-service-host-on-windows)), and `run` reads its run's
 record.
+
+On Windows, a task edited by hand can have its runs held back by Task Scheduler,
+for example until there is a network. `run` then waits for the run to begin, and
+prints nothing meanwhile. Ctrl+C ends the wait but leaves the run queued, and
+`status`, `stop` and `kill` do not see a queued run. Disabling the task in Task
+Scheduler ends it, and so does `goetia daemon uninstall <id>`. After a disable,
+`status` can show that run as a success (see [Status of a task](#status-of-a-task)).
 
 On macOS, one case is not covered by `run`'s own checks:
 
@@ -960,11 +1036,11 @@ Where a task's output goes:
   exactly as the program wrote it. journald also drops lines beyond its
   per-unit rate limit, `RateLimitBurst` (scaled by free disk space) per
   `RateLimitIntervalSec` (30 s by default): a task that writes more loses lines,
-  and a run started shortly after such a run may show none (`run` prints a
-  note and the exact exit). Lifting the limit is host-wide: `RateLimitBurst=0`
+  and a run started shortly after such a run may show none (`run` says so on
+  stderr and still exits with the run's result). Lifting the limit is host-wide: `RateLimitBurst=0`
   under `[Journal]` in a `journald.conf.d` drop-in, and a restart of journald.
-  If `run` cannot go on reading the journal while the task runs, it prints a note
-  with the reason and, when the run ends, shows what the journal still holds of
+  If `run` cannot go on reading the journal while the task runs, it gives the reason
+  on stderr and, when the run ends, shows what the journal still holds of
   the rest. While you pause its output (`| less`), `run` stops reading too, and
   misses what journald deletes in the meantime.
 - **launchd and Windows without `logs`**: nowhere goetia reads, and a Windows
@@ -1047,6 +1123,11 @@ same.
   gone, another install registered it again, or a removal marker stands). A program that exits with the same
   number reads the same. After a stop it is `0xC000013A` whatever happened: it is Task Scheduler's, and
   `run` reports the run's own record (see [Stopping and killing a task](#stopping-and-killing-a-task)).
+  The task can also be `idle` with a `null` `last-result` while Task Scheduler still has a run queued, for as
+  long as it is, and for a moment after any run ends, until its end is recorded.
+  If a run is cancelled while it is still queued (the task is disabled, or the run is stopped in Task Scheduler,
+  before its program has started), `last-result` can read `0` and `last-run` the time the run was queued, as if
+  the program had run and succeeded, until the next run.
   An unelevated `status` or `list` of a task that runs as another account (SYSTEM,
   LocalService, or an administrator's own elevated task) cannot open the run's
   process, so it cannot tell running from idle. It reports the id as `unusable`,
@@ -1094,8 +1175,12 @@ with the request standing.
   detached from it) is sent nothing: the host records the stop and waits for
   the program's own exit, which is then the run's record, and a program still
   running when the second is over is ended with the host and its run is
-  recorded as stopped. A `Stopped` record means a stop was accepted and the host
-  never saw the program exit, not that the program's tree has ended. A stop that
+  recorded as stopped. The host writes its records inside the same second. If the
+  machine or its disk is stalled, or the program exits at the very end of it, the
+  write can miss: the run then leaves no record, and `run` says so (exit `4`), or
+  it stays recorded as stopped although the program exited by itself. A `Stopped`
+  record means a stop was accepted and no exit was recorded, not that the
+  program's tree has ended. A stop that
   arrives before the host has started the program starts nothing, and the run is
   still recorded as stopped. A stop that arrives in the moment between that
   check and the start still starts the program, which never receives the event
@@ -1103,10 +1188,11 @@ with the request standing.
   program's tree with it. A run in flight at a system shutdown is ended by
   Windows and may leave no record.
   `kill` terminates the host, and its Job Object takes the program's tree with
-  it; a waiting `run` then reports that the run ended without recording its exit
+  it; a waiting `run` then reports that the run's exit status is not known
   (exit `4`), as it does for a shutdown or a host failure. When a stop could not
-  end everything the program started, the command that stopped it says so, and
-  so do the host's log and the Windows Event Log; `status` then shows the run as
+  end everything the program started, the command that stopped it says so (it reads
+  that in the run's record, so not if that write missed), and so do the host's log
+  and the Windows Event Log; `status` then shows the run as
   stopped (exit code `0xC000013A`), as a service shows stopped.
   `restart --timeout 0` is refused as on launchd.
 
@@ -1187,7 +1273,7 @@ group is one trigger per hour it names (a repetition inside the hour, or a lone
 trigger for one minute). A schedule that compiles to more than 48 is refused:
 
 ```console
-error: daemon `backup`: schedule `0-10,30 * * * *` compiles to 72 Task Scheduler triggers, and a task holds at most 48
+[ERROR] `backup`: schedule `0-10,30 * * * *` compiles to 72 Task Scheduler triggers, and a task holds at most 48.
 ```
 
 `*/15 * * * *` and `* * * * *` are 48 each. The grouping is greedy and does not
@@ -1278,9 +1364,9 @@ starts nothing and raises nothing.
 
 ## Colour
 
-goetia colours its help text, its usage errors, and the `error:` or `warning:` that starts a message. Everything else
-is plain text: a command's results on stdout, the password prompt, and the warnings and notes that some operations
-write while they run.
+goetia colours its help text, its usage errors, and in its messages on stderr the label (`[ERROR]`, `[WARNING]` or
+`[INFO]`) and the word `Hint:`, which starts a line that says what to do. Everything else is plain text, such as a
+command's results on stdout and the password prompt.
 
 stdout and stderr are decided apart, so `goetia --help > help.txt` in a terminal writes no colour codes to the file,
 while an error still shows in colour. The first row that applies decides:
@@ -1319,7 +1405,7 @@ that clap accepted, stdout is exactly one JSON document, and nothing else.
 Warnings and human-readable errors go to stderr.
 So do notices from a command that goes on to succeed: on Windows, a command
 that has to wait for the machine-wide install lock writes
-``waiting for the install lock `Global\goetia-shim` to be released`` each time
+``[INFO] Waiting for the install lock `Global\goetia-shim` to be released.`` each time
 it waits, and then waits for as long as the holder keeps it.
 
 The carve-out is what clap short-circuits before goetia's dispatcher runs:
@@ -1721,12 +1807,12 @@ folder, lists what differs (or says that goetia may not read the permissions), a
 with a command to paste into an elevated Command Prompt or PowerShell:
 
 ```
-refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. What differs:
-  - inheritance is on: the folder takes permissions from the folder it is in; goetia turns that off
-  - should not be there: CREATOR OWNER allowed: full control (everything in it, not the folder itself)
-  - should not be there: BUILTIN\Users allowed: read and execute (this folder and everything in it)
-  - should not be there: BUILTIN\Users allowed: create files, create folders, write extended attributes, write attributes (this folder and the folders in it)
-  - missing: Everyone allowed: read and execute (this folder and everything in it)
+[ERROR] Failed to install `frpc`: refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gives the folder. What differs:
+    - inheritance is on: the folder takes permissions from the folder it is in; goetia turns that off
+    - should not be there: CREATOR OWNER allowed: full control (everything in it, not the folder itself)
+    - should not be there: BUILTIN\Users allowed: read and execute (this folder and everything in it)
+    - should not be there: BUILTIN\Users allowed: create files, create folders, write extended attributes, write attributes (this folder and the folders in it)
+    - missing: Everyone allowed: read and execute (this folder and everything in it)
 ```
 
 The command gives the folder goetia's owner and permissions only where it is a `Goetia` as
@@ -1902,7 +1988,9 @@ Tasks run under the same host, which Task Scheduler starts with `--goetia-task
 arguments through its own argument parser, and leave them last. The last is a
 registration token that the host must pass on unchanged.
 
-Any other source of the shim implements `goetia::shim::ShimProvider`.
+Any other source of the shim implements `goetia::shim::ShimProvider`. An install whose provider places another host
+than its `preview` named fails and registers nothing. The file it placed stays, and the provider's next sweep may
+remove it if nothing references it.
 
 ## Waiting for a start or stop
 
@@ -1939,12 +2027,24 @@ task](#stopping-and-killing-a-task)):
   `--no-timeout`, and for `uninstall`, the wait has no bound.
 - `daemon install` of a new daemon whose label a loaded job already holds boots
   that job out and waits, without bound, until it is gone.
-- A start (`daemon start`, `restart`, `install --start`) that finds the job
-  still going away waits, without bound, until it is gone, then loads it. This
-  wait counts against `--timeout`.
-- For `restart: always`, a start that does not find the daemon running boots
-  it out, waits without bound until it is gone, and loads it again, except
-  under `--timeout 0`.
+- A start (`daemon start`, `restart`, `install --start`) that at its first look
+  finds the job still going away waits, without bound, until it is gone, then
+  loads it. This wait counts against `--timeout`.
+- A start that finds the job stopped, or held back because launchd could not run
+  its program or find its account at the last try, boots it out, waits without
+  bound until it is gone, and loads it again, so that what launchd records from
+  then on is this start's. If loading it again fails, the error says that the
+  daemon may not be loaded. Under `--timeout 0`, the start does this only for a
+  job that is held back.
+- A `start` of a daemon that is waiting out its `restart-delay` waits for launchd
+  to run it, and exits `4` if `--timeout` ends first. `goetia daemon restart` runs
+  it at once. Use it in place of the waiting `start`, not beside it: a `start` that
+  is still waiting may miss that launch, and wait on or run the daemon once more. If
+  the daemon is stopped while a `start` waits for launchd to run it, the `start`
+  exits `4` and does not start it.
+- If the missing program or account was put in place just before the `start`,
+  launchd may start the daemon by itself at that moment. The `start` then stops
+  that run and starts it again.
 
 These waits normally end within the job's `ExitTimeOut`, after which launchd
 kills it. A wait with no bound can last forever if the job's process never
@@ -2153,25 +2253,24 @@ The shim reports the service as stopping (`STOP_PENDING`) from the moment the
 command's end or a `stop` is decided until it reports stopped, so the service
 never reads `running` while its job is being terminated. In that window
 `goetia daemon status` and `list` show `unknown`, the state they show for any
-transitional one. A `start` fails and says the service is stopping, that SCM may
-start it again itself under its restart policy, and to run the `start` again
-once the service has stopped; it does not queue a start behind the stop. A
-`stop` waits for the stopping to finish and then exits `0`, unless the shim
-recorded the incomplete stop below. A `stop` of a
+transitional one. A `start` fails and says the service is still stopping, and
+to run the command again once it has stopped; it does not queue a start behind the
+stop. SCM may start the service again itself under its restart policy. A `stop` waits for the stopping to finish and then exits `0`,
+unless the shim recorded the incomplete stop below. A `stop` of a
 running service that does not accept one fails and names `goetia daemon kill`;
 it does not wait. A `stop` (or the stop of a `restart`) that arrives while SCM is
 starting the service, as in a restart after a failure, fails and says the STOP
-was not delivered and is not queued, and to run `stop` again once the service is
+was not delivered, and to run the command again once the service is
 running; if the service accepts STOP by the time `stop` looks, it says the STOP
-was not delivered and to run `stop` again. A `stop` that sees the service
+was not delivered and to run the command again. A `stop` that sees the service
 running or starting again after it began to stop (SCM restarted it after a
 failure, under its restart policy) fails and says so, and to run `stop` again;
 it does not wait for the restart. SCM treats the `STOPPED` that follows as it
 would one that follows `running`: a failure is restarted per `restart:`, a
 stop is not.
 
-A `stop` that finds that record fails: it exits non-zero and says the command's
-process tree may still be running. So does the stop of a `restart`, which then
+A `stop` that finds that record fails: it exits non-zero and says the daemon
+may still be running. So does the stop of a `restart`, which then
 does not start. A `stop` with `--timeout 0`, and the stop of
 `restart --timeout 0`, do not wait for the stop, and do not read the record.
 `goetia daemon uninstall` stops the service first and refuses to
@@ -2220,8 +2319,134 @@ confirms differs:
   did run, the shim reports running first, so `start` succeeds if it sees that.
   For a `protocol: native` daemon, which speaks to SCM itself, a
   service that stops before it reports running is a failed start.
-- **launchd** sits between the two: the pid `launchctl kickstart -p` reports
-  is launchd's own fork, taken before the user process reaches its `exec`.
+- **launchd** confirms the `exec` too, in its record of the launch
+  (`launchctl print`). A program that is missing or not executable, or an
+  account that does not exist, is a failed start (exit `1`) under every
+  `restart:` policy. A program that runs and then exits at once is a successful
+  start, whatever its exit code or signal, except for exit code 78. launchd
+  leaves 78 when it cannot run the program because the interpreter of a `#!`
+  script or the `cwd` is missing, and a program can exit with 78 too. So a start
+  whose launch ends with 78 is unconfirmed (exit `4`). The error names what
+  goetia finds wrong with the `cwd` or the program, and otherwise the code. A program that stops because a library
+  is missing did start. If launchd gives any other reason in place of a code or a
+  signal, that does not tell whether the program ran: the start is unconfirmed
+  (exit `4`), and the error names the reason.
+
+### When a start fails
+
+A `start`, `restart` or `install --start` that waits, and whose service manager
+reports that the service did not start, exits `1`. On Linux and Windows the error
+is followed by the last lines the daemon's log gained during the start:
+
+```text
+[ERROR] `sample` did not start: /opt/sample/run is not executable. (exit code 203)
+    Last lines of the journal for `sample.service` since the start:
+        systemd[1]: Starting sample.service - sample...
+        systemd[1]: sample.service: Main process exited, code=exited, status=203/EXEC
+        systemd[1]: sample.service: Failed with result 'exit-code'.
+        systemd[1]: Failed to start sample.service - sample.
+```
+
+Once the service manager has refused to run the daemon, goetia looks for the
+cause: at the program, the interpreter of its `#!` line, the `cwd` or the
+account, whichever the manager's code is about. The error names the one that is
+missing or cannot be used, with that code. If goetia finds nothing wrong there,
+or cannot tell what the service manager tried to run, the error is the manager's
+own.
+
+On systemd goetia names a cause only where systemd ran the unit file that goetia
+writes, and where a path is the same file to both. So the error is systemd's own
+where:
+
+- goetia does not run as root, and so cannot tell whether it shares systemd's
+  mount namespace;
+- goetia runs in another mount namespace than systemd, such as under
+  `unshare --mount`;
+- the unit has a drop-in, in its own directory or in one for every service. Only
+  those that a package ships in `/usr/lib/systemd/system/service.d/` are allowed.
+  The images that LXC runs usually write one in `/run` for every service, so no
+  cause is named in them;
+- the unit file was changed, or was written by another version of goetia, or
+  systemd has not reloaded it since it changed.
+
+Three cases are not recognised, and there the cause can be wrong:
+
+- a unit file that was put back with its old modification time and no
+  `systemctl daemon-reload`;
+- a container that has its own PID namespace and is lent the host's bus;
+- a drop-in in `/usr/lib/systemd/system/service.d/` that changes the file tree or
+  the account that services run with.
+
+An account is looked up with `getent passwd`, which asks the sources that systemd
+asks. That an account "was not found" can also mean that a directory server, such
+as LDAP, could not be reached: `getent` gives the same answer for both. Without
+`getent` no account is named as missing.
+
+On macOS goetia looks after a launch that ended with exit code 78, and the error
+says that the daemon may not have started:
+
+```text
+[ERROR] `sample` may not have started: its `cwd` /srv/sample does not exist. (exit code 78)
+```
+
+goetia looks within `--timeout`, after it has read the log, and for at most 10
+seconds, also with `--no-timeout`. A start with `--timeout 0` that Windows
+refuses at once has these 10 seconds too, and so has the look for an account that
+Windows would not log on, whatever is left of `--timeout`. If a network share or
+a directory of accounts does not answer by then, the error is the manager's own.
+
+| Service                                | Log shown                                                                                                                                       |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| systemd                                | The unit's entries in the system journal, systemd's own included. A `logs:` file is not read.                                                   |
+| Windows, `protocol: plain`             | The `logs:` file, where `goetia-shim` writes why it could not run the command, and `%ProgramData%\Goetia\logs\<id>.log` if it gained lines too. |
+| Windows, `protocol: plain`, no `logs:` | `%ProgramData%\Goetia\logs\<id>.log`.                                                                                                           |
+| Windows, `protocol: native`            | None: goetia keeps no log of the service, and says so.                                                                                          |
+| launchd                                | None: the program did not run, so it wrote nothing. The error says why launchd did not run it.                                                  |
+
+At most 10 lines of each log are shown, and at most 4096 bytes of each line. A
+log that gained nothing, that was emptied or replaced, or that goetia cannot
+read, is named with that fact, and the exit code stays `1`.
+
+goetia reads the logs within `--timeout`. Once a start has failed on systemd, it
+waits at most 10 seconds for the journal, also with `--no-timeout`. The journal
+normally has the entries within milliseconds. Where units print thousands of
+lines without a pause, it can be seconds behind, and the error of a failed start
+comes that much later. A log not read by then is reported as unread.
+
+On Windows a `logs:` file is also looked at before the start. If it is on a
+network share that does not answer, the start is sent only once `--timeout` has
+run out, so the command usually exits `4`, with no log. With `--no-timeout` it is
+sent once Windows gives up on the share. A disk of the machine itself that stops
+answering is not covered: goetia waits for it, whatever `--timeout` says.
+
+With `restart: on-failure` or `always`, systemd goes on trying after a failed
+start. The lines shown end where its next try begins.
+
+If the journal has no "Starting" entry for the start, only systemd's "Failed to
+start" line is shown. That is so when systemd refused to try, for example a
+`restart: never` service started more than five times in ten seconds, and when
+the journal does not keep systemd's `info` messages. `journalctl -u <id>` shows
+what else there is. A line that a drop-in's command, such as `ExecStartPre=`,
+wrote can reach the journal after goetia has read it, and is then missing.
+
+On Windows, a service whose metadata goetia cannot read is shown with its
+`%ProgramData%\Goetia\logs\<id>.log`: its `logs:` and `protocol` are not known.
+
+When a unit that a drop-in names in `Requires=` fails, systemd drops the start.
+The daemon may be running all the same, so the error is `systemctl`'s own
+message, with exit code `1` and no log.
+
+On macOS launchd does not try a daemon again when `chmod +x` makes its program
+executable. Start the daemon again after that.
+
+On macOS an unconfirmed start (see [What returning
+means](#what-returning-means)) shows no log.
+
+No log is shown with `--timeout 0`, which does not wait to see the start fail,
+or when [the wait runs out](#when-the-wait-runs-out). On Windows none is shown
+either when `goetia-shim` recorded that the command may still be running (`0`,
+`1003`), or when Windows refuses the start: the service is disabled, say, or its
+account cannot log on.
 
 ### When the wait runs out
 
@@ -2309,7 +2534,7 @@ to bound. A process the kernel cannot end, one in uninterruptible sleep on a hun
 mount or in a stuck driver, keeps it waiting, as it keeps `stop` waiting; Ctrl-C
 ends the wait and the signal stands. On every platform, when the process has still
 not exited a second after it was signalled, goetia prints
-`<id>: waiting for process <pid> to exit` to stderr.
+``[INFO] Waiting for process <pid> of `<id>` to exit.`` to stderr.
 
 A wait that fails once the kill's outcome is open exits `4`, and the error says how far the kill had got: the process
 was signalled and its exit is not established; it was signalled and has exited, and the manager's record of the exit is
@@ -2498,16 +2723,16 @@ Two rules come before the numbers:
    `grep` has distinguished "no match" from "could not read the file" since
    v7 Unix.
 
-| Code         | Name          | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Anchored to                                                                                               |
-| ------------ | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `0`          | success       | The state is as asked, or the question was fully answered.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | —                                                                                                         |
-| `1`          | error         | An operation was attempted and failed, or was refused outright. `kill` of a daemon with no process is this: nothing was killed.                                                                                                                                                                                                                                                                                                                                                                                                                                       | —                                                                                                         |
-| `2`          | usage         | The command line was rejected before anything ran — by clap, or by one of `dispatch`'s refusals (`--json` on a subcommand that does not implement it; a wait flag on an `install` with no `--start`).                                                                                                                                                                                                                                                                                                                                                                 | clap's own default: the same code bash and argparse use for "the parser, not the program, rejected this". |
-| `3`          | drift         | A determinate "installed state differs from the manifest" answer. Only `diff` returns it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Nothing; app-specific.                                                                                    |
-| `4`          | indeterminate | A question goetia could not answer about an id: its state, whether it is occupied at all, or the outcome of a request goetia did not wait out — it stopped waiting, never waited, or lost track of it — or whether a request reached the manager at all, when goetia lost the tool carrying it after it may have started; or whether a start the manager accepted took effect, when its state then read back as not established; or, on launchd, which definition a job loaded during `install` holds, or what took a plist's place after `install` booted out a job. | The LSB init-script convention's "service status unknown".                                                |
-| `5`          | conflict      | An installed artifact was modified outside goetia and `--force` was not given. See below: `--force` is not always the remedy.                                                                                                                                                                                                                                                                                                                                                                                                                                         | Nothing; app-specific — which is why `5` is the code that moved rather than usage errors.                 |
-| `0xC000013A` | interrupted   | Windows only: a person pressed Ctrl+C at a password prompt, and the command stopped. cmd shows it as `-1073741510`.                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `STATUS_CONTROL_C_EXIT`, the exit code of a console process ended by Ctrl+C.                              |
-| `run`        | the run's own | `daemon run` of a task, once the run has ended: the program's exit code, or `128` plus the signal that ended it. A program's `1` and `4` and goetia's own are indistinguishable. When goetia could not run the task, or could not tell how the run ended, it exits `1` or `4` as above. Outside the precedence below.                                                                                                                                                                                                                                                 | The program's own status.                                                                                 |
+| Code         | Name          | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Anchored to                                                                                               |
+| ------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `0`          | success       | The state is as asked, or the question was fully answered.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | —                                                                                                         |
+| `1`          | error         | An operation was attempted and failed, or was refused outright. `kill` of a daemon with no process is this: nothing was killed.                                                                                                                                                                                                                                                                                                                                                                                                                  | —                                                                                                         |
+| `2`          | usage         | The command line was rejected before anything ran — by clap, or by one of `dispatch`'s refusals (`--json` on a subcommand that does not implement it; a wait flag on an `install` with no `--start`).                                                                                                                                                                                                                                                                                                                                            | clap's own default: the same code bash and argparse use for "the parser, not the program, rejected this". |
+| `3`          | drift         | A determinate "installed state differs from the manifest" answer. Only `diff` returns it.                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Nothing; app-specific.                                                                                    |
+| `4`          | indeterminate | A question goetia could not answer about an id: its state, whether it is occupied at all, or the outcome of a request goetia did not wait out — it stopped waiting, never waited, or lost track of it — or whether a request reached the manager at all, when goetia lost the tool carrying it after it may have started; or whether a start took effect, when its state then read back as not established; or, on launchd, which definition a job loaded during `install` holds, or what took a plist's place after `install` booted out a job. | The LSB init-script convention's "service status unknown".                                                |
+| `5`          | conflict      | An installed artifact was modified outside goetia and `--force` was not given. See below: `--force` is not always the remedy.                                                                                                                                                                                                                                                                                                                                                                                                                    | Nothing; app-specific — which is why `5` is the code that moved rather than usage errors.                 |
+| `0xC000013A` | interrupted   | Windows only: a person pressed Ctrl+C at a password prompt, and the command stopped. cmd shows it as `-1073741510`.                                                                                                                                                                                                                                                                                                                                                                                                                              | `STATUS_CONTROL_C_EXIT`, the exit code of a console process ended by Ctrl+C.                              |
+| `run`        | the run's own | `daemon run` of a task, once the run has ended: the program's exit code, or `128` plus the signal that ended it. A program's `1` and `4` and goetia's own are indistinguishable. When goetia could not run the task, or could not tell how the run ended, it exits `1` or `4` as above. Outside the precedence below.                                                                                                                                                                                                                            | The program's own status.                                                                                 |
 
 `2` and `4` are the two that must not be renumbered for tidiness: both are
 tied to a convention outside goetia.
@@ -2537,11 +2762,11 @@ on `5`.**
 nothing else — so a drop-in under another search root (`/usr/lib`,
 `/etc/systemd/system.control`, where `systemctl set-property` writes) survives
 the overwrite, and the run after it reports the identical conflict. Both
-`install` and `diff` say which case a conflict is: either "re-run with
-`--force` to overwrite", or the paths to remove by hand followed by
-`systemctl daemon-reload`. The exit code is `5` for both — it is a conflict
+`install` and `diff` say which case a conflict is: the hint on stderr is either
+"`goetia daemon install --force` with the manifest of `<id>` overwrites it", or the paths to remove by hand
+followed by `systemctl daemon-reload`. The exit code is `5` for both — it is a conflict
 either way, and only the remedy differs — so a script that branches on `5`
-alone and forces unconditionally can loop. Read the message.
+alone and forces unconditionally can loop. Read the hint.
 
 ### What a consumer can rely on
 
@@ -2776,7 +3001,7 @@ Per platform:
   `<id>.service.d` drop-in that could not be read is reported the same way,
   named, **with no fragment at all** — that read is what would have told
   goetia whether anything occupies the id, so `status` and `list` answer it
-  identically instead of one saying "cannot determine" while the other
+  identically instead of one saying "cannot tell whether" while the other
   leaves the id out. A task's `<id>.timer` is read as part of its id: a `<id>.timer`
   that is not goetia's makes the id foreign when goetia's own unit is a task, or
   absent, and an unreadable one beside a task is a failed read of the id. Beside
@@ -2815,7 +3040,7 @@ and launchd it is facts only, and any remedy belongs to the per-id
 `errors[].message`. SCM appends one: a named entry carries the same remedy
 `status <that-id>` gives for the same failed read — one denied read gets one
 sentence, whichever verb asked — and an aggregate, having no single errno to
-go on, names re-running elevated as the usual one.
+go on, says to run the command as Administrator if it was not.
 
 A standing non-empty `undetermined` is not unique to Windows. An unelevated
 `goetia daemon list` on Linux carries one named entry per unit it cannot open,
@@ -2881,6 +3106,8 @@ Windows, `SYSTEMD` on Linux, `LAUNCHD` on macOS):
 - `GOETIA_TEST_<GROUP>`: unset or `1` runs the group's tests, `0` ignores them, anything else fails them.
 - `GOETIA_TEST_<GROUP>_CONSENT`: a group's test that runs **fails** unless this is exactly `1`.
   Unset is `0`. Any other value fails it too.
+
+A test that only reads the host's service manager is ignored with its group, and needs no consent.
 
 A consented group also needs elevation (root, or an Administrator shell) and fails without it. On a
 machine you care about, in any shell, set the group switches to `0` and run everything else (drop

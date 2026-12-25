@@ -5,10 +5,12 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderFound, OwnFolderKind, OwnFolderRemedy,
-    PromptAbsence, PutBackFound, RunReading, SharedError, VersionReading,
+    AccountFault, AccountKey, BoxError, Error, Finding, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant,
+    OwnFolderFound, OwnFolderKind, OwnFolderRemedy, PromptAbsence, PutBackFound, RefusalCode, RunReading, SharedError,
+    StartAccount, StartDoubt, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
+use crate::manager::{Exit, LogTail};
 use crate::spec::DaemonKind;
 
 #[skuld::test]
@@ -18,20 +20,22 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::Undetermined {
             id: id(),
             reason: Box::new(os("read", "/p", "x")),
-            recovery: String::new(),
+            recovery: String::new().into(),
         },
         Error::WaitTimeout {
             id: id(),
             awaited: "running",
             waited: Duration::ZERO,
-            recovery: String::new(),
+            note: String::new(),
+            hints: Vec::new(),
         },
         Error::ProcessWaitTimeout {
             id: id(),
             pid: 1,
             waited: Duration::ZERO,
             terminate_failed: None,
-            recovery: String::new(),
+            note: String::new(),
+            hints: Vec::new(),
         },
         Error::Unestablished {
             id: id(),
@@ -41,6 +45,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             request: String::new(),
             reached: false,
             note: None,
+            hints: Vec::new(),
             source: std::io::Error::other("x").into(),
         },
         Error::LoadedJobInDoubt {
@@ -57,10 +62,14 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             path: PathBuf::new(),
             found: Occupant::File,
         },
-        Error::StartUnconfirmed { id: id() },
+        Error::StartUnconfirmed {
+            id: id(),
+            doubt: StartDoubt::NoState,
+        },
         Error::StopUnconfirmed {
             id: id(),
             shown: String::new(),
+            hints: Vec::new(),
         },
         Error::KillUnconfirmed {
             pid: 1,
@@ -71,6 +80,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::RunUnrecorded {
             id: id(),
             reason: "because".to_string(),
+            hints: Vec::new(),
             source: None,
         },
     ];
@@ -97,13 +107,14 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::Invalid {
             daemon: id(),
             message: String::new(),
+            hints: Vec::new(),
             source: None,
         },
         Error::blob(String::new()),
         Error::NotInstalled { id: id() },
         Error::Foreign {
             id: id(),
-            recovery: String::new(),
+            recovery: crate::decide::foreign_recovery(""),
         },
         Error::NotRunning { id: id() },
         Error::NotATask { id: id() },
@@ -151,10 +162,8 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             command: String::new(),
             source: std::io::Error::other("x").into(),
         },
-        Error::AccountLookup {
-            detail: String::new(),
-            source: None,
-        },
+        Error::no_account(AccountKey::Uid(1)),
+        diagnosed(RefusalCode::Os(2), not_installed()),
         Error::StartJudgedWithoutBlob {
             id: "x".to_string(),
             judged_as: crate::spec::Protocol::Native,
@@ -174,7 +183,9 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         },
         Error::NotStarted {
             id: id(),
-            keep_alive: false,
+            account: StartAccount::Launch(LaunchEnd::CannotExecute {
+                path: PathBuf::from("/opt/x"),
+            }),
         },
         Error::LoadedJob {
             id: id(),
@@ -206,6 +217,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::DirectoryRefused {
             path: PathBuf::new(),
             why: String::new(),
+            hints: Vec::new(),
         },
         Error::InstalledUnreadable {
             id: id(),
@@ -286,7 +298,7 @@ fn a_start_judged_without_its_blob_is_indeterminate_when_the_failed_start_is() {
 #[skuld::test]
 fn the_wrappers_that_say_an_error_in_their_words_are_read_through_as_a_step_is() {
     type Wrap = fn(Error) -> Error;
-    let wrappers: [(&str, Wrap); 5] = [
+    let wrappers: [(&str, Wrap); 6] = [
         ("StartJudgedWithoutBlob", |source| Error::StartJudgedWithoutBlob {
             id: "x".to_string(),
             judged_as: crate::spec::Protocol::Plain,
@@ -315,6 +327,10 @@ fn the_wrappers_that_say_an_error_in_their_words_are_read_through_as_a_step_is()
             shown: Box::new(Error::blob("s")),
             source: Box::new(source),
         }),
+        ("WithLogTail", |source| Error::WithLogTail {
+            log: LogTail::default(),
+            failed: Box::new(source),
+        }),
     ];
     for (name, over) in wrappers {
         assert!(over(in_doubt()).is_indeterminate(), "{name}");
@@ -328,7 +344,7 @@ fn the_wrappers_that_say_an_error_in_their_words_are_read_through_as_a_step_is()
             mapped.is_indeterminate(),
             "{name}: the wrapper stays around the mapped cause"
         );
-        assert!(mapped.source().is_some(), "{name}");
+        assert!(!std::ptr::eq(mapped.cause(), &raw const mapped), "{name}");
     }
 }
 
@@ -382,26 +398,25 @@ fn an_unrecorded_run_says_its_reason_and_returns_the_failed_read_as_its_source()
     let said = Error::RunUnrecorded {
         id: "x".to_string(),
         reason: "why".to_string(),
+        hints: Vec::new(),
         source: None,
     };
-    assert_eq!(
-        said.to_string(),
-        "the run of `x` ended without recording its exit status: why"
-    );
+    assert_eq!(said.to_string(), "the exit status of the run of `x` is not known: why");
     assert!(said.source().is_none());
 
     let read = Error::RunUnrecorded {
         id: "x".to_string(),
         reason: "its record could not be read".to_string(),
+        hints: Vec::new(),
         source: Some(Box::new(Error::blob("unreadable"))),
     };
     assert_eq!(
         read.to_string(),
-        "the run of `x` ended without recording its exit status: its record could not be read"
+        "the exit status of the run of `x` is not known: its record could not be read"
     );
     assert_eq!(
         read.report().to_string(),
-        "the run of `x` ended without recording its exit status: its record could not be read: blob: unreadable"
+        "the exit status of the run of `x` is not known: its record could not be read: goetia's metadata cannot be used: unreadable"
     );
     assert!(read.is_indeterminate());
 }
@@ -418,32 +433,27 @@ fn a_failed_read_of_the_installed_host_is_indeterminate_when_the_read_is() {
 }
 
 /// A job launchd keeps alive, with a run in flight, is refused `--no-stop` with nothing changed: the message
-/// says what happened, and what to do instead is the remedy, which the report prints after it.
+/// says what happened, and what to do instead is the hint, which the report prints after it.
 #[skuld::test]
-fn a_kept_alive_job_says_what_to_do_instead_as_its_remedy() {
+fn a_kept_alive_job_says_what_to_do_instead_as_its_hint() {
     let refusal = Error::KeptAlive {
         id: "nightly".to_string(),
         run: RunReading::InFlight,
     };
     assert_eq!(
-        refusal.remedy(),
-        Some(
-            "Uninstall it without `--no-stop`, from a process that is not part of the job: that stops the job, and \
-             its main process is ended with it."
-        )
+        hints(&refusal),
+        ["Uninstall it without `--no-stop`, from a process outside the job"]
     );
     assert_eq!(
         refusal.report().to_string(),
-        "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and restarts it from memory \
-         whatever is removed, and the job has a run in flight; nothing was changed. Uninstall it without \
-         `--no-stop`, from a process that is not part of the job: that stops the job, and its main process is \
-         ended with it."
+        "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive, and it has a run in flight. \
+         Nothing was changed. Uninstall it without `--no-stop`, from a process outside the job"
     );
     assert!(!refusal.is_indeterminate());
 }
 
 #[skuld::test]
-fn an_unreadable_service_image_is_indeterminate_when_the_read_is_and_its_advice_is_its_remedy() {
+fn an_unreadable_service_image_is_indeterminate_when_the_read_is_and_its_advice_is_its_hint() {
     let over = |source: Error| Error::ServiceImageUnreadable {
         name: "x".to_string(),
         source: Box::new(source),
@@ -451,11 +461,11 @@ fn an_unreadable_service_image_is_indeterminate_when_the_read_is_and_its_advice_
     assert!(over(in_doubt()).is_indeterminate());
     assert!(!over(not_installed()).is_indeterminate());
     assert_eq!(
-        over(not_installed()).remedy(),
-        Some(
+        hints(&over(not_installed())),
+        [
             "An administrator must make each named service's registry key readable, or let SCM query it \
              (`SERVICE_QUERY_CONFIG`)"
-        )
+        ]
     );
     assert_eq!(
         over(not_installed())
@@ -490,6 +500,26 @@ fn an_unreadable_stop_action_is_as_indeterminate_as_the_kept_failure_and_is_its_
         in_doubt()
     });
     assert!(matches!(mapped, Error::WaitTimeout { .. }), "{mapped:?}");
+}
+
+/// A hint is held in one form however it was written, so that a writer has one rule for its period.
+#[skuld::test]
+fn a_hint_is_held_without_its_closing_period() {
+    for (given, held) in [
+        ("Mend it", "Mend it"),
+        ("Mend it.", "Mend it"),
+        ("Mend it. Then try again.", "Mend it. Then try again"),
+        ("Mend it (all of it).", "Mend it (all of it)"),
+    ] {
+        assert_eq!(super::Hint::new(given).to_string(), held);
+        assert_eq!(super::Hint::new(given.to_string()).to_string(), held, "owned");
+        assert_eq!(super::Hint::from(given), super::Hint::new(held));
+    }
+}
+
+/// The hints of `e`, as they are printed.
+pub(crate) fn hints(e: &Error) -> Vec<String> {
+    e.hints().iter().map(ToString::to_string).collect()
 }
 
 #[cfg(unix)]
@@ -533,7 +563,8 @@ fn in_doubt() -> Error {
         id: "x".to_string(),
         awaited: "running",
         waited: Duration::ZERO,
-        recovery: String::new(),
+        note: String::new(),
+        hints: Vec::new(),
     }
 }
 
@@ -549,6 +580,7 @@ fn report_joins_the_chain_once() {
 fn report_joins_each_level_of_a_step() {
     let e = Error::Step {
         what: "regenerate `x`".to_string(),
+        hints: Vec::new(),
         source: Box::new(os("read", "/a", "boom")),
     };
     assert_eq!(e.report().to_string(), "regenerate `x`: failed to read /a: boom");
@@ -562,7 +594,7 @@ fn report_prints_both_halves() {
     };
     assert_eq!(
         e.report().to_string(),
-        "failed to remove /a: boom; then: daemon `x` is not installed"
+        "failed to remove /a: boom; then: `x` is not installed"
     );
 }
 
@@ -592,9 +624,8 @@ fn a_shim_lock_owned_by_another_account_names_it() {
     };
     assert_eq!(
         e.report().to_string(),
-        "the install lock `Global\\goetia-shim` is owned by EVE\\eve, which is not an account goetia trusts (SYSTEM, \
-         Administrators, TrustedInstaller), so it cannot be trusted to serialise installs: close every handle to it, by \
-         ending that account's processes that have it open"
+        "the install lock `Global\\goetia-shim` is owned by EVE\\eve, which goetia does not trust. End that account's \
+         processes that have the lock open"
     );
     assert!(std::error::Error::source(&e).is_none());
     assert!(!e.is_indeterminate());
@@ -611,17 +642,17 @@ fn a_shim_lock_that_denied_administrators_says_so_and_names_the_owner_when_read(
     };
     assert_eq!(
         readable.report().to_string(),
-        "access to the install lock `Global\\goetia-shim`, which is owned by EVE\\eve, was denied to a token with \
-         Administrators enabled: either the lock's permissions or the token's integrity level or privileges refuse \
-         it. If the lock is someone else's, close every handle to it, by ending the processes that have it open"
+        "the install lock `Global\\goetia-shim`, owned by EVE\\eve, could not be opened, although goetia has \
+         Administrator rights: the lock's permissions, or this process's integrity level or privileges, refuse it. If \
+         the lock is someone else's, end the processes that have it open"
     );
 
     let unreadable = Error::ShimLockDenied { owner: None };
     assert_eq!(
         unreadable.report().to_string(),
-        "access to the install lock `Global\\goetia-shim` was denied to a token with Administrators enabled, and its \
-         owner could not be read: either the lock's permissions or the token's integrity level or privileges refuse \
-         it. If the lock is someone else's, close every handle to it, by ending the processes that have it open"
+        "the install lock `Global\\goetia-shim` could not be opened, although goetia has Administrator rights: the \
+         lock's permissions, or this process's integrity level or privileges, refuse it. Its owner could not be read. \
+         If the lock is someone else's, end the processes that have it open"
     );
 
     for e in [&readable, &unreadable] {
@@ -635,6 +666,7 @@ fn a_shim_lock_that_denied_administrators_says_so_and_names_the_owner_when_read(
 fn report_prints_a_both_under_a_step_once() {
     let e = Error::Step {
         what: "uninstall".to_string(),
+        hints: Vec::new(),
         source: Box::new(Error::Both {
             first: Box::new(os("remove", "/a", "boom")),
             then: Box::new(os("reload", "/b", "bang")),
@@ -656,7 +688,10 @@ fn report_prints_an_in_doubt_restore_failure_once() {
     };
     let text = e.report().to_string();
     assert_eq!(text.matches("disk full").count(), 1, "{text}");
-    assert!(text.ends_with("failed to write /p: disk full"), "{text}");
+    assert!(
+        text.contains(": failed to write /p: disk full. Check what is on disk first"),
+        "{text}"
+    );
     assert_eq!(e.to_string().matches("disk full").count(), 0);
 }
 
@@ -664,8 +699,10 @@ fn report_prints_an_in_doubt_restore_failure_once() {
 fn cause_reads_through_step() {
     let e = Error::Step {
         what: "a".to_string(),
+        hints: Vec::new(),
         source: Box::new(Error::Step {
             what: "b".to_string(),
+            hints: Vec::new(),
             source: Box::new(not_installed()),
         }),
     };
@@ -676,6 +713,7 @@ fn cause_reads_through_step() {
 fn step(what: &str, source: Error) -> Error {
     Error::Step {
         what: what.to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     }
 }
@@ -708,8 +746,8 @@ fn map_cause_replaces_the_cause_and_keeps_every_wrapper() {
     assert!(matches!(mapped.cause(), Error::NotInstalled { .. }), "{mapped:?}");
     assert_eq!(
         mapped.report().to_string(),
-        "start: its spec blob could not be read, so the start was judged as a `protocol: native` service's (blob: \
-         corrupt): wait: daemon `x` is not installed"
+        "start: its spec blob could not be read, so the start was judged as a `protocol: native` service's (goetia's \
+         metadata cannot be used: corrupt): wait: `x` is not installed"
     );
 }
 
@@ -728,20 +766,23 @@ fn neither_walk_goes_into_a_both() {
     assert!(matches!(mapped, Error::NotInstalled { .. }), "{mapped:?}");
 }
 
-/// An error a snapshot kept is handed out as it was: the same text, source, remedy and class.
+/// An error a snapshot kept is handed out as it was: the same text, source, hints and class.
 #[skuld::test]
 fn a_kept_error_reads_as_the_error_it_keeps() {
     let kept = Arc::new(Error::blob_from("invalid blob JSON", std::io::Error::other("EOF")));
     let owned = Error::Kept(Arc::clone(&kept));
 
     assert!(std::error::Error::source(&owned).is_some(), "{owned:?}");
-    assert_eq!(owned.report().to_string(), "blob: invalid blob JSON: EOF");
+    assert_eq!(
+        owned.report().to_string(),
+        "goetia's metadata cannot be used: invalid blob JSON: EOF"
+    );
     assert_eq!(owned.report().to_string(), kept.report().to_string());
-    assert_eq!(owned.remedy(), kept.remedy());
+    assert_eq!(owned.hints(), kept.hints());
     assert_eq!(owned.is_indeterminate(), kept.is_indeterminate());
 
     let undetermined = Error::Kept(Arc::new(undetermined("re-run as root")));
-    assert_eq!(undetermined.remedy(), Some("re-run as root"));
+    assert_eq!(hints(&undetermined), ["re-run as root"]);
     assert!(undetermined.is_indeterminate());
 }
 
@@ -791,7 +832,8 @@ fn every_variant_written_from_its_pieces_is_classified_and_renders_as_them() {
             pid: 1,
             waited: Duration::ZERO,
             terminate_failed: Some(Arc::new(io())),
-            recovery: "r".to_string(),
+            note: "n".to_string(),
+            hints: Vec::new(),
         },
         Error::LoadedStateInDoubt {
             id: "x".to_string(),
@@ -823,6 +865,16 @@ fn every_variant_written_from_its_pieces_is_classified_and_renders_as_them() {
             id: "x".to_string(),
             shown: boxed(not_installed()),
             source: boxed(not_installed()),
+        },
+        Error::NotStarted {
+            id: "x".to_string(),
+            account: StartAccount::Manager(boxed(not_installed())),
+        },
+        diagnosed(RefusalCode::Os(2), not_installed()),
+        Error::no_account(AccountKey::Uid(1)),
+        Error::WithLogTail {
+            log: LogTail::default(),
+            failed: boxed(not_installed()),
         },
     ];
     for e in &written {
@@ -860,6 +912,7 @@ fn both_is_indeterminate_only_when_both_halves_are() {
 fn a_step_over_an_indeterminate_error_is_indeterminate() {
     let step = |source: Error| Error::Step {
         what: "x".to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     };
     assert!(step(in_doubt()).is_indeterminate());
@@ -914,11 +967,11 @@ fn report_of_a_task_contradiction_states_both_answers() {
     };
     assert_eq!(
         report(true),
-        "Task Scheduler shows the task `t`, but says it does not exist when asked to update it: re-run the command"
+        "Task Scheduler shows the task `t`, but says it does not exist when asked to update it. Run the command again"
     );
     assert_eq!(
         report(false),
-        "Task Scheduler says there is no task `t`, but says there is one when asked to create it: re-run the command"
+        "Task Scheduler says there is no task `t`, but says there is one when asked to create it. Run the command again"
     );
 }
 
@@ -926,7 +979,7 @@ fn report_of_a_task_contradiction_states_both_answers() {
 fn report_of_a_concurrent_change_names_where_it_was_read() {
     assert_eq!(
         Error::ConcurrentChange { id: id(), path: None }.report().to_string(),
-        "`x` changed after goetia read it, so goetia did nothing further: re-run the command"
+        "`x` changed after goetia read it, so goetia did nothing further. Run the command again"
     );
     assert_eq!(
         Error::ConcurrentChange {
@@ -935,7 +988,7 @@ fn report_of_a_concurrent_change_names_where_it_was_read() {
         }
         .report()
         .to_string(),
-        "`x` changed after goetia read it at /p, so goetia did nothing further: re-run the command"
+        "`x` changed after goetia read it at /p, so goetia did nothing further. Run the command again"
     );
 }
 
@@ -948,8 +1001,8 @@ fn report_of_a_stranded_quarantine() {
     };
     assert_eq!(
         e.report().to_string(),
-        "the original fragment of `x` is quarantined at /q, but a different file occupies /u, so it cannot go back: \
-         resolve manually"
+        "the original unit file of `x` is at /q and cannot go back: another file is at /u. Compare the two files, \
+         leave the right one at /u and delete the other"
     );
 }
 
@@ -961,38 +1014,139 @@ fn report_of_an_ambiguous_install() {
     };
     assert_eq!(
         e.report().to_string(),
-        "daemon `x` has a plist in both /a and /b; remove one by hand (they should never both exist) before retrying"
+        "`x` has a plist in both /a and /b. Remove one of them, then run the command again"
     );
 }
 
 #[skuld::test]
-fn report_of_a_start_that_left_no_process() {
-    assert_eq!(
-        Error::NotStarted {
+fn report_of_a_launch_that_never_ran_its_program() {
+    let cases = [
+        (
+            LaunchEnd::CannotExecute {
+                path: PathBuf::from("/opt/x"),
+            },
+            "launchd cannot run /opt/x: it is missing, not executable, or not a program this Mac can run. Check that the file is there, is executable and is built for this Mac, then run `goetia daemon start x` again: launchd does not try again by itself",
+        ),
+        (
+            LaunchEnd::NoAccount {
+                name: "frp".to_string(),
+            },
+            "the account `frp` does not exist",
+        ),
+    ];
+    for (end, said) in cases {
+        let failed = Error::NotStarted {
             id: id(),
-            keep_alive: false
-        }
-        .report()
-        .to_string(),
-        "`x` did not start: the manager accepted the start, but no process is running"
+            account: StartAccount::Launch(end),
+        };
+        assert_eq!(failed.report().to_string(), format!("`x` did not start: {said}"));
+        assert!(!failed.is_indeterminate());
+    }
+}
+
+/// systemd may be trying again by now, or have left a process behind: goetia adds no claim to the manager's words.
+#[skuld::test]
+fn report_of_a_start_the_manager_accounts_for_is_its_account_alone() {
+    let failed = Error::NotStarted {
+        id: id(),
+        account: StartAccount::Manager(Box::new(Error::Command {
+            command: "systemctl start x".to_string(),
+            status: exit_status(1),
+            stderr: "Job for x.service failed.\n".to_string(),
+        })),
+    };
+    let report = failed.report().to_string();
+    assert!(
+        report.starts_with("`x` did not start: `systemctl start x` failed ("),
+        "{report}"
     );
-    assert_eq!(
-        Error::NotStarted {
-            id: id(),
-            keep_alive: true
-        }
-        .report()
-        .to_string(),
-        "`x` did not start: the manager accepted the start, but no process is running, and `restart: always` means \
-         it should have one"
-    );
+    assert!(report.ends_with("): Job for x.service failed.\n"), "{report}");
+}
+
+/// The log is what the CLI prints under the error, and never part of its text; it is found under the words a verb
+/// adds.
+#[skuld::test]
+fn a_log_tail_changes_nothing_of_the_failure_it_is_added_to() {
+    let failed = || Error::NotStarted {
+        id: id(),
+        account: StartAccount::Manager(Box::new(Error::RawOs {
+            os: std::io::Error::from_raw_os_error(2),
+        })),
+    };
+    let with_log = Error::WithLogTail {
+        log: LogTail(vec![crate::manager::Excerpt::NoLog(
+            crate::manager::NoLog::NativeService { id: id() },
+        )]),
+        failed: Box::new(failed()),
+    };
+    assert_eq!(with_log.report().to_string(), failed().report().to_string());
+    assert_eq!(with_log.raw_os_error(), Some(2));
+    assert!(failed().log_tail().is_none());
+    assert_eq!(with_log.log_tail().map(|log| log.0.len()), Some(1));
+
+    let restarted = Error::Step {
+        what: "restart".to_string(),
+        hints: Vec::new(),
+        source: Box::new(with_log),
+    };
+    assert_eq!(restarted.log_tail().map(|log| log.0.len()), Some(1));
 }
 
 #[skuld::test]
 fn report_of_a_start_whose_state_is_not_established() {
     assert_eq!(
-        Error::StartUnconfirmed { id: id() }.report().to_string(),
-        "`x` may not have started: the manager accepted the start, but its state is not established"
+        Error::StartUnconfirmed {
+            id: id(),
+            doubt: StartDoubt::NoState
+        }
+        .report()
+        .to_string(),
+        "`x` may not have started: its state is not established"
+    );
+    assert_eq!(
+        Error::StartUnconfirmed {
+            id: id(),
+            doubt: StartDoubt::Unloaded
+        }
+        .report()
+        .to_string(),
+        "`x` may not have started: it was unloaded from launchd during the start, by a `goetia daemon stop x` for example"
+    );
+    for (doubt, said) in [
+        (
+            StartDoubt::OtherEnd("OS_REASON_CODESIGNING".to_string()),
+            "launchd says its launch ended with `OS_REASON_CODESIGNING`, which does not tell whether the program ran",
+        ),
+        (
+            StartDoubt::HeldBack,
+            "launchd holds it back, for a reason goetia does not know. Run `launchctl print system/x` to see what \
+             launchd says of it",
+        ),
+    ] {
+        let open = Error::StartUnconfirmed { id: id(), doubt };
+        assert_eq!(open.report().to_string(), format!("`x` may not have started: {said}"));
+        assert!(open.is_indeterminate());
+    }
+    let cannot_tell = Error::StartUnconfirmed {
+        id: id(),
+        doubt: StartDoubt::ExitCode78 { finding: None },
+    };
+    let unreadable = Error::StartUnconfirmed {
+        id: id(),
+        doubt: StartDoubt::Unreadable(Box::new(Error::RawOs {
+            os: std::io::Error::from_raw_os_error(2),
+        })),
+    };
+    let report = unreadable.report().to_string();
+    assert!(
+        report.starts_with("`x` may not have started: its state cannot be read: "),
+        "{report}"
+    );
+    assert!(unreadable.is_indeterminate());
+    assert_eq!(
+        cannot_tell.report().to_string(),
+        "`x` may not have started: its launch ended with exit code 78, which launchd also leaves when it cannot run \
+         the program (a missing interpreter or `cwd`)"
     );
 }
 
@@ -1002,10 +1156,12 @@ fn report_of_a_stop_that_cannot_tell_no_process_is_left() {
         Error::StopUnconfirmed {
             id: id(),
             shown: "launchd shows its job with no process and no state".to_string(),
+            hints: vec!["Run `goetia daemon stop x` again".into()],
         }
         .report()
         .to_string(),
-        "`x` may not have stopped: launchd shows its job with no process and no state"
+        "`x` may not have stopped: launchd shows its job with no process and no state. Run `goetia daemon stop x` \
+         again"
     );
 }
 
@@ -1017,15 +1173,15 @@ fn report_of_a_kill_says_what_is_known_of_the_process() {
     for (progress, text) in [
         (
             KillProgress::Signalled,
-            "process 7 was signalled, but goetia could not establish that it exited: daemon `x` is not installed",
+            "process 7 was signalled, but goetia could not establish that it exited: `x` is not installed",
         ),
         (
             KillProgress::Exited,
-            "process 7 was signalled and has exited, but goetia could not confirm that the manager recorded it: daemon `x` is not installed",
+            "process 7 was signalled and has exited, but goetia could not confirm that the manager recorded it: `x` is not installed",
         ),
         (
             KillProgress::AlreadyGone,
-            "process 7 had already exited, but goetia could not confirm that the manager recorded it: daemon `x` is not installed",
+            "process 7 had already exited, but goetia could not confirm that the manager recorded it: `x` is not installed",
         ),
     ] {
         let e = Error::KillUnconfirmed {
@@ -1049,9 +1205,8 @@ fn loaded_job_of_a_service_is_unchanged() {
         }
         .report()
         .to_string(),
-        "`x` is loaded in launchd, which cannot update a loaded job, so the changed plist was not installed and the \
-         installed plist is untouched: run `goetia daemon stop x` (a job that has exited is still loaded), re-run \
-         install, then start it"
+        "`x` is loaded in launchd, which cannot update a loaded job. The installed plist is unchanged. Run `goetia \
+         daemon stop x`, also if it is not running, then install again and start it"
     );
 }
 
@@ -1064,9 +1219,8 @@ fn loaded_job_words_the_task_case() {
         }
         .report()
         .to_string(),
-        "`x` has a run in flight, and launchd cannot replace a task's plist under one, so the changed plists were not \
-         installed and the installed ones are untouched: run `goetia daemon stop x` (a task that has stopped is \
-         idle), then re-run install"
+        "`x` has a run in flight, and launchd cannot replace its plist under one. The installed plists are unchanged. \
+         Run `goetia daemon stop x`, then install again"
     );
 }
 
@@ -1082,7 +1236,7 @@ fn report_of_a_missing_password() {
             .report()
             .to_string(),
             format!(
-                "{noun} account `DOM\\bob` needs a password; set GOETIA_SERVICE_PASSWORD and run the command again"
+                "{noun} account `DOM\\bob` needs a password. Set GOETIA_SERVICE_PASSWORD and run the command again"
             )
         );
     }
@@ -1097,31 +1251,31 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
     for (absence, remedy) in [
         (
             PromptAbsence::Declined,
-            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it without `--no-interactive` to be asked \
+            "Set GOETIA_SERVICE_PASSWORD and run the command again, or run it without `--no-interactive` to be asked \
              for it",
         ),
         (
             PromptAbsence::NoConsole,
-            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console to be asked for it",
+            "Set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console to be asked for it",
         ),
         (
             PromptAbsence::StderrRedirected,
-            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it without redirecting stderr to be asked \
+            "Set GOETIA_SERVICE_PASSWORD and run the command again, or run it without redirecting stderr to be asked \
              for it",
         ),
         (
             PromptAbsence::NoConsoleAndStderrRedirected,
-            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console without redirecting \
+            "Set GOETIA_SERVICE_PASSWORD and run the command again, or run it from a console without redirecting \
              stderr to be asked for it",
         ),
         (
             PromptAbsence::NoConsoleWindow,
-            "set GOETIA_SERVICE_PASSWORD and run the command again, or run it in a console window, or with \
+            "Set GOETIA_SERVICE_PASSWORD and run the command again, or run it in a console window, or with \
              `--interactive`, to be asked for it",
         ),
         (
             PromptAbsence::DeclinedWithoutConsole,
-            "set GOETIA_SERVICE_PASSWORD and run the command again",
+            "Set GOETIA_SERVICE_PASSWORD and run the command again",
         ),
     ] {
         assert_eq!(
@@ -1132,7 +1286,7 @@ fn report_of_a_missing_password_names_how_to_be_asked_for_it() {
             }
             .report()
             .to_string(),
-            format!("task account `DOM\\bob` needs a password; {remedy}")
+            format!("task account `DOM\\bob` needs a password. {remedy}")
         );
     }
 }
@@ -1151,19 +1305,37 @@ fn report_of_a_rejected_password_names_what_works() {
         service: "frpc".to_owned(),
         source: source("logon failure"),
     };
+    let no_account = Error::ServiceLogonFailed {
+        service: "frpc".to_owned(),
+        source: Box::new(Error::Diagnosed {
+            finding: Finding::AccountNotFound {
+                account: AccountKey::Name("ghost".to_owned()),
+            },
+            code: RefusalCode::Os(1069),
+            refusal: Box::new(Error::RawOs {
+                os: std::io::Error::from_raw_os_error(1069),
+            }),
+        }),
+    };
     for (rejected, said) in [
+        (
+            no_account,
+            "failed to start the service `frpc`: user `ghost` was not found on this machine. (os error 1069). If the \
+             account was deleted, create it, then uninstall the daemon and install it again. Or give the daemon another \
+             `user:` and install it",
+        ),
         (
             task,
             "failed to register the task `nightly`: wrong password. The account rejected the password. If the \
              password came from GOETIA_SERVICE_PASSWORD, set the variable to the account's password. Run the command \
-             again to retry this task.",
+             again to retry this task",
         ),
         (
             service,
             "failed to start the service `frpc`: logon failure. The account could not log on: the password may be \
              wrong, or the account may lack the right to log on as a service or be disabled, locked out or expired. \
              A service keeps the password it was installed with: if that is wrong, uninstall the daemon and install \
-             it again with the right one, correcting GOETIA_SERVICE_PASSWORD first if the password came from it.",
+             it again with the right one, correcting GOETIA_SERVICE_PASSWORD first if the password came from it",
         ),
     ] {
         assert_eq!(rejected.report().to_string(), said, "{rejected:?}");
@@ -1184,6 +1356,7 @@ fn an_interrupted_prompt_is_found_wherever_it_is_carried() {
         (
             Error::Step {
                 what: "enable".to_owned(),
+                hints: Vec::new(),
                 source: Box::new(interrupted()),
             },
             true,
@@ -1266,11 +1439,11 @@ fn report_of_a_reservation_prints_its_cause_once() {
     };
     assert_eq!(
         e(Some("x")).report().to_string(),
-        "`x`: no thread or temp file could be made for a request, so none was sent: boom"
+        "no thread or temporary file could be made for a request, so none was sent: boom"
     );
     assert_eq!(
         e(None).report().to_string(),
-        "no thread or temp file could be made for a request, so none was sent: boom"
+        "no thread or temporary file could be made for a request, so none was sent: boom"
     );
 }
 
@@ -1282,7 +1455,7 @@ fn report_of_a_path_that_is_not_a_directory() {
         }
         .report()
         .to_string(),
-        "/p already exists and is not a directory; goetia cannot use it as a daemon's cwd or as its log directory"
+        "the path /p is not a directory, so it cannot be a daemon's cwd or log directory"
     );
 }
 
@@ -1290,11 +1463,12 @@ fn report_of_a_path_that_is_not_a_directory() {
 fn report_of_a_refused_directory_names_the_path_and_why() {
     let e = Error::DirectoryRefused {
         path: PathBuf::from("/p"),
-        why: "it is not under a root; create it first".to_string(),
+        why: "it is not under a root".to_string(),
+        hints: vec!["Create it first".into()],
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing /p for a daemon's cwd or log directory: it is not under a root; create it first"
+        "refusing /p for a daemon's cwd or log directory: it is not under a root. Create it first"
     );
     assert!(std::error::Error::source(&e).is_none());
 }
@@ -1309,7 +1483,8 @@ fn report_of_an_unsafe_folder_names_the_path_the_account_and_the_right() {
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing to use /p: Users can change permissions of it, so it could replace what goetia keeps in it; fix its permissions"
+        "refusing to use /p: Users can change permissions of it, so it could replace what goetia keeps in it. \
+         Fix the permissions of /p"
     );
     assert!(std::error::Error::source(&e).is_none());
 }
@@ -1331,22 +1506,21 @@ fn report_of_an_unsafe_daemon_log_gives_the_route_to_a_path_that_passes() {
         .report()
         .to_string()
     };
-    let lead = "so it could point the log of the daemon, which runs as Daemon, at any file Daemon can write;";
-    let tail = "or remove `logs:` to use goetia's own log";
+    let lead = "so it could point the log of the daemon, which runs as Daemon, at any file Daemon can write.";
+    let tail = "Or remove `logs:` to use goetia's own log";
 
     assert_eq!(
         unsafe_log(r"C:\logs\app", "add entries to", LogRefusal::Permissions),
         format!(
-            "refusing to use C:\\logs\\app: Users can add entries to it, {lead} name a `logs:` path in a folder of its own \
+            "refusing to use C:\\logs\\app: Users can add entries to it, {lead} Name a `logs:` path in a folder of its own \
              that does not exist yet (install prints the commands that make it), in folders that account cannot \
-             change; {tail}"
+             change. {tail}"
         )
     );
     assert_eq!(
         unsafe_log(r"E:\", "bypass access control on", LogRefusal::Volume),
         format!(
-            "refusing to use E:\\: Users can bypass access control on it, {lead} put `logs:` on a volume that keeps \
-             permissions (NTFS), {tail}"
+            "refusing to use E:\\: Users can bypass access control on it, {lead} Put `logs:` on an NTFS volume, which keeps permissions. {tail}"
         )
     );
 }
@@ -1368,13 +1542,13 @@ fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_c
     });
     assert_eq!(
         e.report().to_string(),
-        "refusing /p: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. \
-         What differs:\n  - owner: a; goetia sets b\n  - missing: c\nAn older goetia may have made the folder this \
-         way, or somebody changed it. First make sure the folder has not been tampered with: that it is still a folder \
-         and not a link, and that nothing is in it that you do not expect. Then run this command in an elevated Command \
-         Prompt or PowerShell. Until it is done, other accounts may still be able to change the folder, so look again \
-         after it, and only then run the goetia command again. The command gives the folder goetia's owner and \
-         permissions, and keeps the logs and records in it:\n    mend /p"
+        "refusing /p: its owner or permissions are not those goetia gives the folder. What differs:\n    - owner: a; \
+         goetia sets b\n    - missing: c\nAn older goetia may have made the folder this way, or somebody changed it. \
+         First make sure the folder has not been tampered with: that it is still a folder and not a link, and that \
+         nothing is in it that you do not expect. Then run this command in an elevated Command Prompt or PowerShell. \
+         Until it is done, other accounts may still be able to change the folder, so look again after it, and only \
+         then run the goetia command again. The command gives the folder goetia's owner and permissions, and keeps the \
+         logs and records in it:\n    mend /p"
     );
     assert!(std::error::Error::source(&e).is_none());
 }
@@ -1386,15 +1560,15 @@ fn report_of_a_folder_to_be_moved_aside_says_why_and_ends_with_the_command() {
     });
     assert_eq!(
         e.report().to_string(),
-        "refusing /p: its owner or permissions are not those goetia gives the folder, so goetia cannot vouch for it. \
-         What differs:\n  - owner: a; goetia sets b\n  - missing: c\nAn older goetia may have made the folder this \
-         way, or somebody changed it. Another account may have put something in the folder, or in the `logs` or `runs` in \
-         it, or have it open, and new permissions would not take that back. So move the folder aside, and goetia makes \
-         a new one. First stop every daemon that goetia installed, as Windows does not rename a folder while something in it is \
-         open. Then run the command below in an elevated Command Prompt or PowerShell, and then `goetia daemon \
-         install` for every daemon. The logs and run records are kept in the moved folder. Other accounts may \
-         still be able to read or change them, so make sure they have not been tampered with before you rely on them, \
-         and delete the folder when you no longer need it:\n    move /p"
+        "refusing /p: its owner or permissions are not those goetia gives the folder. What differs:\n    - owner: a; \
+         goetia sets b\n    - missing: c\nAn older goetia may have made the folder this way, or somebody changed it. \
+         Another account may have put something in the folder, or in the `logs` or `runs` in it, or have it open, and \
+         new permissions would not take that back. So move the folder aside, and goetia makes a new one. \
+         The logs and run records are kept in the moved folder. Other accounts \
+         may still be able to read or change them, so make sure they have not been tampered with before you rely on \
+         them, and delete the folder when you no longer need it. First stop every daemon that goetia installed, as \
+         Windows does not rename a folder while something in it is open. Then run the command below in an elevated \
+         Command Prompt or PowerShell, and then `goetia daemon install` for every daemon:\n    move /p"
     );
 }
 
@@ -1410,14 +1584,13 @@ fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_th
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing /p: goetia may not read its owner and permissions (access denied), so goetia cannot vouch for it. \
-         A folder goetia made lets every administrator read them: if you did not run goetia as an administrator, do \
-         that first.\nOtherwise, move the folder aside, and goetia makes a new one. First stop every daemon that \
-         goetia installed, as Windows does not rename a folder while something in it is open. Then run the command \
-         below in an elevated Command Prompt or PowerShell, and then `goetia daemon install` for every daemon. The \
-         logs and run records are kept in the moved folder. Other accounts may still be able to read or change them, so \
-         make sure they have not been tampered with before you rely on them, and delete the folder when you no longer \
-         need it:\n    move /p"
+        "refusing /p: goetia may not read its owner and permissions (access denied). If you did not run goetia as an \
+         administrator, do that first: a folder goetia made lets every administrator read them. Otherwise move the \
+         folder aside, and goetia makes a new one. The logs and run records are kept in the moved folder. Other accounts \
+         may still be able to read or change them, so make sure they have not been tampered with before you rely on \
+         them, and delete the folder when you no longer need it. First stop every daemon that goetia installed, as \
+         Windows does not rename a folder while something in it is open. Then run the command below in an elevated \
+         Command Prompt or PowerShell, and then `goetia daemon install` for every daemon:\n    move /p"
     );
 }
 
@@ -1430,9 +1603,9 @@ fn report_of_a_link_in_the_place_of_goetias_folder_names_the_path_and_the_way_ou
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing /p: it is a link or not a folder, so goetia cannot vouch for it; delete the link or file itself, not \
-         what a link leads to, and run the command again: goetia makes the folder. Then reinstall every daemon: only its \
-         own install makes what goetia keeps for it there"
+        "refusing /p: it is a link or not a folder. Delete the link or file itself, not what a link leads to, and run \
+         the command again: goetia makes the folder. Then install every daemon again: only its own install makes what \
+         goetia keeps for it there"
     );
 }
 
@@ -1444,8 +1617,8 @@ fn report_of_a_folder_not_as_judged_names_both_paths_and_the_way_out() {
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing to make a folder in C:\\p\\parent: it is not the folder goetia checked, C:\\q\\checked; it, or a \
-         link on the way to it, changed since. Install again to check it as it is now"
+        "refusing to make a folder in C:\\p\\parent: it, or a link on the way to it, changed since goetia checked it \
+         (C:\\q\\checked). Install again to check it as it is now"
     );
 }
 
@@ -1457,8 +1630,8 @@ fn report_of_a_link_at_a_folder_goetia_just_made_names_it_and_the_way_out() {
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing to make a folder in C:\\p\\shims: it is a link, which goetia did not make; delete the link (goetia \
-         makes the folder again) and run the command again"
+        "refusing to make a folder in C:\\p\\shims: it is a link, which goetia did not make. Delete the link and \
+         run the command again"
     );
 }
 
@@ -1471,8 +1644,8 @@ fn report_of_a_link_at_goetia_says_to_run_the_command_again_and_reinstall_every_
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing to make a folder in C:\\p\\Goetia: it is a link, which goetia did not make; delete the link, run the \
-         command again (goetia makes the folder again) and reinstall every daemon"
+        "refusing to make a folder in C:\\p\\Goetia: it is a link, which goetia did not make. Delete the link, run the \
+         command again and install every daemon again"
     );
 }
 
@@ -1485,8 +1658,8 @@ fn report_of_a_link_at_runs_says_to_reinstall_every_task() {
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing to make a folder in C:\\p\\runs: it is a link, which goetia did not make; delete the link and \
-         reinstall every task"
+        "refusing to make a folder in C:\\p\\runs: it is a link, which goetia did not make. Delete the link and \
+         install every task again"
     );
 }
 
@@ -1497,7 +1670,7 @@ fn report_of_a_link_at_a_tasks_records_directory_names_it_and_the_way_out() {
     };
     assert_eq!(
         e.report().to_string(),
-        r"C:\p\runs\task is a link, which goetia did not make; uninstalling the task removes it"
+        r"the records folder C:\p\runs\task is a link, which goetia did not make. Uninstall the task, which removes the link"
     );
 }
 
@@ -1532,7 +1705,7 @@ fn report_of_a_host_without_a_marker_names_the_path() {
     };
     assert_eq!(
         e.report().to_string(),
-        "/h.exe is not a goetia service host: it carries no version marker, so it was not built with \
+        "the program /h.exe is not a goetia service host: it carries no version marker. Build it with \
          `goetia::shim::main()`"
     );
     assert!(std::error::Error::source(&e).is_none());
@@ -1547,8 +1720,8 @@ fn report_of_a_host_of_another_version_names_both_versions() {
     };
     assert_eq!(
         e.report().to_string(),
-        "/h.exe is a goetia service host of version 0.1.0, and this goetia is version 0.2.0: rebuild the host with \
-         this version"
+        "the service host /h.exe is of version 0.1.0, and this goetia is version 0.2.0. Build the host again with this \
+         version"
     );
     assert!(std::error::Error::source(&e).is_none());
 }
@@ -1568,7 +1741,7 @@ fn report_of_a_missing_sibling_shim_names_its_path() {
     };
     assert_eq!(
         e.report().to_string(),
-        "the stock shim /b/goetia-shim.exe is missing: goetia looks for goetia-shim.exe beside goetia.exe"
+        "the stock shim /b/goetia-shim.exe is missing. Put goetia-shim.exe beside goetia.exe"
     );
     assert!(std::error::Error::source(&e).is_none());
 }
@@ -1584,13 +1757,13 @@ fn report_of_a_host_version_holds_the_file_supplied_bytes_exactly_and_the_sink_e
     };
     assert_eq!(
         e.report().to_string(),
-        "/h.exe is a goetia service host of version \\u{1b}[31m\\u{a}\\, and this goetia is version 0.2.0: rebuild \
-         the host with this version"
+        "the service host /h.exe is of version \\u{1b}[31m\\u{a}\\, and this goetia is version 0.2.0. Build the host \
+         again with this version"
     );
     assert_eq!(
         e.report_unescaped().to_string(),
-        "/h.exe is a goetia service host of version \u{1b}[31m\n\\, and this goetia is version 0.2.0: rebuild the \
-         host with this version"
+        "the service host /h.exe is of version \u{1b}[31m\n\\, and this goetia is version 0.2.0. Build the host again \
+         with this version"
     );
 }
 
@@ -1608,10 +1781,8 @@ fn report_of_a_host_mismatch_names_both_hosts_and_both_causes() {
     assert_eq!(
         e.report().to_string(),
         "the service host this install rendered is /a/old.exe [\"--service-host\"], but the provider placed \
-         /a/new.exe [\"--service-host\"]. Nothing was registered. Either the service host changed while this \
-         install waited for the install lock, and running the install again picks up the new one, or the \
-         provider's `preview` and `provide` disagree, which running the install again does not fix. The file just \
-         provided stays; the provider's next sweep may remove it if nothing references it"
+         /a/new.exe [\"--service-host\"]. Nothing was registered. Run the install again: the host may have changed \
+         while this one waited for the lock. If it happens again, the provider's `preview` and `provide` disagree"
     );
     assert!(!e.is_indeterminate());
     assert!(std::error::Error::source(&e).is_none());
@@ -1636,10 +1807,13 @@ fn report_of_a_blocked_put_back_says_gone_or_replaced() {
         path: PathBuf::from("/p"),
         found,
     };
-    assert_eq!(e(PutBackFound::Gone).report().to_string(), "/p no longer exists");
+    assert_eq!(
+        e(PutBackFound::Gone).report().to_string(),
+        "the plist /p no longer exists"
+    );
     assert_eq!(
         e(PutBackFound::Replaced).report().to_string(),
-        "/p no longer holds what install wrote"
+        "the plist /p no longer holds what install wrote"
     );
 }
 
@@ -1655,8 +1829,8 @@ fn report_of_a_loaded_state_in_doubt_prints_each_cause_once() {
     assert_eq!(
         backed_out.report().to_string(),
         format!(
-            "{OPEN}The plist is back as it was before this install, so the change is not installed: run `goetia \
-             daemon stop x`, re-run install, then `goetia daemon start x`"
+            "{OPEN}The plist is back as it was before this install, so the change is not installed. If `x` is \
+             installed, run `goetia daemon stop x` first. Then install again and start it"
         )
     );
 
@@ -1669,8 +1843,8 @@ fn report_of_a_loaded_state_in_doubt_prints_each_cause_once() {
     assert_eq!(
         text,
         format!(
-            "{OPEN}Check what is on disk, then run `goetia daemon stop x`, re-run install, then `goetia daemon start \
-             x`. The plist could not be put back as it was before this install: failed to write /p: disk full"
+            "{OPEN}The plist could not be put back as it was before this install: failed to write /p: disk full. Check \
+             what is on disk first. If `x` is installed, run `goetia daemon stop x`. Then install again and start it"
         )
     );
     assert_eq!(text.matches("disk full").count(), 1, "{text}");
@@ -1682,17 +1856,14 @@ fn report_of_an_undetermined_id_names_the_failed_read_and_then_the_remedy() {
     let e = Error::Undetermined {
         id: id(),
         reason: Box::new(os("read", "/p", "denied")),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
     assert_eq!(
         e.report().to_string(),
-        "cannot determine whether daemon `x` is installed: failed to read /p: denied. re-run as root"
+        "cannot tell whether `x` is installed: failed to read /p: denied. re-run as root"
     );
-    assert_eq!(e.remedy(), Some("re-run as root"));
-    assert!(
-        !e.to_string().contains("re-run as root"),
-        "Display drops the remedy: {e}"
-    );
+    assert_eq!(hints(&e), ["re-run as root"]);
+    assert!(!e.to_string().contains("re-run as root"), "Display drops the hint: {e}");
     assert!(matches!(
         std::error::Error::source(&e)
             .and_then(|s| s.downcast_ref::<Box<Error>>())
@@ -1705,7 +1876,7 @@ pub(crate) fn undetermined(recovery: &str) -> Error {
     Error::Undetermined {
         id: id(),
         reason: Box::new(os("read", "/p", "denied")),
-        recovery: recovery.to_string(),
+        recovery: recovery.to_string().into(),
     }
 }
 
@@ -1713,13 +1884,14 @@ pub(crate) fn undetermined(recovery: &str) -> Error {
 fn a_step_over_an_undetermined_id_prints_the_remedy_after_the_whole_chain() {
     let e = Error::Step {
         what: "check `x`".to_string(),
+        hints: Vec::new(),
         source: Box::new(undetermined("re-run as root")),
     };
     assert_eq!(
         e.report().to_string(),
-        "check `x`: cannot determine whether daemon `x` is installed: failed to read /p: denied. re-run as root"
+        "check `x`: cannot tell whether `x` is installed: failed to read /p: denied. re-run as root"
     );
-    assert_eq!(e.remedy(), None, "a step has no remedy of its own");
+    assert!(e.hints().is_empty(), "a step has no hint of its own");
 }
 
 #[skuld::test]
@@ -1735,8 +1907,8 @@ fn a_remedy_is_printed_once_however_many_halves_carry_it() {
 
 #[skuld::test]
 fn report_of_a_failure_without_a_remedy_ends_in_its_cause() {
-    assert_eq!(os("read", "/p", "denied").remedy(), None);
-    assert_eq!(not_installed().remedy(), None);
+    assert!(os("read", "/p", "denied").hints().is_empty());
+    assert!(not_installed().hints().is_empty());
 }
 
 #[skuld::test]
@@ -1745,6 +1917,7 @@ fn report_of_a_request_in_doubt_keeps_its_note_before_its_cause() {
         request: "systemctl start x".to_string(),
         reached,
         note: note.map(str::to_string),
+        hints: Vec::new(),
         source: std::io::Error::other("lost").into(),
     };
     assert_eq!(
@@ -1766,18 +1939,22 @@ fn a_request_in_doubt_takes_a_context_ahead_of_its_note() {
         request: "r".to_string(),
         reached: false,
         note: None,
+        hints: vec!["one".into()],
         source: std::io::Error::other("lost").into(),
     };
-    let once = e.in_doubt_context("first".to_string());
-    let twice = once.in_doubt_context("second".to_string());
+    let once = e.in_doubt_context("first".to_string(), Vec::new());
+    let twice = once.in_doubt_context("second".to_string(), vec!["two".into()]);
     assert!(twice.is_indeterminate());
     assert!(
-        twice.report().to_string().ends_with("manager: second: first: lost"),
+        twice
+            .report()
+            .to_string()
+            .ends_with("manager: second: first: lost. one. two"),
         "{}",
         twice.report()
     );
     assert!(matches!(
-        not_installed().in_doubt_context("x".to_string()),
+        not_installed().in_doubt_context("x".to_string(), Vec::new()),
         Error::NotInstalled { .. }
     ));
 }
@@ -1790,27 +1967,101 @@ fn report_of_an_unestablished_restart_ends_in_the_refusal() {
     };
     assert_eq!(
         e.report().to_string(),
-        "`x` was not restarted, and where it ended up is not established: the stop was issued without waiting for \
-         it, and the start that followed was refused (`goetia daemon status x` shows the manager's current view): \
-         failed to start /p: refused"
+        "`x` was not restarted, and whether it still runs is not known: the stop was issued without waiting for it, \
+         and the start that followed was refused: failed to start /p: refused. Run `goetia daemon status x` to see its \
+         state"
     );
     assert!(e.is_indeterminate());
 }
 
 #[skuld::test]
-fn report_of_an_account_lookup_ends_in_its_cause_when_it_has_one() {
-    let e = |source: Option<BoxError>| Error::AccountLookup {
-        detail: "look up user `bob`".to_string(),
-        source,
+fn an_account_lookup_that_failed_gives_its_cause_as_the_source() {
+    let e = Error::AccountLookup {
+        what: AccountFault::LookupFailed {
+            account: AccountKey::Name("bob".to_string()),
+            source: std::io::Error::other("EPERM").into(),
+        },
     };
-    assert_eq!(
-        e(Some(std::io::Error::other("EPERM").into())).report().to_string(),
-        "account lookup failed: look up user `bob`: EPERM"
-    );
-    assert_eq!(
-        e(None).report().to_string(),
-        "account lookup failed: look up user `bob`"
-    );
+    assert_eq!(e.to_string(), "could not look up user `bob`");
+    assert_eq!(e.report().to_string(), "could not look up user `bob`: EPERM");
+    let source = std::error::Error::source(&e).expect("the lookup's own error");
+    assert_eq!(source.to_string(), "EPERM");
+
+    // The code of this one is in the message.
+    let e = Error::AccountLookup {
+        what: AccountFault::NotFound {
+            account: AccountKey::Name("bob".to_string()),
+            refusal: Some(std::io::Error::from_raw_os_error(1332)),
+        },
+    };
+    assert!(std::error::Error::source(&e).is_none());
+    assert_eq!(e.raw_os_error(), Some(1332));
+}
+
+/// `refusal`, for which goetia found that the program does not exist.
+fn diagnosed(code: RefusalCode, refusal: Error) -> Error {
+    Error::Diagnosed {
+        finding: Finding::ProgramMissing {
+            path: PathBuf::from("/opt/x"),
+        },
+        code,
+        refusal: Box::new(refusal),
+    }
+}
+
+/// A finding takes the place of the refusal's text, its hints and its stderr, and of nothing else.
+#[skuld::test]
+fn a_finding_keeps_the_refusals_code_and_exit_code() {
+    let command = || Error::Command {
+        command: "systemctl start x".to_string(),
+        status: exit_status(1),
+        stderr: "Job for x.service failed.\n".to_string(),
+    };
+    for (code, refusal, os_error, said) in [
+        (
+            RefusalCode::Os(2),
+            Error::RawOs {
+                os: std::io::Error::from_raw_os_error(2),
+            },
+            Some(2),
+            "/opt/x does not exist. (os error 2)",
+        ),
+        (
+            RefusalCode::Exit(Exit::Code(203)),
+            command(),
+            None,
+            "/opt/x does not exist. (exit code 203)",
+        ),
+        // The shim's code is said, and not one of the OS that the refusal has too.
+        (
+            RefusalCode::Exit(Exit::Code(267)),
+            Error::RawOs {
+                os: std::io::Error::from_raw_os_error(5),
+            },
+            Some(5),
+            "/opt/x does not exist. (exit code 267)",
+        ),
+        (
+            RefusalCode::Exit(Exit::Code(203)),
+            undetermined("re-run as root"),
+            None,
+            "/opt/x does not exist. (exit code 203)",
+        ),
+    ] {
+        let e = diagnosed(code, refusal);
+        assert_eq!(e.report().to_string(), said);
+        assert_eq!(e.to_string(), said);
+        assert_eq!(e.raw_os_error(), os_error, "{e:?}");
+        assert!(matches!(e.cause(), Error::Diagnosed { .. }), "{e:?}");
+
+        let failed = Error::NotStarted {
+            id: id(),
+            account: StartAccount::Manager(Box::new(e)),
+        };
+        assert_eq!(failed.report().to_string(), format!("`x` did not start: {said}"));
+        assert_eq!(failed.raw_os_error(), os_error, "{failed:?}");
+        assert!(!failed.is_indeterminate());
+    }
 }
 
 #[skuld::test]
@@ -1823,8 +2074,8 @@ fn report_of_a_start_judged_as_managed_names_the_unreadable_blob_and_then_the_fa
     };
     assert_eq!(
         e.report().to_string(),
-        "its spec blob could not be read, so the start was judged as a `protocol: native` service's (blob: invalid blob \
-         JSON: EOF): failed to start /p: stopped"
+        "its spec blob could not be read, so the start was judged as a `protocol: native` service's (goetia's metadata cannot \
+         be used: invalid blob JSON: EOF): failed to start /p: stopped"
     );
     assert!(!e.is_indeterminate());
 }
@@ -1833,18 +2084,20 @@ fn report_of_a_start_judged_as_managed_names_the_unreadable_blob_and_then_the_fa
 fn an_undetermined_step_chain_gives_up_its_read_and_recovery() {
     let step = Error::Step {
         what: "check".to_string(),
+        hints: Vec::new(),
         source: Box::new(undetermined("re-run as root")),
     };
     let (reason, recovery) = step.into_undetermined().expect("the chain ends in Undetermined");
     assert_eq!(reason.report().to_string(), "check: failed to read /p: denied");
-    assert_eq!(recovery, "re-run as root");
+    assert_eq!(recovery, "re-run as root".into());
 
     let other = Error::Step {
         what: "check".to_string(),
+        hints: Vec::new(),
         source: Box::new(not_installed()),
     };
     let back = other.into_undetermined().expect_err("not an Undetermined");
-    assert_eq!(back.report().to_string(), "check: daemon `x` is not installed");
+    assert_eq!(back.report().to_string(), "check: `x` is not installed");
 }
 
 #[skuld::test]
@@ -1855,6 +2108,7 @@ fn a_failed_read_of_the_installed_host_is_found_under_every_wrapper_and_only_the
     };
     let step = |source: Error| Error::Step {
         what: "regenerate".to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     };
     let start = |source: Error| Error::StartJudgedWithoutBlob {
@@ -1889,12 +2143,13 @@ fn os_code(code: i32) -> Error {
 fn the_os_error_is_found_through_every_wrapper() {
     let step = |source: Error| Error::Step {
         what: "step".to_string(),
+        hints: Vec::new(),
         source: Box::new(source),
     };
     let undetermined = Error::Undetermined {
         id: "x".to_string(),
         reason: Box::new(step(os_code(5))),
-        recovery: String::new(),
+        recovery: String::new().into(),
     };
     assert_eq!(os_code(5).raw_os_error(), Some(5));
     assert_eq!(step(undetermined).raw_os_error(), Some(5));
@@ -1912,6 +2167,7 @@ fn the_os_error_of_a_both_is_the_first_halfs_else_the_seconds() {
     };
     let nested = Error::Step {
         what: "outer".to_string(),
+        hints: Vec::new(),
         source: Box::new(both(not_installed(), os_code(7))),
     };
 
@@ -2006,6 +2262,7 @@ fn the_os_error_under_a_shared_source_is_found() {
     let invalid = |source: SharedError| Error::Invalid {
         daemon: "d".to_string(),
         message: "m".to_string(),
+        hints: Vec::new(),
         source: Some(source),
     };
 
@@ -2038,7 +2295,8 @@ fn the_os_error_of_an_error_a_sentence_only_mentions_is_not_found() {
         pid: 1,
         waited: Duration::ZERO,
         terminate_failed,
-        recovery: "wait".to_string(),
+        note: "wait".to_string(),
+        hints: Vec::new(),
     };
     let failed = Arc::new(std::io::Error::from_raw_os_error(5));
     assert!(
@@ -2075,22 +2333,21 @@ fn the_os_error_inside_a_shared_io_error_is_found() {
 #[skuld::test]
 fn error_messages_and_exit_class() {
     let id = || "nightly".to_string();
+    let pin = || PathBuf::from(r"C:\ProgramData\Goetia\runs\nightly\pin-1.pin");
     let cases = [
         (
             Error::NotATask { id: id() },
-            "`nightly` is a service, not a task: `run` applies only to a task",
+            "`nightly` is a service, and `run` applies only to a task",
             false,
         ),
         (
             Error::AlreadyRunning { id: id() },
-            "`nightly` is already running: `run` needs an idle task (`goetia daemon stop nightly` ends the run in flight)",
+            "`nightly` is already running, and `run` needs an idle task",
             false,
         ),
         (
             Error::StillRunning { id: id(), pid: 4242 },
-            "`nightly` still has the run that was asked to stop (pid 4242), and the service manager starts no new \
-             run of a task while one is in flight, so no start was issued; `goetia daemon start nightly` starts \
-             one once it has exited, and `goetia daemon restart nightly` without `--timeout 0` waits for the exit",
+            "`nightly` still has the run that was asked to stop (process 4242), so no start was issued",
             false,
         ),
         (
@@ -2098,8 +2355,7 @@ fn error_messages_and_exit_class() {
                 id: id(),
                 old: crate::spec::DaemonKind::Service,
             },
-            "`nightly` is running as a service, and changing it to a task removes it first: run `goetia daemon stop \
-             nightly`, then re-run install",
+            "`nightly` is running as a service, and changing it to a task removes it first",
             false,
         ),
         (
@@ -2107,14 +2363,12 @@ fn error_messages_and_exit_class() {
                 id: id(),
                 old: crate::spec::DaemonKind::Task,
             },
-            "`nightly` is running as a task, and changing it to a service removes it first: run `goetia daemon stop \
-             nightly`, then re-run install",
+            "`nightly` is running as a task, and changing it to a service removes it first",
             false,
         ),
         (
             Error::AccountChangeRunning { id: id() },
-            "`nightly` is running, and installing it as another account registers it again, which removes the \
-             running task first: run `goetia daemon stop nightly`, then re-run install",
+            "`nightly` is running, and installing it as another account removes the running task first",
             false,
         ),
         (
@@ -2123,8 +2377,7 @@ fn error_messages_and_exit_class() {
                 path: PathBuf::from("/run/systemd/system/nightly.service"),
             },
             "`nightly` cannot be uninstalled with `--no-stop`: `/run/systemd/system/nightly.service` is not goetia's, \
-             and a run that uninstall leaves needs that path, whether or not one is running now: remove the file, or \
-             uninstall without `--no-stop`",
+             and a run that is left needs that path",
             false,
         ),
         (
@@ -2132,8 +2385,8 @@ fn error_messages_and_exit_class() {
                 id: id(),
                 run: RunReading::InFlight,
             },
-            "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and restarts it from \
-             memory whatever is removed, and the job has a run in flight; nothing was changed",
+            "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive, and it has a run in \
+             flight. Nothing was changed",
             false,
         ),
         (
@@ -2141,37 +2394,28 @@ fn error_messages_and_exit_class() {
                 id: id(),
                 run: RunReading::NotRuledOut("launchd shows its job in state `waiting` with no process".to_string()),
             },
-            "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive and restarts it from \
-             memory whatever is removed, and a run cannot be ruled out: launchd shows its job in state `waiting` \
-             with no process; nothing was changed",
+            "`nightly` cannot be uninstalled with `--no-stop`: launchd keeps its job alive, and a run cannot be ruled \
+             out: launchd shows its job in state `waiting` with no process. Nothing was changed",
             false,
         ),
         (
-            Error::AccountChangeHeld {
-                id: id(),
-                pin: PathBuf::from(r"C:\ProgramData\Goetia\runs\nightly\pin-1.pin"),
-            },
-            "`nightly` cannot change its account now: its run records are held (`C:\\ProgramData\\Goetia\\runs\\nightly\\pin-1.pin`) \
-             by a run that is starting, a run still going after `uninstall --no-stop`, a `run` or `stop` of the task, or \
-             another program, and installing it as another \
-             account registers it again, which hands them to the new account: wait for that to end, then re-run \
-             install",
+            Error::AccountChangeHeld { id: id(), pin: pin() },
+            "`nightly` cannot change its account now: its run records \
+             (`C:\\ProgramData\\Goetia\\runs\\nightly\\pin-1.pin`) are held by a run that is starting, a run still going \
+             after `uninstall --no-stop`, a `run` or `stop` of the task, or another program",
             false,
         ),
         (
-            Error::RunRecordsHeld {
-                id: id(),
-                pin: PathBuf::from(r"C:\ProgramData\Goetia\runs\nightly\pin-1.pin"),
-            },
-            "`nightly` cannot be installed now: the run records of the task uninstalled at that id are held \
-             (`C:\\ProgramData\\Goetia\\runs\\nightly\\pin-1.pin`) by a run of it that is still going, or by \
-             another program: wait for that to end, then re-run install",
+            Error::RunRecordsHeld { id: id(), pin: pin() },
+            "`nightly` cannot be installed now: the run records of the task uninstalled at that id \
+             (`C:\\ProgramData\\Goetia\\runs\\nightly\\pin-1.pin`) are held by a run of it that is still going, or by \
+             another program",
             false,
         ),
         (
             Error::RunRecordsTakenOver { id: id() },
-            "an install of `nightly` took over its run records while this uninstall waited for them; the uninstall \
-             stopped there and removed nothing of the install's",
+            "an install of `nightly` took over its run records while this uninstall waited for them. The uninstall \
+             ended there and left what the install made",
             false,
         ),
         (
@@ -2191,9 +2435,10 @@ fn error_messages_and_exit_class() {
             Error::RunUnrecorded {
                 id: id(),
                 reason: "the journal has no exit".to_string(),
+                hints: Vec::new(),
                 source: None,
             },
-            "the run of `nightly` ended without recording its exit status: the journal has no exit",
+            "the exit status of the run of `nightly` is not known: the journal has no exit",
             true,
         ),
     ];

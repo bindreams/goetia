@@ -923,7 +923,7 @@ fn manifest_dollar_escape_survives_into_exec_start() {
     )
     .expect("fixture manifest should be writable");
 
-    let (spec, _warnings) = crate::spec::load(dir.path()).expect("manifest should load");
+    let spec = crate::spec::load(dir.path()).expect("manifest should load").spec;
     assert_eq!(spec.common().command[1], "$ARGS");
 
     // On a Windows host `resolve` makes `command[0]` a `C:\...` path, which systemd cannot load.

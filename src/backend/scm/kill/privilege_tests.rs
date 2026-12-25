@@ -17,6 +17,7 @@ use super::{DebugPrivilege, enable_in, restore_notice};
 use crate::backend::kill::kill_failed;
 use crate::elevation::test_support::{self, ThreadTokenReset, process_token_copy, token_without_privileges};
 use crate::error::{Error, os_error_in, within};
+use crate::message::Styling;
 use crate::testing::groups::debug_privilege;
 
 /// The calling thread's own token, if it has one, opened to be queried.
@@ -252,12 +253,14 @@ fn a_refusal_that_is_not_a_denial_is_unchanged_whatever_the_step_did() {
 }
 
 #[skuld::test]
-fn the_restore_notice_names_the_call_and_the_error() {
-    let notice = restore_notice(&io::Error::other("the token handle is invalid"));
+fn the_restore_notice_says_what_was_not_put_back_and_the_error() {
+    let notice = restore_notice(&io::Error::other("the token handle is invalid")).compose(Styling::Plain);
 
-    assert!(notice.starts_with("warning: "), "{notice}");
-    assert!(notice.contains("SetThreadToken"), "{notice}");
-    assert!(notice.contains("the token handle is invalid"), "{notice}");
+    assert_eq!(
+        notice,
+        "[WARNING] The thread's token could not be put back after enabling SeDebugPrivilege: the token handle is \
+         invalid\n"
+    );
 }
 
 #[skuld::test]
@@ -265,10 +268,11 @@ fn the_restore_notice_prints_the_cause_of_the_error() {
     let notice = restore_notice(&within(
         "the token was refused",
         io::Error::other("the handle is invalid"),
-    ));
+    ))
+    .compose(Styling::Plain);
 
     assert!(
-        notice.ends_with("the token was refused: the handle is invalid"),
+        notice.ends_with("the token was refused: the handle is invalid\n"),
         "{notice}"
     );
 }

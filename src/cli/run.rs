@@ -5,7 +5,8 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
-use super::support::{parse_id, print_error, require_elevation};
+use super::messages::{About, Verb, print_error};
+use super::support::{parse_id, require_elevation};
 use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
 
@@ -26,17 +27,17 @@ pub(crate) fn run(
     let id = match parse_id(&args.id) {
         Ok(id) => id,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
-    if let Err(code) = require_elevation("daemon run", is_elevated, err) {
+    if let Err(code) = require_elevation(Verb::Run, is_elevated, err) {
         return code;
     }
     let mgr = match get_manager() {
         Ok(mgr) => mgr,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
@@ -44,7 +45,7 @@ pub(crate) fn run(
     match mgr.run(&id, out) {
         Ok(exit) => ExitCode::of_run(exit),
         Err(e) => {
-            print_error(err, Some(id.as_str()), "", &e);
+            print_error(err, Some(About::new(id.as_str(), Verb::Run)), &e);
             ExitCode::of(&e)
         }
     }

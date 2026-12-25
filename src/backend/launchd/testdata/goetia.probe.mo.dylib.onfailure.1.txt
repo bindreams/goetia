@@ -1,0 +1,57 @@
+system/goetia.probe.mo.dylib.onfailure.1 = {
+	active count = 0
+	path = /Library/LaunchDaemons/goetia.probe.mo.dylib.onfailure.1.plist
+	type = LaunchDaemon
+	state = spawn scheduled
+
+	program = /private/tmp/mo/goetia.probe.mo.dylib.onfailure.1/program
+	arguments = {
+		/private/tmp/mo/goetia.probe.mo.dylib.onfailure.1/program
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => goetia.probe.mo.dylib.onfailure.1
+	}
+
+	domain = system
+	minimum runtime = 30
+	exit timeout = 5
+	runs = 1
+	successive crashes = 1
+	last exit reason = OS_REASON_DYLD
+
+	semaphores = {
+		successful exit => 0
+	}
+
+	resource coalition = {
+		ID = 1050
+		type = resource
+		state = active
+		active count = 1
+		name = goetia.probe.mo.dylib.onfailure.1
+	}
+
+	jetsam coalition = {
+		ID = 1051
+		type = jetsam
+		state = active
+		active count = 1
+		name = goetia.probe.mo.dylib.onfailure.1
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = runatload | inferred program | system service | tle system
+}

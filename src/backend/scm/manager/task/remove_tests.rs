@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::SCHED_E_TASK_NOT_RUNNING;
 
 use super::super::support::{
-    Denied, Machine, PATH, id, instance, instance_id, linked_records, pins_in, record, records, scm, shim_writes,
-    snapshot_of,
+    Denied, MAY_STILL_RUN, Machine, PATH, id, instance, instance_id, linked_records, pins_in, record, records, scm,
+    shim_writes, snapshot_of,
 };
 use super::*;
 use crate::backend::ReadOutcome;
@@ -24,9 +24,17 @@ use crate::backend::scm::manager::task::live::Liveness;
 use crate::backend::scm::runs::RunOutcome;
 use crate::backend::scm::sid::system;
 use crate::backend::scm::test_support::{registered_task, task_host, task_spec, task_spec_as};
+use crate::error::Hint;
 use crate::manager::budget::Deadline;
+use crate::message::Styling;
 use crate::spec::User;
 use crate::testing::groups::{Group, scm_group};
+
+/// What an uninstall that failed after it disabled the task says it left.
+const KEPT_DISABLED: &str = "`nightly` was not deleted. It is disabled, so nothing starts it";
+
+/// What is said of an id with no task whose run records are still there.
+const LEFT_RECORDS: &str = "`nightly` is not installed, and run records left for it could not be removed";
 
 fn disable_call() -> Call {
     Call::SetEnabled(PATH.to_owned(), false)
@@ -175,11 +183,10 @@ fn uninstall_of_an_incomplete_stop_leaves_the_task_disabled() {
         .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
-    let text = failed.to_string();
-    assert!(text.contains("NOT deleted") && text.contains("disabled"), "{text}");
-    assert!(
-        text.contains("goetia daemon uninstall nightly"),
-        "the retry is named: {text}"
+    assert_eq!(failed.to_string(), KEPT_DISABLED);
+    assert_eq!(
+        failed.hints(),
+        [Hint::new("Run `goetia daemon uninstall nightly` again")]
     );
     assert_eq!(
         fake.calls(),
@@ -216,8 +223,7 @@ fn a_record_that_cannot_be_read_fails_the_uninstall_and_keeps_the_task() {
         .task_remove_with(&snapshot_of(&spec, false), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
-    let text = failed.to_string();
-    assert!(text.contains("NOT deleted") && text.contains("disabled"), "{text}");
+    assert_eq!(failed.to_string(), KEPT_DISABLED);
     assert!(
         !fake.calls().iter().any(|call| matches!(call, Call::Delete(..))),
         "nothing is deleted"
@@ -482,7 +488,10 @@ fn a_failed_disable_fails_the_uninstall_before_anything_else() {
         .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
-    assert!(failed.to_string().contains("NOT deleted"), "{failed}");
+    assert_eq!(
+        failed.to_string(),
+        "`nightly` was not deleted, and whether it is still enabled is not known"
+    );
     assert_eq!(fake.calls(), [disable_call()]);
     assert!(records_dir.exists());
 }
@@ -519,11 +528,7 @@ fn a_marker_that_cannot_be_placed_fails_the_uninstall_before_any_run_is_read() {
         .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
-    let text = failed.to_string();
-    assert!(
-        text.contains("NOT deleted") && text.contains("It is disabled"),
-        "{text}"
-    );
+    assert_eq!(failed.to_string(), KEPT_DISABLED);
     assert!(
         failed.report().to_string().contains("place the removal's marker"),
         "{}",
@@ -550,11 +555,7 @@ fn a_pin_the_uninstall_cannot_take_fails_it_before_any_stop() {
         .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
-    let text = failed.to_string();
-    assert!(
-        text.contains("NOT deleted") && text.contains("It is disabled"),
-        "{text}"
-    );
+    assert_eq!(failed.to_string(), KEPT_DISABLED);
     let report = failed.report().to_string();
     assert!(
         report.contains("`uninstall` was denied access to the run records of `nightly`"),
@@ -752,12 +753,7 @@ fn a_failure_after_a_disable_that_found_the_task_gone_does_not_say_it_is_disable
         .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
 
-    let text = failed.to_string();
-    assert!(
-        !text.contains("NOT deleted") && !text.contains("It is disabled"),
-        "{text}"
-    );
-    assert!(text.contains("`nightly` is not installed"), "{text}");
+    assert_eq!(failed.to_string(), LEFT_RECORDS);
 }
 
 /// An uninstall that failed after its marker leaves the task disabled and the marker; the re-run finishes.
@@ -778,16 +774,9 @@ fn rerun_after_an_incomplete_stop_finishes() {
     let failed = scm(&fake)
         .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Stop, &mut machine)
         .unwrap_err();
-    let text = failed.to_string();
+    assert_eq!(failed.to_string(), KEPT_DISABLED);
     assert!(
-        text.contains("NOT deleted") && text.contains("It is disabled"),
-        "{text}"
-    );
-    assert!(
-        failed
-            .report()
-            .to_string()
-            .contains("could not end the program's process tree"),
+        failed.report().to_string().contains(MAY_STILL_RUN),
         "the incomplete stop: {}",
         failed.report()
     );
@@ -1108,19 +1097,10 @@ fn uninstall_of_an_id_that_is_absent_says_what_it_was_removing_when_the_removal_
         .uninstall_left_records_with(&id(), &runs, RunInFlight::Stop, || -> Result<()> { Ok(()) }, || Ok(()))
         .unwrap_err();
 
-    let text = failed.to_string();
-    assert!(
-        text.contains("`nightly` is not installed, and run records left for it could not be removed"),
-        "{text}"
-    );
-    assert!(!text.contains("is deleted"), "nothing was deleted: {text}");
-    assert!(
-        !text.contains("earlier uninstall"),
-        "the records may come from a failed install or a task deleted elsewhere: {text}"
-    );
-    assert!(
-        text.contains("Re-run `goetia daemon uninstall nightly` to remove them"),
-        "{text}"
+    assert_eq!(failed.to_string(), LEFT_RECORDS);
+    assert_eq!(
+        failed.hints(),
+        [Hint::new("Run `goetia daemon uninstall nightly` again")]
     );
     assert!(failed.report().to_string().contains("stuck"), "{}", failed.report());
 }
@@ -1431,18 +1411,16 @@ fn a_lock_that_fails_after_the_marker_was_placed_is_wrapped_with_the_retry() {
             )
             .unwrap_err();
 
-        let text = failed.to_string();
-        assert!(
-            text.contains("run records left for it could not be removed")
-                && text.contains("Re-run `goetia daemon uninstall nightly`"),
-            "{text}"
-        );
+        let not_swept = if sweeps {
+            ". The sweep of shim files nothing uses was not tried"
+        } else {
+            ""
+        };
+        assert_eq!(failed.to_string(), format!("{LEFT_RECORDS}{not_swept}"));
         assert_eq!(
-            text.contains("the sweep of shim files nothing uses was not tried"),
-            sweeps,
-            "the retry does what the sweep would have, when there is one: {text}"
+            failed.hints(),
+            [Hint::new("Run `goetia daemon uninstall nightly` again")]
         );
-        assert_eq!(text.contains("sweep"), sweeps, "{text}");
         assert!(matches!(failed, Error::Step { .. }), "one failure, not two: {failed:?}");
         assert!(matches!(failed.cause(), Error::ElevationRequired { .. }), "{failed:?}");
         assert!(!swept.get(), "the sweep needs the same lock");
@@ -1458,18 +1436,18 @@ fn the_notice_of_left_records_says_what_was_left_by_whom_and_what_removes_it() {
     let dir = Path::new(r"C:\ProgramData\Goetia\runs\nightly");
 
     assert_eq!(
-        left_notice(&id(), pin, PauseKind::Held),
+        left_notice(&id(), pin, PauseKind::Held).compose(Styling::Plain),
         format!(
-            "the run records of `nightly` were left: {} is held by {RECORD_HOLDERS}; `goetia daemon uninstall nightly` \
-             removes them once it is released",
+            "[WARNING] The run records of `nightly` were left: {} is held by {RECORD_HOLDERS}.\nHint: `goetia daemon \
+             uninstall nightly` removes them once it is released.\n",
             pin.display()
         )
     );
     assert_eq!(
-        left_notice(&id(), dir, PauseKind::Emptying),
+        left_notice(&id(), dir, PauseKind::Emptying).compose(Styling::Plain),
         format!(
-            "the run records of `nightly` were left: {} was not yet empty, and nothing is known to hold what is in it; \
-             `goetia daemon uninstall nightly` removes them",
+            "[WARNING] The run records of `nightly` were left: {} was not yet empty, and nothing is known to hold what is \
+             in it.\nHint: `goetia daemon uninstall nightly` removes them.\n",
             dir.display()
         )
     );
@@ -1482,17 +1460,17 @@ fn the_notice_of_a_left_marker_says_the_records_are_gone_and_what_removes_the_ma
     let marker = Path::new(r"C:\ProgramData\Goetia\runs\nightly~removing");
 
     assert_eq!(
-        left_notice(&id(), marker, PauseKind::Marker),
+        left_notice(&id(), marker, PauseKind::Marker).compose(Styling::Plain),
         format!(
-            "the run records of `nightly` were removed, but the removal's marker {} was left: another program has it \
-             open; `goetia daemon uninstall nightly` removes it once it is closed",
+            "[WARNING] The run records of `nightly` were removed, but the removal's marker {} was left: another program \
+             has it open.\nHint: `goetia daemon uninstall nightly` removes it once it is closed.\n",
             marker.display()
         )
     );
     assert_eq!(
-        wait_note(marker, PauseKind::Marker),
+        wait_note(marker, PauseKind::Marker).compose(Styling::Plain),
         format!(
-            "waiting for the removal's marker {} to be closed by the program that has it open",
+            "[INFO] Waiting for the removal's marker {} to be closed by the program that has it open.\n",
             marker.display()
         )
     );
@@ -1602,7 +1580,7 @@ fn leaving_an_absent_id_with_no_pin_held_removes_the_records_under_the_install_l
 /// A failed `--no-stop` uninstall asks for a retry that keeps `--no-stop`; one test per `Left` message.
 #[skuld::test]
 fn a_failed_leaving_uninstall_asks_for_its_retry_with_no_stop() {
-    let retry = "Re-run `goetia daemon uninstall --no-stop nightly`";
+    let retry = [Hint::new("Run `goetia daemon uninstall --no-stop nightly` again")];
     let spec = task_spec(Some("30 3 * * *"));
 
     // The disable failed: whether the task is still enabled is not known.
@@ -1613,11 +1591,11 @@ fn a_failed_leaving_uninstall_asks_for_its_retry_with_no_stop() {
     let failed = scm(&fake)
         .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Leave, &mut machine)
         .unwrap_err();
-    let text = failed.to_string();
-    assert!(
-        text.contains("whether it is still enabled is not known") && text.contains(retry),
-        "{text}"
+    assert_eq!(
+        failed.to_string(),
+        "`nightly` was not deleted, and whether it is still enabled is not known"
     );
+    assert_eq!(failed.hints(), retry);
 
     // The delete failed: the task is registered and disabled.
     let (_dir, _records_dir, runs) = records();
@@ -1628,8 +1606,8 @@ fn a_failed_leaving_uninstall_asks_for_its_retry_with_no_stop() {
     let failed = scm(&fake)
         .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Leave, &mut machine)
         .unwrap_err();
-    let text = failed.to_string();
-    assert!(text.contains("It is disabled") && text.contains(retry), "{text}");
+    assert_eq!(failed.to_string(), KEPT_DISABLED);
+    assert_eq!(failed.hints(), retry);
 
     // The records could not be removed after the delete.
     let (_dir, records_dir, runs) = records();
@@ -1640,11 +1618,11 @@ fn a_failed_leaving_uninstall_asks_for_its_retry_with_no_stop() {
     let failed = scm(&fake)
         .task_remove_with(&snapshot_of(&spec, true), &runs, RunInFlight::Leave, &mut machine)
         .unwrap_err();
-    let text = failed.to_string();
-    assert!(
-        text.contains("is deleted, but its run records could not be removed") && text.contains(retry),
-        "{text}"
+    assert_eq!(
+        failed.to_string(),
+        "`nightly` is deleted, but its run records could not be removed"
     );
+    assert_eq!(failed.hints(), retry);
 
     // No task, and the records left for the id could not be removed.
     let (_dir, records_dir, runs) = records();
@@ -1652,11 +1630,8 @@ fn a_failed_leaving_uninstall_asks_for_its_retry_with_no_stop() {
     let failed = scm(&Fake::new())
         .uninstall_left_records_with(&id(), &runs, RunInFlight::Leave, || -> Result<()> { Ok(()) }, || Ok(()))
         .unwrap_err();
-    let text = failed.to_string();
-    assert!(
-        text.contains("run records left for it could not be removed") && text.contains(retry),
-        "{text}"
-    );
+    assert_eq!(failed.to_string(), LEFT_RECORDS);
+    assert_eq!(failed.hints(), retry);
 }
 
 // Retype ==============================================================================================================

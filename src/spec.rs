@@ -15,6 +15,7 @@ mod field;
 mod interpolate;
 mod no_null;
 mod overrides;
+mod program_hints;
 mod raw;
 mod resolve;
 mod schedule;
@@ -38,6 +39,8 @@ pub use user::{AccountId, User};
 // `windows_only_account` stays out of this line: only `BackendKind::error` reads it, inside
 // `spec::backend`.
 pub(crate) use backend::{scm_restart_delay, systemd_defect, systemd_raw_value_defect, windows_builtin};
+#[cfg(windows)]
+pub(crate) use stop_action::StopRequest;
 // Read by `diff`, which renders what a stop action writes.
 pub(crate) use stop_action::Written;
 // Named from `generate_tests.rs` alone.
@@ -52,7 +55,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::error::Error;
+use crate::error::{Error, Hint};
 
 // Id ==================================================================================================================
 
@@ -96,6 +99,7 @@ impl TryFrom<String> for Id {
             Err(Error::Invalid {
                 daemon: value.clone(),
                 message: format!("id `{value}` does not match the required pattern ^[A-Za-z0-9._-]{{1,80}}$"),
+                hints: Vec::new(),
                 source: None,
             })
         }
@@ -340,6 +344,24 @@ pub enum Protocol {
     Native,
 }
 
+/// What [`load`] makes of a manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    pub spec: DaemonSpec,
+    pub warnings: Vec<Warning>,
+    /// Set where the spec's `command[0]` is other text than the manifest's.
+    pub normalization: Option<Normalization>,
+}
+
+/// A `command[0]` that goetia resolved: `install` says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Normalization {
+    /// As the manifest has it, after substitution from `.env`.
+    pub written: String,
+    /// The absolute path the spec holds.
+    pub resolved: String,
+}
+
 /// A non-fatal parse/resolve-time advisory: a property was accepted but
 /// cannot be faithfully honored on some platform, or will be silently
 /// transformed (e.g. a sub-second `restart-delay` rounded up for launchd).
@@ -352,6 +374,8 @@ pub enum Protocol {
 pub struct Warning {
     pub id: Option<Id>,
     pub message: String,
+    /// What to do about it.
+    pub hints: Vec<Hint<'static>>,
 }
 
 #[cfg(test)]

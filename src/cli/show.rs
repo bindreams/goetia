@@ -43,12 +43,13 @@ use std::path::{Path, PathBuf};
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
+use super::messages::{print_error, print_labeled};
 use super::support::{
-    Label, load_and_warn, partition_installed, print_error, print_labeled, print_undetermined_warnings,
-    print_unusable_warnings,
+    load_and_warn, partition_installed, print_undetermined, print_undetermined_warnings, print_unusable_warnings,
 };
 use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
+use crate::message::Label;
 use crate::spec::DaemonSpec;
 
 #[derive(ClapArgs, Debug)]
@@ -77,9 +78,9 @@ pub(crate) fn run(
 
 fn show_from_file(file: &Path, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
     let spec = match load_and_warn(file, err) {
-        Ok(spec) => spec,
+        Ok(manifest) => manifest.spec,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
@@ -96,14 +97,14 @@ fn show_from_installed(
     let mgr = match get_manager() {
         Ok(mgr) => mgr,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
     let installed = match mgr.list() {
         Ok(v) => v,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
@@ -138,21 +139,16 @@ fn show_from_installed(
             specs.push(spec.clone());
         } else if index.unusable.contains_key(id) {
             print_labeled(err, Label::Error, None, |sink| {
-                write!(sink, "daemon `{id}` is installed but unusable")
+                write!(sink, "`{id}` is installed but unusable")
             });
             codes.push(ExitCode::Indeterminate);
         } else if let Some(entry) = index.undetermined_for(id) {
             // Either the listing could not classify this id, or an aggregate
             // entry may stand for it: absence is unestablished either way.
-            print_labeled(err, Label::Error, None, |sink| {
-                write!(sink, "daemon `{id}`: installation state could not be determined: ")?;
-                entry.reason.write_to(sink)
-            });
+            print_undetermined(err, Label::Error, id, &entry.reason);
             codes.push(ExitCode::Indeterminate);
         } else {
-            print_labeled(err, Label::Error, None, |sink| {
-                write!(sink, "daemon `{id}` is not installed")
-            });
+            print_labeled(err, Label::Error, None, |sink| write!(sink, "`{id}` is not installed"));
             codes.push(ExitCode::Error);
         }
     }

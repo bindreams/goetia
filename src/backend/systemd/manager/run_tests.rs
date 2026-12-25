@@ -30,6 +30,7 @@ fn starting(job: u32, invocation: &str, cursor: &str) -> Entry {
         ("JOB_ID", &job.to_string()),
         ("INVOCATION_ID", invocation),
         ("__CURSOR", cursor),
+        ("__MONOTONIC_TIMESTAMP", "2000"),
     ])
 }
 
@@ -42,6 +43,7 @@ fn job_ended(job: u32, invocation: &str, result: &str) -> Entry {
         ("JOB_RESULT", result),
         ("INVOCATION_ID", invocation),
         ("MESSAGE", "x.service: Failed to start."),
+        ("__MONOTONIC_TIMESTAMP", "2000"),
     ])
 }
 
@@ -95,12 +97,7 @@ fn held(mgr: &Systemd) -> Held {
 fn begin(journal: &JournalFake, client: &Fake) -> Result<Run> {
     let mgr = manager(client, Fake::new([]), journal.clone());
     let mut held = held(&mgr);
-    Backend::begin_run(
-        &mgr,
-        fragment(&task_spec("x", "/bin/a", None)),
-        &mut held,
-        &mut std::io::sink(),
-    )
+    Backend::begin_run(&mgr, fragment(&task_spec("x", "/bin/a", None)), &mut held)
 }
 
 fn start() -> Reply {
@@ -186,16 +183,57 @@ fn a_start_that_joined_an_in_flight_job_follows_that_runs_invocation() {
         ("JOB_ID", "7"),
         ("INVOCATION_ID", "inv-in-flight"),
         ("__CURSOR", "c0"),
-        ("__REALTIME_TIMESTAMP", "1"),
+        // Just after the manager's start, which is before the request.
+        ("__MONOTONIC_TIMESTAMP", "1001"),
     ]);
     let journal = JournalFake::new(Vec::new()).follows(vec![
-        Entry::of(&[("JOB_ID", "7"), ("MESSAGE", "a line about the job that is neither")]),
+        Entry::of(&[
+            ("JOB_ID", "7"),
+            ("MESSAGE", "a line about the job that is neither"),
+            ("__MONOTONIC_TIMESTAMP", "1001"),
+        ]),
         old,
     ]);
 
     let run = begin(&journal, &gate_then([start()])).expect("begin_run");
 
     assert_eq!(run.invocation, "inv-in-flight");
+}
+
+/// A container's manager starts again within one boot, and counts its jobs from the start again, so a journal that
+/// outlives the container can have an older run under the number of this one: one that ended, or one that never did,
+/// where the container was killed.
+#[skuld::test]
+fn a_run_of_an_older_manager_under_the_same_job_number_is_not_the_run() {
+    let older = || starting(7, "older", "c0").stored_at(999);
+    let ended = || job_ended(7, "older", "failed").stored_at(999);
+    let ours = || starting(7, "inv", "c1");
+    for (what, older) in [
+        ("one that ended", vec![older(), ended()]),
+        ("one that never ended", vec![older()]),
+        ("the end alone", vec![ended()]),
+    ] {
+        let followed = JournalFake::new(Vec::new()).follows(older.iter().cloned().chain([ours()]).collect());
+        let run = begin(&followed, &gate_then([start()])).expect("begin_run");
+        assert_eq!(run.invocation, "inv", "{what}, followed");
+
+        let read = JournalFake::new(Vec::new())
+            .follows(older.clone())
+            .then_reads(older.iter().cloned().chain([ours()]).collect());
+        let run = begin(&read, &gate_then([start(), no_jobs()])).expect("begin_run");
+        assert_eq!(run.invocation, "inv", "{what}, read after the job ended");
+
+        let canceled = JournalFake::new(Vec::new())
+            .follows(older.clone())
+            .then_reads(older.clone());
+        let e = begin(&canceled, &gate_then([start(), no_jobs()]))
+            .err()
+            .expect("no run began");
+        assert!(
+            matches!(e, Error::RequestInDoubt { reached: true, .. }),
+            "{what}: {e:?}"
+        );
+    }
 }
 
 #[skuld::test]
@@ -246,6 +284,15 @@ fn a_journal_failure_after_the_request_is_in_doubt_and_reached() {
                 ("MESSAGE_ID", STARTING),
                 ("JOB_ID", "7"),
                 ("__CURSOR", "c1"),
+                ("__MONOTONIC_TIMESTAMP", "2000"),
+            ])]),
+        ),
+        (
+            "the start does not say when it was stored",
+            JournalFake::new(Vec::new()).follows(vec![Entry::of(&[
+                ("MESSAGE_ID", STARTING),
+                ("JOB_ID", "7"),
+                ("INVOCATION_ID", "inv"),
             ])]),
         ),
     ] {
@@ -283,9 +330,7 @@ fn a_reservation_that_cannot_be_made_sends_nothing() {
         let mgr = manager(&client, Fake::new([]), journal.clone());
         let mut held = held(&mgr);
 
-        let e = Backend::begin_run(&mgr, fragment(&spec), &mut held, &mut std::io::sink())
-            .err()
-            .expect(what);
+        let e = Backend::begin_run(&mgr, fragment(&spec), &mut held).err().expect(what);
 
         assert!(matches!(e, Error::Reservation { id: Some(_), .. }), "{what}: {e:?}");
         assert!(client.calls().is_empty(), "{what}: {:?}", client.calls());
@@ -302,8 +347,7 @@ fn a_reservation_that_cannot_be_made_sends_nothing() {
         let mgr = manager(&gate_then([start()]), Fake::new([]), journal);
         let mut held = held(&mgr);
 
-        Backend::begin_run(&mgr, fragment(&spec), &mut held, &mut std::io::sink())
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        Backend::begin_run(&mgr, fragment(&spec), &mut held).unwrap_or_else(|e| panic!("{what}: {e:?}"));
     }
 }
 
@@ -357,8 +401,7 @@ fn the_log_offset_is_measured_before_the_request() {
     let mgr = manager(&client, Fake::new([]), journal.clone());
     let mut held = held(&mgr);
 
-    let run =
-        Backend::begin_run(&mgr, fragment(&logged_task(&path)), &mut held, &mut std::io::sink()).expect("begin_run");
+    let run = Backend::begin_run(&mgr, fragment(&logged_task(&path)), &mut held).expect("begin_run");
 
     assert_eq!(log_source(&run), (path.clone(), earlier));
     assert!(std::fs::metadata(&path).unwrap().len() > earlier, "the request wrote");
@@ -378,8 +421,7 @@ fn a_log_file_that_is_not_there_is_offset_zero() {
     let mgr = manager(&client, Fake::new([]), journal);
     let mut held = held(&mgr);
 
-    let run =
-        Backend::begin_run(&mgr, fragment(&logged_task(&path)), &mut held, &mut std::io::sink()).expect("begin_run");
+    let run = Backend::begin_run(&mgr, fragment(&logged_task(&path)), &mut held).expect("begin_run");
 
     assert_eq!(log_source(&run), (path, 0));
 }
@@ -394,14 +436,9 @@ fn a_log_whose_length_cannot_be_read_fails_before_anything_is_sent() {
     let mgr = manager(&client, Fake::new([]), JournalFake::new(Vec::new()));
     let mut held = held(&mgr);
 
-    let e = Backend::begin_run(
-        &mgr,
-        fragment(&logged_task(&file.join("job.log"))),
-        &mut held,
-        &mut std::io::sink(),
-    )
-    .err()
-    .expect("the length cannot be read");
+    let e = Backend::begin_run(&mgr, fragment(&logged_task(&file.join("job.log"))), &mut held)
+        .err()
+        .expect("the length cannot be read");
 
     assert!(matches!(e, Error::Os { .. }), "{e:?}");
     assert!(client.calls().is_empty(), "{:?}", client.calls());
@@ -468,14 +505,14 @@ fn an_exit_entry_that_cannot_be_read_is_an_unrecorded_exit_with_that_failure_as_
     assert!(lacking(&unreadable), "{unreadable:?}");
     assert_eq!(
         unreadable.report().to_string(),
-        "the run of `x` ended without recording its exit status: its exit entry in the journal does not say how it ended: `journalctl` answered without an exit status, so goetia cannot tell its live state"
+        "the exit status of the run of `x` is not known: its exit entry in the journal does not say how it ended: `journalctl` answered without an exit status, so goetia cannot tell its live state"
     );
 
     let failed = read(vec![failed_with("inv", "resources")]);
     assert!(!lacking(&failed), "{failed:?}");
     assert_eq!(
         failed.report().to_string(),
-        "the run of `x` ended without recording its exit status: systemd failed the unit as `resources` and recorded no exit for the run"
+        "the exit status of the run of `x` is not known: systemd failed the unit as `resources` and recorded no exit for the run"
     );
 }
 
@@ -614,7 +651,7 @@ fn an_exit_the_follower_passed_over_is_read_once_the_unit_is_seen_to_have_failed
 
         match (exit, expected) {
             (Ok(exit), Ok(expected)) => assert_eq!(exit, expected, "{what}"),
-            (Err(Error::RunUnrecorded { id, reason, source }), Err((expected, cause))) => {
+            (Err(Error::RunUnrecorded { id, reason, source, .. }), Err((expected, cause))) => {
                 assert_eq!((id.as_str(), reason.as_str()), ("x", expected), "{what}");
                 let source = source.map(|source| source.report().to_string());
                 assert_eq!(source.is_some(), cause.is_some(), "{what}: {source:?}");
@@ -825,7 +862,12 @@ fn a_marker_journalled_before_the_starting_entry_is_found() {
     let mut out = Vec::new();
 
     output
-        .stream(&mut out, &ended, &AtomicBool::new(true))
+        .stream(
+            &mut RunOutput::new(&mut out),
+            &mut Vec::new(),
+            &ended,
+            &AtomicBool::new(true),
+        )
         .expect("the stream");
 
     assert_eq!(String::from_utf8(out).unwrap(), "out\n");
@@ -851,7 +893,12 @@ fn an_empty_journal_is_followed_for_the_output_from_its_start() {
     drop(end);
 
     output
-        .stream(&mut Vec::new(), &ended, &AtomicBool::new(true))
+        .stream(
+            &mut RunOutput::new(&mut Vec::new()),
+            &mut Vec::new(),
+            &ended,
+            &AtomicBool::new(true),
+        )
         .expect("the stream");
 
     assert_eq!(journal.followed()[1], (stdout_query("x.service"), None));
@@ -884,17 +931,25 @@ fn output_over(journal: Arc<dyn Journal>) -> JournalOutput {
     }
 }
 
+/// What the stream shows once the run has ended, where goetia has nothing to say.
 fn shown_after_the_end(journal: &JournalFake) -> (Result<()>, Vec<u8>) {
-    shown_after_an_end(journal, true)
+    let (result, out, said) = streamed(output_over(Arc::new(journal.clone())), true);
+    assert_eq!(said, "");
+    (result, out)
 }
 
-/// What the stream shows once the run has ended, and whether the wait recorded its exit.
-fn shown_after_an_end(journal: &JournalFake, exit_recorded: bool) -> (Result<()>, Vec<u8>) {
+/// What the stream shows once the run has ended, its exit recorded by the wait or not, and what goetia says beside it.
+fn streamed(output: JournalOutput, exit_recorded: bool) -> (Result<()>, Vec<u8>, String) {
     let (end, ended) = crossbeam_channel::bounded::<()>(0);
     drop(end);
-    let mut out = Vec::new();
-    let result = output_over(Arc::new(journal.clone())).stream(&mut out, &ended, &AtomicBool::new(exit_recorded));
-    (result, out)
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let result = output.stream(
+        &mut RunOutput::new(&mut out),
+        &mut err,
+        &ended,
+        &AtomicBool::new(exit_recorded),
+    );
+    (result, out, String::from_utf8(err).unwrap())
 }
 
 /// A watcher thread that cannot be handed its share (it ended first) would leave the live read
@@ -916,19 +971,14 @@ fn a_watcher_that_cannot_be_handed_its_share_leaves_the_output_to_the_last_read(
         watcher,
         ..output_over(Arc::new(journal.clone()))
     };
-    let (end, ended) = crossbeam_channel::bounded::<()>(0);
-    drop(end);
-    let mut out = Vec::new();
 
-    let result = output.stream(&mut out, &ended, &AtomicBool::new(true));
+    let (result, out, said) = streamed(output, true);
 
     result.expect("the last read has the whole output");
+    assert_eq!(String::from_utf8(out).unwrap(), "a\n");
     assert_eq!(
-        String::from_utf8(out).unwrap(),
-        format!(
-            "{}a\n",
-            not_live("failed to follow the run's output: the thread that ends the read when the run ends is gone")
-        )
+        said,
+        not_live("failed to follow the run's output: the thread that ends the read when the run ends is gone")
     );
 }
 
@@ -963,10 +1013,10 @@ fn the_output_is_read_in_the_output_scope() {
     );
 }
 
-/// Every line of the output is shown, so each is checked for a rotation before it. The two others end at
-/// an entry that no later one can hide.
+/// Every line of the output is shown, and the Starting entry can come after those of an older job with its number, so
+/// each entry of the two is checked for a rotation before it. The exit is the first entry that no later one can hide.
 #[skuld::test]
-fn only_the_output_is_checked_for_rotations_throughout() {
+fn only_the_exit_is_checked_for_a_rotation_at_its_start_alone() {
     let journal = running(vec![deactivated("inv")]).follows(vec![marker("c2", "s1", "inv")]);
 
     begun(&journal).wait().expect("the exit");
@@ -976,7 +1026,7 @@ fn only_the_output_is_checked_for_rotations_throughout() {
     assert_eq!(
         journal.checks(),
         [
-            RotationCheck::AtStart,
+            RotationCheck::Throughout,
             RotationCheck::AtStart,
             RotationCheck::Throughout
         ],
@@ -1183,24 +1233,17 @@ fn no_marker_after_the_end_is_a_note_and_nothing_else() {
         ])
         .then_reads(vec![line("c4", "s9", "and another")]);
 
-    let (result, out) = shown_after_the_end(&journal);
+    let (result, out, said) = streamed(output_over(Arc::new(journal.clone())), true);
 
     result.expect("a missing marker is a note, not a failure");
-    let out = String::from_utf8(out).unwrap();
-    assert!(out.starts_with("note: "), "{out}");
-    assert!(out.ends_with('\n') && out.lines().count() == 1, "{out:?}");
-    for named in [
-        "systemd 255.0",
-        "255.1",
-        "rate limit",
-        "RateLimitBurst=0",
-        "[Journal]",
-        "journald.conf.d",
-        "systemd-journald",
-    ] {
-        assert!(out.contains(named), "the note names `{named}`: {out}");
-    }
-    assert!(!out.contains("another"), "no line of another stream is shown: {out}");
+    assert_eq!(out, b"");
+    assert_eq!(
+        said,
+        "[INFO] The output of this run is not shown: its marker line is not in the journal.\n\
+         Hint: On systemd 255.0, `journalctl` can skip that line: update to 255.1 or newer.\n\
+         Hint: Journald drops a unit's lines above its rate limit: to lift it for the whole host, set \
+         `RateLimitBurst=0` under `[Journal]` in a journald.conf.d drop-in and restart systemd-journald.\n"
+    );
     assert_eq!(
         journal.syncs(),
         1,
@@ -1215,10 +1258,10 @@ fn no_marker_after_the_end_is_a_note_and_nothing_else() {
 fn no_marker_is_no_note_when_the_waits_exit_is_not_recorded() {
     let journal = JournalFake::new(Vec::new()).follows(vec![line("c2", "s9", "a line of another run")]);
 
-    let (result, out) = shown_after_an_end(&journal, false);
+    let (result, out, said) = streamed(output_over(Arc::new(journal.clone())), false);
 
     result.expect("the stream");
-    assert_eq!(out, b"");
+    assert_eq!((out.as_slice(), said.as_str()), (b"".as_slice(), ""));
     assert_eq!(journal.syncs(), 1, "what was there is still read");
 }
 
@@ -1291,8 +1334,8 @@ fn a_line_is_written_as_the_bytes_the_journal_holds() {
 /// The note for a live read that failed with `cause`.
 fn not_live(cause: &str) -> String {
     format!(
-        "note: the run's output can no longer be shown as it is written ({cause}); what the journal still holds of the \
-         rest is shown when the run ends\n"
+        "[INFO] The output can no longer be shown as it is written ({cause}). The rest is shown when the run ends, as \
+         far as the journal has it.\n"
     )
 }
 
@@ -1306,7 +1349,8 @@ fn a_live_read_that_fails_is_noted_at_once_and_the_stream_waits_for_the_run() {
         JournalFake::new(Vec::new()).follows_then_fails(vec![marker("c2", "s1", "inv"), line("c3", "s1", "a")]);
     let mut streaming = Streaming::start(OutputSource::Journal(output_over(Arc::new(journal.clone()))));
 
-    streaming.shows(&format!("a\n{}", not_live(NO_FOLLOWER)));
+    streaming.says(&not_live(NO_FOLLOWER));
+    streaming.shows("a\n");
     streaming.waits_for_the_end();
 
     assert_eq!(journal.syncs(), 0, "the run has not ended");
@@ -1322,13 +1366,11 @@ fn what_a_failed_live_read_did_not_show_is_shown_when_the_run_ends() {
         .follows_then_fails(vec![marker("c2", "s1", "inv"), line("c3", "s1", "a")])
         .then_reads(vec![line("c4", "s1", "b"), line("c5", "s1", "c")]);
 
-    let (result, out) = shown_after_the_end(&journal);
+    let (result, out, said) = streamed(output_over(Arc::new(journal.clone())), true);
 
     result.expect("the output is whole");
-    assert_eq!(
-        String::from_utf8(out).unwrap(),
-        format!("a\n{}b\nc\n", not_live(NO_FOLLOWER))
-    );
+    assert_eq!(String::from_utf8(out).unwrap(), "a\nb\nc\n");
+    assert_eq!(said, not_live(NO_FOLLOWER));
     assert_eq!(
         journal.read_after_calls(),
         [(stdout_query("x.service"), Some("c3".to_string()))],
@@ -1337,7 +1379,8 @@ fn what_a_failed_live_read_did_not_show_is_shown_when_the_run_ends() {
     assert_eq!(log.lock().unwrap()[1..], ["sync", "read_after"]);
 }
 
-/// A piece of a line ends where the program's text did, so a note behind it would read as the program's.
+/// A piece of a line ends where the program's text did, so on a terminal a note behind it would read as the program's.
+/// The line break is goetia's, so it is not in the output.
 #[skuld::test]
 fn the_note_for_a_failed_live_read_starts_a_line_of_its_own() {
     for how in ["line-max", "nul"] {
@@ -1345,15 +1388,12 @@ fn the_note_for_a_failed_live_read_starts_a_line_of_its_own() {
             .follows_then_fails(vec![marker("c2", "s1", "inv"), broken("c3", "s1", "one", how)])
             .then_reads(vec![line("c4", "s1", "two")]);
 
-        let (result, out) = shown_after_the_end(&journal);
+        let (result, out, said) = streamed(output_over(Arc::new(journal.clone())), true);
 
         result.expect("the output is whole");
         let piece = if how == "nul" { "one\0" } else { "one" };
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            format!("{piece}\n{}two\n", not_live(NO_FOLLOWER)),
-            "{how}"
-        );
+        assert_eq!(String::from_utf8(out).unwrap(), format!("{piece}two\n"), "{how}");
+        assert_eq!(said, format!("\n{}", not_live(NO_FOLLOWER)), "{how}");
     }
 }
 
@@ -1365,23 +1405,22 @@ fn a_follower_that_cannot_start_leaves_the_output_to_the_last_read() {
         line("c4", "s1", "b"),
     ]);
 
-    let (result, out) = shown_after_the_end(&journal);
+    let (result, out, said) = streamed(output_over(Arc::new(journal.clone())), true);
 
     result.expect("the output is whole");
-    assert_eq!(
-        String::from_utf8(out).unwrap(),
-        format!("{}a\nb\n", not_live(NO_FOLLOWER))
-    );
+    assert_eq!(String::from_utf8(out).unwrap(), "a\nb\n");
+    assert_eq!(said, not_live(NO_FOLLOWER));
 }
 
 /// The note has said the first failure, so the error is the second alone.
 #[skuld::test]
 fn a_last_read_that_fails_after_a_failed_live_read_is_the_streams_error() {
-    let (result, out) = shown_after_the_end(&JournalFake::new(Vec::new()).follow_fails().then_fails());
+    let journal = JournalFake::new(Vec::new()).follow_fails().then_fails();
+    let (result, out, said) = streamed(output_over(Arc::new(journal)), true);
 
     let e = result.expect_err("nothing could be read");
     assert_eq!(e.report().to_string(), "failed to read the journal: it failed");
-    assert_eq!(String::from_utf8(out).unwrap(), not_live(NO_FOLLOWER));
+    assert_eq!((out.as_slice(), said), (b"".as_slice(), not_live(NO_FOLLOWER)));
 }
 
 #[skuld::test]
@@ -1411,40 +1450,34 @@ fn a_last_read_that_fails_before_the_marker_is_the_streams_error_with_no_note() 
     assert_eq!(String::from_utf8(out).unwrap(), "");
 }
 
-/// Nothing can be shown any more, so nothing more is read, whether a line or the note was refused.
+/// Nothing can be shown any more, so nothing more is read.
 #[skuld::test]
 fn a_failed_write_ends_the_stream_with_nothing_more_read() {
-    /// Takes `.0` more writes, then refuses each.
-    struct Refuses(usize);
+    struct Refuses;
     impl Write for Refuses {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_sub(1)
-                .ok_or_else(|| std::io::Error::other("sink refused"))?;
-            Ok(bytes.len())
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("sink refused"))
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
-    for (refused, taken) in [("the line", 0), ("the note", 1)] {
-        let journal =
-            JournalFake::new(Vec::new()).follows_then_fails(vec![marker("c2", "s1", "inv"), line("c3", "s1", "a")]);
-        let (end, ended) = crossbeam_channel::bounded::<()>(0);
-        drop(end);
+    let journal =
+        JournalFake::new(Vec::new()).follows_then_fails(vec![marker("c2", "s1", "inv"), line("c3", "s1", "a")]);
+    let (end, ended) = crossbeam_channel::bounded::<()>(0);
+    drop(end);
 
-        let result = output_over(Arc::new(journal.clone())).stream(&mut Refuses(taken), &ended, &AtomicBool::new(true));
+    let result = output_over(Arc::new(journal.clone())).stream(
+        &mut RunOutput::new(&mut Refuses),
+        &mut Vec::new(),
+        &ended,
+        &AtomicBool::new(true),
+    );
 
-        let e = result.expect_err(refused);
-        assert!(
-            e.report().to_string().contains("sink refused"),
-            "{refused}: {}",
-            e.report()
-        );
-        assert_eq!(journal.syncs(), 0, "{refused}");
-        assert_eq!(journal.read_after_calls(), [], "{refused}");
-    }
+    let e = result.expect_err("the line was refused");
+    assert!(e.report().to_string().contains("sink refused"), "{}", e.report());
+    assert_eq!(journal.syncs(), 0);
+    assert_eq!(journal.read_after_calls(), []);
 }
 
 #[skuld::test]

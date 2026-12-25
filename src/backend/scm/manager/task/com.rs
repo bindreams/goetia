@@ -1,6 +1,8 @@
 //! [`TaskApi`] over the real Task Scheduler (`ITaskService` and its folders and tasks).
 
 use std::marker::PhantomData;
+use std::thread;
+use std::time::Duration;
 #[cfg(any(test, feature = "testing"))]
 use std::time::SystemTime;
 
@@ -17,7 +19,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::TaskScheduler::{
     IRegisteredTask, IRunningTask, ITaskFolder, ITaskService, TASK_CREATE, TASK_ENUM_HIDDEN, TASK_LOGON_NONE,
-    TASK_LOGON_PASSWORD, TASK_LOGON_SERVICE_ACCOUNT, TASK_UPDATE, TaskScheduler,
+    TASK_LOGON_PASSWORD, TASK_LOGON_SERVICE_ACCOUNT, TASK_STATE, TASK_STATE_QUEUED, TASK_UPDATE, TaskScheduler,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, HRESULT, IUnknown};
@@ -177,12 +179,9 @@ fn unless_gone<T>(read: windows::core::Result<T>) -> windows::core::Result<Optio
     }
 }
 
-/// `read` of an instance's `EnginePID`, as `None` if the instance has ended: the entry stays in the
-/// listing a moment after the run, and no longer offers its pid. Any other failure is the read's.
-///
-/// Measured (KB note "A listed instance's pid was always the action's own process, and the entry
-/// became unreadable before the pid was freed"): the end of a run is the only failure the read has,
-/// always `SCHED_E_TASK_NOT_RUNNING`.
+/// `read` of an instance (its `EnginePID`, its `State`, a `Refresh`), as `None` if Task Scheduler says it is not
+/// running (`SCHED_E_TASK_NOT_RUNNING`): it has ended, or never began. A listed entry says so for a moment after its
+/// run. Any other failure is the read's.
 fn unless_ended<T>(read: windows::core::Result<T>) -> windows::core::Result<Option<T>> {
     match read {
         Ok(value) => Ok(Some(value)),
@@ -239,15 +238,83 @@ fn instance_of(guid: &str, pid: u32) -> Result<Instance> {
     })
 }
 
-/// The process a `Run` started: `None` for a `Run` that started nothing (an action that cannot start
-/// returns a GUID and no process, M7), read as a pid of 0 or as the instance not running.
-fn started_pid(read: windows::core::Result<u32>) -> windows::core::Result<Option<u32>> {
-    Ok(unless_ended(read)?.filter(|&pid| pid != 0))
+/// What `read` gives of a task's runs, read again until two reads in a row have the same last run, state and result: a
+/// run that begins or ends during one read would leave its values of different runs. No cap: each further read needs one
+/// of the three to have changed. The next run is the last read's and is not compared: Task Scheduler draws that of a
+/// trigger with a random delay anew on every read.
+fn steady(mut read: impl FnMut() -> windows::core::Result<TaskInfo>) -> windows::core::Result<TaskInfo> {
+    let mut before = read()?;
+    loop {
+        let now = read()?;
+        let compared = |info: &TaskInfo| (info.last_run, info.state, info.last_result);
+        if compared(&now) == compared(&before) {
+            return Ok(now);
+        }
+        before = now;
+    }
+}
+
+/// The pace of [`started_pid`]'s re-reads of a queued instance. Each read decides; the pace only keeps the loop
+/// from spinning.
+const QUEUED_PACE: Duration = Duration::from_millis(10);
+
+/// The process a `Run` started, from the instance it returned. `None` for a `Run` that started nothing (an action that
+/// cannot start returns a GUID and no process, M7) and for a run that has already ended.
+///
+/// `Run` can return while the instance is still queued. It then has a pid of 0 and is not listed, exactly as if
+/// nothing had started, so a queued instance is refreshed until it is not queued, with no cap: it runs, or Task
+/// Scheduler answers that it is not running. A task edited by hand can stay queued for long: one that needs a network,
+/// until there is one, and one whose policy is `Queue`, until the run before it ends.
+fn started_pid(
+    mut state: impl FnMut() -> windows::core::Result<TASK_STATE>,
+    mut refresh: impl FnMut() -> windows::core::Result<()>,
+    pid: impl FnOnce() -> windows::core::Result<u32>,
+) -> windows::core::Result<Option<u32>> {
+    loop {
+        match unless_ended(state())? {
+            None => return Ok(None),
+            Some(TASK_STATE_QUEUED) => {}
+            Some(_) => return Ok(unless_ended(pid())?.filter(|&pid| pid != 0)),
+        }
+        thread::sleep(QUEUED_PACE);
+        // A failed refresh leaves the instance reading state 0 and pid 0 with no error, so its own result is checked.
+        if unless_ended(refresh())?.is_none() {
+            return Ok(None);
+        }
+    }
+}
+
+/// The run whose `instance` a `Run` returned, waited for while it is queued ([`started_pid`]).
+fn started(instance: &IRunningTask) -> Result<Started> {
+    // SAFETY: calls on a live interface.
+    let read = unsafe {
+        // The GUID first: a failed refresh blanks the instance.
+        instance.InstanceGuid().and_then(|guid| {
+            let pid = started_pid(|| instance.State(), || instance.Refresh(), || instance.EnginePID())?;
+            Ok((guid.to_string(), pid))
+        })
+    };
+    let (guid, pid) = read.map_err(|e| Error::os("read the instance that `Run` returned", e))?;
+    Ok(Started {
+        id: instance_id(&guid)?,
+        pid,
+    })
 }
 
 // The trait -----------------------------------------------------------------------------------------------------------
 
 impl Com {
+    /// `Run` of the task at `path`, and what `read` makes of the instance it returned.
+    fn request_run<T>(&self, path: &TaskPath, read: impl Fn(&IRunningTask) -> T) -> Result<T> {
+        Session::open()?
+            .with_task(path.as_str(), "start", |task| {
+                // SAFETY: a call on a live interface; no parameters for the action.
+                Ok(read(&unsafe { task.Run(&VARIANT::default())? }))
+            })
+            .map_err(|e| disabled_run(e, path.name()))?
+            .ok_or_else(|| not_installed(path))
+    }
+
     fn register_at(
         &self,
         path: &str,
@@ -448,36 +515,27 @@ impl TaskApi for Com {
         let session = Session::open()?;
         session
             .with_task(path.as_str(), "read the runs of", |task| {
-                // SAFETY: calls on a live interface.
-                unsafe {
-                    Ok(TaskInfo {
-                        last_run: ole_date(task.LastRunTime()?),
-                        last_result: task.LastTaskResult()?,
-                        next_run: ole_date(task.NextRunTime()?),
-                    })
-                }
+                steady(|| {
+                    // SAFETY: calls on a live interface.
+                    unsafe {
+                        Ok(TaskInfo {
+                            last_run: ole_date(task.LastRunTime()?),
+                            state: task.State()?,
+                            last_result: task.LastTaskResult()?,
+                            next_run: ole_date(task.NextRunTime()?),
+                        })
+                    }
+                })
             })?
             .ok_or_else(|| not_installed(path))
     }
 
-    /// `Run`, never `RunEx` with `TASK_RUN_IGNORE_CONSTRAINTS`: that flag bypasses `IgnoreNew`, which
-    /// is what keeps a second instance from starting beside a live one.
-    fn run(&self, path: &TaskPath) -> Result<Started> {
-        let session = Session::open()?;
-        let (guid, pid) = session
-            .with_task(path.as_str(), "start", |task| {
-                // SAFETY: calls on live interfaces; no parameters for the action.
-                unsafe {
-                    let instance = task.Run(&VARIANT::default())?;
-                    Ok((instance.InstanceGuid()?.to_string(), started_pid(instance.EnginePID())?))
-                }
-            })
-            .map_err(|e| disabled_run(e, path.name()))?
-            .ok_or_else(|| not_installed(path))?;
-        Ok(Started {
-            id: instance_id(&guid)?,
-            pid,
-        })
+    fn start(&self, path: &TaskPath) -> Result<()> {
+        self.request_run(path, |_| ())
+    }
+
+    fn run(&self, path: &TaskPath) -> Result<Result<Started>> {
+        self.request_run(path, started)
     }
 
     fn stop(&self, path: &TaskPath, instance: &InstanceId) -> Result<()> {

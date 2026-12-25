@@ -36,8 +36,8 @@ const REPORT: &str = "Running in chroot, ignoring command '$1'";
 
 const EVERY_WAY: [NoManager; 3] = [NoManager::Offline, NoManager::Reported, NoManager::Unbooted];
 
-/// How the refusal starts, before its evidence.
-const REFUSAL: &str = "goetia does not manage systemd here (";
+/// How the refusal starts after goetia's name, before its evidence.
+const REFUSAL: &str = "does not manage systemd here (";
 
 impl NoManager {
     /// What the refusal names as its evidence. Every verb that reaches the manager asks it with
@@ -202,7 +202,7 @@ fn gate_then_stand_in(report: &str) -> tempfile::TempDir {
     let honours = honours_the_silencers();
     written(&format!(
         "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'systemd 255 (255)'; exit 0; }}\n\
-         [ \"$1\" = show ] && {{ echo 255; exit 0; }}\n\
+         [ \"$1\" = show ] && {{ echo Version=255; echo UserspaceTimestampMonotonic=1; exit 0; }}\n\
          {honours}echo \"{report}\" >&2\n"
     ))
 }
@@ -379,11 +379,14 @@ fn a_live_state_read_where_no_manager_can_be_asked_is_refused(#[fixture(systemd_
         let ghost = format!("{}-ghost", guard.id());
         let stderr = way.refuses(&["daemon", "status", guard.id(), &ghost]);
         assert!(
-            stderr.contains(&format!("error: {ghost}: daemon `{ghost}` is not installed")),
+            stderr.contains(&format!("[ERROR] `{ghost}` is not installed")),
             "{way:?}: {stderr}"
         );
         assert!(
-            stderr.contains(&format!("error: {}: {REFUSAL}", guard.id())),
+            stderr.contains(&format!(
+                "[ERROR] Failed to read the status of `{}`: goetia {REFUSAL}",
+                guard.id()
+            )),
             "{way:?}: {stderr}"
         );
     }

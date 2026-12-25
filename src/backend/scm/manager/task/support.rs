@@ -24,6 +24,10 @@ use crate::elevation::test_support::process_user_sid;
 use crate::manager::budget::Deadline;
 use crate::spec::{DaemonSpec, Id};
 
+/// What a stop says of a run whose shim could not end every process.
+pub(super) const MAY_STILL_RUN: &str =
+    "the run stopped, but its program may still be running: goetia-shim could not end all of its processes";
+
 /// A zone with no change of clocks, `utc_offset_hours` east of UTC: the offset of a conversion that a
 /// test pins, where the machine's own zone is whatever the runner has.
 pub(super) fn fixed_zone(utc_offset_hours: i32) -> TIME_ZONE_INFORMATION {

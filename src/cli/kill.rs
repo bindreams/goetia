@@ -5,6 +5,7 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
+use super::messages::Verb;
 use super::support::{IdVerbCall, run_id_verb};
 use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
@@ -28,11 +29,11 @@ pub(crate) fn run(
 ) -> ExitCode {
     run_id_verb(
         IdVerbCall {
-            subcommand: "daemon kill",
+            verb: Verb::Kill,
             ids: &args.ids,
             get_manager,
             is_elevated,
-            verb: &|mgr, id| mgr.kill(id),
+            act: &|mgr, id| mgr.kill(id),
             verb_past_tense: "process ended, recorded by the manager",
             absent_is_success: false,
         },

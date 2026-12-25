@@ -11,10 +11,15 @@ use goetia::error::Error;
 use goetia::manager::conformance;
 use goetia::manager::{Budget, Installed, RunInFlight, ServiceManager as _, State};
 use goetia::shim::{CheckPermissions, StandaloneShim};
+use goetia::spec::{DaemonSpec, ServiceSpec};
+use goetia::testing::service_fields;
 use windows_service::service::ServiceAccess;
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
-use crate::common::{LogDir, ShimGuard, UNIT_DIR_EXCLUSIVE, conformance_mk, fixture_command, manager, simple_spec};
+use crate::common::{
+    LogDir, ShimGuard, UNIT_DIR_EXCLUSIVE, conformance_mk, fixture_command, fixture_command_with_exe, manager,
+    simple_spec,
+};
 use crate::deny::Denied;
 use crate::support::{self, Group, scm_group};
 
@@ -159,8 +164,7 @@ fn uninstall_leaves_nothing(#[fixture(scm_group)] _group: &Group) {
 
     mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
 
-    let query = support::cmd::run("sc.exe", &["query", &id]);
-    assert!(!query.ok(), "service should no longer exist:\n{query}");
+    support::scm_wait::wait_for_record_gone(&id);
 
     let installed = mgr.list().expect("list");
     assert!(
@@ -182,6 +186,132 @@ fn list_ignores_foreign_services(#[fixture(scm_group)] _group: &Group) {
         !support::may_account_for(&installed, &id),
         "a foreign service must never appear in list"
     );
+}
+
+/// A program Windows cannot run: `start` fails, and under it is the shim's line that says why, from the log it is in
+/// alone. Once the program can run the same command starts it, and shows no log.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
+fn a_command_that_cannot_run_shows_the_shims_line(#[fixture(scm_group)] _group: &Group) {
+    for own_log in [false, true] {
+        let id = support::random_test_id();
+        let logs = LogDir::new();
+        let _guard = ShimGuard::new(&id);
+        let exe = logs.path().join("x.exe");
+        std::fs::write(&exe, "not a program").expect("write the program");
+        let command = fixture_command_with_exe(exe.to_str().expect("a UTF-8 path"), "report", &["1"]);
+        let mut fields = service_fields(simple_spec(&id, command, &logs));
+        if !own_log {
+            fields.common.logs = None;
+        }
+        let spec = ServiceSpec::new(fields).map(DaemonSpec::from).expect("a spec");
+        manager().install(&spec, false).expect("install");
+        let start = || support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", "start", &id]);
+
+        let failed = start();
+
+        assert_eq!(failed.code, Some(1), "own log: {own_log}: {failed}");
+        assert!(
+            failed.stderr.starts_with(&format!(
+                "[ERROR] `{id}` did not start: {} is not a program this Windows can run. (exit code 216)\n",
+                exe.display()
+            )),
+            "own log: {own_log}: {failed}"
+        );
+        let places: Vec<&str> = failed
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with("    Last lines of ") || line.contains("gained no lines"))
+            .collect();
+        let own = format!("    Last lines of {} since the start:", logs.path_for(&id).display());
+        let default = format!(r"\Goetia\logs\{id}.log since the start:");
+        assert!(
+            matches!(places.as_slice(), [place] if if own_log { *place == own } else { place.ends_with(&default) }),
+            "own log: {own_log}: {failed}"
+        );
+        for of_another_place in ["could not be read", "was emptied"] {
+            assert!(
+                !failed.stderr.contains(of_another_place),
+                "own log: {own_log}: {failed}"
+            );
+        }
+        assert!(
+            failed.stderr.lines().any(|line| line.starts_with("        ")
+                && line.contains(": spawn ")
+                && line.ends_with("(os error 216)")),
+            "own log: {own_log}: {failed}"
+        );
+
+        std::fs::copy(support::current_exe_str(), &exe).expect("put a program there");
+        let started = start().expect_ok();
+
+        assert!(started.stdout.contains("started"), "own log: {own_log}: {started}");
+        assert!(
+            !started.stderr.contains("Last lines of"),
+            "own log: {own_log}: {started}"
+        );
+    }
+}
+
+/// `goetia daemon start` of a service fails with `said` as the whole of its first line.
+#[track_caller]
+fn assert_does_not_start(id: &str, said: &str) {
+    let failed = support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", "start", id]);
+    assert_eq!(failed.code, Some(1), "{failed}");
+    assert!(
+        failed
+            .stderr
+            .starts_with(&format!("[ERROR] `{id}` did not start: {said}\n")),
+        "{failed}"
+    );
+}
+
+/// The program is removed after the install. Once it is back the same command starts it.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
+fn a_start_whose_program_is_gone_names_it(#[fixture(scm_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let logs = LogDir::new();
+    let _guard = ShimGuard::new(&id);
+    let exe = logs.path().join("the program.exe");
+    std::fs::copy(support::current_exe_str(), &exe).expect("copy a program");
+    let command = fixture_command_with_exe(exe.to_str().expect("a UTF-8 path"), "report", &["1"]);
+    manager()
+        .install(&simple_spec(&id, command, &logs), false)
+        .expect("install");
+    std::fs::remove_file(&exe).expect("remove the program");
+
+    assert_does_not_start(&id, &format!("{} does not exist. (exit code 2)", exe.display()));
+
+    std::fs::copy(support::current_exe_str(), &exe).expect("put the program back");
+    support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", "start", &id]).expect_ok();
+}
+
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
+fn a_start_whose_cwd_is_gone_names_it(#[fixture(scm_group)] _group: &Group) {
+    let id = support::random_test_id();
+    let logs = LogDir::new();
+    let _guard = ShimGuard::new(&id);
+    let cwd = logs.path().join("work here");
+    std::fs::create_dir(&cwd).expect("make the cwd");
+    let mut fields = service_fields(simple_spec(&id, fixture_command("report", &["1"]), &logs));
+    fields.common.cwd = Some(cwd.clone());
+    let spec = ServiceSpec::new(fields).map(DaemonSpec::from).expect("a spec");
+    manager().install(&spec, false).expect("install");
+    std::fs::remove_dir(&cwd).expect("remove the cwd");
+
+    assert_does_not_start(
+        &id,
+        &format!("its `cwd` {} does not exist. (exit code 267)", cwd.display()),
+    );
+
+    std::fs::write(&cwd, "").expect("put a file there");
+    assert_does_not_start(
+        &id,
+        &format!("its `cwd` {} is not a directory. (exit code 267)", cwd.display()),
+    );
+
+    std::fs::remove_file(&cwd).expect("remove the file");
+    std::fs::create_dir(&cwd).expect("make the cwd again");
+    support::cmd::run(env!("CARGO_BIN_EXE_goetia"), &["daemon", "start", &id]).expect_ok();
 }
 
 // The host the manager registers ======================================================================================

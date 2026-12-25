@@ -17,10 +17,12 @@ fn stock_shim() -> impl goetia::shim::ShimProvider {
 
 #[cfg(not(test))]
 fn main() {
-    use goetia::cli::{ColorEnv, StdStreams, color_when};
+    use goetia::cli::{ColorEnv, StdStreams, color_when, style_notices};
 
     let args: Vec<_> = std::env::args_os().collect();
-    let mut streams = StdStreams::open(color_when(&args), &ColorEnv::from_process());
+    let (when, env) = (color_when(&args), ColorEnv::from_process());
+    style_notices(when, &env);
+    let mut streams = StdStreams::open(when, &env);
     let (out, err) = streams.split();
     let cli = match goetia::cli::parse(args, out, err) {
         Ok(cli) => cli,

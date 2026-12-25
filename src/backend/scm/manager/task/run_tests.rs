@@ -6,13 +6,14 @@ use std::io;
 use std::path::Path;
 
 use super::super::support::{
-    Machine, PATH, id, instance, instance_id, pins_in, record, records, scm, shim_writes, shim_writes_stopping,
-    snapshot_of,
+    MAY_STILL_RUN, Machine, PATH, id, instance, instance_id, pins_in, record, records, scm, shim_writes,
+    shim_writes_stopping, snapshot_of,
 };
 use super::*;
 use crate::backend::scm::manager::task::fake::{Call, Fake};
 use crate::backend::scm::runs::RunOutcome;
 use crate::backend::scm::test_support::{directory_with_a_file, task_spec};
+use crate::error::Hint;
 use crate::spec::{DaemonSpec, TaskSpec};
 
 fn named(n: u8, pid: u32) -> Started {
@@ -309,6 +310,20 @@ fn a_failed_run_is_the_calls_error_and_reads_nothing() {
     assert_eq!(fake.calls(), [Call::Run(PATH.to_owned())]);
 }
 
+/// The start was accepted, so the program may run: this must not read as a start that failed.
+#[skuld::test]
+fn an_accepted_start_that_cannot_be_read_leaves_the_run_unrecorded() {
+    let (_dir, _path, runs) = records();
+    let fake = Fake::new();
+    fake.on_run_unread(Error::os("read the instance", io::Error::other("busy")));
+
+    let failed = failure(begin(&fake, &task_spec(None), runs, Machine::new(&fake, &[])));
+
+    assert!(matches!(failed, Error::RunUnrecorded { .. }), "{failed:?}");
+    assert!(failed.report().to_string().contains("busy"), "{failed}");
+    assert_eq!(fake.calls(), [Call::Run(PATH.to_owned())]);
+}
+
 /// The run began and goetia cannot tell which it was: the run may have happened.
 #[skuld::test]
 fn a_listing_that_fails_after_the_start_leaves_the_run_unrecorded() {
@@ -480,13 +495,8 @@ fn wait_is_unrecorded_when_the_process_ended_and_no_record_exists() {
         matches!(&failed, Error::RunUnrecorded { reason, .. } if reason == UNRECORDED),
         "{failed:?}"
     );
-    assert_eq!(
-        UNRECORDED,
-        "it left no record: its program may have run and failed to record, its shim may have started no \
-         program, it may have been killed or failed to log on, or its program was still running about a second \
-         after a stop, when Windows ends the shim together with it before anything could be recorded; the \
-         task's log and the Event Log may say more"
-    );
+    assert_eq!(UNRECORDED, "it left no record, so its program may or may not have run");
+    assert_eq!(failed.hints(), [Hint::new("See the task's log and the Event Log")]);
 }
 
 #[skuld::test]
@@ -517,7 +527,7 @@ fn exited_stopped_and_incomplete_records_map_to_their_results() {
             None => {
                 let failed = waited.unwrap_err();
                 let report = failed.report().to_string();
-                assert!(report.contains("could not end the program's process tree"), "{report}");
+                assert!(report.contains(MAY_STILL_RUN), "{report}");
             }
         }
     }
@@ -618,7 +628,7 @@ fn an_unfollowed_run_returns_the_failure_that_left_it_unfollowed() {
     assert_eq!(
         failed.report().to_string(),
         format!(
-            "the run of `nightly` ended without recording its exit status: goetia could not tell which run it \
+            "the exit status of the run of `nightly` is not known: goetia could not tell which run it \
              began: failed to list the runs: {}",
             io::Error::from_raw_os_error(1722)
         )
@@ -646,7 +656,7 @@ fn a_run_whose_record_cannot_be_read_returns_the_failed_read() {
     let report = failed.report().to_string();
     assert!(
         report.starts_with(
-            "the run of `nightly` ended without recording its exit status: its record could not be read: failed to read it: "
+            "the exit status of the run of `nightly` is not known: its record could not be read: failed to read it: "
         ),
         "{report}"
     );

@@ -67,6 +67,7 @@ pub(crate) fn refuse_env_sh_resets(
                 "`env` sets `{name}`, but {task} starts through /bin/sh, which resets it, so the program \
                  would not see the value"
             ),
+            hints: Vec::new(),
             source: None,
         }),
         None => Ok(()),

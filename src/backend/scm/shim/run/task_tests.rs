@@ -406,7 +406,7 @@ fn not_the_registration_started_under() -> String {
 fn no_ending_for_this_task() -> String {
     format!(
         "the task \\Goetia\\{ID}'s registration carries no goetia ending for this task, so it is not the one \
-         this shim was started under; `goetia daemon install {ID}` registers it again: no program was started"
+         this shim was started under: no program was started. Run `goetia daemon install --force` with the manifest of `{ID}` to register it again"
     )
 }
 
@@ -624,7 +624,7 @@ fn refused_shim_opens_no_log() {
     assert_eq!(Run::default_log_holds(&calls), 0);
     assert!(
         matches!(calls.as_slice(), [ChannelCall::EventLog { severity: Severity::Error, line }]
-            if line.contains("is being, or did not finish being, installed or uninstalled")),
+            if line.contains("an install or uninstall of it is under way or did not finish")),
         "the refusal is told to the Event Log alone: {calls:?}"
     );
 }
@@ -659,15 +659,18 @@ fn shim_refused_by_the_marker_of_a_refused_change_logs_it() {
                 "goetia-shim[{ID}]: hold the run records {}: ",
                 run.records_dir().display()
             ))
-            && failures[0].contains("is being, or did not finish being, installed or uninstalled")
-            && failures[0].ends_with(": no program was started"),
+            && failures[0].ends_with(&format!(
+                "are closed to a new pin: an install or uninstall of it is under way or did not finish: no program was \
+                 started. If nothing is doing that now, run `goetia daemon install --force` with the manifest of `{ID}` or `goetia daemon uninstall \
+                 {ID}`"
+            )),
         "{failures:?}"
     );
 }
 
 /// The pin's refusal at the first step, whatever its cause, ends the shim with the OS error it met or none,
-/// and the line names the records.
-fn pin_failure_starts_no_program(run: &Run) -> u32 {
+/// and the line names the records and ends in `advice`.
+fn pin_failure_starts_no_program(run: &Run, advice: &str) -> u32 {
     let code = run.run();
 
     let failures = run.fake.take_failures();
@@ -677,7 +680,7 @@ fn pin_failure_starts_no_program(run: &Run) -> u32 {
                 "goetia-shim[{ID}]: hold the run records {}: ",
                 run.records_dir().display()
             ))
-            && failures[0].ends_with(": no program was started"),
+            && failures[0].ends_with(&format!(": no program was started{advice}")),
         "{failures:?}"
     );
     assert_eq!(run.api.calls(), vec![], "Task Scheduler was asked");
@@ -705,7 +708,7 @@ fn a_pin_that_is_denied_starts_no_program() {
     let stranger_only = Descriptor::from_sddl(&format!("D:P(A;;FA;;;{A_STRANGER})")).unwrap();
     set_dacl(&stranger_only, &run.records_dir()).unwrap();
 
-    let code = pin_failure_starts_no_program(&run);
+    let code = pin_failure_starts_no_program(&run, "");
 
     assert_eq!(code, ERROR_ACCESS_DENIED);
 }
@@ -715,7 +718,7 @@ fn a_pin_in_a_directory_that_is_gone_starts_no_program() {
     let run = Run::unread();
     std::fs::remove_dir(run.records_dir()).unwrap();
 
-    let code = pin_failure_starts_no_program(&run);
+    let code = pin_failure_starts_no_program(&run, "");
 
     assert_eq!(code, ERROR_FILE_NOT_FOUND);
 }
@@ -726,7 +729,7 @@ fn a_pin_in_a_directory_that_is_a_link_starts_no_program() {
     let target = tempfile::tempdir().unwrap();
     make_mount_point(&run.records_dir(), target.path());
 
-    let code = pin_failure_starts_no_program(&run);
+    let code = pin_failure_starts_no_program(&run, ". Uninstall the task, which removes the link");
 
     assert_eq!(code, Reported::shim_failure(None).process_exit_code() as u32);
     assert_eq!(
@@ -1239,7 +1242,14 @@ impl TaskApi for StopsDuring {
         unreachable!("task mode reads its own task only")
     }
 
-    fn run(&self, _: &TaskPath) -> crate::error::Result<crate::backend::scm::manager::task::api::Started> {
+    fn start(&self, _: &TaskPath) -> crate::error::Result<()> {
+        unreachable!("task mode reads its own task only")
+    }
+
+    fn run(
+        &self,
+        _: &TaskPath,
+    ) -> crate::error::Result<crate::error::Result<crate::backend::scm::manager::task::api::Started>> {
         unreachable!("task mode reads its own task only")
     }
 

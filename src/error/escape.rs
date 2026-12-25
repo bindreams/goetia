@@ -10,10 +10,9 @@ use std::fmt;
 use std::io;
 
 #[cfg(feature = "cli")]
-use anstyle::Style;
-
-#[cfg(feature = "cli")]
 use crate::cli::{Stream, Styling};
+#[cfg(feature = "cli")]
+use crate::message::{Message, write_notice};
 
 /// What is escaped: the controls (Cc: C0, DEL and C1), the line and paragraph separators, and the
 /// bidirectional embeddings, overrides and isolates. The rest of the format characters (ZWNJ, ZWJ,
@@ -54,7 +53,6 @@ fn write_keeping(out: &mut dyn fmt::Write, text: &str, keep_layout: bool) -> fmt
 }
 
 /// `text` as [`write_escaped`] writes it.
-#[cfg(any(feature = "cli", unix))]
 pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     write_escaped(&mut out, text).expect("writing to a String cannot fail");
@@ -63,7 +61,7 @@ pub(crate) fn escape(text: &str) -> String {
 
 /// `text` as [`write_escaped_keeping_layout`] writes it.
 #[cfg(feature = "cli")]
-fn escape_keeping_layout(text: &str) -> String {
+pub(crate) fn escape_keeping_layout(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     write_escaped_keeping_layout(&mut out, text).expect("writing to a String cannot fail");
     out
@@ -89,17 +87,12 @@ impl<'a> EscapedStream<'a> {
         Stream::new(inner, styling).into()
     }
 
-    /// Writes `lead`, in `style` on a styled stream, and `rest` after it, both escaped, in one write of the inner
-    /// stream. A tail held for the next write is written before them, as when the stream is dropped.
-    pub(crate) fn write_led(&mut self, style: Style, lead: &str, rest: &str) -> io::Result<()> {
+    /// Writes `message`, which is escaped already, with one write of the inner stream: in colour on a styled one. A tail
+    /// held for the next write is written before it, as when the stream is dropped.
+    pub(crate) fn write_message(&mut self, message: &Message) -> io::Result<()> {
         self.settle()?;
-        let (on, off) = match self.inner.styling() {
-            Styling::Plain => (String::new(), String::new()),
-            Styling::Styled => (style.render().to_string(), style.render_reset().to_string()),
-        };
-        let (lead, rest) = (escape_keeping_layout(lead), escape_keeping_layout(rest));
-        let line = format!("{on}{lead}{off}{rest}");
-        self.inner.writer.write_all(line.as_bytes())
+        let styling = self.inner.styling();
+        write_notice(&mut *self.inner.writer, styling, message)
     }
 
     /// Writes `rest`, holding what only the next write can decide.

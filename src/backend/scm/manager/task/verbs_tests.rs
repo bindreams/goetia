@@ -7,13 +7,12 @@ use std::time::Duration;
 use windows::Win32::Foundation::SCHED_E_TASK_NOT_RUNNING;
 
 use super::super::support::{
-    Denied, Machine, PATH, id, instance, instance_id, linked_records, pins_in, record, records, scm, shim_writes,
-    snapshot_of,
+    Denied, MAY_STILL_RUN, Machine, PATH, id, instance, instance_id, linked_records, pins_in, record, records, scm,
+    shim_writes, snapshot_of,
 };
 use super::*;
 use crate::backend::Backend;
 use crate::backend::scm::manager::WindowsSnapshot;
-use crate::backend::scm::manager::task::api::Started;
 use crate::backend::scm::manager::task::fake::{Call, Fake};
 use crate::backend::scm::runs::MarkerCheck;
 use crate::backend::scm::runs::RunOutcome;
@@ -78,7 +77,7 @@ fn stop_sends_the_stop_then_waits_for_the_process_and_reports_an_incomplete_reco
     let failed = stopped(&fake, &mut machine, &runs, Budget::Unbounded).unwrap_err();
 
     let report = failed.report().to_string();
-    assert!(report.contains("could not end the program's process tree"), "{report}");
+    assert!(report.contains(MAY_STILL_RUN), "{report}");
     assert_eq!(
         fake.calls(),
         [instances_call(), instances_call(), instances_call(), stop_call(1)]
@@ -281,7 +280,7 @@ fn a_later_runs_write_does_not_prune_an_earlier_runs_incomplete_stop_before_it_i
     let failed = stopped(&fake, &mut machine, &runs, Budget::Unbounded).unwrap_err();
 
     let report = failed.report().to_string();
-    assert!(report.contains("could not end the program's process tree"), "{report}");
+    assert!(report.contains(MAY_STILL_RUN), "{report}");
     fake.finish();
 }
 
@@ -350,7 +349,7 @@ fn a_stop_while_the_records_are_being_removed_fails_and_says_so() {
     let failed = during.expect("the removal waited").unwrap_err();
     let report = failed.report().to_string();
     assert!(
-        report.contains("`nightly` is being, or did not finish being, installed or uninstalled"),
+        report.contains("the run records of `nightly` are closed to a new pin: an install or uninstall of it is under way or did not finish"),
         "{report}"
     );
     assert!(!fake.calls().iter().any(|call| matches!(call, Call::Stop(..))));
@@ -752,35 +751,15 @@ fn kill_of_an_idle_task_is_not_running() {
 
 // Start ===============================================================================================================
 
-/// `start` is `Run` and returns: never `RunEx` with `TASK_RUN_IGNORE_CONSTRAINTS` (the boundary has no
-/// such call), and nothing is read first or after.
+/// Unlike `run`, `start` does not wait for the run to begin, and reads nothing before or after asking.
 #[skuld::test]
-fn start_calls_run_and_never_run_ex_with_ignore_constraints() {
+fn start_asks_for_a_start_and_follows_nothing() {
     let fake = Fake::new();
-    fake.on_run(Ok(Started {
-        id: instance_id(1),
-        pid: Some(4242),
-    }));
+    fake.on_start(Ok(()));
 
     scm(&fake).task_start(&id()).unwrap();
 
-    assert_eq!(fake.calls(), [Call::Run(PATH.to_owned())]);
-    fake.finish();
-}
-
-/// A task that was ignored (a live run, `IgnoreNew`) answers a `Run` with a GUID and no pid: a start
-/// that was accepted.
-#[skuld::test]
-fn a_start_that_started_nothing_is_still_a_start_that_was_accepted() {
-    let fake = Fake::new();
-    fake.on_run(Ok(Started {
-        id: instance_id(1),
-        pid: None,
-    }));
-
-    scm(&fake).task_start(&id()).unwrap();
-
-    assert_eq!(fake.calls(), [Call::Run(PATH.to_owned())]);
+    assert_eq!(fake.calls(), [Call::Start(PATH.to_owned())]);
     fake.finish();
 }
 
@@ -793,10 +772,7 @@ fn restart_stops_then_starts_and_starts_when_an_ended_instance_is_still_listed()
     // The entry is listed and its process is not there: no process has this pid.
     fake.on_instances(one(NO_SUCH_PID))
         .on_instances(one(NO_SUCH_PID))
-        .on_run(Ok(Started {
-            id: instance_id(2),
-            pid: Some(5252),
-        }));
+        .on_start(Ok(()));
     let manager = scm(&fake);
     let task = || WindowsSnapshot::Task(snapshot_of(&task_spec(None), false));
 
@@ -806,7 +782,7 @@ fn restart_stops_then_starts_and_starts_when_an_ended_instance_is_still_listed()
 
     assert_eq!(
         fake.calls(),
-        [instances_call(), instances_call(), Call::Run(PATH.to_owned())]
+        [instances_call(), instances_call(), Call::Start(PATH.to_owned())]
     );
     fake.finish();
 }

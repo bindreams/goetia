@@ -1,9 +1,11 @@
 //! The real Task Scheduler behind [`Com`]. Every test that registers real tasks is in the `scm` group
 //! and runs on CI; they hold the machine-wide install lock, as every verb that registers or removes a
 //! task does: the tests of one binary run as separate processes, and the folder `\Goetia` is created
-//! and removed with its tasks. The tests that take no group (`unless_gone`, `unless_ended`) touch nothing.
+//! and removed with its tasks. The tests that take no group (`unless_gone`, `unless_ended`,
+//! `steady`, `started_pid`) touch nothing.
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, SCHED_E_TASK_NOT_RUNNING, WIN32_ERROR};
+use windows::Win32::System::TaskScheduler::{TASK_STATE_READY, TASK_STATE_RUNNING};
 
 use super::*;
 use crate::backend::scm::manager::task::cleanup::remove_task;
@@ -217,7 +219,7 @@ fn a_run_is_listed_and_a_stop_ends_it(#[fixture(scm_group)] _group: &Group) {
     Com.register(&path, &xml(3600, "runs", ""), &system(), None, false)
         .unwrap();
 
-    let started = Com.run(&path).unwrap();
+    let started = Com.run(&path).unwrap().unwrap();
 
     let listed = Com.instances(&path).unwrap();
     assert!(
@@ -234,6 +236,90 @@ fn a_run_is_listed_and_a_stop_ends_it(#[fixture(scm_group)] _group: &Group) {
     Com.stop(&path, &started.id).unwrap();
 
     process.wait().expect("wait for the run's process");
+}
+
+/// Disables `path` on drop, which ends a queued run: a run that began as the guards end the one before it would outlive
+/// the test.
+struct DisableGuard<'a>(&'a TaskPath);
+
+impl Drop for DisableGuard<'_> {
+    fn drop(&mut self) {
+        let _ = Com.set_enabled(self.0, false);
+    }
+}
+
+/// Registers a task of an hour whose starts queue behind the run that is alive, and starts that run: from here on a
+/// start is queued until it ends.
+fn begin_the_run_others_queue_behind(path: &TaskPath) -> Started {
+    let queues = xml(3600, "runs", "").replace(
+        "<Enabled>",
+        "<MultipleInstancesPolicy>Queue</MultipleInstancesPolicy><Enabled>",
+    );
+    Com.register(path, &queues, &system(), None, false).unwrap();
+    Com.run(path).unwrap().unwrap()
+}
+
+#[skuld::test]
+fn a_run_queued_by_task_scheduler_is_waited_for_and_named(#[fixture(scm_group)] _group: &Group) {
+    let _lock = InstallLock::acquire().unwrap();
+    let (_guard, path) = TaskGuard::new("goetia-com-queued-runs");
+    let _stop = StopGuard(&path);
+    let _disable = DisableGuard(&path);
+    let first = begin_the_run_others_queue_behind(&path);
+
+    let second = Com
+        .request_run(&path, |instance| {
+            // SAFETY: a call on a live interface.
+            assert_eq!(unsafe { instance.State() }.unwrap(), TASK_STATE_QUEUED);
+            Com.stop(&path, &first.id).unwrap();
+            started(instance)
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_ne!(second.id, first.id);
+    let listed = Com.instances(&path).unwrap();
+    assert!(
+        listed.iter().any(|i| i.id == second.id && Some(i.pid) == second.pid),
+        "{listed:?} lacks {second:?}"
+    );
+}
+
+#[skuld::test]
+fn a_queued_run_that_a_disable_ends_is_named_and_has_no_pid(#[fixture(scm_group)] _group: &Group) {
+    let _lock = InstallLock::acquire().unwrap();
+    let (_guard, path) = TaskGuard::new("goetia-com-queued-ends");
+    let _stop = StopGuard(&path);
+    let _disable = DisableGuard(&path);
+    let first = begin_the_run_others_queue_behind(&path);
+
+    let second = Com
+        .request_run(&path, |instance| {
+            // SAFETY: a call on a live interface.
+            assert_eq!(unsafe { instance.State() }.unwrap(), TASK_STATE_QUEUED);
+            Com.set_enabled(&path, false).unwrap();
+            started(instance)
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.pid, None);
+}
+
+/// The run before it is alive for an hour, so a start that waited for its own run would not return.
+#[skuld::test]
+fn a_start_returns_while_its_run_is_queued(#[fixture(scm_group)] _group: &Group) {
+    let _lock = InstallLock::acquire().unwrap();
+    let (_guard, path) = TaskGuard::new("goetia-com-queued-start");
+    let _stop = StopGuard(&path);
+    let _disable = DisableGuard(&path);
+    let first = begin_the_run_others_queue_behind(&path);
+
+    Com.start(&path).unwrap();
+
+    let listed = Com.instances(&path).unwrap();
+    assert_eq!(listed.iter().map(|i| i.id).collect::<Vec<_>>(), [first.id]);
 }
 
 fn error_of(code: WIN32_ERROR) -> windows::core::Error {
@@ -309,17 +395,170 @@ fn a_listed_instance_with_no_guid_is_a_failed_read() {
     assert!(matches!(failed, Err(Error::Os { .. })), "{failed:?}");
 }
 
+/// What [`steady`] makes of `reads`, one for each read, and how many of them it did not ask for.
+fn steady_over(reads: Vec<windows::core::Result<TaskInfo>>) -> (windows::core::Result<TaskInfo>, usize) {
+    let mut reads = reads.into_iter();
+    let info = steady(|| reads.next().expect("a stated read"));
+    (info, reads.count())
+}
+
+/// What a task says after a run that exited with 31.
+fn ended() -> TaskInfo {
+    TaskInfo {
+        last_run: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(2_000)),
+        state: TASK_STATE_READY,
+        last_result: 31,
+        next_run: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000)),
+    }
+}
+
+/// What a task says for a moment as such a run ends.
+fn ending() -> TaskInfo {
+    TaskInfo {
+        state: TASK_STATE_RUNNING,
+        last_result: 0,
+        ..ended()
+    }
+}
+
+/// The first read is of two moments; the second and the third agree.
+#[skuld::test]
+fn a_task_that_changes_while_it_is_read_is_read_again_until_two_reads_agree() {
+    let torn = [
+        (
+            "the last run",
+            TaskInfo {
+                last_run: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_999)),
+                ..ended()
+            },
+        ),
+        (
+            "the state",
+            TaskInfo {
+                state: TASK_STATE_RUNNING,
+                ..ended()
+            },
+        ),
+        (
+            "the result",
+            TaskInfo {
+                last_result: 0,
+                ..ended()
+            },
+        ),
+    ];
+    for (changed, first) in torn {
+        let (info, unread) = steady_over(vec![Ok(first), Ok(ended()), Ok(ended())]);
+
+        assert_eq!((info.unwrap(), unread), (ended(), 0), "{changed} changed");
+    }
+}
+
+/// Task Scheduler draws the next run of a trigger with a random delay anew on every read.
+#[skuld::test]
+fn a_next_run_that_differs_between_two_reads_is_no_change_and_the_newer_one_is_given() {
+    let later = TaskInfo {
+        next_run: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_001)),
+        ..ended()
+    };
+
+    let (info, unread) = steady_over(vec![Ok(ended()), Ok(later.clone())]);
+
+    assert_eq!((info.unwrap(), unread), (later, 0));
+}
+
+/// A run in flight is an answer: nothing waits for it to end.
+#[skuld::test]
+fn a_task_that_does_not_change_is_read_twice() {
+    let (info, unread) = steady_over(vec![Ok(ending()), Ok(ending())]);
+
+    assert_eq!((info.unwrap(), unread), (ending(), 0));
+}
+
+/// Only two reads in a row are of one moment.
+#[skuld::test]
+fn a_read_that_equals_one_before_the_last_is_not_the_answer() {
+    let (info, unread) = steady_over(vec![Ok(ending()), Ok(ended()), Ok(ending()), Ok(ending())]);
+
+    assert_eq!((info.unwrap(), unread), (ending(), 0));
+}
+
+#[skuld::test]
+fn a_read_of_the_runs_that_fails_fails() {
+    let denied = || error_of(ERROR_ACCESS_DENIED);
+
+    for reads in [vec![Err(denied())], vec![Ok(ended()), Err(denied())]] {
+        let (info, unread) = steady_over(reads);
+
+        assert_eq!((info.unwrap_err().code(), unread), (denied().code(), 0));
+    }
+}
+
+fn not_running() -> windows::core::Error {
+    windows::core::Error::from(SCHED_E_TASK_NOT_RUNNING)
+}
+
+/// What [`started_pid`] makes of an instance that gives these `states`, one for each read of it, whose refreshes
+/// answer `refreshes`, and whose pid reads as `pid` once it is read. A read with no stated answer fails the test, and
+/// so does a stated state or refresh that was not read.
+fn started_from(
+    states: Vec<windows::core::Result<TASK_STATE>>,
+    refreshes: Vec<windows::core::Result<()>>,
+    pid: Option<windows::core::Result<u32>>,
+) -> windows::core::Result<Option<u32>> {
+    let (mut states, mut refreshes) = (states.into_iter(), refreshes.into_iter());
+    let started = started_pid(
+        || states.next().expect("a stated state"),
+        || refreshes.next().expect("a stated refresh"),
+        || pid.expect("a stated pid"),
+    );
+    assert_eq!(
+        (states.count(), refreshes.count()),
+        (0, 0),
+        "answers that were not read"
+    );
+    started
+}
+
 // M7: a `Run` that started nothing (an action that cannot start) returns a GUID and no process: a pid of
-// 0, or a read of it that says the instance is not running.
+// 0, or a read that says the instance is not running.
 #[skuld::test]
 fn a_run_that_started_nothing_has_no_pid() {
-    assert_eq!(started_pid(Ok(0)).unwrap(), None);
-    assert_eq!(
-        started_pid(Err(windows::core::Error::from(SCHED_E_TASK_NOT_RUNNING))).unwrap(),
-        None
-    );
-    assert_eq!(started_pid(Ok(4242)).unwrap(), Some(4242));
-    assert!(started_pid(Err(error_of(ERROR_ACCESS_DENIED))).is_err());
+    let running = || vec![Ok(TASK_STATE_RUNNING)];
+
+    assert_eq!(started_from(running(), vec![], Some(Ok(0))).unwrap(), None);
+    assert_eq!(started_from(running(), vec![], Some(Err(not_running()))).unwrap(), None);
+    assert_eq!(started_from(vec![Err(not_running())], vec![], None).unwrap(), None);
+    assert_eq!(started_from(running(), vec![], Some(Ok(4242))).unwrap(), Some(4242));
+}
+
+#[skuld::test]
+fn a_run_that_was_queued_when_run_returned_has_the_pid_it_began_with() {
+    let states = vec![Ok(TASK_STATE_QUEUED), Ok(TASK_STATE_QUEUED), Ok(TASK_STATE_RUNNING)];
+
+    let started = started_from(states, vec![Ok(()), Ok(())], Some(Ok(4242)));
+
+    assert_eq!(started.unwrap(), Some(4242));
+}
+
+#[skuld::test]
+fn a_queued_run_that_never_began_or_has_ended_has_no_pid() {
+    let started = started_from(vec![Ok(TASK_STATE_QUEUED)], vec![Err(not_running())], None);
+
+    assert_eq!(started.unwrap(), None);
+}
+
+#[skuld::test]
+fn a_read_of_the_started_instance_that_fails_for_another_reason_fails() {
+    let denied = || error_of(ERROR_ACCESS_DENIED);
+
+    for failed in [
+        started_from(vec![Err(denied())], vec![], None),
+        started_from(vec![Ok(TASK_STATE_QUEUED)], vec![Err(denied())], None),
+        started_from(vec![Ok(TASK_STATE_RUNNING)], vec![], Some(Err(denied()))),
+    ] {
+        assert_eq!(failed.unwrap_err().code(), denied().code());
+    }
 }
 
 #[skuld::test]
@@ -482,6 +721,7 @@ fn a_query_of_a_missing_task_is_not_installed(#[fixture(scm_group)] _group: &Gro
     for result in [
         Com.instances(&path).map(drop),
         Com.info(&path).map(drop),
+        Com.start(&path),
         Com.run(&path).map(drop),
     ] {
         assert!(matches!(result, Err(Error::NotInstalled { .. })), "{result:?}");

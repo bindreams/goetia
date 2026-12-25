@@ -40,21 +40,21 @@ fn at(minute: u8, hour: u8) -> Entry {
 
 fn february_29(field: &str, text: &str) -> String {
     format!(
-        "daemon `{ID}`: schedule {field} field: launchd has no year, so it cannot run on 29 February only in leap \
+        "`{ID}`: schedule {field} field: launchd has no year, so it cannot run on 29 February only in leap \
          years, and `{text}` includes it"
     )
 }
 
 fn weekday_under_month(text: &str) -> String {
     format!(
-        "daemon `{ID}`: schedule day-of-week field: launchd ignores the month in an entry that names a weekday, so it \
+        "`{ID}`: schedule day-of-week field: launchd ignores the month in an entry that names a weekday, so it \
          cannot limit a weekday schedule to some months, and `{text}` does"
     )
 }
 
 fn either_or(text: &str) -> String {
     format!(
-        "daemon `{ID}`: launchd matches a day of the month and a day of the week as either-or, so it cannot hold \
+        "`{ID}`: launchd matches a day of the month and a day of the week as either-or, so it cannot hold \
          `{text}`: one of its day fields starts with `*` (both must match) while both day fields are restricted; use \
          `*` for one of the two"
     )

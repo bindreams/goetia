@@ -293,8 +293,7 @@ fn a_timeout_a_manifest_could_not_write_is_a_defect_wherever_it_came_from() {
 }
 
 /// The one rule for how long a stop can take: the `timeout` and the teardown margin, and none where there is no
-/// timeout. A `kill` ends the daemon at once, so it takes the margin alone; `wm-close` asks nothing yet but is
-/// given what a stop that asks is, so that it needs no change when it does.
+/// timeout. A `kill` ends the daemon at once, so it takes the margin alone.
 #[skuld::test]
 fn a_stops_longest_wait_is_its_timeout_and_the_teardown_margin() {
     let secs = Duration::from_secs;

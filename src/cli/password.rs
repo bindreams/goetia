@@ -19,7 +19,8 @@ use super::password_line::{failed, read_password};
 use crate::backend::scm::manager::{PasswordPrompt, PasswordRequest};
 use crate::backend::scm::win32::win32_status;
 use crate::console_mode::{mode, set_mode};
-use crate::error::{PromptError, escape};
+use crate::error::{Pieces, PromptError, escape};
+use crate::message::{Label, Message, notice};
 
 /// What the command has to ask on ([`Console::of`]).
 pub(crate) fn console() -> Console {
@@ -95,10 +96,12 @@ impl Drop for RawMode<'_> {
     fn drop(&mut self) {
         if let Err(e) = set_mode(self.keys, self.was) {
             // The ask's outcome stands, and a drop has nobody else to tell.
-            let _ = writeln!(
-                io::stderr(),
-                "warning: the console's input mode could not be put back, so it may not echo what you type: {e}"
-            );
+            notice(&Message::of(
+                Label::Warning,
+                &Pieces::new()
+                    .text("the console's input mode could not be put back, so it may not echo what you type: ")
+                    .cause(&e),
+            ));
         }
     }
 }

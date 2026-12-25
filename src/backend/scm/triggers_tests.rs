@@ -367,9 +367,7 @@ fn more_than_48_triggers_is_refused_naming_the_limit() {
     for text in ["1,2,4,8,16 * * * *", "0-10,30 * * * *"] {
         assert_eq!(
             refusal(text),
-            format!(
-                "daemon `{ID}`: schedule `{text}` compiles to 72 Task Scheduler triggers, and a task holds at most 48"
-            )
+            format!("`{ID}`: schedule `{text}` compiles to 72 Task Scheduler triggers, and a task holds at most 48")
         );
     }
 }
@@ -380,7 +378,7 @@ fn an_and_of_two_restricted_day_fields_is_refused() {
     assert_eq!(
         refusal(text),
         format!(
-            "daemon `{ID}`: Task Scheduler matches a day of the month and a day of the week as either-or, so it \
+            "`{ID}`: Task Scheduler matches a day of the month and a day of the week as either-or, so it \
              cannot hold `{text}`: one of its day fields starts with `*` (both must match) while both day fields \
              are restricted; use `*` for one of the two"
         )
@@ -401,7 +399,7 @@ fn an_either_or_of_two_restricted_day_fields_is_refused_naming_the_limit() {
         assert_eq!(
             refusal(text),
             format!(
-                "daemon `{ID}`: schedule `{text}` matches a day of the month or a day of the week, and on a date \
+                "`{ID}`: schedule `{text}` matches a day of the month or a day of the week, and on a date \
                  both name Task Scheduler would start the task from two triggers at one instant, which `IgnoreNew` \
                  does not reliably make one run; a task cannot hold a schedule whose day fields are both restricted: \
                  use `*` for one of the two"

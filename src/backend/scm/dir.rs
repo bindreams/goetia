@@ -37,16 +37,17 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile, RtlDosPathNameToNtPathName_U_WithStatus,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_MORE_FILES, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_OBJECT_NAME_INVALID,
-    STATUS_REPARSE_POINT_NOT_RESOLVED, UNICODE_STRING,
+    ERROR_NO_MORE_FILES, HANDLE, NO_ERROR, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+    STATUS_OBJECT_NAME_INVALID, STATUS_REPARSE_POINT_NOT_RESOLVED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileDispositionInfoEx,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_TYPE_DISK,
+    FILE_TYPE_UNKNOWN, FileDispositionInfoEx, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE,
+    SetFileInformationByHandle, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::RtlFreeUnicodeString;
@@ -119,6 +120,18 @@ impl Dir {
     /// it points to. For the removal, which deletes a link, and for asking whether there is anything.
     pub(super) fn open_even_if_link(path: &Path) -> io::Result<Dir> {
         Self::open_with(path, ACCESS)
+    }
+
+    /// Opens the directory `path`, following links, for [`open_in`](Dir::open_in) alone. Asked for as a directory, so
+    /// that a pipe at `path` is not opened; the directory of a device that has one (the pipes' own) is refused.
+    pub(super) fn open_followed(path: &Path) -> io::Result<Dir> {
+        let file = open_directory(path, FILE_READ_ATTRIBUTES)?;
+        require_file_system(&file, path)?;
+        Ok(Dir {
+            file,
+            path: path.to_path_buf(),
+            link: false,
+        })
     }
 
     fn open_with(path: &Path, access: u32) -> io::Result<Dir> {
@@ -339,7 +352,7 @@ impl ParentDir {
     /// [`Error::FolderNotAsJudged`]. One [`Unjudged`](Judged::Unjudged) is the directory its path leads to, links
     /// included. The handle asks for [`MAKE_IN`] alone.
     pub(in crate::backend::scm) fn open_judged(path: &Path, judged: &Judged) -> crate::error::Result<ParentDir> {
-        let file = open_to_make(path).map_err(|e| Error::os_at("open", path, e))?;
+        let file = open_directory(path, MAKE_IN).map_err(|e| Error::os_at("open", path, e))?;
         let opened = match judged {
             Judged::At(at) => {
                 let final_at = final_path(&file).map_err(|e| Error::os_at("read the final path of", path, e))?;
@@ -426,10 +439,30 @@ impl ParentDir {
     }
 }
 
-/// Opens the directory `path`, following links, for [`MAKE_IN`] alone, shared for everything. A file is
-/// `NotADirectory`, in Windows' words.
-fn open_to_make(path: &Path) -> io::Result<File> {
-    open_for_alone(path, MAKE_IN, FILE_DIRECTORY_FILE)
+/// Refuses `file`, open on the directory `path`, unless a file system has it.
+fn require_file_system(file: &File, path: &Path) -> io::Result<()> {
+    // SAFETY: a live handle.
+    let kind = unsafe { GetFileType(file.as_raw_handle() as HANDLE) };
+    if kind == FILE_TYPE_UNKNOWN {
+        // Also what a failed query answers. One that did not fail leaves `NO_ERROR`.
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() != Some(NO_ERROR as i32) {
+            return Err(e);
+        }
+    }
+    if kind != FILE_TYPE_DISK {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("{} is not a folder of a file system", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// Opens the directory `path`, following links, for `access` alone, shared for everything. A file is `NotADirectory`,
+/// in Windows' words.
+fn open_directory(path: &Path, access: u32) -> io::Result<File> {
+    open_for_alone(path, access, FILE_DIRECTORY_FILE)
 }
 
 /// The access and the `NtCreateFile` options of an open that reads an object's owner, permissions and type.

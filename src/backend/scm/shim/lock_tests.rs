@@ -7,6 +7,7 @@ use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Threading::MUTEX_MODIFY_STATE;
 
 use super::*;
+use crate::message::Styling;
 use crate::testing::groups::{Group, scm_group};
 
 /// Carried by every test that takes the machine-wide lock `Global\goetia-shim`, which wait for each
@@ -33,8 +34,7 @@ fn a_lock_the_token_cannot_own_is_a_need_for_elevation() {
     assert!(matches!(error, Error::ElevationRequired { .. }), "{error:?}");
     assert_eq!(
         error.to_string(),
-        "creating or opening the install lock `Global\\goetia-shim` requires elevation (root/Administrator): re-run \
-         as root or Administrator"
+        "creating or opening the install lock `Global\\goetia-shim` needs root or Administrator rights"
     );
     assert!(!error.is_indeterminate());
 }
@@ -61,15 +61,13 @@ fn a_denied_administrator_is_told_only_what_is_known() {
 
     assert_eq!(
         readable.to_string(),
-        "access to the install lock `Global\\goetia-shim`, which is owned by EVE\\eve, was denied to a token with \
-         Administrators enabled: either the lock's permissions or the token's integrity level or privileges refuse \
-         it. If the lock is someone else's, close every handle to it, by ending the processes that have it open"
+        "the install lock `Global\\goetia-shim`, owned by EVE\\eve, could not be opened, although goetia has \
+         Administrator rights: the lock's permissions, or this process's integrity level or privileges, refuse it"
     );
     assert_eq!(
         unreadable.to_string(),
-        "access to the install lock `Global\\goetia-shim` was denied to a token with Administrators enabled, and its \
-         owner could not be read: either the lock's permissions or the token's integrity level or privileges refuse \
-         it. If the lock is someone else's, close every handle to it, by ending the processes that have it open"
+        "the install lock `Global\\goetia-shim` could not be opened, although goetia has Administrator rights: the \
+         lock's permissions, or this process's integrity level or privileges, refuse it. Its owner could not be read"
     );
 }
 
@@ -145,34 +143,14 @@ fn open_lock() -> OwnedHandle {
     unsafe { OwnedHandle::from_raw_handle(raw) }
 }
 
-/// The note names the lock and says the command waits for its release: nothing of who holds it, which
+/// The notice names the lock and says the command waits for its release: nothing of who holds it, which
 /// the waiter does not know.
 #[skuld::test]
-fn the_note_names_the_lock_and_claims_no_holder() {
-    let mut out = Vec::new();
-
-    say_waiting(&mut out);
-
+fn the_notice_names_the_lock_and_claims_no_holder() {
     assert_eq!(
-        String::from_utf8(out).unwrap(),
-        "waiting for the install lock `Global\\goetia-shim` to be released\n"
+        waiting_notice().compose(Styling::Plain),
+        "[INFO] Waiting for the install lock `Global\\goetia-shim` to be released.\n"
     );
-}
-
-/// A write to the given writer that fails (a closed or broken pipe) is ignored; `eprintln!` would panic.
-#[skuld::test]
-fn a_note_that_cannot_be_written_is_dropped() {
-    struct Broken;
-    impl Write for Broken {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::Error::from(io::ErrorKind::BrokenPipe))
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Err(io::Error::from(io::ErrorKind::BrokenPipe))
-        }
-    }
-
-    say_waiting(&mut Broken);
 }
 
 /// A mutex of the test's own, with no name and so no system state: [`take`] is the lock's wait, whichever

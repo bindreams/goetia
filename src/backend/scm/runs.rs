@@ -1,4 +1,4 @@
-//! The record the shim writes for each run of a task, and that `run` and status read.
+//! The record the shim writes for each run of a task, and that `run` and `stop` read.
 //!
 //! One file per run, `<ProgramData>\Goetia\runs\<id>\<instance>.json`, named by the 32 hex digits of
 //! the instance GUID Task Scheduler gave the run. It is written to `<instance>.json.tmp` and renamed to its
@@ -71,7 +71,7 @@ use super::folder::{
 };
 use super::shim::acl::{Descriptor, FolderCheck, Judged};
 use super::sid::{Sid, distinct};
-use crate::error::{Error, OwnFolderKind, Result};
+use crate::error::{Error, Hint, OwnFolderKind, Result, advised, force_install};
 use crate::spec::Id;
 
 use super::instance::InstanceId;
@@ -140,13 +140,15 @@ struct StoredStopping {
     pin: String,
 }
 
-/// What a refusal says when the removal's marker stands: an install or an uninstall of `id` is running or did not
-/// finish, and only those two finish it. One text for every refusal the marker causes.
-pub(crate) fn unfinished_change(id: &str) -> String {
-    format!(
-        "`{id}` is being, or did not finish being, installed or uninstalled; if nothing is doing that now, run the \
-         install again with `--force`, or run `goetia daemon uninstall {id}`"
-    )
+/// Follows the task's name in every refusal the removal's marker causes; [`finish_change`] is its hint.
+pub(crate) const UNFINISHED_CHANGE: &str = "an install or uninstall of it is under way or did not finish";
+
+/// The hint of [`UNFINISHED_CHANGE`]: only an install or an uninstall of `id` finishes it.
+pub(crate) fn finish_change(id: &str) -> Hint<'static> {
+    Hint::new(format!(
+        "If nothing is doing that now, run {} or `goetia daemon uninstall {id}`",
+        force_install(id)
+    ))
 }
 
 /// The directory of one task's records.
@@ -606,7 +608,7 @@ impl Runs {
     /// and drops the pin. The marker is beside the directory and goes after it, so no pin is accepted at
     /// any point of the delete; one about to be refused can be in the directory for a moment, and is waited
     /// for as any is. A pin that finds the marker is refused with an [`io::ErrorKind::ResourceBusy`]
-    /// error ([`unfinished_change`]).
+    /// error ([`UNFINISHED_CHANGE`]).
     pub(crate) fn hold(&self) -> io::Result<Pin> {
         self.hold_with(MarkerCheck::Refuse)
     }
@@ -629,13 +631,13 @@ impl Runs {
             MarkerCheck::Ignore => Ok(false),
         };
         if matches!(removing, Ok(true)) {
-            return Err(io::Error::new(
+            return Err(advised(
                 io::ErrorKind::ResourceBusy,
                 format!(
-                    "the run records of `{}` are closed to a new pin: {}",
-                    self.id,
-                    unfinished_change(&self.id)
+                    "the run records of `{}` are closed to a new pin: {UNFINISHED_CHANGE}",
+                    self.id
                 ),
+                finish_change(&self.id),
             ));
         }
         let file = made?;
@@ -954,13 +956,13 @@ impl Runs {
 /// reader sees a whole file or none. The rename is refused if `to` exists ([`files::rename_to`]). A failure
 /// removes the temp, best effort: one that stays is pruned by a later write, and a failure to remove it that is no
 /// handle's hold is in the error ([`after_cleanup`]).
+///
+/// It is not flushed to the disk: Windows ends a stopped run's shim after a second, and a flush can take longer. The
+/// file outlives the shim without one, and nobody reads the record of a run from before the machine last started.
 fn put(dir: &Dir, temp: &OsStr, to: &OsStr, stored: &impl Serialize) -> io::Result<()> {
     let body = serde_json::to_vec(stored).map_err(io::Error::other)?;
     let mut file = files::create_temp(dir, temp)?;
-    let landed = file
-        .write_all(&body)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| files::rename_to(dir, &file, to));
+    let landed = file.write_all(&body).and_then(|()| files::rename_to(dir, &file, to));
     drop(file);
     landed.map_err(|failed| after_cleanup(failed, temp, files::delete(dir, temp)))
 }

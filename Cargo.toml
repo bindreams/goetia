@@ -67,7 +67,7 @@ default = ["cli"]
 # CLI-only deps (clap and output formatting) are optional behind this feature, so
 # `goetia = { version = "0.1", default-features = false }` stays a clean
 # library dependency (see the design spec's crate table, §1).
-cli = ["dep:anstyle", "dep:clap", "dep:jiff"]
+cli = ["dep:clap", "dep:jiff"]
 # Set only by a build that embeds the stock shim (`goetia::embed_shim!()` is `Some` under it). The
 # release workflow turns it on for the `goetia` binary, whose `stock_shim()` then embeds it rather
 # than reading `goetia-shim.exe` beside it; the library never reads it.
@@ -77,8 +77,8 @@ goetia-shim = []
 testing = ["dep:skuld"]
 
 [dependencies]
-# Label styles on stderr (`cli::support`); clap's `Styles` is built from this crate's `Style`.
-anstyle = { version = "1.0.14", optional = true }
+# Label styles on stderr (`message`), which the library writes too; clap's `Styles` is built from this crate's `Style`.
+anstyle = "1.0.14"
 base64 = "0.23"
 clap = { version = "4.6.6", features = ["derive"], optional = true }
 # The shim's process-tree containment, spawn, and waiting: `.contain()` is a
@@ -88,7 +88,7 @@ clap = { version = "4.6.6", features = ["derive"], optional = true }
 # `daemon start --timeout` waits on: `Child::wait_deadline` bounds the wait, `Child::kill` and
 # `Child::send_kill_tree` end the child and its tree on expiry, `Child::wait` observes its exit (the drop or
 # `Child::detach` reaps it), and dropping the `Child` tears its contained tree down. 0.x with an explicitly unstable API.
-cosca = "0.10"
+cosca = "0.11"
 # `backend::bounded::collect`'s reader channel: `Receiver::len()` is a
 # race-free snapshot of what is already queued, which is what lets `collect`
 # stop exactly at the deadline instead of draining however long a reader
@@ -132,7 +132,8 @@ libc = "0.2"
 # "that component is a symlink" and nothing else. Also unconditional, and the
 # same version the launchd backend already takes. `dir` and `user` are for `backend::created_dirs`, which
 # reads a directory it made through its descriptor and names the account that can write a log directory.
-nix = { version = "0.32", features = ["fs", "dir", "user"] }
+# `poll` is for `journalctl`'s output, which a start reads until its deadline.
+nix = { version = "0.32", features = ["fs", "dir", "user", "poll"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Unconditional (not behind the `cli` feature): the launchd backend itself
@@ -226,6 +227,10 @@ libsearch-guard.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dev-dependencies]
+# The window of the daemon that a `send-signal: wm-close` stop asks to close.
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [[test]]
 name = "binary_hardening"

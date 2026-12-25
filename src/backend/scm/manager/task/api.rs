@@ -9,13 +9,14 @@
 use std::time::SystemTime;
 
 use windows::Win32::Foundation::{SCHED_E_TASK_DISABLED, SCHED_E_TASK_NOT_RUNNING, SYSTEMTIME};
+use windows::Win32::System::TaskScheduler::TASK_STATE;
 use windows::Win32::System::Time::TIME_ZONE_INFORMATION;
 use windows::Win32::System::Variant::VariantTimeToSystemTime;
 use windows::core::HRESULT;
 
 use super::clock::local_to_system_in;
 use crate::backend::scm::instance::{InstanceId, Principal, TaskPath};
-use crate::backend::scm::runs::unfinished_change;
+use crate::backend::scm::runs::{UNFINISHED_CHANGE, finish_change};
 use crate::error::{Error, Result, find};
 
 /// One run of a task that Task Scheduler lists. A listing is not proof the run is alive: the entry
@@ -40,12 +41,23 @@ pub(crate) struct Registered {
     pub enabled: Option<bool>,
 }
 
-/// Task Scheduler's own record of a task's runs.
+/// Task Scheduler's own record of a task's runs, as it gave it.
+///
+/// `last_run`, `state` and `last_result` were read twice in a row with the same answers, so they belong together unless
+/// one changed and changed back between its two reads. A 0 that is no exit can then still pass for one: two runs in a
+/// row, each beginning just after a read of the state, the first over by the next read of it. `last_run` shows the
+/// first only if the run before it began in another second: it has whole seconds.
+///
+/// A queued run that was cancelled leaves, until the next run, just what an exit of 0 leaves: a 0, a state with no run
+/// in flight, and the time it was queued as `last_run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskInfo {
     /// `None` if the task never ran.
     pub last_run: Option<SystemTime>,
-    /// The raw `LastTaskResult`: an exit code, or a `SCHED_S_*` status.
+    /// The task's state when the rest was read. It says what a `last_result` of 0 is worth.
+    pub state: TASK_STATE,
+    /// `LastTaskResult` as it was given: an exit code, a `SCHED_S_*` status, or a 0 that is no program's exit, which
+    /// Task Scheduler gives while a run is queued and for a moment as one ends.
     pub last_result: i32,
     /// `None` if no trigger will fire.
     pub next_run: Option<SystemTime>,
@@ -55,7 +67,8 @@ pub(crate) struct TaskInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Started {
     pub id: InstanceId,
-    /// `None` for a `Run` that started nothing: an action that cannot start still returns a GUID.
+    /// `None` for a `Run` that started nothing (an action that cannot start still returns a GUID), and for a run
+    /// that ended before its pid was read.
     pub pid: Option<u32>,
 }
 
@@ -105,10 +118,16 @@ pub(crate) trait TaskApi: Send + Sync {
 
     fn info(&self, path: &TaskPath) -> Result<TaskInfo>;
 
-    /// Starts the task now (`Run`) and returns the run it names. Never `RunEx` with
-    /// `TASK_RUN_IGNORE_CONSTRAINTS`: it bypasses `IgnoreNew`, so it would start a second instance
-    /// beside a run that is alive.
-    fn run(&self, path: &TaskPath) -> Result<Started>;
+    /// Asks for a start of the task (`Run`) and returns once Task Scheduler has accepted it: the run may still be
+    /// queued, or be none (`IgnoreNew`). Never `RunEx` with `TASK_RUN_IGNORE_CONSTRAINTS`: it bypasses `IgnoreNew`,
+    /// so it would start a second instance beside a run that is alive.
+    fn start(&self, path: &TaskPath) -> Result<()>;
+
+    /// [`Self::start`], then a wait, with no cap, while the run that `Run` named is queued, and that run. The outer
+    /// error is a start that was not accepted. The inner one is a failed read of an accepted start, whose program may
+    /// run. A run that has begun is listed until it ends or is stopped: a stopped one leaves the listing up to a
+    /// second before its process ends.
+    fn run(&self, path: &TaskPath) -> Result<Result<Started>>;
 
     /// Asks Task Scheduler to end the run `instance`. A run that has ended is not listed, so it is
     /// found nothing to stop and the call is `Ok`. A run that ends between the listing and the `Stop`
@@ -133,13 +152,14 @@ pub(crate) fn com_code(error: &Error) -> Option<HRESULT> {
 
 /// `error`, from the start of the task `id`, worded for a task whose own flag is false (`Run` refuses
 /// one with `SCHED_E_TASK_DISABLED`): goetia leaves a task so when an install or an uninstall of it did not
-/// finish; the message is [`unfinished_change`]'s. Any other failure is as it was.
+/// finish; the message is [`UNFINISHED_CHANGE`]. Any other failure is as it was.
 pub(crate) fn disabled_run(error: Error, id: &str) -> Error {
     if com_code(&error) != Some(SCHED_E_TASK_DISABLED) {
         return error;
     }
     Error::Step {
-        what: format!("`{id}` is disabled: {}", unfinished_change(id)),
+        what: format!("`{id}` is disabled: {UNFINISHED_CHANGE}"),
+        hints: vec![finish_change(id)],
         source: Box::new(error),
     }
 }

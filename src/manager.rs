@@ -14,9 +14,12 @@ pub mod budget;
 pub mod conformance;
 pub mod fake;
 pub(crate) mod flow;
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "launchd's start reads no log"))]
+pub(crate) mod log_tail;
 pub(crate) mod output;
 
 pub use budget::Budget;
+pub use log_tail::{Excerpt, Line, LogPlace, LogTail, NoLog};
 
 use std::io::Write;
 use std::time::SystemTime;
@@ -173,6 +176,12 @@ pub trait ServiceManager {
     /// id's request was issued and not waited out. A backend may wrap the timeout, and
     /// [`cause`](Error::cause) finds it: match the cause, not the error.
     ///
+    /// A waited start that the manager tried, and reports as one that did not start the service, is
+    /// [`Error::NotStarted`] by its [`cause`](Error::cause), with what the service's logs gained during the start in
+    /// [`Error::log_tail`] where the backend reads them: systemd's journal for the unit, and on Windows the
+    /// log the service host writes. A start the manager refused to try is not that: a service SCM has disabled, say,
+    /// or whose account it could not log on ([`Error::ServiceLogonFailed`]).
+    ///
     /// Idempotent under every budget: starting an already-running service is
     /// `Ok(())`, not an error.
     ///
@@ -195,8 +204,9 @@ pub trait ServiceManager {
     /// request: a run begun between that read and the request is one the request may join, which the
     /// manager decides. No request is sent after a refusal.
     ///
-    /// Everything the run wrote before it ended has been written to `out` when `run` returns. A task
-    /// with no `logs` file has no output to show: one note says so, and `run` waits for the run to end.
+    /// Everything the run wrote before it ended has been written to `out` when `run` returns, and nothing else is. A task
+    /// with no `logs` file, on a manager that keeps no output of it (launchd, Windows), has none to show: a notice on
+    /// stderr says so, and `run` waits for the run to end.
     /// [`Error::RunNotStarted`] means the manager ended the start before a run began (no Starting entry);
     /// [`Error::RunUnrecorded`] that the run's exit could not be established; a wait that lost track of
     /// the run is [`Error::RequestInDoubt`], which does not say it ended. If showing the

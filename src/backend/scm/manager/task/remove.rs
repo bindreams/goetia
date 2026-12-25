@@ -10,7 +10,7 @@
 //! just before the disable can reach the marker and be refused by its shim. The marker stands from the
 //! step that places it until the re-run (or an install run again with `--force`) finishes: a failure
 //! before it leaves the task disabled with `enable` and `disable` working, and the verbs refuse after it
-//! with the message of [`unfinished_change`](crate::backend::scm::runs::unfinished_change).
+//! with the message of [`UNFINISHED_CHANGE`](crate::backend::scm::runs::UNFINISHED_CHANGE).
 //!
 //! [`RunInFlight::Leave`] is the same removal without the stop of the runs and without any wait ([`remove_records`]):
 //! a run that is still going keeps its pin, so its records and the marker stay, which is the second state above,
@@ -29,8 +29,9 @@ use crate::backend::scm::manager::{Scm, Uninstalled, shim_exe};
 use crate::backend::scm::runs::{MarkerCheck, PauseKind, RemoveUnheldOutcome, Runs};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::task_xml::TaskXml;
-use crate::error::{Error, RECORD_HOLDERS, Result};
+use crate::error::{Error, Hint, RECORD_HOLDERS, Result};
 use crate::manager::{Budget, RunInFlight};
+use crate::message::{Label, Message, notice};
 use crate::spec::Id;
 
 /// Where a failed removal left the task, which is what its message may promise.
@@ -60,73 +61,79 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
     };
     let what = match left {
         Left::Unknown => {
-            format!("`{id}` was NOT deleted, and whether it is still enabled is not known. Re-run `{command}` to retry")
+            format!("`{id}` was not deleted, and whether it is still enabled is not known")
         }
         Left::Disabled => {
-            format!("`{id}` was NOT deleted. It is disabled, so nothing starts it. Re-run `{command}` to retry")
+            format!("`{id}` was not deleted. It is disabled, so nothing starts it")
         }
         Left::Records => {
-            format!("`{id}` is deleted, but its run records could not be removed. Re-run `{command}` to remove them")
+            format!("`{id}` is deleted, but its run records could not be removed")
         }
-        Left::LeftoverRecords => format!(
-            "`{id}` is not installed, and run records left for it could not be removed. Re-run `{command}` to remove \
-             them"
-        ),
+        Left::LeftoverRecords => {
+            format!("`{id}` is not installed, and run records left for it could not be removed")
+        }
         Left::LeftoverRecordsUnswept => format!(
-            "`{id}` is not installed, and run records left for it could not be removed; the sweep of shim files \
-             nothing uses was not tried. Re-run `{command}` to remove them and sweep"
+            "`{id}` is not installed, and run records left for it could not be removed. The sweep of shim files \
+             nothing uses was not tried"
         ),
     };
     Error::Step {
         what,
+        hints: vec![Hint::new(format!("Run `{command}` again"))],
         source: Box::new(cause),
     }
 }
 
 /// What an uninstall says on stderr when its removal of the run records has to wait, each time the path it
-/// waits for changes: the manager has no channel for a notice, so it is said as its warnings are.
+/// waits for changes: the manager has no channel for a notice, so it goes to stderr.
 fn waiting_for_records(waits_for: &Path, kind: PauseKind) {
-    eprintln!("{}", wait_note(waits_for, kind));
+    notice(&wait_note(waits_for, kind));
 }
 
-/// The text of [`waiting_for_records`]. A directory that is not empty with nothing known to hold what is in it is
+/// The message of [`waiting_for_records`]. A directory that is not empty with nothing known to hold what is in it is
 /// said as that, and claims no holder; a held marker names no run, as runs hold only the records.
-fn wait_note(waits_for: &Path, kind: PauseKind) -> String {
+fn wait_note(waits_for: &Path, kind: PauseKind) -> Message {
     let at = waits_for.display();
-    match kind {
+    let text = match kind {
         PauseKind::Held => format!("waiting for {at} to be released by {RECORD_HOLDERS}"),
         PauseKind::Emptying => format!("waiting for {at} to empty"),
         PauseKind::Marker => {
             format!("waiting for the removal's marker {at} to be closed by the program that has it open")
         }
-    }
+    };
+    Message::said(Label::Info, text)
 }
 
-/// What a `--no-stop` uninstall says on stderr when it leaves run records, in the style of
-/// [`waiting_for_records`] and for the same kinds of hold: what was left, what holds it, and what removes it.
+/// What a `--no-stop` uninstall says on stderr when it leaves run records, for the same kinds of hold as
+/// [`waiting_for_records`]: what was left, what holds it, and what removes it.
 fn left_records(id: &Id, left: &Path, kind: PauseKind) {
-    eprintln!("{}", left_notice(id, left, kind));
+    notice(&left_notice(id, left, kind));
 }
 
-/// The text of [`left_records`].
-fn left_notice(id: &Id, left: &Path, kind: PauseKind) -> String {
-    let command = format!("`goetia daemon uninstall {id}` removes them");
+/// The message of [`left_records`].
+fn left_notice(id: &Id, left: &Path, kind: PauseKind) -> Message {
+    let command = format!("`goetia daemon uninstall {id}` removes");
     let at = left.display();
-    match kind {
-        PauseKind::Marker => format!(
-            "the run records of `{id}` were removed, but the removal's marker {at} was left: another program has it \
-             open; `goetia daemon uninstall {id}` removes it once it is closed"
-        ),
-        PauseKind::Held => {
+    let (text, hint) = match kind {
+        PauseKind::Marker => (
             format!(
-                "the run records of `{id}` were left: {at} is held by {RECORD_HOLDERS}; {command} once it is released"
-            )
-        }
-        PauseKind::Emptying => format!(
-            "the run records of `{id}` were left: {at} was not yet empty, and nothing is known to hold what is in it; \
-             {command}"
+                "the run records of `{id}` were removed, but the removal's marker {at} was left: another program has \
+                 it open"
+            ),
+            format!("{command} it once it is closed"),
         ),
-    }
+        PauseKind::Held => (
+            format!("the run records of `{id}` were left: {at} is held by {RECORD_HOLDERS}"),
+            format!("{command} them once it is released"),
+        ),
+        PauseKind::Emptying => (
+            format!(
+                "the run records of `{id}` were left: {at} was not yet empty, and nothing is known to hold what is in it"
+            ),
+            format!("{command} them"),
+        ),
+    };
+    Message::said(Label::Warning, text).hint(hint)
 }
 
 /// The run records of a task that is removed, or of an id that is not installed. Under [`RunInFlight::Stop`] they
@@ -333,7 +340,9 @@ impl Scm {
             Ok(_) => {}
             // The task is gone, and an empty folder is the scheduler's own: the uninstall is done. The
             // manager has no channel for a warning, so it is said on stderr as its other warnings are.
-            Err(e @ Error::TaskFolderKept { .. }) => eprintln!("warning: {}", e.report()),
+            Err(e @ Error::TaskFolderKept { .. }) => {
+                notice(&Message::new(Label::Warning, |sink| e.write_report(sink)));
+            }
             Err(e) => return Err(uninstall_failed(id, left, in_flight, e)),
         }
         remove_records(runs, in_flight, || Ok(()), |path, kind| left_records(id, path, kind))

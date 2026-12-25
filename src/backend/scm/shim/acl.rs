@@ -70,7 +70,7 @@ pub use system::{Dacl, kernel_object_dacl};
 #[cfg(windows)]
 pub(crate) use system::{
     ObjectId, display_path, file_id, file_owner, index_at, is_unreadable, kernel_object_owner, normalise as lexical,
-    open as open_unfollowed, read_object, read_path, read_permissions, require_acls_under,
+    object_id, open as open_unfollowed, read_object, read_path, read_permissions, require_acls_under,
 };
 
 #[cfg(windows)]
@@ -585,7 +585,7 @@ mod system {
                 let shown = display_path(component);
                 // First: a volume without ACLs may not answer for identity either.
                 require_acls(file.as_raw_handle() as HANDLE, &shown)?;
-                let id = object_id(&file, component)?;
+                let id = object_id(&file).map_err(|e| Error::os_at("identify", component, e))?;
                 if self.seen.contains(&id) {
                     continue;
                 }
@@ -610,9 +610,10 @@ mod system {
     }
 
     /// The object `file` is open on. A volume or server that has no file ID (FAT, some SMB
-    /// shares) is identified by the older volume serial and file index.
-    fn object_id(file: &File, path: &Path) -> Result<ObjectId> {
-        identity_of(file_id(file), || file_index(file)).map_err(|e| Error::os_at("identify", path, e))
+    /// shares) is identified by the older volume serial and file index. `file` must be open with
+    /// `FILE_READ_ATTRIBUTES`.
+    pub(crate) fn object_id(file: &File) -> io::Result<ObjectId> {
+        identity_of(file_id(file), || file_index(file))
     }
 
     /// `by_id`, or when it failed, `by_index`; an error only when both did.
