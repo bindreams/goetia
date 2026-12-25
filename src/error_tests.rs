@@ -1078,6 +1078,20 @@ fn report_of_a_start_whose_state_is_not_established() {
         .to_string(),
         "`x` may not have started: it was unloaded from launchd during the start, by a `goetia daemon stop` for example"
     );
+    for (doubt, said) in [
+        (
+            StartDoubt::OtherEnd("OS_REASON_CODESIGNING".to_string()),
+            "launchd says its launch ended with `OS_REASON_CODESIGNING`, which does not tell whether the program ran",
+        ),
+        (
+            StartDoubt::HeldBack,
+            "launchd holds it back, for a reason goetia does not know",
+        ),
+    ] {
+        let open = Error::StartUnconfirmed { id: id(), doubt };
+        assert_eq!(open.report().to_string(), format!("`x` may not have started: {said}"));
+        assert!(open.is_indeterminate());
+    }
     let cannot_tell = Error::StartUnconfirmed {
         id: id(),
         doubt: StartDoubt::ExitCode78,

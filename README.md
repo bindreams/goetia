@@ -1899,8 +1899,9 @@ task](#stopping-and-killing-a-task)):
 - A start that finds the job stopped, or held back because launchd could not run
   its program or find its account at the last try, boots it out, waits without
   bound until it is gone, and loads it again, so that what launchd records from
-  then on is this start's. Under `--timeout 0`, it does this only for a job that
-  is held back.
+  then on is this start's. If loading it again fails, the error says that the
+  daemon may not be loaded. Under `--timeout 0`, the start does this only for a
+  job that is held back.
 - A `start` of a daemon that is waiting out its `restart-delay` waits for launchd
   to run it, and exits `4` if `--timeout` ends first. `goetia daemon restart` runs
   it at once. Use it in place of the waiting `start`, not beside it: a `start` that
@@ -2200,7 +2201,10 @@ confirms differs:
   leaves 78 when it cannot run the program because the interpreter of a `#!`
   script or the `cwd` is missing, and a program can exit with 78 too. So a start
   whose launch ends with 78 is unconfirmed (exit `4`), and the error names the
-  code.
+  code. A program that stops because a library is missing did start. If launchd
+  gives any other reason in place of a code or a signal, that does not tell
+  whether the program ran: the start is unconfirmed (exit `4`), and the error
+  names the reason.
 
 ### When a start fails
 
@@ -2262,9 +2266,8 @@ message, with exit code `1` and no log.
 On macOS launchd does not try a daemon again when `chmod +x` makes its program
 executable. Start the daemon again after that.
 
-On macOS a start whose launch ended with exit code 78 exits `4`, with no log:
-the interpreter of a `#!` script or the `cwd` may be missing (see [What returning
-means](#what-returning-means)).
+On macOS an unconfirmed start (see [What returning
+means](#what-returning-means)) shows no log.
 
 No log is shown with `--timeout 0`, which does not wait to see the start fail,
 or when [the wait runs out](#when-the-wait-runs-out). On Windows none is shown
