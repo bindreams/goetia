@@ -20,6 +20,7 @@ use crate::backend::launchd::next::{next_fire, system_zone};
 use crate::backend::launchd::state;
 use crate::backend::launchd::task::{Classified, Slot, classify};
 use crate::backend::{Decoded, ReadOutcome, Unnamed};
+use crate::decide::Recovery;
 use crate::error::{Error, Result};
 use crate::manager::budget::Deadline;
 use crate::manager::{Budget, DaemonStatus, Exit, State, Status, TaskStatus};
@@ -142,7 +143,7 @@ pub(super) enum Assembled {
     /// A task goetia installed, whose timer's name a stranger's file holds. `read` and the verbs call
     /// the id foreign, with `recovery`; `scan` reports it as goetia's and unusable, for `list` is not
     /// to lose a task that is installed and may be running.
-    ForeignTimer { recovery: String },
+    ForeignTimer { recovery: Recovery },
 }
 
 /// What the job at `job` and the timer at `timer()` (asked only where it can change the answer, so
@@ -202,12 +203,15 @@ pub(super) fn assemble(
 }
 
 /// How to free the timer's name, which a task needs for its schedule.
-pub(super) fn foreign_timer_recovery(paths: &[PathBuf]) -> String {
+pub(super) fn foreign_timer_recovery(paths: &[PathBuf]) -> Recovery {
     let paths: Vec<String> = paths.iter().map(|path| format!("`{}`", path.display())).collect();
-    format!(
-        "{} is not goetia's, and a task needs that name for its schedule: remove or rename it, and re-run",
-        paths.join(" and ")
-    )
+    let paths = paths.join(" and ");
+    Recovery {
+        note: Some(format!(
+            "{paths} is not goetia's, and a task needs that name for its schedule"
+        )),
+        hint: format!("Remove or rename {paths}, then run the command again"),
+    }
 }
 
 /// What `Backend::read` answers for `id` over `dirs`.

@@ -21,7 +21,8 @@ use crate::backend::client::ClientError;
 use crate::backend::client::fake::{Entry, Fake, exited, fail, reply};
 use crate::backend::created_dirs::created_dirs_tests::{Layout, give_to_a_stranger};
 use crate::backend::launchd::refuse::refuse_tests::with_restart;
-use crate::decide::{self, ExternalConfig, Ownership};
+use crate::decide::{self, ExternalConfig, Ownership, Recovery};
+use crate::error::Hint;
 use crate::manager::{RunInFlight, Step};
 use crate::spec::{Restart, ServiceSpec, TaskSpec, User};
 use crate::testing::elevation::ELEVATED;
@@ -172,7 +173,7 @@ fn decided(tree: &Tree, spec: &DaemonSpec) -> Outcome {
     )
 }
 
-fn refused_as_foreign(outcome: Result<WriteOutcome>) -> String {
+fn refused_as_foreign(outcome: Result<WriteOutcome>) -> Recovery {
     match outcome {
         Ok(WriteOutcome::Refused(Outcome::RefuseForeign { recovery })) => recovery,
         other => panic!("expected a refusal of a stranger's file, got {other:?}"),
@@ -349,7 +350,7 @@ fn a_foreign_file_at_the_timer_path_refuses_with_nothing_changed() {
 
     let recovery = refused_as_foreign(rewrite(&tree, &fake, &task_spec(Some(SCHEDULE))));
 
-    assert!(recovery.contains(&timer_name()), "{recovery}");
+    assert!(recovery.hint.contains(&timer_name()), "{recovery:?}");
     fake.assert_spent("nothing but the two reads was sent");
     assert_eq!(text_at(&tree, false, ID), service.job, "the job was not replaced");
     assert_eq!(text_at(&tree, false, &timer_name()), "a stranger's file\n");
@@ -456,10 +457,15 @@ fn a_failure_after_the_timer_went_out_names_the_timer_and_says_to_rerun() {
 
     let e = rewrite(&tree, &fake, &command("/bin/false")).expect_err("the job's bootout failed");
 
-    let text = e.to_string();
     assert!(matches!(e, Error::Step { .. }), "{e:?}");
-    assert!(text.contains(&timer_name()) && text.contains("not loaded"), "{text}");
-    assert!(text.contains("re-run install"), "{text}");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "`{ID}`'s timer (`{}`) is not loaded: it was booted out, and this install failed before loading it again",
+            timer_name()
+        )
+    );
+    assert_eq!(e.hints(), [Hint::new("Install again")]);
     assert!(matches!(e.cause(), Error::Command { .. }), "{e:?}");
     fake.assert_spent("the install stopped at the failed bootout");
     assert_eq!(text_at(&tree, true, ID), old.job);
@@ -487,12 +493,12 @@ fn a_failed_load_after_the_plists_were_replaced_says_to_enable_not_to_rerun_inst
     assert_eq!(
         e.to_string(),
         format!(
-            "`{ID}`'s timer (`{}`) was booted out and this install failed before loading it again, so it is \
-             not loaded; the plists are already replaced, so install would find nothing to change: run \
-             `goetia daemon enable {ID}` to load what is missing",
+            "`{ID}`'s timer (`{}`) is not loaded: it was booted out, and this install failed before loading it again. \
+             The plists are already replaced, so another install would find nothing to change",
             timer_name()
         )
     );
+    assert_eq!(e.hints(), [Hint::new(format!("Run `goetia daemon enable {ID}`"))]);
     fake.assert_spent("the install stopped at the failed bootstrap");
     let plists = plists_of(&new);
     assert_eq!(text_at(&tree, true, ID), plists.job);
@@ -501,6 +507,28 @@ fn a_failed_load_after_the_plists_were_replaced_says_to_enable_not_to_rerun_inst
         matches!(decided(&tree, &new), Outcome::UpToDate),
         "a second install is up to date, which is why the advice is `enable`"
     );
+}
+
+/// A load that fails after the plists were replaced and the timer went out of the way says what is not loaded.
+#[skuld::test]
+fn a_failed_load_names_what_is_not_loaded_and_says_to_enable() {
+    let tree = Tree::new();
+    installed(&tree, &task_spec(Some(SCHEDULE)), true);
+    let mut script = armed_edit(&tree);
+    script.pop();
+    script.push(reply(
+        &["bootstrap", "system", at(&tree, true, &timer_name()).to_str().unwrap()],
+        exited(5, "", "boom"),
+    ));
+    let e = rewrite(&tree, &Fake::new(script), &command("/bin/false")).expect_err("the timer's bootstrap failed");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "the plists of `{ID}` were replaced, but launchd could not load `{}`",
+            timer_name()
+        )
+    );
+    assert_eq!(e.hints(), [Hint::new(format!("Run `goetia daemon enable {ID}`"))]);
 }
 
 /// The same advice only once every file is written: a failure while the timer's replacement is still
@@ -528,9 +556,7 @@ fn a_failure_before_the_timer_was_replaced_still_says_to_rerun_install() {
 
     let e = rewrite(&tree, &fake, &command("/bin/false")).expect_err("the timer cannot be replaced");
 
-    let text = e.to_string();
-    assert!(text.contains("re-run install"), "{text}");
-    assert!(!text.contains("enable"), "{text}");
+    assert_eq!(e.hints(), [Hint::new("Install again")]);
 }
 
 /// An uninstall that fails after the timer went out says so as an uninstall: the remedy is to run it
@@ -549,16 +575,16 @@ fn a_failed_uninstall_after_the_timer_went_out_says_to_rerun_uninstall() {
 
     let e = uninstall(&tree, &fake).expect_err("the job's bootout failed");
 
-    let text = e.to_string();
     assert!(matches!(e, Error::Step { .. }), "{e:?}");
-    assert!(
-        text.contains(&timer_name()) && text.contains("uninstall failed"),
-        "{text}"
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "`{ID}`'s timer (`{}`) is not loaded: it was booted out, and this uninstall failed before its plist was \
+             removed",
+            timer_name()
+        )
     );
-    assert!(
-        text.contains("re-run uninstall") && !text.contains("re-run install"),
-        "{text}"
-    );
+    assert_eq!(e.hints(), [Hint::new("Run the command again")]);
     assert!(matches!(e.cause(), Error::Command { .. }), "{e:?}");
     assert!(
         exists(&tree, true, ID) && exists(&tree, true, &timer_name()),
@@ -918,7 +944,13 @@ fn a_state_launchd_does_not_show_is_not_reported_as_a_run_in_flight() {
     assert!(!report.contains("run in flight"), "{report}");
     let shown = Shown::State(Some("someday-new-apple-state".to_string())).describe(State::Unknown);
     assert!(report.contains(&shown), "{report}");
-    assert!(report.contains("untouched"), "{report}");
+    assert!(
+        report.starts_with(&format!(
+            "the changed plists of `{ID}` were not installed, and the installed ones are unchanged: "
+        )),
+        "{report}"
+    );
+    assert_eq!(e.hints(), [Hint::new("Install again")]);
     fake.assert_spent("nothing is booted out");
     assert_eq!(text_at(&tree, false, ID), old.job);
 }
@@ -968,7 +1000,13 @@ fn a_print_that_failed_is_worded_as_a_failed_read() {
     assert!(matches!(e, Error::Step { .. }), "{e:?}");
     assert!(report.contains(&Shown::Failed.describe(State::Unknown)), "{report}");
     assert!(!report.contains("does not know"), "{report}");
-    assert!(report.contains("untouched"), "{report}");
+    assert!(
+        report.starts_with(&format!(
+            "the changed plists of `{ID}` were not installed, and the installed ones are unchanged: "
+        )),
+        "{report}"
+    );
+    assert_eq!(e.hints(), [Hint::new("Install again")]);
     fake.assert_spent("nothing is booted out");
     assert_eq!(text_at(&tree, false, ID), old.job);
 }
@@ -1081,7 +1119,7 @@ fn a_strangers_file_of_any_shape_at_the_timer_path_is_refused_as_foreign() {
 
         let recovery = refused_as_foreign(rewrite(&tree, &fake, &task_spec(Some(SCHEDULE))));
 
-        assert!(recovery.contains(&timer_name()), "{what}: {recovery}");
+        assert!(recovery.hint.contains(&timer_name()), "{what}: {recovery:?}");
     }
 }
 
@@ -1669,7 +1707,11 @@ fn a_read_again_that_cannot_be_made_says_the_timer_is_out() {
     let Error::Step { what, source, .. } = &e else {
         panic!("expected a step, got {e:?}")
     };
-    assert!(what.contains("is not loaded: re-run uninstall"), "{what}");
+    assert!(
+        what.contains("is not loaded: it was booted out, and this uninstall failed"),
+        "{what}"
+    );
+    assert_eq!(e.hints(), [Hint::new("Run the command again")]);
     assert!(matches!(&**source, Error::Spawn { .. }), "{source:?}");
     fake.assert_spent("the read, the timer's boot-out, and the read again");
     assert!(
@@ -1878,6 +1920,13 @@ fn the_decision_is_read_from_the_plist_when_the_metadata_will_not_decode() {
     assert!(!exists(&tree, true, ID));
 }
 
+fn keep_alive_unread() -> String {
+    format!(
+        "`--no-stop` was refused and nothing was changed: goetia could not read from the plist of `{ID}` whether \
+         launchd keeps it alive"
+    )
+}
+
 /// A `KeepAlive` that is neither a boolean nor a dict is read only for a run in flight: then it is the read's
 /// own error, in a step that says what was being decided, with nothing changed, and not the refusal for a job
 /// that is kept alive. With no run in flight the plist is never read, and the uninstall is a plain one.
@@ -1895,10 +1944,7 @@ fn an_unreadable_keep_alive_matters_only_for_a_run_in_flight() {
     let Error::Step { what, source, .. } = &e else {
         panic!("expected a step, got {e:?}")
     };
-    assert!(
-        what.contains(ID) && what.contains("KeepAlive") && what.contains("nothing was changed"),
-        "{what}"
-    );
+    assert_eq!(*what, keep_alive_unread());
     assert!(
         matches!(&**source, Error::Os { path: Some(path), .. } if *path == at(&tree, true, ID)),
         "{source:?}"
@@ -1947,7 +1993,7 @@ fn a_timer_with_no_job_plist_matters_only_for_a_run_in_flight() {
     let fake = Fake::new([Shows::Process.read()]);
     let e = leave(&tree, &fake).expect_err("no job plist to read");
     assert!(
-        matches!(&e, Error::Step { what, .. } if what.contains("KeepAlive")),
+        matches!(&e, Error::Step { what, .. } if *what == keep_alive_unread()),
         "{e:?}"
     );
     fake.assert_spent("only the read");
@@ -2138,7 +2184,7 @@ fn a_stranger_at_the_new_timers_name_is_foreign() {
     let e = enable(&tree, &fake).expect_err("the timer's name was taken");
 
     assert!(
-        matches!(&e, Error::Foreign { id, recovery } if id == ID && recovery.contains(&timer_name())),
+        matches!(&e, Error::Foreign { id, recovery } if id == ID && recovery.hint.contains(&timer_name())),
         "{e:?}"
     );
     fake.assert_spent("the job was loaded, and the timer was not");
@@ -2172,10 +2218,11 @@ fn a_failed_load_says_to_run_enable_again() {
 
     let e = enable(&tree, &fake).expect_err("launchd refused the load");
 
-    assert!(
-        matches!(&e, Error::Step { what, .. } if what.contains(&format!("goetia daemon enable {ID}"))),
-        "{e:?}"
+    assert_eq!(
+        e.to_string(),
+        format!("enabling `{ID}` stopped: launchd could not load `{ID}`")
     );
+    assert_eq!(e.hints(), [Hint::new(format!("Run `goetia daemon enable {ID}`"))]);
 }
 
 /// The timer goes out first, and is waited for, so that no fire starts a run from here on; then it moves,
@@ -2255,10 +2302,16 @@ fn a_disable_that_fails_after_the_timer_went_out_says_to_run_it_again() {
 
     let e = disable(&tree, &fake).expect_err("the job's name in staging is taken");
 
-    assert!(
-        matches!(&e, Error::Step { what, .. } if what.contains("this disable failed") && what.contains("re-run disable")),
-        "{e:?}"
+    assert!(matches!(e, Error::Step { .. }), "{e:?}");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "`{ID}`'s timer (`{}`) is not loaded: it was booted out, and this disable failed before the plists were \
+             moved to staging, so the task is disarmed but not fully disabled",
+            timer_name()
+        )
     );
+    assert_eq!(e.hints(), [Hint::new("Run the command again")]);
     assert!(matches!(e.cause(), Error::AlreadyExists { .. }), "{e:?}");
 }
 

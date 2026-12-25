@@ -1223,9 +1223,12 @@ fn a_sigcont_that_ends_in_doubt_says_the_run_may_have_started() {
     let e = failed(&fake, snapshot(&tree, None));
 
     assert!(e.is_indeterminate(), "{e:?}");
+    assert!(e.to_string().ends_with(", and the run may have started"), "{e}");
     assert!(
-        e.to_string().contains("and the run may have started:") && e.to_string().contains("goetia daemon stop"),
-        "{e}"
+        e.hints()
+            .iter()
+            .any(|hint| hint.to_string().contains("goetia daemon stop")),
+        "{e:?}"
     );
 }
 

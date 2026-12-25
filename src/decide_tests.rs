@@ -17,7 +17,10 @@ fn clearable() -> ExternalConfig {
 /// External configuration with a part the backend's own write will not remove.
 fn unclearable() -> ExternalConfig {
     ExternalConfig::Unclearable {
-        recovery: "remove /usr/lib/systemd/system/frpc.service.d by hand".to_string(),
+        recovery: Recovery {
+            note: Some("systemd applies /usr/lib/systemd/system/frpc.service.d".to_string()),
+            hint: "Remove it by hand".to_string(),
+        },
     }
 }
 
@@ -257,7 +260,7 @@ fn foreign_refuses_even_with_force() {
 
         match outcome {
             Outcome::RefuseForeign { recovery } => {
-                assert!(!recovery.is_empty(), "recovery must be non-empty (force={force})");
+                assert!(!recovery.hint.is_empty(), "recovery must be non-empty (force={force})");
             }
             other => panic!("expected RefuseForeign regardless of force={force}, got {other:?}"),
         }
@@ -612,7 +615,9 @@ fn every_refusal_names_a_recovery_command_except_a_recoveryless_unusable() {
 
     for outcome in refusals {
         match outcome {
-            Outcome::RefuseForeign { recovery }
+            Outcome::RefuseForeign {
+                recovery: Recovery { hint: recovery, .. },
+            }
             | Outcome::RefuseUnusable {
                 recovery: Some(recovery),
                 ..

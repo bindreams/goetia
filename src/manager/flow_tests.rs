@@ -415,6 +415,7 @@ fn a_failed_hook_keeps_what_it_made_and_its_error_is_the_installs() {
     fake.seed_ensure_fails("frpc", || Error::DirectoryRefused {
         path: "/var/log/frpc".into(),
         why: "seeded".to_string(),
+        hints: Vec::new(),
     });
     let settled_before = fake.settles();
 
@@ -465,7 +466,10 @@ fn a_write_that_loses_to_an_ours_entry_follows_that_entry() {
 /// `preview_install`; only `--force` over what a write does remove goes through.
 #[skuld::test]
 fn external_configuration_is_carried_into_the_outcome() {
-    let recovery = "remove /etc/drop-in by hand".to_string();
+    let recovery = decide::Recovery {
+        note: None,
+        hint: "Remove /etc/drop-in by hand".to_string(),
+    };
 
     let hand_edited = Fake::new();
     hand_edited.install_then_hand_edit(&mk("frpc"), "# hand-added directive\n");
@@ -836,12 +840,13 @@ fn list_aborts_on_no_manager() {
 fn status_and_gate_carry_a_backend_foreign_recovery() {
     let fake = Fake::new();
     fake.seed_residual_artifact("leftover");
-    fake.seed_residual_recovery("advised", "remove the leftover by hand");
+    let advised = decide::Recovery {
+        note: Some("something is left".to_string()),
+        hint: "Remove the leftover by hand".to_string(),
+    };
+    fake.seed_residual_recovery("advised", advised.clone());
 
-    for (id, recovery) in [
-        ("leftover", decide::foreign_recovery("leftover")),
-        ("advised", "remove the leftover by hand".to_string()),
-    ] {
+    for (id, recovery) in [("leftover", decide::foreign_recovery("leftover")), ("advised", advised)] {
         let id = Id::try_from(id).unwrap();
         for (what, result) in [
             ("status", fake.status(&id).map(drop)),

@@ -284,7 +284,10 @@ const UNDETERMINED_IN_LIST_REASON: &str = "could not be enumerated at this privi
 fn unclearable_conflict(recovery: &str) -> goetia::decide::Outcome {
     goetia::decide::Outcome::Conflict {
         artifact_diff: "- desired\n+ on disk\n".to_string(),
-        unclearable_recovery: Some(recovery.to_string()),
+        unclearable_recovery: Some(goetia::decide::Recovery {
+            note: Some("systemd applies configuration goetia did not write".to_string()),
+            hint: recovery.to_string(),
+        }),
     }
 }
 
@@ -589,7 +592,7 @@ fn install_offers_force_only_for_a_conflict_force_can_resolve() {
          Hint: `install --force` overwrites it.\n"
     );
 
-    let recovery = "remove /usr/lib/systemd/system/frpc.service.d by hand and re-run";
+    let recovery = "Remove /usr/lib/systemd/system/frpc.service.d by hand, then run the command again";
     let mgr = FlakyManager {
         unclearable_conflict: Some(recovery.to_string()),
         ..Default::default()
@@ -602,8 +605,9 @@ fn install_offers_force_only_for_a_conflict_force_can_resolve() {
     assert!(out.contains(recovery), "{out}");
     assert_eq!(
         err,
-        "[ERROR] `frpc` was changed outside goetia, so the install changed nothing.\n\
-         Hint: Remove /usr/lib/systemd/system/frpc.service.d by hand and re-run.\n"
+        "[ERROR] `frpc` was changed outside goetia, so the install changed nothing. systemd applies configuration \
+         goetia did not write.\n\
+         Hint: Remove /usr/lib/systemd/system/frpc.service.d by hand, then run the command again.\n"
     );
     assert!(
         !out.contains("re-run with --force to overwrite"),
@@ -654,7 +658,7 @@ fn diff_offers_force_only_for_a_conflict_force_can_resolve() {
          Hint: `install --force` overwrites it.\n"
     );
 
-    let recovery = "remove /etc/systemd/system.control/frpc.service.d by hand and re-run";
+    let recovery = "Remove /etc/systemd/system.control/frpc.service.d by hand, then run the command again";
     let mgr = FlakyManager {
         unclearable_conflict: Some(recovery.to_string()),
         ..Default::default()
@@ -664,8 +668,9 @@ fn diff_offers_force_only_for_a_conflict_force_can_resolve() {
     assert!(out.contains(recovery), "{out}");
     assert_eq!(
         err,
-        "[ERROR] `frpc` was changed outside goetia, so an install would refuse.\n\
-         Hint: Remove /etc/systemd/system.control/frpc.service.d by hand and re-run.\n"
+        "[ERROR] `frpc` was changed outside goetia, so an install would refuse. systemd applies configuration goetia did \
+         not write.\n\
+         Hint: Remove /etc/systemd/system.control/frpc.service.d by hand, then run the command again.\n"
     );
     assert!(
         !out.contains("would overwrite it"),

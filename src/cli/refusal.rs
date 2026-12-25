@@ -10,7 +10,7 @@ use std::ops::ControlFlow;
 
 use super::ExitCode;
 use super::support::print_line;
-use crate::decide::{self, Outcome};
+use crate::decide::{self, Outcome, Recovery, note_after};
 use crate::error::{EscapedStream, Reason, Sink};
 use crate::message::{Label, Message};
 use crate::spec::Id;
@@ -54,7 +54,7 @@ impl Lines<'_> {
             Outcome::Conflict {
                 artifact_diff,
                 unclearable_recovery,
-            } => self.conflict(artifact_diff, unclearable_recovery.as_deref(), out, err),
+            } => self.conflict(artifact_diff, unclearable_recovery.as_ref(), out, err),
             Outcome::RefuseForeign { recovery } => self.foreign(recovery, out, err),
             Outcome::RefuseOtherDaemon { installed } => self.other_daemon(installed, out, err),
             Outcome::RefuseUnusable { reason, recovery } => self.unusable(reason, recovery.as_deref(), out, err),
@@ -68,18 +68,19 @@ impl Lines<'_> {
     fn conflict(
         &self,
         artifact_diff: &str,
-        unclearable_recovery: Option<&str>,
+        unclearable_recovery: Option<&Recovery>,
         out: &mut dyn Write,
         err: &mut EscapedStream<'_>,
     ) -> ExitCode {
+        let note = note_after(unclearable_recovery);
         // `--force` is named only where it resolves the conflict (see `decide`).
         let line = match (unclearable_recovery, self.mood) {
             (None, Mood::Done) => "conflict (re-run with --force to overwrite)".to_string(),
             (None, Mood::Would) => {
                 "would conflict (hand-edited outside goetia; `install --force` would overwrite it)".to_string()
             }
-            (Some(recovery), Mood::Done) => format!("conflict. {recovery}"),
-            (Some(recovery), Mood::Would) => format!("would conflict. {recovery}"),
+            (Some(recovery), Mood::Done) => format!("conflict{note}. {}", recovery.hint),
+            (Some(recovery), Mood::Would) => format!("would conflict{note}. {}", recovery.hint),
         };
         print_line(out, Some(self.id.as_str()), |sink| sink.write_str(&line));
         let _ = write!(out, "{artifact_diff}");
@@ -89,15 +90,15 @@ impl Lines<'_> {
         };
         self.print_error(
             err,
-            Some(unclearable_recovery.unwrap_or("`install --force` overwrites it")),
-            |sink| write!(sink, " was changed outside goetia, so {effect}"),
+            Some(unclearable_recovery.map_or("`install --force` overwrites it", |recovery| &recovery.hint)),
+            |sink| write!(sink, " was changed outside goetia, so {effect}{note}"),
         );
         ExitCode::Conflict
     }
 
-    fn foreign(&self, recovery: &str, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
-        self.refused(out, err, Some(recovery), |sink| {
-            sink.write_str("not a goetia-managed service")
+    fn foreign(&self, recovery: &Recovery, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
+        self.refused(out, err, Some(&recovery.hint), |sink| {
+            write!(sink, "not a goetia-managed service{}", note_after(Some(recovery)))
         });
         ExitCode::Error
     }

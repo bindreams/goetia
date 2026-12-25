@@ -406,7 +406,7 @@ fn not_the_registration_started_under() -> String {
 fn no_ending_for_this_task() -> String {
     format!(
         "the task \\Goetia\\{ID}'s registration carries no goetia ending for this task, so it is not the one \
-         this shim was started under; `goetia daemon install {ID}` registers it again: no program was started"
+         this shim was started under: no program was started. Run `goetia daemon install {ID}` to register it again"
     )
 }
 

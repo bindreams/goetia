@@ -16,7 +16,7 @@ use crate::backend::{
     RunHandle, Scan, ScanEntry, Standing, Unnamed, WriteOutcome,
 };
 use crate::blob::{self, Blob};
-use crate::decide::{ExternalConfig, Outcome};
+use crate::decide::{ExternalConfig, Outcome, Recovery};
 use crate::error::{AccountKey, Error, Reason, Result, StartAccount};
 use crate::manager::budget;
 use crate::manager::flow;
@@ -150,7 +150,7 @@ struct Store {
     /// Ids with no artifact of their own but some goetia-attributable trace
     /// the platform still applies, each with the backend's own remedy if it
     /// has one — see [`Fake::seed_residual_artifact`].
-    residual: BTreeMap<String, Option<String>>,
+    residual: BTreeMap<String, Option<Recovery>>,
     /// Ids whose artifact this process cannot read at all — see
     /// [`Fake::seed_opaque`]. Consulted before `entries`, because the read
     /// that would have found an entry is the one that failed.
@@ -421,10 +421,10 @@ impl Fake {
     /// [`Fake::seed_residual_artifact`] for a backend that has its own remedy for the residue
     /// (systemd's names the leftover paths): `status` and the ownership gate carry `recovery`
     /// instead of [`crate::decide::foreign_recovery`].
-    pub fn seed_residual_recovery(&self, id: &str, recovery: &str) {
+    pub fn seed_residual_recovery(&self, id: &str, recovery: Recovery) {
         self.seed_residual_artifact(id);
         let mut state = self.state.lock().expect("Fake mutex poisoned");
-        state.residual.insert(id.to_string(), Some(recovery.to_string()));
+        state.residual.insert(id.to_string(), Some(recovery));
     }
 
     /// Test-only seeding: make `id`'s artifact unreadable to this process —

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::blob::Blob;
-use crate::decide::ExternalConfig;
+use crate::decide::{ExternalConfig, Recovery};
 use crate::error::{Error, Result};
 use crate::manager::{Budget, Exit, Installed, RunInFlight, Sequence, ServiceManager, State, Status, Step, flow};
 use crate::message::Message;
@@ -338,7 +338,7 @@ pub(crate) enum ReadOutcome<S> {
     /// without an artifact of its own. `recovery` is the backend's own remedy where it has one;
     /// `None` means [`crate::decide::foreign_recovery`]. `status` and the ownership gate use it;
     /// `install` always uses `foreign_recovery`.
-    Foreign { recovery: Option<String> },
+    Foreign { recovery: Option<Recovery> },
     /// Goetia's marker is here, whether or not its metadata decodes.
     Marked(S),
 }

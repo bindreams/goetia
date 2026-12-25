@@ -591,10 +591,7 @@ fn a_systemd_step_reads_as_a_statement() {
     let e = unreadable_last_run();
     let printed = printed(Some(About::new("x", Verb::Status)), &e);
     assert!(
-        printed.starts_with(
-            "[ERROR] Could not read the last run of `x` from the system journal (run as root or a member of \
-             `systemd-journal`): "
-        ),
+        printed.starts_with("[ERROR] Could not read the last run of `x` from the system journal: "),
         "{printed}"
     );
 }

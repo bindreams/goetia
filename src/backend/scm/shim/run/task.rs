@@ -368,7 +368,7 @@ fn started_under(path: &TaskPath, id: &str, token: Option<Token>, xml: &str) -> 
         ))),
         (Ok(None), _) => Err(not_started_under(format!(
             "the task {}'s registration carries no goetia ending for this task, so it is not the one this shim was \
-             started under; `goetia daemon install {id}` registers it again: no program was started",
+             started under: no program was started. Run `goetia daemon install {id}` to register it again",
             path.as_str()
         ))),
         (Err(e), _) => Err(not_started_under(format!(

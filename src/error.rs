@@ -37,6 +37,7 @@ pub(crate) use within::{kill_unconfirmed, open_kill_failed, target_failed, unrea
 
 use report::Report;
 
+use crate::decide::{Recovery, note_after};
 use crate::manager::{Exit, LogTail};
 
 /// What a variant's `#[source]` holds when the cause is another library's error.
@@ -329,9 +330,14 @@ pub enum Error {
     TaskContradiction { task: String, update: bool },
 
     /// A directory that is a daemon's `cwd`, the directory of its log, or one of their ancestors is
-    /// refused: `why` says what is wrong with it and what to do. No OS call failed.
+    /// refused: `why` says what is wrong with it. No OS call failed.
     #[error("refusing {} for a daemon's cwd or log directory: {why}", path.display())]
-    DirectoryRefused { path: PathBuf, why: String },
+    DirectoryRefused {
+        path: PathBuf,
+        why: String,
+        /// What to do about it, each a hint of its own.
+        hints: Vec<String>,
+    },
 
     /// A folder goetia keeps what runs as `LocalSystem` or what it reads back in (the shim's folder, a
     /// task's run records), one of its ancestors, or the shim host file itself, or the folder a daemon's own
@@ -558,13 +564,13 @@ pub enum Error {
     /// unlike [`NotInstalled`](Error::NotInstalled), where nothing is there.
     /// Every [`ServiceManager`] verb other than `install` refuses a foreign id
     /// with this, never `NotInstalled`, which would send the user looking for
-    /// a missing service instead of to the remedy in `recovery`, its
-    /// [`hint`](Error::hints) (the wording of `decide::Outcome::RefuseForeign`'s,
+    /// a missing service instead of to `recovery`, whose note its message ends in and
+    /// whose hint is its [`hint`](Error::hints) (the wording of `decide::Outcome::RefuseForeign`'s,
     /// via [`crate::decide::foreign_recovery`]).
     ///
     /// [`ServiceManager`]: crate::manager::ServiceManager
-    #[error("`{id}` exists but is not managed by goetia")]
-    Foreign { id: String, recovery: String },
+    #[error("`{id}` exists but is not managed by goetia{}", note_after(Some(recovery)))]
+    Foreign { id: String, recovery: Recovery },
 
     /// A read that would have said whether anything is installed at `id`
     /// failed, so goetia does not know. `reason` is the failed read, which
@@ -1181,12 +1187,14 @@ impl Error {
     /// Exhaustive on purpose, like [`is_indeterminate`](Error::is_indeterminate).
     pub fn hints(&self) -> Vec<Hint<'_>> {
         match self {
-            Error::Undetermined { recovery, .. } | Error::Foreign { recovery, .. } => vec![Hint::new(recovery)],
+            Error::Undetermined { recovery, .. } => vec![Hint::new(recovery)],
+            Error::Foreign { recovery, .. } => vec![Hint::new(&recovery.hint)],
             Error::StopUnconfirmed { hints, .. }
             | Error::WaitTimeout { hints, .. }
             | Error::ProcessWaitTimeout { hints, .. }
             | Error::RequestInDoubt { hints, .. }
             | Error::Step { hints, .. }
+            | Error::DirectoryRefused { hints, .. }
             | Error::RunUnrecorded { hints, .. }
             | Error::Invalid { hints, .. } => hints.iter().map(Hint::new).collect(),
             Error::ConcurrentChange { .. } | Error::TaskContradiction { .. } => {
@@ -1343,7 +1351,6 @@ impl Error {
             | Error::Reservation { .. }
             | Error::NotADirectory { .. }
             | Error::TaskFolderKept { .. }
-            | Error::DirectoryRefused { .. }
             | Error::NoShimProvider
             | Error::ShimPathRelative { .. }
             | Error::ShimHostMissing { .. }

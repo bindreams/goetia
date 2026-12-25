@@ -18,6 +18,7 @@ use super::*;
 use crate::backend::client::fake::{Entry, Fake, RoleKind, exited, reply};
 use crate::backend::{Backend, Identity, ReadOutcome, ScanEntry};
 use crate::decide::Outcome;
+use crate::error::Hint;
 use crate::manager::conformance::fresh_id;
 use crate::manager::{Exit, State, Step, flow};
 use crate::spec::{Id, ServiceSpec, TaskSpec};
@@ -1697,6 +1698,14 @@ fn a_reload_that_fails_arms_the_timer_again_and_is_the_failure(#[fixture(systemd
     armed_again(&id, &without_gate(&fake));
 }
 
+/// The hints of a task that may not be armed.
+fn look_and_arm(id: &str) -> [String; 2] {
+    [
+        format!("Run `goetia daemon status {id}` to see its state"),
+        format!("Run `goetia daemon enable {id}` to arm it"),
+    ]
+}
+
 /// An arming that fails as well leaves the task possibly unarmed: the error says so, how to look and
 /// how to arm it, and why the update failed.
 #[skuld::test]
@@ -1723,8 +1732,7 @@ fn a_failure_after_the_disarming_whose_arming_fails_too_names_the_recovery_and_t
 
     let report = failed.report().to_string();
     assert!(report.contains("may not be armed"), "{report}");
-    assert!(report.contains(&format!("goetia daemon status {id}")), "{report}");
-    assert!(report.contains(&format!("goetia daemon enable {id}")), "{report}");
+    assert_eq!(failed.hints(), look_and_arm(&id).map(Hint::new));
     assert!(report.contains("reload refused"), "{report}");
     assert!(report.contains("enable refused"), "{report}");
 }
@@ -1770,8 +1778,7 @@ fn a_race_whose_arming_fails_names_the_recovery(#[fixture(systemd_group)] _group
 
     let report = failed.report().to_string();
     assert!(report.contains("may not be armed"), "{report}");
-    assert!(report.contains(&format!("goetia daemon status {id}")), "{report}");
-    assert!(report.contains(&format!("goetia daemon enable {id}")), "{report}");
+    assert_eq!(failed.hints(), look_and_arm(&id).map(Hint::new));
     assert!(report.contains("enable refused"), "{report}");
 }
 
@@ -1832,8 +1839,7 @@ fn a_disarming_whose_arming_fails_too_names_the_recovery_and_both_causes(#[fixtu
 
     let report = failed.report().to_string();
     assert!(report.contains("may not be armed"), "{report}");
-    assert!(report.contains(&format!("goetia daemon status {id}")), "{report}");
-    assert!(report.contains(&format!("goetia daemon enable {id}")), "{report}");
+    assert_eq!(failed.hints(), look_and_arm(&id).map(Hint::new));
     assert!(report.contains("disable refused"), "{report}");
     assert!(report.contains("enable refused"), "{report}");
 }
@@ -1942,9 +1948,12 @@ fn a_service_retyped_to_a_task_beside_a_foreign_timer_is_refused_with_nothing_ch
         panic!("{outcome:?}");
     };
     assert!(
-        recovery.contains(&unit_path(&id, UnitKind::Timer).display().to_string())
-            && recovery.contains(&format!("systemctl disable --now {id}.timer")),
-        "the recovery must name the timer, which is what is in the way: {recovery}"
+        recovery
+            .note
+            .as_ref()
+            .is_some_and(|note| note.contains(&unit_path(&id, UnitKind::Timer).display().to_string()))
+            && recovery.hint.contains(&format!("systemctl disable --now {id}.timer")),
+        "the recovery must name the timer, which is what is in the way: {recovery:?}"
     );
     assert_eq!(text_of(&id, UnitKind::Service), Some(job), "the job is unchanged");
     assert_eq!(
@@ -2413,12 +2422,25 @@ fn a_task_status_with_an_unreadable_journal_is_the_error() {
     let report = e.report().to_string();
     assert!(report.contains("no journal"), "{e}");
     assert!(
-        report.starts_with(
-            "could not read the last run of `x` from the system journal (run as root or a member of \
-             `systemd-journal`): "
-        ),
+        report.starts_with("could not read the last run of `x` from the system journal: "),
         "{report}"
     );
+}
+
+/// Root can read the journal, so advice to run as root would be wrong there.
+#[skuld::test]
+fn an_unreadable_journal_advises_an_account_only_where_the_account_can_be_the_cause() {
+    for (elevated, hints) in [
+        (
+            false,
+            vec![Hint::new("Run the command as root or as a member of `systemd-journal`")],
+        ),
+        (true, Vec::new()),
+    ] {
+        let e = last_run_unread("x", elevated, Error::blob(String::new()));
+
+        assert_eq!(e.hints(), hints, "elevated: {elevated}");
+    }
 }
 
 /// The state `run` checks before it requests a run is the job's alone: an unreadable journal, which

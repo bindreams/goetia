@@ -65,6 +65,18 @@ fn what_is_at_the_id() {
              services.msc), then install again.",
         ),
         (
+            Error::Foreign {
+                id: id(),
+                recovery: crate::decide::Recovery {
+                    note: Some("`/x.timer` is not goetia's, and a task needs that name for its schedule".to_string()),
+                    hint: "Remove or rename `/x.timer`, then run the command again".to_string(),
+                },
+            },
+            "`x` exists but is not managed by goetia. `/x.timer` is not goetia's, and a task needs that name for its \
+             schedule.\n\
+             Hint: Remove or rename `/x.timer`, then run the command again.",
+        ),
+        (
             Error::AlreadyExists { path: "/p".into() },
             "Failed to install `x`: the file /p already exists (this should never happen)",
         ),

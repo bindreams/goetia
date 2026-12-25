@@ -613,7 +613,7 @@ fn undo_write(target: &Path, wrote: &str, previous: Option<&str>) -> Result<()> 
         None => fs::remove_file(target).map_err(|e| Error::os_at("remove", target, e)),
     };
     undone.map_err(|e| Error::Step {
-        what: format!("{} still holds what install wrote", target.display()),
+        what: format!("the plist {} still holds what install wrote", target.display()),
         hints: Vec::new(),
         source: Box::new(e),
     })
@@ -1921,7 +1921,10 @@ fn scan_in(dirs: Dirs) -> Scan<Plist> {
             }),
             Ok(Assembled::ForeignTimer { recovery }) => reported.push(Installed::OursUnusable {
                 name: id,
-                reason: Reason::said(recovery),
+                reason: match recovery.note {
+                    Some(note) => Reason::said(note).with_hint(recovery.hint),
+                    None => Reason::said(recovery.hint),
+                },
             }),
         }
     }

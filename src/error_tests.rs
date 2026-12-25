@@ -113,7 +113,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::NotInstalled { id: id() },
         Error::Foreign {
             id: id(),
-            recovery: String::new(),
+            recovery: crate::decide::foreign_recovery(""),
         },
         Error::NotRunning { id: id() },
         Error::NotATask { id: id() },
@@ -216,6 +216,7 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         Error::DirectoryRefused {
             path: PathBuf::new(),
             why: String::new(),
+            hints: Vec::new(),
         },
         Error::InstalledUnreadable {
             id: id(),
@@ -1444,11 +1445,12 @@ fn report_of_a_path_that_is_not_a_directory() {
 fn report_of_a_refused_directory_names_the_path_and_why() {
     let e = Error::DirectoryRefused {
         path: PathBuf::from("/p"),
-        why: "it is not under a root; create it first".to_string(),
+        why: "it is not under a root".to_string(),
+        hints: vec!["Create it first".to_string()],
     };
     assert_eq!(
         e.report().to_string(),
-        "refusing /p for a daemon's cwd or log directory: it is not under a root; create it first"
+        "refusing /p for a daemon's cwd or log directory: it is not under a root. Create it first"
     );
     assert!(std::error::Error::source(&e).is_none());
 }

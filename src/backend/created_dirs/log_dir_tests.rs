@@ -6,7 +6,7 @@ use super::*;
 use crate::backend::created_dirs::CreatedDirs;
 #[cfg(target_os = "linux")]
 use crate::backend::created_dirs::created_dirs_tests::Fsuid;
-use crate::backend::created_dirs::created_dirs_tests::{Layout, STRANGER, give_to_a_stranger};
+use crate::backend::created_dirs::created_dirs_tests::{Layout, STRANGER, give_to_a_stranger, refusal};
 use crate::testing::elevation::ELEVATED;
 use crate::testing::groups::root_dirs;
 
@@ -24,14 +24,14 @@ fn checked(dirs: &CreatedDirs, logs: &Path) -> Result<()> {
     refuse_writable_log_dir(logs, &plan, "app", dirs)
 }
 
-/// The reason of a refusal, with no root to make anything under.
+/// The reason of a refusal and its hint, with no root to make anything under.
 fn refused(logs: &Path) -> String {
     refused_by(&CreatedDirs::under(Vec::new()), logs)
 }
 
 fn refused_by(dirs: &CreatedDirs, logs: &Path) -> String {
     match checked(dirs, logs) {
-        Err(Error::DirectoryRefused { why, .. }) => why,
+        Err(refused @ Error::DirectoryRefused { .. }) => refusal(&refused),
         other => panic!("expected a refusal of {}, got {other:?}", logs.display()),
     }
 }
@@ -156,7 +156,13 @@ fn a_log_directory_a_group_or_everyone_can_write_is_refused(#[fixture(root_dirs)
     assert!(refused(&dir.join("app.log")).contains("group"));
     chmod(&dir, 0o757);
     let why = refused(&dir.join("app.log"));
-    assert!(why.contains("every user"), "{why}");
+    assert!(
+        why.contains(
+            "can be changed by every user, which can write it, who could make root's open of the log write any file. \
+             Use a log directory that only root can change"
+        ),
+        "{why}"
+    );
     assert!(
         !why.contains("such as"),
         "a directory of its own would be refused too: {why}"
@@ -400,7 +406,11 @@ fn an_ancestor_that_carries_an_acl_is_refused_though_it_is_sticky(#[fixture(root
     let why = refused(&dir.join("app.log"));
 
     assert!(
-        why.contains(ancestor.to_str().unwrap()) && why.contains("carries an ACL"),
+        why.starts_with(&format!(
+            "{} carries an ACL, which goetia does not evaluate. Use a log directory with no ACL on its path, or drop \
+             `logs:`",
+            ancestor.display()
+        )),
         "{why}"
     );
 }
@@ -697,7 +707,14 @@ fn a_log_that_is_a_symlink_is_refused_whoever_owns_it_and_wherever_it_leads(#[fi
 
     symlink(layout.outside().join("target"), &logs).unwrap();
     let why = refused(&logs);
-    assert!(why.contains("symlink") && why.contains(logs.to_str().unwrap()), "{why}");
+    assert_eq!(
+        why,
+        format!(
+            "{} is a symlink, and root's open of the log follows it to wherever it leads. Remove it, or use a log that \
+             is not a link",
+            logs.display()
+        )
+    );
 
     fs::remove_file(&logs).unwrap();
     fs::write(layout.outside().join("target"), b"x").unwrap();
@@ -715,7 +732,9 @@ fn a_log_an_account_owns_is_refused_naming_the_account(#[fixture(root_dirs)] _ro
     let why = refused(&logs);
 
     assert!(
-        why.contains(logs.to_str().unwrap()) && why.contains(&format!("uid {STRANGER}")),
+        why.contains(logs.to_str().unwrap())
+            && why.contains(&format!("uid {STRANGER}"))
+            && why.ends_with("not root, and root's open of the log would append to it. Use a log file that root owns"),
         "{why}"
     );
 }

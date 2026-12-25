@@ -1,5 +1,6 @@
 use super::*;
 use crate::backend::Identity;
+use crate::error::Hint;
 use crate::spec::test_support::program;
 use crate::spec::{DaemonFields, DaemonSpec, Protocol, Restart, ServiceFields, ServiceSpec};
 use crate::testing::{base_fields, service_fields};
@@ -65,10 +66,13 @@ fn a_stranded_hold_names_the_hold_and_the_ways_out_and_keeps_the_cause() {
     let determinate = stranded_hold(&frpc(), Error::blob("a plain failure"));
     assert_eq!(
         determinate.to_string(),
-        "`launchctl debug` held the next launch of `frpc` and the run was not started: a launch that took \
-         the hold waits stopped until `goetia daemon stop frpc` ends it, and a hold no launch has taken is \
-         consumed by the next `goetia daemon run frpc`"
+        "`launchctl debug` held the next launch of `frpc`, and the run was not started"
     );
+    let ways_out = [Hint::new(
+        "Run `goetia daemon stop frpc` to end a launch that took the hold. If none did, the next `goetia daemon run \
+         frpc` uses it",
+    )];
+    assert_eq!(determinate.hints(), ways_out);
     assert!(!determinate.is_indeterminate());
 
     let doubtful = stranded_hold(
@@ -84,11 +88,10 @@ fn a_stranded_hold_names_the_hold_and_the_ways_out_and_keeps_the_cause() {
     assert!(doubtful.is_indeterminate());
     assert_eq!(
         doubtful.to_string(),
-        "`launchctl debug` held the next launch of `frpc` and the run may have started: a launch that took \
-         the hold waits stopped until `goetia daemon stop frpc` ends it, and a hold no launch has taken is \
-         consumed by the next `goetia daemon run frpc`",
+        "`launchctl debug` held the next launch of `frpc`, and the run may have started",
         "a request lost in doubt may have started the run"
     );
+    assert_eq!(doubtful.hints(), ways_out);
 }
 
 #[skuld::test]
@@ -479,8 +482,9 @@ fn a_key_that_cannot_be_read_is_a_step_over_the_reads_own_error() {
     let Error::Step { what, source, .. } = &e else {
         panic!("expected a step, got {e:?}")
     };
-    assert!(what.contains("`frpc`") && what.contains("KeepAlive"), "{what}");
-    assert!(what.contains("nothing was changed"), "{what}");
+    let undecided = "`--no-stop` was refused and nothing was changed: goetia could not read from the plist of `frpc` \
+                     whether launchd keeps it alive";
+    assert_eq!(what, undecided);
     assert!(
         matches!(&**source, Error::Os { path: Some(p), .. } if p == path),
         "{source:?}"
@@ -494,7 +498,7 @@ fn a_key_that_cannot_be_read_is_a_step_over_the_reads_own_error() {
     .expect_err("no plist");
     assert!(
         matches!(&e, Error::Step { what, source, .. }
-            if what.contains("KeepAlive") && matches!(**source, Error::Blob { .. })),
+            if what == undecided && matches!(**source, Error::Blob { .. })),
         "{e:?}"
     );
 }

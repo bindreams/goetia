@@ -87,8 +87,8 @@ pub(crate) fn changed_during_install(id: &Id, path: &Path) -> Error {
 pub(crate) fn refuse_kept_alive(id: &Id, job: Result<(&Path, &str)>, run: RunReading) -> Result<()> {
     let undecided = |source: Error| Error::Step {
         what: format!(
-            "`--no-stop` was refused and nothing was changed: whether launchd keeps `{id}` alive could not be \
-             read from its job's plist (the `KeepAlive` key)"
+            "`--no-stop` was refused and nothing was changed: goetia could not read from the plist of `{id}` whether \
+             launchd keeps it alive"
         ),
         hints: Vec::new(),
         source: Box::new(source),
@@ -119,12 +119,11 @@ pub(crate) fn stranded_hold(id: &Id, source: Error) -> Error {
         "the run was not started"
     };
     Error::Step {
-        what: format!(
-            "`launchctl debug` held the next launch of `{id}` and {run}: a launch that took the hold waits \
-             stopped until `goetia daemon stop {id}` ends it, and a hold no launch has taken is consumed by \
-             the next `goetia daemon run {id}`"
-        ),
-        hints: Vec::new(),
+        what: format!("`launchctl debug` held the next launch of `{id}`, and {run}"),
+        hints: vec![format!(
+            "Run `goetia daemon stop {id}` to end a launch that took the hold. If none did, the next `goetia daemon run \
+             {id}` uses it"
+        )],
         source: Box::new(source),
     }
 }

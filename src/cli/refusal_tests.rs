@@ -1,10 +1,17 @@
 use super::*;
 use crate::cli::Styling;
-use crate::decide::Outcome;
+use crate::decide::{Outcome, Recovery};
 use crate::error::{Error, Reason};
 
 fn id() -> Id {
     Id::try_from("frpc").expect("`frpc` is a valid id")
+}
+
+fn hint(hint: &str) -> Recovery {
+    Recovery {
+        note: None,
+        hint: hint.to_string(),
+    }
 }
 
 /// `(exit code, stdout, stderr)` of what `refuse` writes for `mood`.
@@ -22,8 +29,10 @@ fn reported(
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
-fn conflict(mood: Mood, recovery: Option<&str>, diff: &str) -> (ExitCode, String, String) {
-    reported(mood, |lines, out, err| lines.conflict(diff, recovery, out, err))
+fn conflict(mood: Mood, recovery: Option<Recovery>, diff: &str) -> (ExitCode, String, String) {
+    reported(mood, |lines, out, err| {
+        lines.conflict(diff, recovery.as_ref(), out, err)
+    })
 }
 
 #[skuld::test]
@@ -54,13 +63,39 @@ fn a_conflict_that_force_resolves_names_force() {
 #[skuld::test]
 fn a_conflict_that_force_leaves_names_its_own_recovery() {
     assert_eq!(
-        conflict(Mood::Done, Some("remove /x.d by hand"), ""),
+        conflict(Mood::Done, Some(hint("Remove /x.d by hand")), ""),
         (
             ExitCode::Conflict,
-            "frpc: conflict. remove /x.d by hand\n".to_string(),
+            "frpc: conflict. Remove /x.d by hand\n".to_string(),
             "[ERROR] `frpc` was changed outside goetia, so the install changed nothing.\nHint: Remove /x.d by hand.\n"
                 .to_string()
         )
+    );
+}
+
+/// A recovery's note is part of the message on both streams, and its hint is a hint on stderr.
+#[skuld::test]
+fn what_is_in_the_way_is_said_before_what_to_do() {
+    let recovery = Recovery {
+        note: Some("`/x.d` is in the way".to_string()),
+        hint: "Remove it".to_string(),
+    };
+    let (_, out, err) = conflict(Mood::Would, Some(recovery.clone()), "");
+    assert_eq!(out, "frpc: would conflict. `/x.d` is in the way. Remove it\n");
+    assert_eq!(
+        err,
+        "[ERROR] `frpc` was changed outside goetia, so an install would refuse. `/x.d` is in the way.\n\
+         Hint: Remove it.\n"
+    );
+
+    let (_, out, err) = reported(Mood::Done, |lines, out, err| lines.foreign(&recovery, out, err));
+    assert_eq!(
+        out,
+        "frpc: refused: not a goetia-managed service. `/x.d` is in the way. Remove it\n"
+    );
+    assert_eq!(
+        err,
+        "[ERROR] `frpc` was refused: not a goetia-managed service. `/x.d` is in the way.\nHint: Remove it.\n"
     );
 }
 
@@ -80,10 +115,10 @@ fn each_refusal_is_told_on_both_streams_and_has_its_own_exit_code() {
         };
         let cases = [
             (
-                reported(mood, |lines, out, err| lines.foreign("move it", out, err)),
+                reported(mood, |lines, out, err| lines.foreign(&hint("Move it"), out, err)),
                 (
                     ExitCode::Error,
-                    format!("frpc: {refused}: not a goetia-managed service. move it\n"),
+                    format!("frpc: {refused}: not a goetia-managed service. Move it\n"),
                     format!("[ERROR] {led}: not a goetia-managed service.\nHint: Move it.\n"),
                 ),
             ),
@@ -165,10 +200,14 @@ fn a_recovery_follows_a_reason_that_ends_in_a_period_without_doubling_it() {
 fn what_a_refusal_quotes_is_escaped_so_it_starts_no_line() {
     let hostile = "a\nforged\u{1b}[31m\u{202e}";
     let escaped = r"\u{a}forged\u{1b}[31m\u{202e}";
+    let noted_hostile = Recovery {
+        note: Some(hostile.to_string()),
+        hint: hostile.to_string(),
+    };
     for mood in [Mood::Done, Mood::Would] {
         let reports = [
-            conflict(mood, Some(hostile), ""),
-            reported(mood, |lines, out, err| lines.foreign(hostile, out, err)),
+            conflict(mood, Some(noted_hostile.clone()), ""),
+            reported(mood, |lines, out, err| lines.foreign(&noted_hostile, out, err)),
             reported(mood, |lines, out, err| {
                 lines.unusable(&Reason::said(hostile), Some(hostile), out, err)
             }),
@@ -262,7 +301,7 @@ fn only_a_conflict_or_a_refusal_is_a_refusal() {
         ),
         (
             Outcome::RefuseForeign {
-                recovery: "move it".to_string(),
+                recovery: hint("Move it"),
             },
             ExitCode::Error,
         ),

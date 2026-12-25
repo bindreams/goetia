@@ -1879,8 +1879,11 @@ fn status_of_residue_names_the_leftover_paths(#[fixture(systemd_group)] _group: 
         panic!("residue is foreign, not absent and not undetermined: {err:?}");
     };
     assert!(
-        recovery.contains(&dropin_dir(guard.id()).display().to_string()),
-        "the recovery must name the leftover directory: {recovery}"
+        recovery
+            .note
+            .as_ref()
+            .is_some_and(|note| note.contains(&dropin_dir(guard.id()).display().to_string())),
+        "the recovery must name the leftover directory: {recovery:?}"
     );
 }
 
@@ -2126,13 +2129,16 @@ fn a_control_dropin_is_drift(#[fixture(systemd_group)] _group: &Group) {
     // forcing would rewrite the fragment, leave this directory, and report the identical conflict
     // next run. The message has to say so and name the directory.
     let recovery = unclearable_recovery
-        .as_deref()
+        .as_ref()
         .unwrap_or_else(|| panic!("`--force` is not the remedy here, got {outcome:?}"));
     assert!(
-        recovery.contains(&dir.display().to_string()),
-        "the operator needs the path to remove: {recovery}"
+        recovery
+            .note
+            .as_ref()
+            .is_some_and(|note| note.contains(&dir.display().to_string())),
+        "the operator needs the path to remove: {recovery:?}"
     );
-    assert!(recovery.contains("daemon-reload"), "{recovery}");
+    assert!(recovery.hint.contains("daemon-reload"), "{recovery:?}");
 }
 
 /// The occupancy half of the same omission: with the fragment gone, `residue` found nothing under
@@ -2296,11 +2302,11 @@ fn nobody_spec(id: &str, cwd: Option<&Path>, logs: Option<&Path>) -> DaemonSpec 
 
 /// What a refused directory says, and that no unit was written.
 fn refused_directory(err: &goetia::Error, id: &str) -> String {
-    let goetia::Error::DirectoryRefused { why, .. } = err else {
+    let goetia::Error::DirectoryRefused { why, hints, .. } = err else {
         panic!("expected a refused directory, got {err:?}");
     };
     assert!(!unit_path(id).exists(), "a refused install writes no unit");
-    why.clone()
+    format!("{why}. {}", hints.join(". "))
 }
 
 /// The directories an install makes for a daemon that runs as `nobody`: `cwd` is handed to it, and the
@@ -2457,7 +2463,7 @@ fn install_refuses_a_missing_directory_outside_the_roots_and_makes_nothing(#[fix
     let err = Systemd::new().install(&spec, false).expect_err("outside every root");
 
     let why = refused_directory(&err, guard.id());
-    assert!(why.contains("create it first") && why.contains("/var/lib"), "{why}");
+    assert!(why.ends_with(". Create it first") && why.contains("/var/lib"), "{why}");
     assert!(!base.exists(), "nothing was made outside the roots");
 }
 

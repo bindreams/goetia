@@ -584,7 +584,7 @@ fn interrupted_install_is_recoverable(#[fixture(scm_group)] _group: &Group) {
             .install(&spec, force)
             .unwrap_or_else(|e| panic!("install over the orphan must not error (force={force}): {e}"));
         match outcome {
-            Outcome::RefuseForeign { recovery } => assert!(!recovery.is_empty()),
+            Outcome::RefuseForeign { recovery } => assert!(!recovery.hint.is_empty()),
             other => panic!("expected RefuseForeign (force={force}), got {other:?}"),
         }
     }

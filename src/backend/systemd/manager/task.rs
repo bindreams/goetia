@@ -50,7 +50,7 @@ use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{Decoded, InstalledService, WriteOutcome};
 use crate::blob::Blob;
 use crate::decide::Outcome;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, status_hint};
 use crate::manager::flow::NOTHING_TO_ARM;
 use crate::manager::{Budget, DaemonStatus, RunInFlight, State, Status, TaskStatus};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
@@ -346,10 +346,10 @@ fn left_disabled(id: &str, cause: Option<Error>, arming: Error) -> Error {
     let source = Error::both_all(cause.into_iter().chain([arming])).expect("the arming failure is one");
     Error::Step {
         what: format!(
-            "`{id}`'s timer could not be armed again after this update disarmed it, or tried to, so the task may \
-             not be armed: run `goetia daemon status {id}` to see, and `goetia daemon enable {id}` to arm it"
+            "the timer of `{id}` could not be armed again after this update disarmed it, or tried to, so the task may \
+             not be armed"
         ),
-        hints: Vec::new(),
+        hints: vec![status_hint(id), format!("Run `goetia daemon enable {id}` to arm it")],
         source: Box::new(source),
     }
 }
@@ -546,13 +546,13 @@ impl Systemd {
                     // The restart's timer may have failed the unit before the stop was refused.
                     self.systemctl
                         .stop_impl(id, Budget::Unbounded, Budget::Unbounded.start(), held)
-                        .map_err(|e| left_listed(done, &unit, "listed", &clearing_by_hand(&unit, kind), e))?;
+                        .map_err(|e| left_listed(done, &unit, "listed", clearing_by_hand(&unit, kind), e))?;
                     stopped = true;
                 }
                 Clearing::ResetFailed => {
                     return self.systemctl.reset_failed(id, kind, held).map_err(|e| {
-                        let remedy = format!("run `systemctl reset-failed {unit}` to clear it");
-                        left_listed(done, &unit, "listed as failed", &remedy, e)
+                        let remedy = format!("Run `systemctl reset-failed {unit}` to clear it");
+                        left_listed(done, &unit, "listed as failed", remedy, e)
                     });
                 }
                 Clearing::StillWaiting => {
@@ -565,7 +565,7 @@ impl Systemd {
                     };
                     // The restart's timer may fail the unit before a stop by hand reaches it.
                     let remedy = clearing_by_hand(&unit, kind);
-                    return Err(left_listed(done, &unit, "listed as activating", &remedy, source));
+                    return Err(left_listed(done, &unit, "listed as activating", remedy, source));
                 }
                 Clearing::Nothing => return Ok(()),
             }
@@ -604,14 +604,13 @@ fn done_of(id: &str, call: Call, whole: bool) -> String {
 }
 
 /// The error for a unit the clearing could not unlist, after `done`: `listed` is how systemd lists it (`listed as
-/// failed`), and `remedy` what clears it by hand. A re-run would remove nothing, so the remedy is the commands. A
-/// request in doubt may have cleared the unit, and stays in doubt.
-fn left_listed(done: &str, unit: &str, listed: &str, remedy: &str, source: Error) -> Error {
+/// failed`), and `remedy` the hint that clears it by hand. Running the call again would remove nothing, so the remedy is
+/// the commands. A request in doubt may have cleared the unit, and stays in doubt.
+fn left_listed(done: &str, unit: &str, listed: &str, remedy: String, source: Error) -> Error {
     match source {
-        e @ Error::RequestInDoubt { .. } => e.in_doubt_context(
-            format!("{done}, but `{unit}` may still be {listed}: {remedy}"),
-            Vec::new(),
-        ),
+        e @ Error::RequestInDoubt { .. } => {
+            e.in_doubt_context(format!("{done}, but `{unit}` may still be {listed}"), vec![remedy])
+        }
         source => {
             // An indeterminate source (a stop accepted that has not yet unlisted the unit) knows no outcome.
             let state = if source.is_indeterminate() {
@@ -620,8 +619,8 @@ fn left_listed(done: &str, unit: &str, listed: &str, remedy: &str, source: Error
                 "stays"
             };
             Error::Step {
-                what: format!("{done}, but `{unit}` {state} {listed}: {remedy}"),
-                hints: Vec::new(),
+                what: format!("{done}, but `{unit}` {state} {listed}"),
+                hints: vec![remedy],
                 source: Box::new(source),
             }
         }
@@ -631,11 +630,8 @@ fn left_listed(done: &str, unit: &str, listed: &str, remedy: &str, source: Error
 /// The error for a `kind` unit whose state could not be read after the call removed it, after `done`.
 fn failed_state_unread(done: &str, unit: &str, kind: UnitKind, source: Error) -> Error {
     Error::Step {
-        what: format!(
-            "{done}, but goetia could not read `{unit}`: {}",
-            clearing_by_hand(unit, kind)
-        ),
-        hints: Vec::new(),
+        what: format!("{done}, but goetia could not read `{unit}`"),
+        hints: vec![clearing_by_hand(unit, kind)],
         source: Box::new(source),
     }
 }
@@ -652,21 +648,21 @@ fn unreloaded(done: &str, id: &str, gone: &[UnitKind], source: Error) -> Error {
     if gone.is_empty() {
         return source;
     }
-    let clear = UnitKind::ALL
+    let clearing = UnitKind::ALL
         .into_iter()
         .filter(|kind| gone.contains(kind))
-        .map(|kind| clearing_by_hand(&unit_name(id, kind), kind))
-        .collect::<Vec<_>>()
-        .join("; ");
-    let remedy = format!("run `systemctl daemon-reload`, then {clear}");
+        .map(|kind| clearing_by_hand(&unit_name(id, kind), kind));
+    let hints = ["Run `systemctl daemon-reload` first".to_string()]
+        .into_iter()
+        .chain(clearing)
+        .collect();
     match source {
-        e @ Error::RequestInDoubt { .. } => e.in_doubt_context(
-            format!("{done}, but the manager may not have reloaded: {remedy}"),
-            Vec::new(),
-        ),
+        e @ Error::RequestInDoubt { .. } => {
+            e.in_doubt_context(format!("{done}, but the manager may not have reloaded"), hints)
+        }
         source => Error::Step {
-            what: format!("{done}, but the manager was not reloaded: {remedy}"),
-            hints: Vec::new(),
+            what: format!("{done}, but the manager was not reloaded"),
+            hints,
             source: Box::new(source),
         },
     }
@@ -676,10 +672,10 @@ fn unreloaded(done: &str, id: &str, gone: &[UnitKind], source: Error) -> Error {
 /// left waiting with no file (rule 8 of the plan).
 fn clearing_by_hand(unit: &str, kind: UnitKind) -> String {
     let failed =
-        format!("if `systemctl list-units --all {unit}` lists it as failed, run `systemctl reset-failed {unit}`");
+        format!("If `systemctl list-units --all {unit}` lists it as failed, run `systemctl reset-failed {unit}`");
     match kind {
         UnitKind::Service => {
-            format!("{failed}, and if as activating `auto-restart` or `auto-restart-queued`, `systemctl stop {unit}`")
+            format!("{failed}. If as activating `auto-restart` or `auto-restart-queued`, run `systemctl stop {unit}`")
         }
         UnitKind::Timer => failed,
     }
@@ -794,14 +790,8 @@ impl Systemd {
                 self.busctl.next_elapse(&unit_name(id, UnitKind::Timer))?,
             ),
         };
-        let last = journal::last_run(self.journal.as_ref(), &job).map_err(|e| Error::Step {
-            what: format!(
-                "could not read the last run of `{id}` from the system journal (run as root or a member of \
-                 `systemd-journal`)"
-            ),
-            hints: Vec::new(),
-            source: Box::new(e),
-        })?;
+        let last = journal::last_run(self.journal.as_ref(), &job)
+            .map_err(|e| last_run_unread(id, cosca::elevation::is_elevated(), e))?;
         // PID 1 journals a run's terminal entry before the unit leaves `activating` or `deactivating`,
         // so a state read before the journal can pair a run still in flight with that run's result. The
         // run the journal's newest entry belongs to is the unit's own, and it has ended: the state is
@@ -821,6 +811,20 @@ impl Systemd {
             last_run: last.started,
             next_run,
         }))
+    }
+}
+
+/// The error of a status whose last run could not be read. Only an account that is not root (`elevated`) can lack the
+/// right to read the system journal.
+fn last_run_unread(id: &str, elevated: bool, source: Error) -> Error {
+    Error::Step {
+        what: format!("could not read the last run of `{id}` from the system journal"),
+        hints: if elevated {
+            Vec::new()
+        } else {
+            vec!["Run the command as root or as a member of `systemd-journal`".to_string()]
+        },
+        source: Box::new(source),
     }
 }
 
