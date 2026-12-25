@@ -922,7 +922,10 @@ impl Backend for Scm {
         // install deletes the service it replaces.
         if matches!(definition, WindowsDefinition::Service(_)) && !matches!(snapshot, Some(WindowsSnapshot::Service(_)))
         {
-            marked::gate(&spec.common().id, || Ok(true))?;
+            // Asked: it waited, or the service went meanwhile, so `snapshot` may be old.
+            if matches!(marked::gate(&spec.common().id, || Ok(true))?, marked::Writes::Asked(_)) {
+                return Ok(WriteOutcome::Raced);
+            }
         }
         // Before the write: a person may take a while to answer, and `snapshot` was read before.
         let Answer::Known(logon) = self.logon(spec, definition)? else {
