@@ -78,15 +78,20 @@ impl Start<'_> {
         let id = self.id.as_str();
         let mut asked = match self.launchctl.load_job(id, self.path, reservation)? {
             LoadOutcome::Loaded => LastRequest::Load,
-            LoadOutcome::AlreadyLoaded => LastRequest::Nothing,
+            LoadOutcome::AlreadyLoaded => LastRequest::Nothing { past: None },
         };
-        let mut step = self.first_read(asked, reservation)?;
+        let job = self.first_read(asked, reservation)?;
+        if let LastRequest::Nothing { past } = &mut asked {
+            *past = job.past().and_then(|past| past.launches);
+        }
+        let mut step = self.first_step(job, asked);
         loop {
             step = match step {
                 StartStep::Reload => {
                     self.launchctl.reload(id, self.path, reservation)?;
                     asked = LastRequest::Load;
-                    self.first_read(asked, reservation)?
+                    let job = self.first_read(asked, reservation)?;
+                    self.first_step(job, asked)
                 }
                 StartStep::Kick(evidence) => {
                     self.launchctl
@@ -106,14 +111,17 @@ impl Start<'_> {
     }
 
     /// The first read after a load, or of a job found loaded. It decides what to send, so it is under no deadline.
-    fn first_read(&self, asked: LastRequest, reservation: &mut Reservation) -> Result<StartStep> {
+    fn first_read(&self, asked: LastRequest, reservation: &mut Reservation) -> Result<PrintedJob> {
         let unbounded = Budget::Unbounded.start();
-        let job = never_expires(self.read(unbounded, Until::Answered, asked, reservation)?).job();
-        Ok(if self.budget.waits() {
+        Ok(never_expires(self.read(unbounded, Until::Answered, asked, reservation)?).job())
+    }
+
+    fn first_step(&self, job: PrintedJob, asked: LastRequest) -> StartStep {
+        if self.budget.waits() {
             start_step(job, asked, self.restart)
         } else {
             request_step(job, asked, self.restart)
-        })
+        }
     }
 
     /// Reads the job until `print` shows more than that its launch goes on, or the deadline.
@@ -145,7 +153,7 @@ impl Start<'_> {
         self.launchctl
             .wait_print(self.id.as_str(), deadline, &kept, until, FailedRead::Repeats)
             .map_err(|e| match asked {
-                LastRequest::Nothing => e,
+                LastRequest::Nothing { .. } => e,
                 LastRequest::Load | LastRequest::Kickstart => unconfirmed(self.id, StartDoubt::Unreadable(Box::new(e))),
             })
     }

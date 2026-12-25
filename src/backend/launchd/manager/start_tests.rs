@@ -26,22 +26,45 @@ const BOXED_FOR_ACCOUNT: Answer = (
 );
 const BOXED_UNEXPLAINED: Answer = (
     0,
-    "\tstate = spawn scheduled\n\tlast exit code = 78: EX_CONFIG\n\tproperties = penalty box | system service\n",
+    "\tstate = spawn scheduled\n\truns = 1\n\tlast exit code = 78: EX_CONFIG\n\tproperties = penalty box | system service\n",
     "",
 );
-const EXITED_0: Answer = (0, "\tstate = not running\n\tlast exit code = 0\n", "");
-const EXITED_3: Answer = (0, "\tstate = not running\n\tlast exit code = 3\n", "");
+const EXITED_0: Answer = (0, "\tstate = not running\n\truns = 1\n\tlast exit code = 0\n", "");
+const EXITED_3: Answer = (0, "\tstate = not running\n\truns = 1\n\tlast exit code = 3\n", "");
 const KILLED: Answer = (
     0,
-    "\tstate = spawn scheduled\n\tlast terminating signal = Killed: 9\n",
+    "\tstate = not running\n\truns = 1\n\tlast terminating signal = Killed: 9\n",
     "",
 );
-const CANNOT_RUN: Answer = (0, "\tstate = not running\n\tlast exit code = 78: EX_CONFIG\n", "");
+const CANNOT_RUN: Answer = (
+    0,
+    "\tstate = not running\n\truns = 1\n\tlast exit code = 78: EX_CONFIG\n",
+    "",
+);
+/// A job that launchd is about to launch for the first time, and one it is about to launch again after a launch that
+/// exited 3.
+const SCHEDULED: Answer = (
+    0,
+    "\tstate = spawn scheduled\n\truns = 0\n\tlast exit code = (never exited)\n",
+    "",
+);
+const SCHEDULED_AFTER_3: Answer = (0, "\tstate = spawn scheduled\n\truns = 1\n\tlast exit code = 3\n", "");
+/// The ends of a second launch.
+const EXITED_3_AGAIN: Answer = (0, "\tstate = spawn scheduled\n\truns = 2\n\tlast exit code = 3\n", "");
+const CANNOT_RUN_AGAIN: Answer = (
+    0,
+    "\tstate = spawn scheduled\n\truns = 2\n\tlast exit code = 78: EX_CONFIG\n",
+    "",
+);
 /// The next launch, not at its exec yet, after one that exited 3.
-const LAUNCHING_AFTER_3: Answer = (0, "\tstate = xpcproxy\n\tpid = 4242\n\tlast exit code = 3\n", "");
+const LAUNCHING_AFTER_3: Answer = (
+    0,
+    "\tstate = xpcproxy\n\truns = 2\n\tpid = 4242\n\tlast exit code = 3\n",
+    "",
+);
 const LAUNCHING_AFTER_78: Answer = (
     0,
-    "\tstate = xpcproxy\n\tpid = 4242\n\tlast exit code = 78: EX_CONFIG\n",
+    "\tstate = xpcproxy\n\truns = 2\n\tpid = 4242\n\tlast exit code = 78: EX_CONFIG\n",
     "",
 );
 
@@ -192,10 +215,10 @@ fn a_service_that_runs_already_is_asked_nothing() {
     }
 }
 
-/// Whatever keeps it from running, and whatever its last launch left: what `print` shows after the reload is of a
-/// launch since this start.
+/// Whatever holds it back or stopped it, and whatever its last launch left: what `print` shows after the reload is of
+/// a launch since this start.
 #[skuld::test]
-fn a_job_found_loaded_that_has_no_process_is_loaded_again() {
+fn a_job_found_stopped_or_held_back_is_loaded_again() {
     for found in [
         SIGTERMED,
         NOT_LOADED,
@@ -206,7 +229,6 @@ fn a_job_found_loaded_that_has_no_process_is_loaded_again() {
         KILLED,
         CANNOT_RUN,
         NOT_RUNNING,
-        SPAWN_SCHEDULED,
     ] {
         for restart in RESTARTS {
             // Loading it is part of sending the request, so a spent budget changes nothing of it.
@@ -248,27 +270,98 @@ fn the_end_of_a_launch_before_the_start_is_no_answer_to_it() {
     }
 }
 
-/// A launch that this start did not ask for is waited for, whatever the one before it left: it is what the start is
-/// for if it runs, and if it ends the job is loaded again.
+/// launchd holds a start of the job already, so the start sends nothing: a `bootout` could end the daemon that launchd
+/// has just launched. How that launch goes decides the start.
+#[skuld::test]
+fn a_job_that_launchd_is_about_to_launch_is_sent_nothing() {
+    type Expected = Option<fn(&Error) -> bool>;
+    let cases: [(&str, Answer, Answer, Expected); 7] = [
+        ("runs", SCHEDULED_AFTER_3, RUNNING, None),
+        ("runs, its first launch", SCHEDULED, RUNNING, None),
+        ("ends with 3 again", SCHEDULED_AFTER_3, EXITED_3_AGAIN, None),
+        (
+            "ends with 78",
+            SCHEDULED_AFTER_3,
+            CANNOT_RUN_AGAIN,
+            Some(unconfirmed_78),
+        ),
+        ("no program", SCHEDULED, BOXED, Some(no_program)),
+        ("no account", SCHEDULED, BOXED_FOR_ACCOUNT, Some(no_account)),
+        (
+            "held back, unexplained",
+            SCHEDULED,
+            BOXED_UNEXPLAINED,
+            Some(unconfirmed),
+        ),
+    ];
+    for (what, found, shown, expected) in cases {
+        for restart in RESTARTS {
+            // The record of the launch before, as often as it is read, is no answer.
+            let result = start(
+                restart,
+                Budget::Unbounded,
+                calls([finds_it_loaded(), shows([found, found, found, shown])]),
+            );
+            let what = format!("{restart:?}, {what}");
+            match expected {
+                None => assert!(result.is_ok(), "{what}: {result:?}"),
+                Some(expected) => assert_ends(result, &what, expected),
+            }
+        }
+    }
+}
+
+/// `print` shows the end of the launch before beside the process of the next, whose `runs` is one higher.
+#[skuld::test]
+fn the_end_of_the_launch_before_is_no_end_of_the_one_in_flight() {
+    for restart in RESTARTS {
+        let result = start(
+            restart,
+            Budget::Unbounded,
+            calls([
+                finds_it_loaded(),
+                shows([
+                    SCHEDULED_AFTER_3,
+                    LAUNCHING_AFTER_3,
+                    LAUNCHING_AFTER_3,
+                    CANNOT_RUN_AGAIN,
+                ]),
+            ]),
+        );
+        assert_ends(result, &format!("{restart:?}"), unconfirmed_78);
+    }
+}
+
+/// So is a launch found in flight: how it goes decides the start.
 #[skuld::test]
 fn a_launch_found_before_its_exec_is_waited_for() {
     for restart in RESTARTS {
-        let runs = calls([
-            finds_it_loaded(),
-            shows([LAUNCHING, LAUNCHING_AFTER_3, LAUNCHING_AFTER_78, RUNNING]),
-        ]);
-        let started = start(restart, Budget::Unbounded, runs);
-        assert!(started.is_ok(), "{restart:?}, runs: {started:?}");
+        for shown in [RUNNING, EXITED_3_AGAIN] {
+            let waited = calls([finds_it_loaded(), shows([LAUNCHING_AFTER_3, LAUNCHING_AFTER_3, shown])]);
+            let started = start(restart, Budget::Unbounded, waited);
+            assert!(started.is_ok(), "{restart:?}, {shown:?}: {started:?}");
+        }
+    }
+}
 
-        let ends = calls([
-            finds_it_loaded(),
-            shows([LAUNCHING_AFTER_3, EXITED_3]),
-            reloads(),
-            launches(restart),
-            shows([RUNNING]),
-        ]);
-        let started = start(restart, Budget::Unbounded, ends);
-        assert!(started.is_ok(), "{restart:?}, ends: {started:?}");
+/// launchd no longer holds a start, and made no launch: the job is as if it had been found stopped.
+#[skuld::test]
+fn a_job_that_launchd_did_not_launch_after_all_is_loaded_again() {
+    for restart in RESTARTS {
+        for shown in [EXITED_3, BOXED, SIGTERMED, NOT_LOADED] {
+            let started = start(
+                restart,
+                Budget::Unbounded,
+                calls([
+                    finds_it_loaded(),
+                    shows([SCHEDULED_AFTER_3, shown]),
+                    reloads(),
+                    launches(restart),
+                    shows([RUNNING]),
+                ]),
+            );
+            assert!(started.is_ok(), "{restart:?}, {shown:?}: {started:?}");
+        }
     }
 }
 
@@ -498,8 +591,16 @@ fn a_start_past_its_deadline_is_a_wait_timeout() {
         let what = format!("{restart:?}, one read that failed");
         assert_ends(start(restart, SPENT, failed), &what, timed_out);
     }
-    let found = calls([finds_it_loaded(), shows([LAUNCHING, LAUNCHING])]);
-    assert_ends(start(Restart::Never, SPENT, found), "a launch found", timed_out);
+    for restart in RESTARTS {
+        for found in [LAUNCHING, SCHEDULED_AFTER_3] {
+            let waited = calls([finds_it_loaded(), shows([found, found])]);
+            assert_ends(
+                start(restart, SPENT, waited),
+                &format!("{restart:?}, {found:?}"),
+                timed_out,
+            );
+        }
+    }
 }
 
 /// Under `--timeout 0`: the request goes out, launchd's answer to it is success, and nothing is waited for.
