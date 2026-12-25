@@ -201,11 +201,16 @@ fn a_refused_load_goes_on_only_if_the_job_is_loaded() {
                 assert_ends(
                     start(restart, Budget::Unbounded, calls([load(), refusal(), reads])),
                     &what,
-                    |e| matches!(e, Error::Command { command, .. } if command.starts_with("launchctl bootstrap")),
+                    bootstrap_of,
                 );
             }
         }
     }
+}
+
+/// The refusal of a `bootstrap` itself.
+fn bootstrap_of(e: &Error) -> bool {
+    matches!(e, Error::Command { command, .. } if command.starts_with("launchctl bootstrap"))
 }
 
 /// The failure of a `print` itself.
@@ -563,7 +568,12 @@ fn a_read_that_fails_once_is_made_again() {
     }
 }
 
-/// The wait for the old job to go is one of a job that nothing has loaded yet, so what ends it is the read's own error.
+/// A failure after the reload's `bootout` says that the daemon is not loaded, over the failure itself.
+fn left_unloaded(e: &Error, cause: fn(&Error) -> bool) -> bool {
+    matches!(e, Error::Step { what, source } if cause(source)
+        && what == "`goetia-reaper-probe-never-installed` was unloaded to start it afresh, and was not loaded again")
+}
+
 #[skuld::test]
 fn a_read_that_fails_in_a_reload_is_made_again_once() {
     let boots_out = || vec![answer("bootout", DONE)];
@@ -580,16 +590,31 @@ fn a_read_that_fails_in_a_reload_is_made_again_once() {
         assert!(started.is_ok(), "{restart:?}: {started:?}");
 
         let ends = calls([found(), shows([UNREADABLE, UNREADABLE])]);
-        assert_ends(
-            start(restart, Budget::Unbounded, ends),
-            &format!("{restart:?}"),
-            read_of,
-        );
+        let e = start(restart, Budget::Unbounded, ends).expect_err("two failed reads");
+        assert!(left_unloaded(&e, read_of), "{restart:?}: {e:?}");
+        assert!(!e.is_indeterminate(), "{restart:?}");
+
+        let refused = calls([
+            found(),
+            shows([NOT_LOADED]),
+            vec![answer("bootstrap", REFUSED)],
+            shows([NOT_LOADED]),
+        ]);
+        let e = start(restart, Budget::Unbounded, refused).expect_err("a refused bootstrap");
+        assert!(left_unloaded(&e, bootstrap_of), "{restart:?}: {e:?}");
     }
 }
 
-/// `--no-timeout` too: nothing else would end it. The load of a `never` job launches nothing, so the program cannot
-/// have run until its `kickstart`, or until a read shows a launch that another program asked for.
+/// The job is still what it was, so nothing says that it was unloaded.
+#[skuld::test]
+fn a_refused_bootout_is_the_starts_failure_alone() {
+    let refused = calls([shows([EXITED_3]), vec![answer("bootout", REFUSED)]]);
+    let e = start(Restart::Always, Budget::Unbounded, refused).expect_err("a refused bootout");
+    assert!(matches!(&e, Error::Command { .. }), "{e:?}");
+}
+
+/// `--no-timeout` too: nothing else would end it. It leaves the start open once a read has shown a launch, or launchd
+/// may have made one. The load of a `never` job launches nothing.
 #[skuld::test]
 fn two_reads_in_a_row_that_fail_end_the_start() {
     for budget in [Budget::Unbounded, Budget::DEFAULT] {
@@ -597,7 +622,6 @@ fn two_reads_in_a_row_that_fail_end_the_start() {
             for (what, found) in [
                 ("the first of all", vec![]),
                 ("found going away", shows([SIGTERMED])),
-                ("waiting for a launch that launchd holds", shows([SCHEDULED_AFTER_3])),
             ] {
                 let calls = calls([found, shows([UNREADABLE, UNREADABLE])]);
                 assert_ends(start(restart, budget, calls), &format!("{restart:?}, {what}"), read_of);
@@ -612,6 +636,8 @@ fn two_reads_in_a_row_that_fail_end_the_start() {
             }
 
             for (what, asked) in [
+                ("waiting for a launch that launchd holds", shows([SCHEDULED_AFTER_3])),
+                ("waiting for a launch in flight", shows([LAUNCHING_AFTER_3])),
                 ("launched by another program", calls([loads(), shows([LAUNCHING])])),
                 ("asked for", calls([loads(), launches(restart)])),
                 ("launching", calls([loads(), launches(restart), shows([LAUNCHING])])),
@@ -645,9 +671,14 @@ fn a_start_past_its_deadline_is_a_wait_timeout() {
         let what = format!("{restart:?}, no read");
         assert_ends(start(restart, SPENT, cut_short), &what, timed_out);
 
-        let failed = calls([first(), shows([UNREADABLE])]);
+        // The failed read is made once more here too.
+        let failed = |then| calls([first(), shows([UNREADABLE, then])]);
         let what = format!("{restart:?}, one read that failed");
-        assert_ends(start(restart, SPENT, failed), &what, timed_out);
+        assert_ends(start(restart, SPENT, failed(LAUNCHING)), &what, timed_out);
+        let started = start(restart, SPENT, failed(RUNNING));
+        assert!(started.is_ok(), "{what}, then running: {started:?}");
+        let what = format!("{restart:?}, two reads that failed");
+        assert_ends(start(restart, SPENT, failed(UNREADABLE)), &what, unreadable);
     }
     for restart in RESTARTS {
         for found in [LAUNCHING, SCHEDULED_AFTER_3] {

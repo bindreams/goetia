@@ -138,21 +138,16 @@ impl Start<'_> {
     /// Reads the job until `print` shows more than that its launch goes on, or the deadline.
     fn read_until_decided(&self, asked: LastRequest, reservation: &mut Reservation) -> Result<StartStep> {
         let restart = self.restart;
-        // After a load, an earlier read has shown a launch: of a `never` job too, by another program.
-        let may_run = !matches!(asked, LastRequest::Nothing { .. });
+        let until = Until::StartDecided { asked, restart };
+        // launchd holds a launch or has made one, or it has this start's request.
         let printed = self
-            .read(
-                self.deadline,
-                Until::StartDecided { asked, restart },
-                may_run,
-                reservation,
-            )?
+            .read(self.deadline, until, true, reservation)?
             .ok_or_else(|| self.timed_out())?;
         Ok(start_step(printed.job(), asked, restart))
     }
 
-    /// Reads the job `until` that, or `deadline` (`Ok(None)`). Two failures in a row are the read's own error, or, where
-    /// the job `may_run` since this start loaded it, leave open whether it does.
+    /// Reads the job until `until` holds; `Ok(None)` at `deadline`. Two failed reads in a row are the read's own error,
+    /// or, where the program `may_run`, [`Error::StartUnconfirmed`].
     fn read(
         &self,
         deadline: Deadline,

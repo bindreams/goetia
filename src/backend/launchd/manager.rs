@@ -1074,12 +1074,12 @@ impl Launchctl {
     /// Every read re-checks the real condition; [`UNLOAD_POLL`] only paces them. How many reads the
     /// wait takes is not known when the verb reserves (a job's exit, a start launchd has accepted), so
     /// the wait is one call, its files taken once by the caller as `kept`: no read can fail for want of
-    /// a file once the request is out. A read that fails is never a condition reached: `failed` says whether the
-    /// first is an `Err`, or the second in a row.
+    /// a file once the request is out. A read that fails is never a condition reached: `failed` says whether one
+    /// failed read is the error, or only two in a row.
     ///
-    /// A deadline already spent still gets one last read, under [`HELD_READ_BOUND`] (`print` answers
-    /// in milliseconds), so a condition reached in the last interval is reported; no read is made
-    /// under a spent deadline, which would be killed at once.
+    /// A deadline already spent still gets one last read, and its repeat where `failed` allows one, each under
+    /// [`HELD_READ_BOUND`] (`print` answers in milliseconds), so a condition reached in the last interval is
+    /// reported; no read is made under a spent deadline, which would be killed at once.
     fn wait_print(
         &self,
         id: &str,
@@ -1100,9 +1100,6 @@ impl Launchctl {
             let repeats = read.is_err() && failed == FailedRead::Repeats && !last_failed;
             last_failed = read.is_err();
             if repeats {
-                if spent {
-                    return Ok(None);
-                }
                 std::thread::sleep(pause(deadline));
                 continue;
             }
@@ -1274,14 +1271,19 @@ impl Launchctl {
     }
 
     /// Boots the job `id` out, waits until it is gone, so that the `bootstrap` does not meet it, and loads it from
-    /// `path`. A job already going away is waited out in the same way. A read of that wait that fails is made once
-    /// more: ending there would leave the daemon unloaded. Under no deadline: cut short, it could end
-    /// with the old job still loaded, the `bootstrap` unsent and the daemon left unloaded.
+    /// `path`. A job already going away is waited out in the same way. Under no deadline, and a failed read of the
+    /// wait is made once more: ending early would skip the `bootstrap` and leave the daemon unloaded. A failure
+    /// after the `bootout` does leave it unloaded, and the error says so.
     fn reload(&self, id: &str, path: &Path, reservation: &mut Reservation) -> Result<()> {
         let issuing = Budget::Unbounded.start();
         let kept = never_expires(self.request_bootout(id, issuing, reservation)?);
-        never_expires(self.wait_print(id, issuing, &kept, Until::Unloaded, FailedRead::Repeats)?);
-        self.load(id, path, reservation)
+        self.wait_print(id, issuing, &kept, Until::Unloaded, FailedRead::Repeats)
+            .map(never_expires)
+            .and_then(|_| self.load(id, path, reservation))
+            .map_err(|source| Error::Step {
+                what: format!("`{id}` was unloaded to start it afresh, and was not loaded again"),
+                source: Box::new(source),
+            })
     }
 
     /// Live state, read from `launchctl print`'s body (see the module doc). An unrecognized shape
