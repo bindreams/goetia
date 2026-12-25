@@ -55,8 +55,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cosca::lookup::{NameKind, classify};
-
 use super::backend::{BackendKind, Shaped, ShapedSpec};
 use super::field::Field;
 use super::interpolate::{self, Substitution};
@@ -72,7 +70,7 @@ use super::{
     DaemonFields, DaemonKind, DaemonSpec, HashSeed, Id, Manifest, Normalization, Protocol, Restart, Schedule,
     ServiceFields, ServiceSpec, StopAction, StopSignal, TaskFields, TaskSpec, Warning, schedule,
 };
-use crate::error::{Error, FROM_ENV_LEAD, backend_lead};
+use crate::error::Error;
 
 const MANIFEST_FILE_NAME: &str = "goetia.yaml";
 
@@ -277,36 +275,20 @@ fn annotate_sweep_error(err: Error, backend: BackendKind, has_entry: bool) -> Er
     }
 }
 
-/// `backend-specific.<backend>: ` on a refusal of a value ([`Error::Invalid`], [`Error::BareCommand`]), and nothing
-/// on any other variant. Shared by step 4's sweep and step 5's native verdict.
+/// `backend-specific.<backend>: ` in front of a refusal of a value. Shared by step 4's sweep and step 5's native
+/// verdict.
 fn attribute_to(err: Error, backend: BackendKind) -> Error {
-    match err {
-        Error::Invalid {
-            daemon,
-            message,
-            hints,
-            source,
-        } => Error::Invalid {
-            daemon,
-            message: format!("{}{message}", backend_lead(backend)),
-            hints,
-            source,
-        },
-        Error::BareCommand {
-            daemon,
-            program,
-            backend: _,
-            from_env,
-            hints,
-        } => Error::BareCommand {
-            daemon,
-            program,
-            backend: Some(backend),
-            from_env,
-            hints,
-        },
-        other => other,
+    led_by(err, &format!("backend-specific.{backend}: "))
+}
+
+/// `err` with `lead` in front of what it says, if it is a refusal of a value ([`Error::Invalid`],
+/// [`Error::BareCommand`]); any other error comes back as it is.
+fn led_by(mut err: Error, lead: &str) -> Error {
+    match &mut err {
+        Error::Invalid { message: led, .. } | Error::BareCommand { lead: led, .. } => led.insert_str(0, lead),
+        _ => {}
     }
+    err
 }
 
 /// Annotation for an error of step 5's substitution, which is always an `Error::Interpolate`: it
@@ -358,38 +340,9 @@ impl Refused {
     /// The error, saying "after substituting from .env" iff `.env` supplied some of the text of
     /// the field it is about, so `from_env` ([`interpolate::spec`]'s result) holds it.
     fn attributed(self, from_env: &BTreeSet<Field>) -> Error {
-        match (self.field, *self.err) {
-            (
-                Some(field),
-                Error::Invalid {
-                    daemon,
-                    message,
-                    hints,
-                    source,
-                },
-            ) if from_env.contains(&field) => Error::Invalid {
-                daemon,
-                message: format!("{FROM_ENV_LEAD}{message}"),
-                hints,
-                source,
-            },
-            (
-                Some(field),
-                Error::BareCommand {
-                    daemon,
-                    program,
-                    backend,
-                    from_env: _,
-                    hints,
-                },
-            ) if from_env.contains(&field) => Error::BareCommand {
-                daemon,
-                program,
-                backend,
-                from_env: true,
-                hints,
-            },
-            (_, err) => err,
+        match self.field {
+            Some(field) if from_env.contains(&field) => led_by(*self.err, "after substituting from .env: "),
+            _ => *self.err,
         }
     }
 }
@@ -955,8 +908,7 @@ fn resolve_path_string(
             Error::BareCommand {
                 daemon: id.as_str().to_string(),
                 program: raw.to_string(),
-                backend: None,
-                from_env: false,
+                lead: String::new(),
                 hints: Vec::new(),
             },
         ));
@@ -1015,15 +967,15 @@ fn resolve_path_string(
     Ok(joined)
 }
 
-/// Whether a spawn would look `program` up in `PATH`, whichever platform reads it. [`classify`] answers for this host
-/// alone, and a manifest is read on every platform, so only a name that is bare on all of them is refused.
+/// Whether `program` is a bare name on every platform: no separator of any of them, and no drive. A manifest is read on
+/// every platform, so only such a name is refused. cosca's `classify` answers for this host alone.
 fn is_bare_everywhere(program: &str) -> bool {
-    // Any one UTF-16 unit before a `:` is a drive to `classify` on Windows, a letter or not.
+    // Any one UTF-16 unit before a `:` is a drive to Windows, a letter or not.
     let has_drive = program
         .chars()
         .next()
         .is_some_and(|unit| unit.len_utf16() == 1 && program[unit.len_utf8()..].starts_with(':'));
-    matches!(classify(program.as_ref()), Ok(NameKind::Bare)) && !program.contains('\\') && !has_drive
+    !program.contains(['/', '\\']) && !has_drive
 }
 
 /// How much of the manifest directory `base_dir` a join with a written path keeps.

@@ -35,7 +35,7 @@ use serde::{Deserialize, Deserializer};
 
 use super::BackendKind;
 use super::field::Field;
-use super::raw::{EnvVisitor, RawSpec};
+use super::raw::{EnvVisitor, RawSpec, same_env_name};
 use super::stop_action::{RawStopAction, deserialize_stop_action};
 use super::user::{RawUser, deserialize_user};
 
@@ -240,31 +240,6 @@ impl RawSpec {
             backend_specific: BackendOverrides::new(),
         }
     }
-}
-
-/// Whether Windows holds one variable for the names `a` and `b`. Asked of Windows, whose case table is not Unicode's:
-/// it keeps `ſ` and `S` apart, and `ς` and `Σ`.
-#[cfg(windows)]
-fn same_env_name(a: &str, b: &str) -> bool {
-    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-
-    let [a, b] = [a, b].map(|name| name.encode_utf16().collect::<Vec<u16>>());
-    let length = |name: &[u16]| i32::try_from(name.len()).expect("an env name is shorter than 2^31 units");
-    // SAFETY: each pointer is to as many units as its length says, and both live across the call.
-    let result = unsafe { CompareStringOrdinal(a.as_ptr(), length(&a), b.as_ptr(), length(&b), 1) };
-    assert!(
-        result != 0,
-        "comparing two env names failed: {}",
-        std::io::Error::last_os_error()
-    );
-    result == CSTR_EQUAL
-}
-
-/// Off Windows the merge for `Scm` is only checked for errors, never installed, so no table is held for the letters
-/// whose case the two judge differently.
-#[cfg(not(windows))]
-fn same_env_name(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
 }
 
 /// `RawSpec::backend_specific`, like `raw.rs`'s `EnvVisitor`: a plain

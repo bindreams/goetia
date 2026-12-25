@@ -560,7 +560,10 @@ The rejection exists because YAML's `null` was not reaching the manifest as
 An `env` key that repeats, or that differs from another only in case, is
 rejected rather than silently keeping one of the two. Case counts because
 Windows looks an environment variable up case-insensitively, so
-`{Path: a, PATH: b}` would reach the daemon as one variable.
+`{Path: a, PATH: b}` would reach the daemon as one variable. On Windows, Windows
+decides which names differ only in case; elsewhere Unicode's lower case does.
+They disagree on a few letters outside ASCII, such as `ß` and `ẞ`, so one host
+can refuse a pair of such names that another accepts.
 
 A `backend-specific:` block may write a base key again: its value wins. In `scm:`
 it wins over the same name in another case too.

@@ -1601,7 +1601,7 @@ fn a_whole_second_restart_delay_still_does_not_warn() {
     assert!(warnings.is_empty());
 }
 
-// loaded_parts() ==============================================================================================================
+// loaded_parts() ======================================================================================================
 
 #[skuld::test]
 fn load_reads_a_file_path(#[fixture(temp_dir)] dir: &Path) {
@@ -2612,6 +2612,28 @@ fn a_base_spec_error_is_not_attributed_to_a_backend() {
     );
 }
 
+/// [`Error::names_daemon`] says of the refusal what its text shows.
+#[cfg(feature = "cli")]
+#[skuld::test]
+fn the_refusal_of_a_bare_name_names_the_daemon_where_it_names_a_block_or_the_env_file(#[fixture(temp_dir)] dir: &Path) {
+    let native = BackendKind::native().expect("this host has a backend");
+    std::fs::write(dir.join(".env"), "PROG=rclone\n").unwrap();
+    let block = format!(
+        "id: frpc\ncommand: ['{}']\nbackend-specific:\n  {native}:\n    command: [rclone]\n",
+        program("frpc")
+    );
+    for (yaml, named) in [
+        ("id: frpc\ncommand: [rclone]\n", false),
+        (block.as_str(), true),
+        ("id: frpc\ncommand: ['${PROG}']\n", true),
+    ] {
+        let err = resolved_parts(parse_manifest(yaml), dir).unwrap_err();
+        assert!(matches!(err, Error::BareCommand { .. }), "{err}");
+        assert_eq!(err.names_daemon("frpc"), named, "{err}");
+        assert_eq!(err.to_string().contains("`frpc`"), named, "{err}");
+    }
+}
+
 /// A manifest is read on every platform.
 #[skuld::test]
 fn only_a_name_that_is_bare_on_every_platform_is_refused() {
@@ -2628,6 +2650,10 @@ fn only_a_name_that_is_bare_on_every_platform_is_refused() {
     for (name, bare) in [
         ("rclone", true),
         ("rclone.exe", true),
+        (".", true),
+        ("..", true),
+        ("rclone/", false),
+        ("./rclone", false),
         (r"C:\x\frpc.exe", false),
         (r"bin\frpc", false),
         ("C:tool", false),
@@ -2640,12 +2666,11 @@ fn only_a_name_that_is_bare_on_every_platform_is_refused() {
                 let refusal = refusal.unwrap_or_else(|| panic!("not refused: {yaml}"));
                 assert!(refusal.contains("PATH lookup is not allowed"), "{yaml}{refusal}");
             } else if let Some(refusal) = refusal {
-                // systemd takes no backslash in a program's path.
+                // systemd takes no backslash in a program's path, and no slash at its end.
                 let to_systemd = cfg!(target_os = "linux") || yaml.contains("systemd:");
-                assert!(
-                    to_systemd && name.contains('\\') && refusal.contains('\\'),
-                    "{yaml}{refusal}"
-                );
+                let not_systemds = name.contains('\\') || name.ends_with('/');
+                assert!(to_systemd && not_systemds, "{yaml}{refusal}");
+                assert!(!refusal.contains("PATH lookup is not allowed"), "{yaml}{refusal}");
             }
         }
     }

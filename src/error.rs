@@ -41,7 +41,6 @@ use report::Report;
 
 use crate::decide::{Recovery, note_after};
 use crate::manager::{Exit, LogTail};
-use crate::spec::BackendKind;
 
 /// What a variant's `#[source]` holds when the cause is another library's error.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -526,14 +525,12 @@ pub enum Error {
 
     /// A manifest's `command[0]` is a bare name, which a spawn looks up in `PATH`. goetia does not look it up, and does
     /// not join it to the manifest's directory.
-    #[error("{}", bare_command_message(daemon, program, *backend, *from_env))]
+    #[error("{}", bare_command_message(daemon, program, lead))]
     BareCommand {
         daemon: String,
         program: String,
-        /// The `backend-specific.<backend>` block the name was refused in.
-        backend: Option<BackendKind>,
-        /// Whether `.env` supplied some of the name.
-        from_env: bool,
+        /// What leads the message: the block and `.env` the name came from. Empty for the base's own text.
+        lead: String,
         /// Where a program of that name is.
         hints: Vec<Hint<'static>>,
     },
@@ -1434,12 +1431,7 @@ impl Error {
             | Error::Invalid { daemon: named, .. } => named == id,
             Error::LogFolderMissing(missing) => missing.daemon == id,
             // Its text is led by the daemon only where it names a block or `.env`.
-            Error::BareCommand {
-                daemon,
-                backend,
-                from_env,
-                ..
-            } => daemon == id && (backend.is_some() || *from_env),
+            Error::BareCommand { daemon, lead, .. } => daemon == id && !lead.is_empty(),
             Error::StartJudgedWithoutBlob {
                 id: named, judged_as, ..
             } => match judged_as {
@@ -2295,24 +2287,12 @@ fn both_message<'a>(first: &'a Error, then: &'a Error) -> Pieces<'a> {
     Pieces::new().cause(first).text("; then: ").cause(then)
 }
 
-/// What leads a refusal of a value that `backend-specific.<backend>` wrote.
-pub(crate) fn backend_lead(backend: BackendKind) -> String {
-    format!("backend-specific.{backend}: ")
-}
-
-/// What leads a refusal of a value `.env` supplied some of.
-pub(crate) const FROM_ENV_LEAD: &str = "after substituting from .env: ";
-
-/// [`Error::BareCommand`]'s message. The daemon leads it where a block or `.env` is named, as in
-/// [`Error::Invalid`]'s.
-fn bare_command_message(daemon: &str, program: &str, backend: Option<BackendKind>, from_env: bool) -> String {
-    let mut lead = backend.map(backend_lead).unwrap_or_default();
-    if from_env {
-        lead.push_str(FROM_ENV_LEAD);
-    }
-    if !lead.is_empty() {
-        lead.insert_str(0, &format!("`{daemon}`: "));
-    }
+/// [`Error::BareCommand`]'s message. With no lead, it has no daemon either.
+fn bare_command_message(daemon: &str, program: &str, lead: &str) -> String {
+    let lead = match lead {
+        "" => String::new(),
+        lead => format!("`{daemon}`: {lead}"),
+    };
     format!("{lead}cannot resolve command[0] (`{program}`): PATH lookup is not allowed")
 }
 
