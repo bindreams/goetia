@@ -576,8 +576,8 @@ full path, and does not search `PATH` for it:
 | A relative path: `bin/frpc`, `./rclone` | Resolves it against the manifest's directory, and `install` says so. |
 | A bare name: `rclone`, `rclone.exe`     | Refuses the manifest, in `install`, `diff` and `show -f`.            |
 
-`install` prints the line on every run that resolves a path, `--dry-run` and a
-run that changes nothing included:
+`install` prints an `[INFO]` line on every run that resolves a path, `--dry-run`
+and a run that changes nothing included:
 
 ```console
 $ goetia daemon install -f /etc/manifests/service

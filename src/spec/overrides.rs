@@ -252,6 +252,11 @@ fn same_env_name(a: &str, b: &str) -> bool {
     let length = |name: &[u16]| i32::try_from(name.len()).expect("an env name is shorter than 2^31 units");
     // SAFETY: each pointer is to as many units as its length says, and both live across the call.
     let result = unsafe { CompareStringOrdinal(a.as_ptr(), length(&a), b.as_ptr(), length(&b), 1) };
+    assert!(
+        result != 0,
+        "comparing two env names failed: {}",
+        std::io::Error::last_os_error()
+    );
     result == CSTR_EQUAL
 }
 

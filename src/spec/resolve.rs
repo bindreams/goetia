@@ -18,8 +18,8 @@
 //! directory, the default one when `cwd` is unset; Windows against
 //! `System32`). Absolutizing it against the manifest's directory before
 //! any backend sees it gives one rule that does not depend on where the
-//! daemon starts, and `load` returns what it wrote ([`Normalization`]), so
-//! that the rewrite is not silent.
+//! daemon starts, and `load` reports the rewrite ([`Normalization`]), so
+//! that it is not silent.
 //!
 //! **A bare name is refused** ([`Error::BareCommand`]), not joined: `rclone`
 //! reads as a `PATH` lookup, which goetia does not make, and a join would
@@ -61,7 +61,7 @@ use super::backend::{BackendKind, Shaped, ShapedSpec};
 use super::field::Field;
 use super::interpolate::{self, Substitution};
 use super::overrides::Supplied;
-use super::program_hints::{hint_env, with_hints};
+use super::program_hints::HintSource;
 use super::raw::RawSpec;
 use super::stop_action::{
     BaseSignal, RawStopAction, RawTimeout, kill_with_timeout, parse_stop_signal, parse_stop_timeout,
@@ -139,7 +139,7 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
         Vars::empty()
     };
     // For every pass's hints. Made here, before step 5 substitutes `native_merged` in place.
-    let hint_env = hint_env(&native_merged.env, &vars);
+    let hint_source = HintSource::new(&native_merged, &vars);
 
     // Read once, for every pass: the `H` of a `schedule` is a function of the host.
     let hostname = schedule::this_hostname();
@@ -148,8 +148,15 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
     // on precedence. No `BackendKind` verdict: the base spec is nobody's override.
     let base = raw.without_overrides();
     interpolate::check_spec_grammar(&base)?;
-    resolve_shape(&id, base, base_dir, Substitution::Pending, None, &hostname)
-        .map_err(|refused| with_hints(refused.into(), &hint_env, base_dir))?;
+    resolve_shape(&id, base, base_dir, Substitution::Pending, None, &hostname).map_err(|refused| {
+        let err = refused.into();
+        if native_supplied.supplies(&Field::Command(0)) {
+            // Only other hosts would run the base's.
+            err
+        } else {
+            hint_source.add_to(err, base_dir)
+        }
+    })?;
 
     // Step 4: the all-backends sweep, errors only: every backend's merged spec is checked as
     // authored, and `BackendKind::error` judges the fields its override supplied. A non-native
@@ -174,7 +181,7 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
         sweep.map_err(|e| {
             let e = annotate_sweep_error(e, backend, has_entry);
             if Some(backend) == native {
-                with_hints(e, &hint_env, base_dir)
+                hint_source.add_to(e, base_dir)
             } else {
                 e
             }
@@ -207,7 +214,7 @@ fn resolve_as(raw: RawSpec, base_dir: &Path, native: Option<BackendKind>) -> Res
         .cloned();
     let (shaped, mut daemon_warnings) =
         resolve_shape(&id, native_merged, base_dir, Substitution::Done, native, &hostname)
-            .map_err(|refused| with_hints(blame(refused), &hint_env, base_dir))?;
+            .map_err(|refused| hint_source.add_to(blame(refused), base_dir))?;
     // `error` reads only `native_supplied` fields (`user`, `stop-action`): it is the backend's verdict on
     // what the override wrote, so it names the backend too, ahead of the `.env` attribution.
     if let Some(b) = native {
