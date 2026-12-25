@@ -871,7 +871,7 @@ fn a_start_that_does_not_wait_decides_from_what_print_shows() {
         (Running, LastRequest::Load, any, requested()),
         (Launching { past }, LastRequest::Load, any, requested()),
         (TearingDown, LastRequest::Load, any, unloaded()),
-        (Absent, LastRequest::Load, any, Kick(Evidence::QueuedOrRunning)),
+        (Absent, LastRequest::Load, any, unloaded()),
         (held_back(), LastRequest::Load, any, requested()),
         (stopped(true), LastRequest::Load, itself, requested()),
         (

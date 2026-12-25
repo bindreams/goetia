@@ -678,6 +678,10 @@ fn a_start_that_does_not_wait_only_requests() {
             requested(restart, shows([found]), "has a process");
         }
         requested(restart, calls([loads(), shows([BOXED])]), "held back after its load");
+        for shown in [SIGTERMED, NOT_LOADED] {
+            let result = start(restart, Budget::Immediate, calls([loads(), shows([shown])]));
+            assert_ends(result, &format!("{restart:?}, {shown:?} after its load"), unloaded);
+        }
 
         // launchd starts the others at the load.
         let launch = || match restart {

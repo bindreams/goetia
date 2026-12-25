@@ -295,7 +295,7 @@ pub(crate) enum Evidence {
     /// not hold this request: after a read that did not say outright that the job has no process.
     Queued,
     /// A start queued, or the job running (`pid` attached from `xpcproxy` on): after a read that said the job is
-    /// stopped or not loaded, where a `running` is a fork after it.
+    /// stopped, where a `running` is a fork after it.
     QueuedOrRunning,
 }
 
@@ -407,25 +407,25 @@ pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) 
 
 /// [`start_step`] of a start that does not wait (`--timeout 0`): it is done once launchd has a request, its own or
 /// the one a load makes, and it loads a job again only where launchd holds it back, as a `kickstart` could start nothing
-/// there. The start found the job loaded, so before a request one that is gone is unloaded here too.
+/// there. A job that is gone is unloaded here too.
 pub(crate) fn request_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, Reload};
     use StartVerdict::{Requested, Unloaded};
     let evidence = evidence_after(&job);
     match (asked, job) {
         (LastRequest::Kickstart, _) | (_, PrintedJob::Running | PrintedJob::Launching { .. }) => Done(Requested),
-        (_, PrintedJob::TearingDown) | (LastRequest::Nothing { .. }, PrintedJob::Absent) => Done(Unloaded),
+        (_, PrintedJob::TearingDown | PrintedJob::Absent) => Done(Unloaded),
         (LastRequest::Nothing { .. }, PrintedJob::HeldBack { .. }) => Reload,
         (LastRequest::Load, PrintedJob::HeldBack { .. }) => Done(Requested),
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart != Restart::Never => Done(Requested),
-        (_, PrintedJob::NoProcess { .. } | PrintedJob::Absent) => Kick(evidence),
+        (_, PrintedJob::NoProcess { .. }) => Kick(evidence),
     }
 }
 
 /// What ends a `kickstart` sent after a read that showed `job`.
 fn evidence_after(job: &PrintedJob) -> Evidence {
     match job {
-        PrintedJob::NoProcess { stopped: true, .. } | PrintedJob::Absent => Evidence::QueuedOrRunning,
+        PrintedJob::NoProcess { stopped: true, .. } => Evidence::QueuedOrRunning,
         _ => Evidence::Queued,
     }
 }
