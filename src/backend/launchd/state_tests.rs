@@ -589,6 +589,22 @@ fn printed_job_reads_each_recorded_body() {
             },
         ),
         (
+            "a missing library, never",
+            recorded!("mo.dylib.never.1"),
+            PrintedJob::NoProcess {
+                past: past(1, Some(End::Other("OS_REASON_DYLD".to_string()))),
+                stopped: true,
+            },
+        ),
+        (
+            "a missing library, on-failure",
+            recorded!("mo.dylib.onfailure.1"),
+            PrintedJob::NoProcess {
+                past: past(1, Some(End::Other("OS_REASON_DYLD".to_string()))),
+                stopped: false,
+            },
+        ),
+        (
             "loaded again",
             recorded!("ltq.q1a.missing.never.1.print-reload"),
             PrintedJob::NoProcess {
@@ -629,11 +645,6 @@ fn printed_job_reads_each_edited_body() {
         stopped: true,
     };
     let cases = [
-        (
-            "an end by a reason",
-            with_end("last exit reason = OS_REASON_DYLD"),
-            ended(Some(End::Other("OS_REASON_DYLD".to_string()))),
-        ),
         (
             "an end with no code",
             with_end("last exit code = (abandoned)"),
