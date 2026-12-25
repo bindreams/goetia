@@ -1677,6 +1677,8 @@ fn a_drop_ins_program_is_not_blamed_on_the_spec(#[fixture(systemd_group)] _group
     for dropin in [
         "[Service]\nExecStart=\nExecStart=/nonexistent/of-the-drop-in\n".to_string(),
         format!("[Service]\nRootDirectory={}\n", dir.path().display()),
+        // The spec's program is what systemd runs here, and could have run and ended with the code itself.
+        "[Service]\nExecStartPost=/bin/true\n".to_string(),
     ] {
         let id = support::random_test_id();
         let guard = ServiceGuard::new(&id);

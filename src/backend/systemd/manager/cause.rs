@@ -57,22 +57,33 @@ impl Systemd {
         )
     }
 
-    /// What systemd holds of `id`'s service. `None` where it does not say, and where it runs the service in a tree of
-    /// its own, whose paths are not this system's.
+    /// What systemd holds of `id`'s service. `None` where it does not say, and:
+    /// - where it runs the service in a tree of its own, whose paths are not this system's;
+    /// - where a program that ran can have ended with the code during the start itself: under any `Type=` but `exec`,
+    ///   which can have several commands too, and while an `ExecStartPost=` runs.
     ///
     /// A drop-in that mounts something over one path (`BindPaths=`, `TemporaryFileSystem=`) is not seen here: what is
     /// looked at then is what this system has at that path.
     fn held(&self, id: &str) -> Option<Held> {
-        const PROPERTIES: [&str; 5] = ["ExecStart", "User", "WorkingDirectory", "RootDirectory", "RootImage"];
+        const PROPERTIES: [&str; 7] = [
+            "Type",
+            "ExecStart",
+            "ExecStartPost",
+            "User",
+            "WorkingDirectory",
+            "RootDirectory",
+            "RootImage",
+        ];
         let unit = unit_name(id, UnitKind::Service);
-        // systemd leaves out the `ExecStart` of a unit that has none.
+        // systemd leaves out a command that a unit has none of.
         let mut shown = self
             .systemctl
-            .show_with_optional(&unit, &PROPERTIES, &["ExecStart"])
+            .show_with_optional(&unit, &PROPERTIES, &["ExecStart", "ExecStartPost"])
             .ok()?;
         let mut take = |property| shown.remove(property).unwrap_or_default();
         let own_tree = !take("RootDirectory").is_empty() || !take("RootImage").is_empty();
-        (!own_tree).then(|| Held {
+        let ran_is_started = take("Type") == "exec" && take("ExecStartPost").is_empty();
+        (!own_tree && ran_is_started).then(|| Held {
             exec_start: take("ExecStart"),
             user: take("User"),
             cwd: take("WorkingDirectory"),

@@ -32,7 +32,7 @@ fn service(program: &str, cwd: &Path) -> DaemonSpec {
 /// What `systemctl show` of 255 prints of a unit that runs `program` in `cwd`.
 fn held(program: &str, cwd: &Path) -> String {
     format!(
-        "ExecStart={{ path={program} ; argv[]={program} --flag ; ignore_errors=no ; start_time=[n/a] ; \
+        "Type=exec\nExecStart={{ path={program} ; argv[]={program} --flag ; ignore_errors=no ; start_time=[n/a] ; \
          stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }}\nWorkingDirectory={}\nRootDirectory=\nRootImage=\n\
          User={NOBODY}\n",
         cwd.display()
@@ -137,7 +137,17 @@ fn no_finding_where_systemd_runs_something_else(#[fixture(temp_dir)] dir: &Path)
     let cwd = format!("WorkingDirectory={}", gone.display());
     let user = format!("User={NOBODY}");
     let path = format!("path={program} ;");
+    // Under another type, or while a post command runs, the program can have run and ended with the code itself.
+    let oneshot = other("Type=exec", "Type=oneshot");
+    let post = format!(
+        "{as_written}ExecStartPost={{ path=/bin/true ; argv[]=/bin/true ; ignore_errors=no ; start_time=[n/a] ; \
+         stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }}\n"
+    );
     for (status, held) in [
+        ("200", oneshot.clone()),
+        ("203", oneshot.clone()),
+        ("217", oneshot),
+        ("203", post),
         ("203", other(&path, "path=/opt/other ;")),
         ("203", other(&path, &format!("path={program}er ;"))),
         // `;` can stand in a path.
