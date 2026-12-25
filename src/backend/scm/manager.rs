@@ -555,7 +555,7 @@ impl Scm {
 
     /// [`Self::service_read`] for an install, to which a dead service is not installed, whoever's it was
     /// ([`marked::look`]). One of goetia's that is marked for deletion and has not stopped is
-    /// [`Error::MarkedForDeletion`]; a stranger's, or another daemon's, is refused as it is without the mark.
+    /// [`Error::MarkedForDeletion`]; a stranger's, or another daemon's, is returned as read.
     fn service_read_for_install(&self, id: &Id) -> Result<ReadOutcome<ScmSnapshot>> {
         let (service, marked) = match marked::look(id)? {
             Record::Absent | Record::Dead => return Ok(ReadOutcome::Absent),
@@ -886,7 +886,7 @@ impl Backend for Scm {
 
     /// A service's install reads what is at its id with Task Scheduler's failure to be read set
     /// aside: a machine whose Task Scheduler is unusable still installs a new service. For either kind, a service
-    /// that is marked for deletion and stopped is not there, and [`Self::begin_install`] waits for its record to go.
+    /// that is marked for deletion and stopped is not there.
     fn read_for_install(&self, spec: &DaemonSpec) -> Result<ReadOutcome<WindowsSnapshot>> {
         let id = &spec.common().id;
         which(
@@ -918,8 +918,8 @@ impl Backend for Scm {
         scope: &mut Option<InstallLock>,
         _reservation: &mut (),
     ) -> Result<WriteOutcome> {
-        // `begin_install` waited too, but a service can be deleted while an install waits for the lock or a password. Not
-        // for a task: its install deletes the service that it replaces, and must not wait for that one.
+        // Again: a service can be deleted while the install waits for the lock or a password. Not for a task, whose own
+        // install deletes the service it replaces.
         if matches!(definition, WindowsDefinition::Service(_)) && !matches!(snapshot, Some(WindowsSnapshot::Service(_)))
         {
             marked::gate(&spec.common().id, || Ok(true))?;
@@ -1912,9 +1912,9 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// `SERVICE_DISABLED`, the wait in [`super::wait::settle_and_stop`] sends STOP to a settled service. If
 /// a start had already begun, the wait lets it finish and then stops it. The service is not marked
 /// for deletion until then, so notifications work on it. With the wait actor closed and no other
-/// handle open, SCM removes the record shortly after the delete, not necessarily before this returns
-/// (measured: up to 17 ms), so a call right after can still open it; an `install` of the id waits
-/// for it to go before it registers anything ([`marked::gate`]). `Budget::Unbounded` throughout:
+/// handle open, SCM removes the record shortly after the delete, not necessarily before this returns,
+/// so a call right after can still open it; an `install` of the id waits for it to go before it
+/// registers anything ([`marked::gate`]). `Budget::Unbounded` throughout:
 /// `uninstall` has no `--timeout`, and bounding the stop would turn a slow-stopping service into a
 /// failed uninstall where today it succeeds.
 ///

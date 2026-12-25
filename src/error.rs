@@ -696,9 +696,9 @@ pub enum Error {
     #[error("{}", retype_running(id, *old))]
     RetypeRunning { id: String, old: crate::spec::DaemonKind },
 
-    /// `install` of an id whose Windows service was deleted, and whose record Windows still keeps: `kept_by` is what
-    /// keeps it. A service that has not stopped is refused at once; for a handle, `install` waited first. Determinate:
-    /// goetia registered and removed nothing, and the old service goes when what keeps it ends.
+    /// `install`, or its preview, of an id whose Windows service was deleted and whose record Windows still keeps:
+    /// `kept_by` is what keeps it. A service that has not stopped is refused at once; for a handle, `install` waited
+    /// first. Determinate: goetia registered and removed nothing, and the old service goes when what keeps it ends.
     #[error("{}", marked_for_deletion(id, *kept_by))]
     MarkedForDeletion { id: String, kept_by: RecordHolder },
 
@@ -2026,9 +2026,8 @@ fn marked_for_deletion(id: &str, kept_by: RecordHolder) -> String {
             "`{id}` is being deleted and goes once it stops: run `goetia daemon stop {id}`, then re-run install"
         ),
         RecordHolder::Handle => format!(
-            "the old Windows service `{id}` was deleted, but Windows keeps it until every program closes it, and one \
-             still had it open after {}; nothing was installed or removed: close the Services console or any tool \
-             that watches services, then re-run install",
+            "the deleted Windows service `{id}` was still held open by a program after {}; nothing was installed or \
+             removed: close the Services console or any tool that watches services, then re-run install",
             humantime::format_duration(crate::manager::Budget::DEFAULT_WAIT)
         ),
     }

@@ -1,4 +1,4 @@
-//! Pure: nothing here asks SCM. The real one is asked by `tests/scm_integration/managed.rs`.
+//! Pure: nothing here asks SCM.
 
 use super::*;
 
@@ -56,9 +56,8 @@ fn a_marked_service_whose_state_cannot_be_read_is_neither_there_nor_gone() {
     assert!(matches!(record, Err(Error::Blob { .. })), "{record:?}");
 }
 
-/// What [`gate_over`] answers, with `None` where `writes` was not asked, and how often it said that it waits: over
-/// `looks` that find these in turn, `writes` that answers this once, and `again` that gives these. An answer not
-/// stated fails the test, and so does one not used.
+/// Runs [`gate_over`] on scripted `looks`, `writes` and `again`, each of which must be used up exactly. Returns its
+/// answer (`None`: `writes` was not asked) and how often it said that it waits.
 fn gated(
     looks: Vec<Result<Record<()>>>,
     writes: Option<Result<bool>>,
@@ -142,7 +141,7 @@ fn a_failed_writes_is_the_error_and_nothing_is_waited_for() {
     }
 }
 
-/// A stranger's, which the install refuses.
+/// As for a stranger's service, which the install refuses.
 #[skuld::test]
 fn a_marked_service_that_runs_is_not_waited_for_by_an_install_that_writes_nothing() {
     let (gate, said) = gated(vec![standing(true)], Some(Ok(false)), vec![]);

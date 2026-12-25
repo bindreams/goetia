@@ -69,7 +69,6 @@ fn install_native(mgr: &Scm, id: &str) -> DaemonSpec {
     spec
 }
 
-/// Creates a service that goetia did not make.
 pub(crate) fn seed_foreign(id: &str) {
     support::cmd::run(
         "sc.exe",
@@ -448,8 +447,8 @@ fn uninstall_then_immediate_reinstall_succeeds(#[fixture(scm_group)] _group: &Gr
     started.accept("the fixture to report SERVICE_RUNNING");
 
     // Uninstalling a *running* service is the real test of
-    // delete-after-stop: `delete` must not run until a confirmed stop, or the registry key survives
-    // and the immediate reinstall below meets `ERROR_SERVICE_MARKED_FOR_DELETE`.
+    // delete-after-stop: `delete` must not run until a confirmed stop, or the service survives
+    // and the immediate reinstall below is refused (`Error::MarkedForDeletion`).
     mgr.uninstall(&spec.common().id, RunInFlight::Stop)
         .expect("uninstall a running service");
     stopped.accept("the fixture to handle SERVICE_CONTROL_STOP as part of uninstall");

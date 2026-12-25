@@ -30,7 +30,7 @@ pub(super) enum Record<S> {
 }
 
 impl<S> Record<S> {
-    /// The record of `service`, which SCM has open. `state` is read only for a `marked` one.
+    /// The record of `service`, which SCM has open.
     fn of(service: S, marked: bool, state: impl FnOnce(&S) -> Result<ServiceState>) -> Result<Self> {
         if marked && state(&service)? == ServiceState::Stopped {
             return Ok(Record::Dead);
@@ -71,15 +71,14 @@ impl<W: FnOnce() -> Result<bool>> Writes<W> {
     }
 }
 
-/// Lets an install of `id` go on once it can. Over a service that is marked for
-/// deletion, `writes` says whether the install writes. If it fails, that is the error: it refuses goetia's own service
-/// that has not stopped. An install that writes waits, saying so on stderr, until no dead service is found.
-/// [`Error::MarkedForDeletion`] if one is still there after [`Budget::DEFAULT`]: what keeps it is then another
-/// program's handle, which may never close.
+/// Lets an install of `id` go on once it can. Over a service that is marked for deletion, `writes` says whether the
+/// install writes. Its error is returned: that is how goetia's own running service is refused. An install that writes
+/// waits, saying so on stderr, until no dead service is found. [`Error::MarkedForDeletion`] if one is still there after
+/// [`Budget::DEFAULT`]: what keeps it is then another program's handle, which may never close.
 ///
-/// A service that is marked and runs counts too: it may stop at any time, and is dead then.
+/// `writes` is asked of a marked service that still runs as well, as it may stop at any time.
 pub(super) fn gate<W: FnOnce() -> Result<bool>>(id: &Id, writes: W) -> Result<Writes<W>> {
-    // From the first pause: `writes` may take long.
+    // Started at the first pause, so that a slow `writes` does not use the limit up.
     let mut limit = None;
     gate_over(
         id.as_str(),
