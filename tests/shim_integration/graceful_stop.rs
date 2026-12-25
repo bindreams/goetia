@@ -575,7 +575,8 @@ fn the_worker_of_a_launcher_that_exits_late_is_given_the_timeout(#[fixture(scm_g
 // `wm-close` ----------------------------------------------------------------------------------------------------------
 
 /// Stops a daemon by `wm-close`, run as LocalSystem and as a local user, and hands `check` each stopped service with the
-/// lines the shim logged for it, without their prefix. `name` names the timing it records. `program` is given a copy of this binary that both can run.
+/// lines the shim logged for it, without their prefix. `name` names the timing it records. `program` is given a copy of
+/// this binary that both can run.
 fn stop_by_wm_close(
     name: &str,
     timeout: Duration,
@@ -716,8 +717,9 @@ fn wm_close_asks_the_window_of_a_launchers_worker(#[fixture(scm_group)] _group: 
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn wm_close_ends_a_daemon_that_shows_no_window_at_once(#[fixture(scm_group)] _group: &Group) {
     let timeout = Duration::from_secs(30);
-    let programs: [(&str, fn(String) -> Program); 2] =
-        [("hidden", |exe| gui(exe, "hidden")), ("console", Program::Catcher)];
+    /// What a copy of this binary at this path is run as.
+    type ProgramOf = fn(String) -> Program;
+    let programs: [(&str, ProgramOf); 2] = [("hidden", |exe| gui(exe, "hidden")), ("console", Program::Catcher)];
     for (name, program) in programs {
         stop_by_wm_close(name, timeout, false, program, |stopped, log| {
             assert_eq!(stopped.record(), Vec::<String>::new(), "it was sent something");
