@@ -651,7 +651,7 @@ fn an_exit_the_follower_passed_over_is_read_once_the_unit_is_seen_to_have_failed
 
         match (exit, expected) {
             (Ok(exit), Ok(expected)) => assert_eq!(exit, expected, "{what}"),
-            (Err(Error::RunUnrecorded { id, reason, source }), Err((expected, cause))) => {
+            (Err(Error::RunUnrecorded { id, reason, source, .. }), Err((expected, cause))) => {
                 assert_eq!((id.as_str(), reason.as_str()), ("x", expected), "{what}");
                 let source = source.map(|source| source.report().to_string());
                 assert_eq!(source.is_some(), cause.is_some(), "{what}: {source:?}");
