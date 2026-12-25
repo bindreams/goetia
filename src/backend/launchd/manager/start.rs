@@ -167,4 +167,4 @@ impl Start<'_> {
 
 #[cfg(test)]
 #[path = "start_tests.rs"]
-mod start_tests;
+pub(super) mod start_tests;

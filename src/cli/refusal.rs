@@ -9,9 +9,11 @@ use std::io::Write;
 use std::ops::ControlFlow;
 
 use super::ExitCode;
-use super::support::{Label, print_labeled, print_line};
+use super::messages::print_labeled;
+use super::support::print_line;
 use crate::decide::{self, Outcome};
 use crate::error::{EscapedStream, Reason, Sink};
+use crate::message::Label;
 use crate::spec::Id;
 
 /// Whether the outcome happened or is the one the command would meet: `install` says `refused`,
@@ -41,7 +43,7 @@ pub(super) struct Lines<'a> {
 
 impl Lines<'_> {
     /// For a conflict or a refusal: writes its line and breaks with the exit code. The line goes
-    /// to `out` with the diff under it, and to `err` as `error: <line>`, so a script that only
+    /// to `out` with the diff under it, and to `err` as an `[ERROR]` message, so a script that only
     /// captures stderr still learns of it. Any other outcome writes nothing and continues with
     /// what the caller reports.
     pub(super) fn refusal<'o>(
@@ -122,7 +124,7 @@ impl Lines<'_> {
     }
 
     /// Writes the line `body` writes, led by the id, to both streams: to `out` with `diff` under
-    /// it, and to `err` as `error: <line>`.
+    /// it, and to `err` as an `[ERROR]` message.
     fn emit(
         &self,
         diff: &str,

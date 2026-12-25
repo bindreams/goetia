@@ -91,7 +91,7 @@ pub fn sid_for_account_name(account_name: &str) -> Result<Vec<u8>> {
 #[cfg(windows)]
 pub fn printed_statements(text: &str) -> Vec<&str> {
     text.lines()
-        .filter_map(|line| line.strip_prefix(crate::error::PRINTED_STATEMENT_INDENT))
+        .filter_map(|line| line.strip_prefix(crate::message::INDENT))
         .collect()
 }
 

@@ -8,8 +8,9 @@ use clap::error::ErrorKind;
 
 use super::*;
 use crate::cli::Cli;
-use crate::cli::support::{Label, print_labeled};
+use crate::cli::messages::print_labeled;
 use crate::error::EscapedStream;
+use crate::message::Label;
 
 fn args(line: &[&str]) -> Vec<OsString> {
     std::iter::once("goetia")
@@ -91,9 +92,9 @@ fn a_stream_is_asked_once_at_its_first_text_in_colour() {
             takes_ansi
         });
         let label = if styled {
-            "\x1b[1m\x1b[31merror:\x1b[0m"
+            "\x1b[1m\x1b[31m[ERROR]\x1b[0m"
         } else {
-            "error:"
+            "[ERROR]"
         };
 
         let mut written = Vec::new();
@@ -107,7 +108,7 @@ fn a_stream_is_asked_once_at_its_first_text_in_colour() {
         }
         drop(stream);
         let text = String::from_utf8(written).unwrap();
-        assert_eq!(text, format!("frpc: started\n{label} no\n{label} no\n"), "{context}");
+        assert_eq!(text, format!("frpc: started\n{label} No.\n{label} No.\n"), "{context}");
 
         // `main` hands the streams out twice, to `parse` and to `dispatch`.
         let mut written = Vec::new();

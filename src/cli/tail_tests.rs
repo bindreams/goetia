@@ -1,13 +1,26 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::cli::Styling;
 use crate::error::Error;
+use crate::message::{Label, Styling};
 
+/// What is printed under a message for `excerpts`, without the message's own indent.
 fn printed(styling: Styling, excerpts: Vec<Excerpt>) -> String {
-    let mut out: Vec<u8> = Vec::new();
-    print_log_tail(&mut EscapedStream::new(&mut out, styling), &LogTail(excerpts));
-    String::from_utf8(out).unwrap()
+    let mut message = Message::new(Label::Info, |_| Ok(()));
+    let bare = message.compose(styling);
+    push_log_tail(&mut message, &LogTail(excerpts));
+    message
+        .compose(styling)
+        .strip_prefix(&bare)
+        .expect("the log is under the line")
+        .lines()
+        .map(|line| {
+            let line = line
+                .strip_prefix(crate::message::INDENT)
+                .expect("every line is indented");
+            format!("{line}\n")
+        })
+        .collect()
 }
 
 fn path() -> PathBuf {

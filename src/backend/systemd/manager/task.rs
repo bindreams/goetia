@@ -788,7 +788,8 @@ impl Systemd {
         };
         let last = journal::last_run(self.journal.as_ref(), &job).map_err(|e| Error::Step {
             what: format!(
-                "read `{id}`'s last run from the system journal (run as root or a member of `systemd-journal`)"
+                "could not read the last run of `{id}` from the system journal (run as root or a member of \
+                 `systemd-journal`)"
             ),
             source: Box::new(e),
         })?;

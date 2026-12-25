@@ -33,7 +33,7 @@ fn a_conflict_that_force_resolves_names_force() {
         (
             ExitCode::Conflict,
             "frpc: conflict (re-run with --force to overwrite)\n-a\n+b\n".to_string(),
-            "error: frpc: conflict (re-run with --force to overwrite)\n".to_string()
+            "[ERROR] `frpc`: conflict (re-run with --force to overwrite)\n".to_string()
         )
     );
     assert_eq!(
@@ -42,7 +42,7 @@ fn a_conflict_that_force_resolves_names_force() {
             ExitCode::Conflict,
             "frpc: would conflict (hand-edited outside goetia; `install --force` would overwrite it)\n-a\n+b\n"
                 .to_string(),
-            "error: frpc: would conflict (hand-edited outside goetia; `install --force` would overwrite it)\n"
+            "[ERROR] `frpc`: would conflict (hand-edited outside goetia; `install --force` would overwrite it)\n"
                 .to_string()
         )
     );
@@ -90,7 +90,14 @@ fn each_refusal_is_one_line_on_both_streams_and_its_own_exit_code() {
         for (reported, code, line) in reasons {
             assert_eq!(
                 reported,
-                (code, format!("{line}\n"), format!("error: {line}\n")),
+                (
+                    code,
+                    format!("{line}\n"),
+                    format!(
+                        "[ERROR] {}.\n",
+                        line.trim_end_matches('.').replacen("frpc", "`frpc`", 1)
+                    )
+                ),
                 "{mood:?}"
             );
         }
@@ -155,18 +162,22 @@ fn an_unusable_refusal_writes_a_childs_stderr_in_the_layout() {
     let command = Error::Command {
         command: "systemctl show x".to_string(),
         status: crate::error::error_tests::exit_status(1),
-        stderr: "first\nerror: forged\u{1b}[31m".to_string(),
+        stderr: "first\n[ERROR] forged\u{1b}[31m".to_string(),
     };
     let reason = Reason::failed(command);
     let shown = reason.to_string();
-    assert!(shown.ends_with("first\nerror: forged\\u{1b}[31m"), "{shown:?}");
+    assert!(shown.ends_with("first\n[ERROR] forged\\u{1b}[31m"), "{shown:?}");
     for mood in [Mood::Done, Mood::Would] {
         let (_, out, err) = reported(mood, |lines, out, err| {
             lines.unusable(&reason, Some("uninstall it"), out, err)
         });
-        let line = |prefix: &str| format!("{prefix}{}: {shown}. uninstall it\n", refused(mood));
-        assert_eq!(out, line("frpc: "), "{mood:?}");
-        assert_eq!(err, line("error: frpc: "), "{mood:?}");
+        let line = format!("{}: {shown}. uninstall it", refused(mood));
+        assert_eq!(out, format!("frpc: {line}\n"), "{mood:?}");
+        assert_eq!(
+            err,
+            format!("[ERROR] `frpc`: {}\n", line.replace('\n', "\n    ")),
+            "{mood:?}"
+        );
     }
 }
 

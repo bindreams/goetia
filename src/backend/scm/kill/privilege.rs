@@ -19,7 +19,8 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken, SetThreadToken,
 };
 
-use crate::error::{Chain, debug_privilege_also_failed, within};
+use crate::error::{Chain, Pieces, debug_privilege_also_failed, within};
+use crate::message::{Label, Message, notice};
 
 /// While alive, the calling thread runs with the caller's `SeDebugPrivilege` enabled, if the caller
 /// holds it. Dropping restores the thread's earlier token.
@@ -68,7 +69,7 @@ impl Drop for DebugPrivilege {
             if ok == 0 {
                 // The thread keeps the privileged token, so this is said in release builds too.
                 let e = io::Error::last_os_error();
-                eprintln!("{}", restore_notice(&e));
+                notice(&restore_notice(&e));
                 debug_assert!(false, "SetThreadToken: {}", Chain(&e));
             }
         }
@@ -76,10 +77,12 @@ impl Drop for DebugPrivilege {
 }
 
 /// The warning for a thread token that could not be put back.
-fn restore_notice(e: &io::Error) -> String {
-    format!(
-        "warning: SetThreadToken failed to restore the thread's token after enabling SeDebugPrivilege: {}",
-        Chain(e)
+fn restore_notice(e: &io::Error) -> Message {
+    Message::of(
+        Label::Warning,
+        &Pieces::new()
+            .text("the thread's token could not be put back after enabling SeDebugPrivilege: ")
+            .cause(e),
     )
 }
 

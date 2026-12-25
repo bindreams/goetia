@@ -3,6 +3,7 @@ use std::io;
 use std::sync::Arc;
 
 use super::*;
+use crate::backend::kill::kill_failed;
 use crate::error::{Error, KillProgress};
 
 fn denied() -> io::Error {
@@ -113,16 +114,16 @@ fn a_failure_said_within_a_context_by_a_target_is_still_a_failure_of_the_operati
 }
 
 /// A kill that signalled is the chain's: a context said around it keeps the report from reading as a failed
-/// operation.
+/// kill.
 #[skuld::test]
 fn a_context_around_a_kill_that_signalled_still_says_it_was_signalled() {
     for source in [denied(), io::Error::other(Error::blob("carried"))] {
         let wrapped = within("outer", kill_unconfirmed(7, KillProgress::Signalled, source));
 
-        let report = target_failed("kill `x`", wrapped).report().to_string();
+        let report = kill_failed("x", wrapped).report().to_string();
 
         assert!(
-            report.starts_with("kill `x`: outer: process 7 was signalled, but goetia could not establish"),
+            report.starts_with("`x`: outer: process 7 was signalled, but goetia could not establish"),
             "{report}"
         );
     }
@@ -216,12 +217,12 @@ fn a_kill_that_signalled_is_told_with_no_verdict_in_whatever_payload() {
         progress: KillProgress::Exited,
         source: Box::new(blob()),
     }) {
-        let failed = target_failed("kill `x`", e);
+        let failed = kill_failed("x", e);
 
         assert!(failed.is_indeterminate(), "{how}: {failed:?}");
         assert_eq!(
             failed.report().to_string(),
-            "kill `x`: process 7 was signalled and has exited, but goetia could not confirm that the manager \
+            "`x`: process 7 was signalled and has exited, but goetia could not confirm that the manager \
              recorded it: blob: carried",
             "{how}"
         );
@@ -238,7 +239,7 @@ fn what_failed_after_the_signal_is_carried_typed_with_its_kind() {
     );
 
     assert_eq!(e.kind(), io::ErrorKind::TimedOut);
-    let failed = target_failed("kill `x`", e);
+    let failed = kill_failed("x", e);
     let Error::Step { source, .. } = &failed else {
         panic!("a step: {failed:?}");
     };

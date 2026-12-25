@@ -70,11 +70,12 @@ pub fn resolve(user: &User) -> Result<Identity> {
 
 /// What an account lookup was handed, for a message: `value` under the spec field it came from,
 /// or under `noun` when it did not come from one (a name `LookupAccountSidW` returned). `value` is
-/// plain; the report escapes it.
+/// plain; the report escapes it. No account stands alone in backticks, since a daemon can have its name and would then
+/// pass for named (`Error::names_daemon`).
 fn subject(field: Option<&str>, noun: &str, value: &str) -> String {
     match field {
-        Some(field) => format!("`{field}` `{value}`"),
-        None => format!("{noun} `{value}`"),
+        Some(field) => format!("`{field}: {value}`"),
+        None => format!("{noun} {value}"),
     }
 }
 
@@ -534,7 +535,7 @@ fn name_use_kind(use_: i32) -> &'static str {
 pub(crate) fn sid_for_account_name(account_name: &str, field: Option<&str>) -> Result<(Sid, i32)> {
     let subject = subject(field, "account", account_name);
     named_account(account_name, account_domain, |name| {
-        lookup_account_name(name, || format!("resolve SID for {subject}"))
+        lookup_account_name(name, || format!("look up {subject}"))
     })
 }
 
@@ -820,7 +821,7 @@ pub fn grant_logon_right(user: &UserAccount, right: Right) -> Result<()> {
     let UserAccount { sid: sid_buf, name } = user;
     let right_name = right.name();
     let policy = Policy::open(POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES, || {
-        format!("grant `{name}` {right_name}")
+        format!("grant {right_name} to account {name}")
     })?;
 
     // `LSA_UNICODE_STRING::Length`/`MaximumLength` are byte counts.
@@ -838,7 +839,7 @@ pub fn grant_logon_right(user: &UserAccount, right: Right) -> Result<()> {
     let add_status = unsafe { LsaAddAccountRights(policy.0, sid_buf.as_ptr() as PSID, &right, 1) };
 
     if add_status != 0 {
-        return Err(nt_error(&format!("grant `{name}` {right_name}"), add_status));
+        return Err(nt_error(&format!("grant {right_name} to account {name}"), add_status));
     }
     Ok(())
 }

@@ -151,6 +151,11 @@ fn hand_edit_conflicts() {
                 artifact_diff.contains("+MemoryMax=8G"),
                 "conflict diff should show the hand-edit as an addition: {artifact_diff}"
             );
+            // The heading names the sides the lines are from.
+            assert!(
+                artifact_diff.starts_with("--- generated\n+++ installed\n"),
+                "{artifact_diff}"
+            );
         }
         other => panic!("expected Conflict, got {other:?}"),
     }

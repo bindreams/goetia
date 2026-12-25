@@ -1034,12 +1034,7 @@ impl Backend for Scm {
 
     /// Starts the task and holds the run it began (see [`Scm::task_begin_run_with`]). A service is not
     /// a task: `run` has refused it before it gets here.
-    fn begin_run(
-        &self,
-        snapshot: WindowsSnapshot,
-        _reservation: &mut (),
-        _notes: &mut dyn std::io::Write,
-    ) -> Result<TaskRun> {
+    fn begin_run(&self, snapshot: WindowsSnapshot, _reservation: &mut ()) -> Result<TaskRun> {
         match snapshot {
             WindowsSnapshot::Service(snapshot) => Err(Error::NotATask {
                 id: snapshot.id().to_string(),
@@ -1334,7 +1329,7 @@ fn shown_account(
     lookup: impl Fn(&str, Option<identity::Written<'_>>) -> Result<Sid>,
 ) -> Result<Option<String>> {
     let unchecked = |e| Error::Step {
-        what: format!("check the account the service `{id}` is registered for"),
+        what: format!("could not check the account the service `{id}` is registered for"),
         source: Box::new(e),
     };
     let Some(identity) = identity::known_account(resolve(user)).map_err(unchecked)? else {
@@ -2850,6 +2845,8 @@ fn set_start_type(service: &Service, start_type: ServiceStartType) -> std::io::R
 #[cfg(test)]
 #[path = "manager_tests.rs"]
 mod manager_tests;
+#[cfg(all(test, feature = "cli"))]
+pub(crate) use manager_tests::unchecked_account;
 
 /// The `list` entry standing for every service goetia could not classify, and
 /// `None` when there were none — an ordinary listing must carry nothing under
@@ -2935,7 +2932,7 @@ fn unreadable_parts(name: String, e: Error) -> Unreadable {
 }
 
 /// The text an entry that *names* its one service carries, rendered by `cli::support` after that
-/// name: `warning: MsSecFlt: installation state could not be determined: <this>`.
+/// name: ``[WARNING] `MsSecFlt`: installation state could not be determined: <this>``.
 ///
 /// `detail` is [`registry::read_parameters`]'s own rendering of what failed, carried through rather
 /// than replaced by a static sentence: it names the key, the operation and the Win32 error, which is

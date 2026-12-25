@@ -250,7 +250,7 @@ fn when_both_fail_the_error_names_the_service_and_says_who_can_fix_it() {
 /// gave no image, and SCM could not either.
 #[skuld::test]
 fn the_error_says_neither_scm_nor_the_registry_key_gave_the_image() {
-    let sentence = "read the image path of the service `frpc`, which SCM could not give and its registry key did not";
+    let sentence = "could not read which program the service `frpc` runs, from SCM or from its registry key";
     let failed = image_of("frpc", Err(denied("open the key")), || Err(denied("query the service"))).unwrap_err();
     let gone = image_of("frpc", Ok(RegistryReadOutcome::ServiceGone), || {
         Err(denied("query the service"))
@@ -283,7 +283,12 @@ fn when_both_fail_each_cause_is_labelled_and_either_fix_is_named() {
 fn the_advice_to_make_the_key_readable_follows_both_causes() {
     let error = image_of("frpc", Err(denied("open the key")), || Err(denied("query the service"))).unwrap_err();
 
-    assert!(error.remedy().is_some_and(|r| r.contains("administrator")), "{error:?}");
+    assert!(
+        crate::error::error_tests::hints(&error)
+            .concat()
+            .contains("administrator"),
+        "{error:?}"
+    );
     let said = error.report().to_string();
     assert!(
         said.find("query the service").unwrap() < said.find("administrator").unwrap(),

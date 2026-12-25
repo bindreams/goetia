@@ -184,7 +184,7 @@ fn a_process_that_outlives_the_budget_after_a_confirmed_stop_says_so() {
                     indefinitely with `--no-timeout`.";
     assert_eq!(e.to_string(), expected);
     assert_eq!(e.report().to_string(), expected);
-    assert_eq!(e.remedy(), None, "the advice is in the text, as `WaitTimeout`'s is");
+    assert!(e.hints().is_empty(), "the advice is in the text, as `WaitTimeout`'s is");
     assert!(std::error::Error::source(&e).is_none());
     assert!(e.is_indeterminate());
 }

@@ -59,7 +59,7 @@ mod walk;
 use std::collections::hash_map::RandomState;
 use std::ffi::{OsStr, OsString};
 use std::hash::BuildHasher as _;
-use std::io::{self, Write as _};
+use std::io;
 use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
@@ -75,7 +75,8 @@ use walk::{End, RootsRead, Step, Walk, open_beneath, walk};
 
 use super::account::describe_uid;
 use super::{Settle, Standing};
-use crate::error::{Error, Result, escape};
+use crate::error::{Error, Pieces, Result};
+use crate::message::{Label, Message, notice};
 
 // The platform's rename that replaces nothing, with the arguments of `renameat2`.
 #[cfg(target_os = "macos")]
@@ -699,7 +700,7 @@ impl CreatedDirs {
     fn undo_where(&mut self, which: impl Fn(usize) -> bool, removal: Removal) {
         for index in (0..self.made.len()).rev().filter(|&index| which(index)) {
             if let Err(e) = self.remove(index) {
-                report(format_args!("{}", removal_failure(&self.at(index), &e, removal)));
+                notice(&removal_warning(&self.at(index), &e, removal));
             }
         }
     }
@@ -735,12 +736,17 @@ enum Removal {
 }
 
 /// What is said of a directory at `at` that could not be removed, for the reason `e`.
-fn removal_failure(at: &Path, e: &str, removal: Removal) -> String {
+fn removal_warning(at: &Path, e: &str, removal: Removal) -> Message {
     let made = match removal {
         Removal::AfterFailure => "which the failed install created",
         Removal::Unplaced => "which the install was making and never put in place",
     };
-    format!("could not remove {}, {made}: {e}", at.display())
+    Message::of(
+        Label::Warning,
+        &Pieces::new()
+            .text(format!("could not remove {}, {made}: ", at.display()))
+            .quoted(e),
+    )
 }
 
 /// The mode a directory is made with: private until it is judged, whatever the umask.
@@ -830,7 +836,10 @@ impl Settle for CreatedDirs {
             Standing::Yes => self.keep(),
             Standing::No => {}
             Standing::Unknown(reason) => {
-                report(format_args!("{reason}; keeping the directories the install created"));
+                notice(&Message::said(
+                    Label::Warning,
+                    format!("{reason}; keeping the directories the install created"),
+                ));
                 self.keep();
             }
         }
@@ -848,17 +857,6 @@ impl Drop for CreatedDirs {
             self.undo();
         }
     }
-}
-
-/// An install's warning on stderr. A failed write is ignored: `eprintln!` would panic on one.
-pub(crate) fn report(message: std::fmt::Arguments<'_>) {
-    let _ = writeln!(io::stderr(), "{}", warning_line(message));
-}
-
-/// What [`report`] writes: the message, which quotes paths from the spec, escaped as the CLI escapes
-/// what it quotes.
-fn warning_line(message: std::fmt::Arguments<'_>) -> String {
-    format!("warning: {}", escape(&message.to_string()))
 }
 
 #[cfg(test)]

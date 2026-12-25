@@ -425,19 +425,19 @@ fn a_failed_read_of_the_installed_host_is_indeterminate_when_the_read_is() {
 }
 
 /// A job launchd keeps alive, with a run in flight, is refused `--no-stop` with nothing changed: the message
-/// says what happened, and what to do instead is the remedy, which the report prints after it.
+/// says what happened, and what to do instead is the hint, which the report prints after it.
 #[skuld::test]
-fn a_kept_alive_job_says_what_to_do_instead_as_its_remedy() {
+fn a_kept_alive_job_says_what_to_do_instead_as_its_hint() {
     let refusal = Error::KeptAlive {
         id: "nightly".to_string(),
         run: RunReading::InFlight,
     };
     assert_eq!(
-        refusal.remedy(),
-        Some(
+        hints(&refusal),
+        [
             "Uninstall it without `--no-stop`, from a process that is not part of the job: that stops the job, and \
              its main process is ended with it."
-        )
+        ]
     );
     assert_eq!(
         refusal.report().to_string(),
@@ -450,7 +450,7 @@ fn a_kept_alive_job_says_what_to_do_instead_as_its_remedy() {
 }
 
 #[skuld::test]
-fn an_unreadable_service_image_is_indeterminate_when_the_read_is_and_its_advice_is_its_remedy() {
+fn an_unreadable_service_image_is_indeterminate_when_the_read_is_and_its_advice_is_its_hint() {
     let over = |source: Error| Error::ServiceImageUnreadable {
         name: "x".to_string(),
         source: Box::new(source),
@@ -458,11 +458,11 @@ fn an_unreadable_service_image_is_indeterminate_when_the_read_is_and_its_advice_
     assert!(over(in_doubt()).is_indeterminate());
     assert!(!over(not_installed()).is_indeterminate());
     assert_eq!(
-        over(not_installed()).remedy(),
-        Some(
+        hints(&over(not_installed())),
+        [
             "An administrator must make each named service's registry key readable, or let SCM query it \
              (`SERVICE_QUERY_CONFIG`)"
-        )
+        ]
     );
     assert_eq!(
         over(not_installed())
@@ -497,6 +497,11 @@ fn an_unreadable_stop_action_is_as_indeterminate_as_the_kept_failure_and_is_its_
         in_doubt()
     });
     assert!(matches!(mapped, Error::WaitTimeout { .. }), "{mapped:?}");
+}
+
+/// The hints of `e`, as they are printed.
+pub(crate) fn hints(e: &Error) -> Vec<String> {
+    e.hints().iter().map(ToString::to_string).collect()
 }
 
 #[cfg(unix)]
@@ -735,7 +740,7 @@ fn neither_walk_goes_into_a_both() {
     assert!(matches!(mapped, Error::NotInstalled { .. }), "{mapped:?}");
 }
 
-/// An error a snapshot kept is handed out as it was: the same text, source, remedy and class.
+/// An error a snapshot kept is handed out as it was: the same text, source, hints and class.
 #[skuld::test]
 fn a_kept_error_reads_as_the_error_it_keeps() {
     let kept = Arc::new(Error::blob_from("invalid blob JSON", std::io::Error::other("EOF")));
@@ -744,11 +749,11 @@ fn a_kept_error_reads_as_the_error_it_keeps() {
     assert!(std::error::Error::source(&owned).is_some(), "{owned:?}");
     assert_eq!(owned.report().to_string(), "blob: invalid blob JSON: EOF");
     assert_eq!(owned.report().to_string(), kept.report().to_string());
-    assert_eq!(owned.remedy(), kept.remedy());
+    assert_eq!(owned.hints(), kept.hints());
     assert_eq!(owned.is_indeterminate(), kept.is_indeterminate());
 
     let undetermined = Error::Kept(Arc::new(undetermined("re-run as root")));
-    assert_eq!(undetermined.remedy(), Some("re-run as root"));
+    assert_eq!(hints(&undetermined), ["re-run as root"]);
     assert!(undetermined.is_indeterminate());
 }
 
@@ -1080,7 +1085,8 @@ fn report_of_a_start_whose_state_is_not_established() {
         ),
         (
             StartDoubt::HeldBack,
-            "launchd holds it back, for a reason goetia does not know",
+            "launchd holds it back, for a reason goetia does not know. Run `launchctl print system/x` to see what \
+             launchd says of it",
         ),
     ] {
         let open = Error::StartUnconfirmed { id: id(), doubt };
@@ -1716,11 +1722,8 @@ fn report_of_an_undetermined_id_names_the_failed_read_and_then_the_remedy() {
         e.report().to_string(),
         "cannot determine whether daemon `x` is installed: failed to read /p: denied. re-run as root"
     );
-    assert_eq!(e.remedy(), Some("re-run as root"));
-    assert!(
-        !e.to_string().contains("re-run as root"),
-        "Display drops the remedy: {e}"
-    );
+    assert_eq!(hints(&e), ["re-run as root"]);
+    assert!(!e.to_string().contains("re-run as root"), "Display drops the hint: {e}");
     assert!(matches!(
         std::error::Error::source(&e)
             .and_then(|s| s.downcast_ref::<Box<Error>>())
@@ -1747,7 +1750,7 @@ fn a_step_over_an_undetermined_id_prints_the_remedy_after_the_whole_chain() {
         e.report().to_string(),
         "check `x`: cannot determine whether daemon `x` is installed: failed to read /p: denied. re-run as root"
     );
-    assert_eq!(e.remedy(), None, "a step has no remedy of its own");
+    assert!(e.hints().is_empty(), "a step has no hint of its own");
 }
 
 #[skuld::test]
@@ -1763,8 +1766,8 @@ fn a_remedy_is_printed_once_however_many_halves_carry_it() {
 
 #[skuld::test]
 fn report_of_a_failure_without_a_remedy_ends_in_its_cause() {
-    assert_eq!(os("read", "/p", "denied").remedy(), None);
-    assert_eq!(not_installed().remedy(), None);
+    assert!(os("read", "/p", "denied").hints().is_empty());
+    assert!(not_installed().hints().is_empty());
 }
 
 #[skuld::test]

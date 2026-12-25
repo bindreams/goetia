@@ -19,8 +19,9 @@ use std::path::PathBuf;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
+use super::messages::{About, Verb, print_error};
 use super::refusal::{Lines, Mood, NotRefused};
-use super::support::{load_and_warn, print_error, print_line};
+use super::support::{load_and_warn, print_line};
 use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
 
@@ -40,7 +41,7 @@ pub(crate) fn run(
     let spec = match load_and_warn(&args.file, err) {
         Ok(spec) => spec,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
@@ -48,7 +49,7 @@ pub(crate) fn run(
     let mgr = match get_manager() {
         Ok(mgr) => mgr,
         Err(e) => {
-            print_error(err, None, "", &e);
+            print_error(err, None, &e);
             return ExitCode::Error;
         }
     };
@@ -56,7 +57,7 @@ pub(crate) fn run(
     let outcome = match mgr.preview_install(&spec) {
         Ok(outcome) => outcome,
         Err(e) => {
-            print_error(err, Some(spec.common().id.as_str()), "", &e);
+            print_error(err, Some(About::new(spec.common().id.as_str(), Verb::Diff)), &e);
             return ExitCode::of(&e);
         }
     };

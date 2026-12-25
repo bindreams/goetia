@@ -1855,13 +1855,8 @@ impl backend::Backend for Launchd {
     }
 
     /// Holds the job's next launch, starts it, and follows the process it names (see `run`).
-    fn begin_run(
-        &self,
-        snapshot: Plist,
-        reservation: &mut Reservation,
-        notes: &mut dyn std::io::Write,
-    ) -> Result<run::Run> {
-        self.begin_task_run(snapshot, reservation, notes)
+    fn begin_run(&self, snapshot: Plist, reservation: &mut Reservation) -> Result<run::Run> {
+        self.begin_task_run(snapshot, reservation, &mut std::io::stderr())
     }
 }
 
@@ -1978,3 +1973,5 @@ fn scan_plists(dir: &str) -> PlistScan {
 #[cfg(test)]
 #[path = "manager_tests.rs"]
 mod manager_tests;
+#[cfg(all(test, feature = "cli"))]
+pub(crate) use start::start_tests::refused_reload;

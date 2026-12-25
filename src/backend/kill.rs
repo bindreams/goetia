@@ -20,9 +20,11 @@ use std::io;
 use std::time::Duration;
 
 use crate::error::{
-    Error, KillProgress, Pieces, kill_unconfirmed, target_failed, terminating_failed, unread_after_open_refused, within,
+    Error, KillProgress, Pieces, kill_unconfirmed, open_kill_failed, target_failed, terminating_failed,
+    unread_after_open_refused, within,
 };
 use crate::manager::budget::{Budget, Deadline};
+use crate::message::{Label, Message, notice};
 
 #[cfg(unix)]
 pub(crate) mod process;
@@ -57,9 +59,9 @@ pub enum KillOutcome {
 /// step's source, with its class, so a caller matching on `NoManager` or `Command` finds it with
 /// [`Error::cause`], unless the failure is a [`KillUnconfirmed`](Error::KillUnconfirmed), where `cause` stops.
 /// A failed wait of a kill whose outcome is open ([`kill_unconfirmed`]) is an [`Error::KillUnconfirmed`] under
-/// the kill, with no claim that the kill failed. Any other error is an OS failure of the kill.
+/// the daemon's name ([`open_kill_failed`]). Any other error is an OS failure of the kill.
 pub(crate) fn kill_failed(id: &str, e: io::Error) -> Error {
-    target_failed(format!("kill `{id}`"), e)
+    open_kill_failed(id, e).unwrap_or_else(|e| target_failed(format!("kill `{id}`"), e))
 }
 
 /// What a [`KillTarget`] needs of the world, so the order of the steps is testable without one.
@@ -100,11 +102,11 @@ pub trait KillTarget {
     /// running.
     fn await_exit(&mut self, process: &Self::Process, deadline: Deadline) -> io::Result<Waited>;
 
-    /// Say `line` where the person running the verb reads it. The state machine says why a wait that
+    /// Say `message` where the person running the verb reads it. The state machine says why a wait that
     /// lasts blocks; a target that has somewhere else to say it overrides this, and a test that wants
     /// to see it does too.
-    fn notice(&mut self, line: &str) {
-        eprintln!("{line}");
+    fn notice(&mut self, message: &Message) {
+        notice(message);
     }
 
     /// Block until the manager no longer reports `pid` as the service's process: it reports none, or
@@ -120,23 +122,24 @@ pub trait KillTarget {
 }
 
 /// What an unbounded wait for `id`'s process `pid` says it is blocked on. `terminate_failed` is why
-/// the process is still running when ending it failed. Text on purpose: a line for stderr, with no
-/// error under it that anything could search or take a remedy from.
-pub(crate) fn waiting_notice(id: &str, pid: u32, terminate_failed: Option<&io::Error>) -> String {
-    terminating_failed(
-        Pieces::new().text(format!("{id}: waiting for process {pid} to exit")),
-        terminate_failed,
-        "",
+/// the process is still running when ending it failed.
+pub(crate) fn waiting_notice(id: &str, pid: u32, terminate_failed: Option<&io::Error>) -> Message {
+    Message::of(
+        Label::Info,
+        &terminating_failed(
+            Pieces::new().text(format!("waiting for process {pid} of `{id}` to exit")),
+            terminate_failed,
+            "",
+        ),
     )
-    .to_string()
 }
 
 /// How long a kill waits before saying why it is still waiting. Cosmetic: the wait does not end at it.
 const NOTICE_AFTER: Duration = Duration::from_secs(1);
 
 /// What an unbounded wait for the manager's record of `id`'s process `pid` says it is blocked on.
-fn recording_notice(id: &str, pid: u32) -> String {
-    format!("{id}: {}", recording_wait(pid))
+fn recording_notice(id: &str, pid: u32) -> Message {
+    Message::said(Label::Info, format!("`{id}`: {}", recording_wait(pid)))
 }
 
 /// What the wait for the manager's record of `pid` is, in words true whether the process exited or the
@@ -145,27 +148,27 @@ fn recording_wait(pid: u32) -> String {
     format!("waiting for the manager to stop reporting process {pid}")
 }
 
-/// `wait` under [`NOTICE_AFTER`], and once it has lasted that long `line` said and `wait` again with no
+/// `wait` under [`NOTICE_AFTER`], and once it has lasted that long `message` said and `wait` again with no
 /// bound: a wait that blocks would otherwise leave the verb looking stuck. The exit and the record are
 /// the events, so the second wait ends on them.
 pub(crate) fn wait_saying<T: KillTarget>(
     target: &mut T,
-    line: &str,
+    message: &Message,
     mut wait: impl FnMut(&mut T, Deadline) -> io::Result<Waited>,
 ) -> io::Result<()> {
     if wait(target, Budget::Bounded(NOTICE_AFTER).start())? == Waited::Confirmed {
         return Ok(());
     }
-    wait_unbounded_saying(target, line, wait)
+    wait_unbounded_saying(target, message, wait)
 }
 
-/// `line` said, and `wait` with no bound.
+/// `message` said, and `wait` with no bound.
 fn wait_unbounded_saying<T: KillTarget>(
     target: &mut T,
-    line: &str,
+    message: &Message,
     mut wait: impl FnMut(&mut T, Deadline) -> io::Result<Waited>,
 ) -> io::Result<()> {
-    target.notice(line);
+    target.notice(message);
     match wait(target, Budget::Unbounded.start())? {
         Waited::Confirmed => Ok(()),
         Waited::Expired => unreachable!("an unbounded deadline never expires"),
