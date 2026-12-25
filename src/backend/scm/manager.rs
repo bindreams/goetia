@@ -1862,7 +1862,8 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// `SERVICE_DISABLED`, the wait in [`super::wait::settle_and_stop`] sends STOP to a settled service. If
 /// a start had already begun, the wait lets it finish and then stops it. The service is not marked
 /// for deletion until then, so notifications work on it. With the wait actor closed and no other
-/// handle open, the delete removes the record at once (P12a). `Budget::Unbounded` throughout:
+/// handle open, SCM removes the record by itself after the delete, up to 17 ms later (measured), so a call
+/// right after this one can still open it. `Budget::Unbounded` throughout:
 /// `uninstall` has no `--timeout`, and bounding the stop would turn a slow-stopping service into a
 /// failed uninstall where today it succeeds.
 ///
