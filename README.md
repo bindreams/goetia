@@ -541,6 +541,9 @@ rejected rather than silently keeping one of the two. Case counts because
 Windows looks an environment variable up case-insensitively, so
 `{Path: a, PATH: b}` would reach the daemon as one variable.
 
+A `backend-specific:` block may write a base key again: its value wins. In `scm:`
+it wins over the same name in another case too.
+
 ## Paths in `command`
 
 `command[0]` is the program. goetia writes it into the installed service as a
