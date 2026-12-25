@@ -123,15 +123,16 @@ pub trait ScmActor {
     ///
     /// Every caller decides on that status before it waits, because a registration does not always
     /// fire for the state it finds. A first registration on a handle fires at once for a current
-    /// state in its mask (P20, P27 c, f). A re-arm with the same context and buffer on the same
+    /// state in its mask (P20, P27 c, f), unless the service was marked for deletion after any
+    /// registration on it, by any process: then SCM accepts the arm and delivers only later
+    /// changes. A re-arm with the same context and buffer on the same
     /// handle does not fire for an unchanged state (P20, P27 a), and a change to an in-mask state
     /// between the last delivery and the re-arm is not measured. A caller that only waits can
     /// therefore wait forever on a service that is already where it wants it. The status is read
     /// after the registration, so a change after it is delivered (P27 d, e) and one before it is
     /// seen. A notification the registration queues at once reports the state at the arm, whatever
     /// the service has done since, so a caller that issues an action arms after it and decides on the
-    /// status and on the notifications that follow. A caller that issues none may ignore the status of
-    /// its first arm on a fresh actor: it fires at once itself.
+    /// status and on the notifications that follow.
     ///
     /// SCM refused a re-arm whose mask excludes `STOPPED`, on a marked `STOPPED` service, with
     /// `ERROR_SERVICE_MARKED_FOR_DELETE` (round 8); arms on marked `RUNNING` or pending services, and
@@ -485,7 +486,9 @@ const ERROR_SERVICE_CANNOT_ACCEPT_CTRL: i32 = 1061;
 /// `RUNNING` or `PAUSED` state that accepts it, seen in a notification or in the status an arm returns,
 /// never on an earlier observation.
 ///
-/// Loops over notifications of `RUNNING`, `PAUSED` and `STOPPED`. A pending state is not in the mask
+/// The status every arm returns is decided on before any wait, the first arm's included: SCM notifies
+/// nothing of the current state of a service marked for deletion after an earlier registration (see
+/// [`ScmActor::arm`]). Then loops over notifications of `RUNNING`, `PAUSED` and `STOPPED`. A pending state is not in the mask
 /// ([`WantState::RunningPausedOrStopped`]), so SCM reports none until the service has settled. A
 /// notification that is no [`verdict`] re-arms too, and the status the arm returns decides, as after a
 /// refused STOP. `STOPPED` ends the loop. On `RUNNING` or `PAUSED` the STOP is sent; SCM may have changed the state since that notification, and then it
@@ -522,8 +525,8 @@ const ERROR_SERVICE_CANNOT_ACCEPT_CTRL: i32 = 1061;
 /// call's, one already under way, or a service found stopped: the record of a stopped service describes
 /// its last stop, which is its state now. `shim` is whether the stop's record is judged (see [`judged`]).
 ///
-/// It does not use [`wait_until`]: this loop ignores its first arm's status on purpose, and its
-/// `RUNNING`/`PAUSED` action needs the actor, which `wait_until` holds.
+/// It does not use [`wait_until`]: its `RUNNING`/`PAUSED` action needs the actor, which `wait_until`
+/// holds.
 ///
 /// `hold` runs on the actor where a caller takes hold of what the service runs now, so that the
 /// process can be waited for after `STOPPED`: just before each STOP is sent, once the state it is
@@ -538,21 +541,19 @@ pub(crate) fn settle_and_stop<A: ScmActor, E>(
     shim: bool,
     mut hold: impl FnMut(&mut A) -> Result<(), E>,
 ) -> Result<Waited, SettleError<E>> {
-    // The first arm on a fresh actor fires at once for a current state in its mask (P20, P27), so a
-    // `RUNNING`, `PAUSED` or `STOPPED` service is read from the notification; the status it returns
-    // is for the states the mask excludes, `STOP_PENDING` among them, which no notification reports.
-    match arm_settle(a, deadline, shim)? {
+    // What the status returned by the latest arm showed, when it is a state to act on.
+    let mut read = match arm_settle(a, deadline, shim)? {
         ControlFlow::Break(waited) => return Ok(waited),
-        ControlFlow::Continue(status) if status.state == QueriedState::StopPending => {
-            hold(a).map_err(|error| SettleError::Hold {
-                error,
-                stop: StopSent::UnderWay,
-            })?;
+        ControlFlow::Continue(status) => {
+            if status.state == QueriedState::StopPending {
+                hold(a).map_err(|error| SettleError::Hold {
+                    error,
+                    stop: StopSent::UnderWay,
+                })?;
+            }
+            seen_in(status)
         }
-        ControlFlow::Continue(_) => {}
-    }
-    // What the status returned by the latest re-arm showed, when it is a state to act on.
-    let mut read = None;
+    };
     // The code of the refusal the latest STOP got, for the read that follows its re-arm.
     let mut refused = None;
     // Whether a STOP refused with 1061 may have been delivered. 1052 means it was not.

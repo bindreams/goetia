@@ -1859,7 +1859,7 @@ fn run_sc(args: &[&str]) -> Result<()> {
 /// `RUNNING`, even for a disable 0.12-0.22 ms after the failure (1 of 8), and the status read right
 /// after the disable returns shows `START_PENDING` or `RUNNING` (P23: the status told all 168
 /// samples apart), which the settle loop waits out and stops. Once the start type is
-/// `SERVICE_DISABLED`, the wait in [`super::wait::settle_and_stop`] sends STOP on a notification. If
+/// `SERVICE_DISABLED`, the wait in [`super::wait::settle_and_stop`] sends STOP to a settled service. If
 /// a start had already begun, the wait lets it finish and then stops it. The service is not marked
 /// for deletion until then, so notifications work on it. With the wait actor closed and no other
 /// handle open, the delete removes the record at once (P12a). `Budget::Unbounded` throughout:
