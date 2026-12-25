@@ -1908,7 +1908,7 @@ fn status_of_a_service_whose_parameters_deny_reading_is_undetermined(#[fixture(s
     };
     assert_eq!(reported, &id);
     assert!(
-        recovery.contains("re-run as Administrator"),
+        recovery.contains("as Administrator"),
         "a denial is the one cause elevation fixes: {recovery}"
     );
 }
@@ -2211,7 +2211,7 @@ fn status_of_a_service_whose_object_denies_querying_is_undetermined(#[fixture(sc
     };
     assert_eq!(reported, &id);
     assert!(
-        recovery.contains("re-run as Administrator"),
+        recovery.contains("as Administrator"),
         "a denial is the one cause elevation fixes: {recovery}"
     );
 }

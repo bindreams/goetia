@@ -379,7 +379,7 @@ fn a_live_state_read_where_no_manager_can_be_asked_is_refused(#[fixture(systemd_
         let ghost = format!("{}-ghost", guard.id());
         let stderr = way.refuses(&["daemon", "status", guard.id(), &ghost]);
         assert!(
-            stderr.contains(&format!("[ERROR] Daemon `{ghost}` is not installed")),
+            stderr.contains(&format!("[ERROR] `{ghost}` is not installed")),
             "{way:?}: {stderr}"
         );
         assert!(

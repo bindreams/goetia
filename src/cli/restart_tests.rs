@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::{Leg, SPENT, abandoned_before_start, after_start_failed, leg, restart_until, stop_leg};
 use crate::error::Error;
-use crate::manager::budget::process_timed_out;
+use crate::manager::budget::{process_timed_out, timed_out};
 use crate::manager::fake::Fake;
 use crate::manager::fake::fake_tests::mk;
 use crate::manager::{Budget, ServiceManager};
@@ -82,10 +82,11 @@ fn a_bounded_budget_spent_before_an_unconfirmed_stop_is_a_timeout_and_starts_not
         vec![("stop", "frpc".to_string())],
         "the stop is still issued, and the start never is"
     );
-    assert!(err.contains("did not report stopped within 30s"), "{err}");
-    assert!(err.contains("no start was issued"), "{err}");
-    assert!(err.contains("may be left stopped"), "{err}");
-    assert!(!err.contains("was stopped"), "nothing confirmed the stop: {err}");
+    assert_eq!(
+        err,
+        "`frpc` did not report stopped within 30s. The request was not cancelled, so it may still get there. The \
+         restart was abandoned: no start was issued, so `frpc` may be left stopped. Run `goetia daemon status frpc` to see its state. Wait longer with `--timeout <duration>` or `--no-timeout`. Run `goetia daemon start frpc` to start it"
+    );
 }
 
 /// The same spent budget over a stop the manager does confirm: the message reports what was
@@ -104,10 +105,11 @@ fn a_bounded_budget_spent_before_a_confirmed_stop_reports_it_stopped_and_starts_
         vec![("start", "frpc".to_string()), ("stop", "frpc".to_string())],
         "after the seeding start, the stop is issued and the start never is"
     );
-    assert!(err.contains("`frpc` was stopped"), "{err}");
-    assert!(err.contains("did not report running within 30s"), "{err}");
-    assert!(err.contains("no start was issued"), "{err}");
-    assert!(!err.contains("did not report stopped"), "the stop was confirmed: {err}");
+    assert_eq!(
+        err,
+        "`frpc` did not report running within 30s. `frpc` was stopped, and the time ran out before a start could be \
+         issued. Run `goetia daemon status frpc` to see its state. Wait longer with `--timeout <duration>` or `--no-timeout`. Run `goetia daemon start frpc` to start it"
+    );
 }
 
 // wording =============================================================================================================
@@ -117,6 +119,7 @@ fn in_doubt() -> Error {
         request: "systemctl start x.service".to_string(),
         reached: true,
         note: None,
+        hints: Vec::new(),
         source: std::io::Error::other("lost").into(),
     }
 }
@@ -150,10 +153,7 @@ fn a_stop_leg_whose_process_outlasted_the_budget_abandons_the_restart_under_the_
     let e = abandoned_before_start(&id, process_timed_out("frpc", 4242, leg_budget, None), Some(THIRTY));
 
     assert!(e.is_indeterminate(), "{e:?}");
-    let Error::ProcessWaitTimeout {
-        pid, waited, recovery, ..
-    } = &e
-    else {
+    let Error::ProcessWaitTimeout { pid, waited, .. } = &e else {
         panic!("the variant is kept: {e:?}");
     };
     assert_eq!(*pid, 4242);
@@ -162,14 +162,16 @@ fn a_stop_leg_whose_process_outlasted_the_budget_abandons_the_restart_under_the_
         Duration::from_secs(30),
         "the user's --timeout, not the leg's remainder"
     );
-    assert!(recovery.contains("The restart was abandoned"), "{recovery}");
-    assert!(recovery.contains("no start was issued"), "{recovery}");
-    assert!(recovery.contains("`goetia daemon start frpc`"), "{recovery}");
-    assert!(!recovery.contains("may or may not have reached stopped"), "{recovery}");
-    assert!(e.to_string().contains("is stopped, but its process (pid 4242)"), "{e}");
+    assert_eq!(
+        e.report().to_string(),
+        "`frpc` is stopped, but its process 4242 had not exited within 30s. The files it runs stay in use until it \
+         exits. The restart was abandoned: no start was issued, so `frpc` is left stopped. Wait until process 4242 has \
+         exited before you replace the files it runs. To have `restart` wait longer next time, pass `--timeout \
+         <duration>` or `--no-timeout`. Run `goetia daemon start frpc` to start it"
+    );
 }
 
-/// The abandoned restart re-words the recovery, not the fact that goetia could not end the process.
+/// The abandoned restart adds to the message, and keeps the fact that goetia could not end the process.
 #[skuld::test]
 fn an_abandoned_restart_keeps_the_failed_terminate_of_the_process() {
     let id = Id::try_from("frpc").unwrap();
@@ -183,11 +185,10 @@ fn an_abandoned_restart_keeps_the_failed_terminate_of_the_process() {
     assert!(
         report.contains(
             "had not exited within 30s, and terminating it failed: The handle is invalid. (os error 6). The \
-             restart was abandoned"
+             files it runs stay in use until it exits. The restart was abandoned"
         ),
         "{report}"
     );
-    assert_eq!(report, e.to_string(), "the whole sentence is the error's text");
     assert!(
         std::error::Error::source(&e).is_none(),
         "the failed terminate is named in the text, not the source"
@@ -219,7 +220,7 @@ fn an_undetermined_start_leg_keeps_its_read_under_the_stop_clause() {
     let undetermined = Error::Undetermined {
         id: "frpc".to_string(),
         reason: Box::new(Error::os("read", std::io::Error::other("denied"))),
-        recovery: "re-run as root".to_string(),
+        recovery: "Run it as root".to_string(),
     };
 
     let e = after_start_failed(&id, Some(Budget::DEFAULT), undetermined);
@@ -227,8 +228,8 @@ fn an_undetermined_start_leg_keeps_its_read_under_the_stop_clause() {
     assert!(matches!(e, Error::Undetermined { .. }), "{e:?}");
     assert_eq!(
         e.report().to_string(),
-        "cannot determine whether daemon `frpc` is installed: stopped but failed to restart: failed to read: \
-         denied. re-run as root"
+        "cannot tell whether `frpc` is installed: the stop succeeded, but the start is not confirmed: failed to read: \
+         denied. Run it as root"
     );
 }
 
@@ -240,15 +241,15 @@ fn an_undetermined_start_leg_after_an_unwaited_stop_says_so_before_the_read_and_
     let undetermined = Error::Undetermined {
         id: "frpc".to_string(),
         reason: Box::new(Error::os("read", std::io::Error::other("denied"))),
-        recovery: "re-run as root".to_string(),
+        recovery: "Run it as root".to_string(),
     };
 
     let e = after_start_failed(&id, Some(Budget::Immediate), undetermined);
 
     assert_eq!(
         e.report().to_string(),
-        "cannot determine whether daemon `frpc` is installed: the stop was issued without waiting for it, and the \
-         start that followed was not determined: failed to read: denied. re-run as root"
+        "cannot tell whether `frpc` is installed: the stop was issued without waiting for it, and the \
+         start that followed was not determined: failed to read: denied. Run it as root"
     );
 }
 
@@ -262,10 +263,76 @@ fn a_refused_start_after_an_unwaited_stop_is_unestablished_with_the_refusal_as_i
 
     assert!(matches!(e, Error::Unestablished { .. }), "{e:?}");
     assert!(e.is_indeterminate());
+    assert_eq!(
+        e.report().to_string(),
+        "`frpc` was not restarted, and whether it still runs is not known: the stop was issued without waiting for it, \
+         and the start that followed was refused: failed to start `frpc`: refused. Run `goetia daemon status frpc` to \
+         see its state"
+    );
+}
+
+/// A start that failed after a confirmed stop is said to have failed; one that is open is not.
+#[skuld::test]
+fn a_failed_start_leg_says_whether_the_start_failed_or_is_open() {
+    use crate::error::{StartAccount, StartDoubt};
+
+    let id = Id::try_from("frpc").unwrap();
+    let not_started = Error::NotStarted {
+        id: "frpc".to_string(),
+        account: StartAccount::Manager(Box::new(Error::os("read", std::io::Error::other("denied")))),
+    };
+    let unconfirmed = Error::StartUnconfirmed {
+        id: "frpc".to_string(),
+        doubt: StartDoubt::NoState,
+    };
+    for (e, indeterminate, report) in [
+        (
+            not_started,
+            false,
+            "the stop succeeded, but the start failed: `frpc` did not start: failed to read: denied",
+        ),
+        (
+            unconfirmed,
+            true,
+            "the stop succeeded, but the start is not confirmed: `frpc` may not have started: its state is not \
+             established",
+        ),
+    ] {
+        let e = after_start_failed(&id, None, e);
+        assert_eq!(e.report().to_string(), report);
+        assert_eq!(e.is_indeterminate(), indeterminate);
+    }
+}
+
+/// A start leg that ran out of time says that the stop went through and the start was sent.
+#[skuld::test]
+fn a_start_leg_that_ran_out_says_the_stop_went_through_and_the_start_was_issued() {
+    let id = Id::try_from("frpc").unwrap();
+    let left = Budget::Bounded(Duration::from_secs(5));
+
+    let e = after_start_failed(&id, Some(THIRTY), timed_out("frpc", "running", left));
+
+    assert_eq!(
+        e.report().to_string(),
+        "`frpc` did not report running within 30s. `frpc` was stopped and the start was issued. The request was not \
+         cancelled, so it may still get there. Run `goetia daemon status frpc` to see its state. Wait longer with `--timeout <duration>` or `--no-timeout`"
+    );
+}
+
+/// A stop in doubt that abandons the restart keeps its cause last, and what to do after it.
+#[skuld::test]
+fn a_stop_leg_in_doubt_abandons_the_restart_and_says_how_to_start_it() {
+    let id = Id::try_from("frpc").unwrap();
+
+    let e = abandoned_before_start(&id, in_doubt(), Some(THIRTY));
+
+    let report = e.report().to_string();
     assert!(
-        e.report().to_string().ends_with(": failed to start `frpc`: refused"),
-        "{}",
-        e.report()
+        report.ends_with(
+            "service manager, but goetia lost track of it before its outcome was confirmed: the restart was abandoned: \
+             no start was issued, so `frpc` may be left stopped: lost. Run `goetia daemon status frpc` to see its state. Run `goetia daemon start frpc` to start it"
+        ),
+        "{report}"
     );
 }
 
@@ -327,6 +394,9 @@ fn a_start_judged_as_managed_over_a_leg_in_doubt_is_reworded_under_it() {
         );
         let text = started.report().to_string();
         assert!(text.contains("this start was attempted after it"), "{budget:?}: {text}");
-        assert!(text.contains("(blob: corrupt)"), "{budget:?}: {text}");
+        assert!(
+            text.contains("(goetia's metadata cannot be used: corrupt)"),
+            "{budget:?}: {text}"
+        );
     }
 }

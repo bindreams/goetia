@@ -140,40 +140,39 @@ pub enum Outcome {
     /// [`Ownership::OursUnusable`], whose `recovery` is carried through.
     RefuseUnusable { reason: Reason, recovery: Option<String> },
     /// The service found at the requested id is another daemon's, `installed`. No flag overrides
-    /// this: installing would replace that daemon's service. [`other_daemon_refusal`] says what to do.
+    /// this: installing would replace that daemon's service. [`other_daemon_refusal`] says why, and
+    /// [`other_daemon_recovery`] what to do.
     RefuseOtherDaemon { installed: Id },
 }
 
 // decide ==============================================================================================================
 
-/// The recovery text for a foreign (unmarked) id. Shared so a [`ServiceManager`] gives the
+/// The [hint](crate::error::Error::hints) for a foreign (unmarked) id. Shared so a [`ServiceManager`] gives the
 /// identical wording when refusing a non-`install` verb against the same id.
 ///
 /// [`ServiceManager`]: crate::manager::ServiceManager
 pub fn foreign_recovery(id: &str) -> String {
     format!(
-        "remove or rename the existing `{id}` service through your platform's native service \
-         manager (systemctl / launchctl / services.msc), then re-run install — goetia never \
-         takes over a service it did not create",
+        "Remove or rename the existing `{id}` with the platform's own service manager (systemctl, launchctl or \
+         services.msc), then install again"
     )
 }
 
-/// The recovery text for an id whose blob will not decode. Shared, like [`foreign_recovery`], so
+/// The hint for an id whose blob will not decode. Shared, like [`foreign_recovery`], so
 /// a backend's discovery and the CLI give the identical wording.
 pub fn unusable_recovery(id: &str) -> String {
-    format!(
-        "run `goetia daemon uninstall {id}` to remove the unusable artifact (uninstall does \
-         not need to decode it), then re-run install",
-    )
+    format!("Run `goetia daemon uninstall {id}`, then install again")
 }
 
-/// Why, and what to do, for [`Outcome::RefuseOtherDaemon`]. Shared so `install` and `diff` give
-/// the identical wording after their own `<id>: refused:` / `<id>: would be refused:` prefix.
+/// Why, for [`Outcome::RefuseOtherDaemon`]. Shared so `install` and `diff` give the identical wording, as
+/// [`other_daemon_recovery`] is.
 pub fn other_daemon_refusal(installed: &str) -> String {
-    format!(
-        "the service manager finds the installed daemon `{installed}` at this id, and installing \
-         would replace it. Give this daemon a different id, or uninstall `{installed}` first.",
-    )
+    format!("the service manager finds the installed daemon `{installed}` at this id, and installing would replace it")
+}
+
+/// The hint for [`Outcome::RefuseOtherDaemon`].
+pub fn other_daemon_recovery(installed: &str) -> String {
+    format!("Give this daemon a different id, or uninstall `{installed}` first")
 }
 
 /// The install policy, in one place.

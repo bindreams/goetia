@@ -202,42 +202,53 @@ enum Escalation {
 
 /// [`budget::timed_out`] for a `stop` of a launchd task, which says what it had sent the run: goetia sends SIGKILL
 /// after the SIGTERM's `timeout` only while it waits, so a wait that ended before it was sent says nothing
-/// will, and what ends the run; one that ended after it was sent says that.
+/// will, and its hint is what ends the run; one that ended after it was sent says that.
 fn timed_out_stopping(id: &str, budget: Budget, sent: Escalation) -> Error {
     match budget::timed_out(id, "stopped", budget) {
         Error::WaitTimeout {
             id,
             awaited,
             waited,
-            recovery,
-        } => Error::WaitTimeout {
-            recovery: match sent {
-                Escalation::Unsent => format!(
-                    "{recovery} The run was not signalled before the deadline; nothing will signal it: \
-                     `goetia daemon kill {id}` ends it."
-                ),
-                Escalation::Pending => format!(
-                    "{recovery} The run was sent SIGTERM and has the `stop-action` timeout to answer it; goetia \
-                     sends SIGKILL after that only while it waits, so with this wait ended nothing will: \
-                     `goetia daemon kill {id}` ends it."
-                ),
-                Escalation::Spent => format!(
-                    "{recovery} The run was sent SIGTERM and did not answer it within the `stop-action` timeout; \
-                     this wait ended before goetia sent SIGKILL, and nothing will: `goetia daemon kill {id}` ends it."
-                ),
-                Escalation::Sent => format!("{recovery} The run was sent SIGKILL and has not exited yet."),
-                Escalation::Uncleared => format!(
-                    "{recovery} Launchd still showed a process ID for the job when the deadline passed, but that \
-                     process had already ended or belonged to a run that replaced it; run `goetia daemon stop {id}` \
-                     again."
-                ),
-            },
-            id,
-            awaited,
-            waited,
-        },
+            note,
+            mut hints,
+        } => {
+            let said = match sent {
+                Escalation::Unsent => "The run was not signalled before the deadline, and nothing will signal it",
+                Escalation::Pending => {
+                    "The run was sent SIGTERM and has the `stop-action` timeout to answer it. goetia sends SIGKILL \
+                     after that only while it waits, so with this wait ended nothing will"
+                }
+                Escalation::Spent => {
+                    "The run was sent SIGTERM and did not answer it within the `stop-action` timeout. This wait ended \
+                     before goetia sent SIGKILL, and nothing will"
+                }
+                Escalation::Sent => "The run was sent SIGKILL and has not exited yet",
+                Escalation::Uncleared => {
+                    "launchd still showed a process for the job at the deadline, but that process had already ended or \
+                     belonged to a run that replaced it"
+                }
+            };
+            hints.extend(match sent {
+                Escalation::Unsent | Escalation::Pending | Escalation::Spent => {
+                    Some(format!("Run `goetia daemon kill {id}` to end it"))
+                }
+                Escalation::Uncleared => Some(stop_again(&id)),
+                Escalation::Sent => None,
+            });
+            Error::WaitTimeout {
+                id,
+                awaited,
+                waited,
+                note: format!("{note}. {said}"),
+                hints,
+            }
+        }
         other => other,
     }
+}
+
+fn stop_again(id: &str) -> String {
+    format!("Run `goetia daemon stop {id}` again")
 }
 
 /// What an `Immediate` stop ends with when launchd showed the same pid `pid` on two readings in a row and the
@@ -248,8 +259,9 @@ fn unreached(id: &Id, pid: u32) -> Error {
         id: id.to_string(),
         shown: format!(
             "launchd showed process {pid} for the job on two readings in a row, and this stop could not reach it \
-             (it has ended, or it is not the job's), and nothing was sent; run `goetia daemon stop {id}` again"
+             (it has ended, or it is not the job's), and nothing was sent"
         ),
+        hints: vec![stop_again(id.as_str())],
     }
 }
 

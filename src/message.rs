@@ -11,7 +11,7 @@ use anstyle::{AnsiColor, Style};
 
 #[cfg(feature = "cli")]
 use crate::error::escape_keeping_layout;
-use crate::error::{Line, Pieces, Sink, Voice, escape};
+use crate::error::{Hint, Line, Pieces, Sink, Voice, escape};
 
 /// Whether a stream is written in colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +62,7 @@ pub(crate) struct Message {
     body: String,
     /// Whole lines, indented, between the body and the hints.
     block: String,
-    /// Each one line.
+    /// Each one line, and its commands under it, indented.
     hints: Vec<String>,
     /// Whether what was written before it left its line open.
     ends_a_line: bool,
@@ -89,7 +89,7 @@ impl Message {
             hints: Vec::new(),
             ends_a_line: false,
         };
-        hints.iter().fold(message, |message, hint| message.hint(hint))
+        hints.iter().fold(message, Message::with_hint)
     }
 
     /// [`new`](Message::new) of a message made of `pieces`.
@@ -121,8 +121,20 @@ impl Message {
     }
 
     /// Adds a hint: a sentence of goetia's, on a line of its own after everything else.
-    pub(crate) fn hint(mut self, text: &str) -> Message {
-        self.hints.push(sentence(&escape(text), Voice::Goetia, Voice::Goetia));
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+    pub(crate) fn hint(self, text: &str) -> Message {
+        self.with_hint(&Hint::new(text))
+    }
+
+    /// [`hint`](Message::hint), and the commands of `hint` under it.
+    fn with_hint(mut self, hint: &Hint) -> Message {
+        let mut lines = sentence(&escape(&hint.text), Voice::Goetia, Voice::Goetia);
+        for command in hint.commands.iter() {
+            lines.push('\n');
+            lines.push_str(INDENT);
+            lines.push_str(&escape(command));
+        }
+        self.hints.push(lines);
         self
     }
 

@@ -1737,7 +1737,8 @@ fn an_update_in_doubt_whose_arming_fails_definitively_is_a_definite_failure() {
         id: "x".to_string(),
         awaited: "running",
         waited: Duration::ZERO,
-        recovery: String::new(),
+        note: String::new(),
+        hints: Vec::new(),
     };
     let refused = || Error::os_at("enable", "x.timer", std::io::Error::other("enable refused"));
 

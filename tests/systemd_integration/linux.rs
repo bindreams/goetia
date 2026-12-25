@@ -1397,7 +1397,8 @@ fn a_verb_short_of_tasks_sends_nothing_and_never_panics(#[fixture(systemd_group)
                 // goetia's own refusal ([`Error::Reservation`] or [`Error::Spawn`] by their texts), not
                 // `systemd-run` failing to make the scope.
                 Some(1)
-                    if (stderr.contains("no thread or temp file could be made for a request, so none was sent")
+                    if (stderr
+                        .contains("no thread or temporary file could be made for a request, so none was sent")
                         || stderr.contains("failed to run `"))
                         && !stderr.contains("Failed to start transient scope unit") =>
                 {
@@ -1505,7 +1506,7 @@ fn a_command_that_cannot_run_shows_systemds_reason(#[fixture(systemd_group)] _gr
             ),
         ),
         (
-            "Stopped but failed to restart: ",
+            "The stop succeeded, but the start failed: ",
             cmd::run(goetia, &["daemon", "restart", guard.id()]),
         ),
     ];
@@ -1995,7 +1996,7 @@ fn diff_reports_a_dropin_directory_it_cannot_read_as_indeterminate(#[fixture(sys
 }
 
 /// The fragment is open, read and decoded, so goetia's ownership of this id is an established fact
-/// — and `Error::Undetermined` ("cannot determine whether daemon `X` is installed") would deny it
+/// — and `Error::Undetermined` ("cannot tell whether `X` is installed") would deny it
 /// about an id goetia just decoded. What the unreadable drop-in directory actually costs is the
 /// ability to report on the id, which is `Outcome::RefuseUnusable`.
 ///

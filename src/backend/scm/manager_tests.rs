@@ -171,15 +171,14 @@ fn the_scm_undetermined_recovery_names_both_causes_and_not_uninstall() {
         assert_eq!(id, "x");
         let reason = reason.report().to_string();
         assert!(reason.contains("open service `x`"), "{raw}: {reason}");
-        assert!(recovery.contains("re-run"), "{raw}: {recovery}");
         assert_eq!(
-            recovery.contains("re-run as Administrator"),
-            wants_elevation,
-            "{raw}: {recovery}"
-        );
-        assert!(
-            !recovery.contains("uninstall"),
-            "{raw}: uninstall certifies ownership this read never established: {recovery}"
+            recovery,
+            if wants_elevation {
+                "Run it as Administrator"
+            } else {
+                "Resolve that failure and run the command again"
+            },
+            "{raw}"
         );
     }
 }
@@ -345,7 +344,7 @@ fn a_named_entry_carries_the_remedy_the_errno_earned_not_elevation() {
     };
     let reason = reason.to_string();
     assert!(
-        reason.contains("resolve that failure and re-run"),
+        reason.contains("Resolve that failure and run the command again"),
         "a failure that was not a denial gets the remedy `undetermined` chose for it: {reason}"
     );
     assert!(
@@ -430,7 +429,7 @@ fn a_named_entry_does_not_carry_the_aggregate_claim() {
     // What it does still have to say: ownership is unknown, not refused, and how to clear it — the
     // denied case's remedy here, since that is the failure `denied` builds.
     assert!(reason.contains("unknown"), "{reason}");
-    assert!(reason.contains("re-run as Administrator"), "{reason}");
+    assert!(reason.contains("Run it as Administrator"), "{reason}");
 }
 
 /// The `Undetermined` `read_parameters` actually builds is split into the cause and the remedy it
@@ -455,7 +454,7 @@ fn a_failed_parameters_read_keeps_its_rendered_cause() {
         r"failed to open HKLM\SYSTEM\CurrentControlSet\Services\MsSecFlt\Parameters: denied"
     );
     assert!(
-        carried.recovery.is_some_and(|r| r.contains("re-run as Administrator")),
+        carried.recovery.is_some_and(|r| r == "Run it as Administrator"),
         "the remedy the errno earned travels with the cause"
     );
 }
@@ -480,7 +479,7 @@ fn a_wrapped_parameters_read_failure_keeps_the_inner_cause_and_remedy() {
         "read the parameters: failed to read the key: unreadable"
     );
     assert!(
-        parts.recovery.is_some_and(|r| r.contains("re-run as Administrator")),
+        parts.recovery.is_some_and(|r| r == "Run it as Administrator"),
         "the remedy of the inner `Undetermined` travels"
     );
 }
@@ -520,7 +519,7 @@ fn unreadable_notice_is_one_line_and_says_what_it_stands_for() {
         "a count can still offer the usual remedy: {many}"
     );
     assert!(
-        one.contains("re-run as Administrator"),
+        one.contains("Run it as Administrator"),
         "one denied read earns the remedy `undetermined` chose for it: {one}"
     );
 
@@ -684,7 +683,7 @@ fn a_failed_start_judged_without_its_blob_says_so_and_the_blob_is_searched() {
         .to_string();
         assert_eq!(
             said,
-            format!("{words} (blob: invalid blob JSON: EOF){tail}"),
+            format!("{words} (goetia's metadata cannot be used: invalid blob JSON: EOF){tail}"),
             "{kind:?}"
         );
 
@@ -1272,7 +1271,7 @@ fn a_stop_error_says_when_the_process_could_not_be_waited_for() {
         said.contains("`frpc`'s process") && said.contains("access denied"),
         "{said}"
     );
-    assert!(said.contains("goetia stopped waiting"), "{said}");
+    assert!(said.contains("`frpc` did not report stopped within 1s"), "{said}");
 }
 
 /// The words of a `stop` whose process could not be held, and the failure to hold it, which is a
@@ -1445,9 +1444,8 @@ fn an_unconfirmed_stop_names_the_process_scm_still_named_and_is_a_wait_timeout()
         error.report().to_string(),
         "goetia could not hold `frpc`'s process before the time ran out (SCM still named process 4242, which was \
          gone), so it cannot confirm that the service's process exited, whether or not SCM reports the service \
-         stopped: `frpc` did not report stopped within 5s: goetia stopped waiting. The \
-         request was not cancelled, so `frpc` may still reach stopped; `goetia daemon status frpc` shows the \
-         manager's current view. Allow longer with `--timeout <duration>`, or wait indefinitely with `--no-timeout`."
+         stopped: `frpc` did not report stopped within 5s. The request was not cancelled, so it may still get there. \
+         Run `goetia daemon status frpc` to see its state. Wait longer with `--timeout <duration>` or `--no-timeout`"
     );
     assert!(error.is_indeterminate());
 }

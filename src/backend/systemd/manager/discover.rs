@@ -518,11 +518,9 @@ fn marker(dirs: &[(PathBuf, String)]) -> String {
 /// permission boundary earns, and offering it for a failing disk sends the user somewhere useless.
 fn undetermined(id: &str, op: &str, path: &Path, source: io::Error) -> Error {
     let recovery = if source.kind() == io::ErrorKind::PermissionDenied {
-        "re-run as root (or under sudo): that read is what tells goetia whether anything is \
-         installed at this id"
+        "Run it as root (or under sudo)"
     } else {
-        "resolve that failure and re-run: that read is what tells goetia whether anything is \
-         installed at this id"
+        "Resolve that failure and run the command again"
     };
     Error::Undetermined {
         id: id.to_string(),

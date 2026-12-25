@@ -795,7 +795,7 @@ fn list_reports_an_undecodable_blob_before_a_name_that_is_not_an_id() {
             assert_eq!(got, name);
             let reason = entry.unusable_reason().expect("an unusable entry has a reason");
             assert!(
-                reason.starts_with("blob: "),
+                reason.starts_with("goetia's metadata cannot be used: "),
                 "the blob's reason, not the name's: {reason}"
             );
         }
@@ -1346,10 +1346,7 @@ fn run_of_a_service_is_not_a_task() {
     let (result, out) = run_of(&fake, "frpc");
 
     let e = result.expect_err("a service has no runs");
-    assert_eq!(
-        e.to_string(),
-        "`frpc` is a service, not a task: `run` applies only to a task"
-    );
+    assert_eq!(e.to_string(), "`frpc` is a service, and `run` applies only to a task");
     assert!(!began_a_run(&fake));
     assert_eq!(out, "");
 }
@@ -1384,7 +1381,7 @@ fn run_of_a_running_task_is_already_running_and_sends_nothing() {
     let e = result.expect_err("a run in flight is not joined");
     assert_eq!(
         e.to_string(),
-        "`nightly` is already running: `run` needs an idle task (`goetia daemon stop nightly` ends the run in flight)"
+        "`nightly` is already running, and `run` needs an idle task"
     );
     assert!(!e.is_indeterminate());
     assert!(!began_a_run(&fake), "nothing was requested");
@@ -1586,6 +1583,7 @@ fn a_wait_error_and_a_stream_error_are_both_reported_and_an_open_outcome_stays_o
             request: "systemctl start nightly.service".to_string(),
             reached: true,
             note: None,
+            hints: Vec::new(),
             source: Box::new(std::io::Error::other("no journal (seeded)")),
         }
     }
@@ -1644,6 +1642,7 @@ fn the_output_that_also_failed_is_a_cause_found_beside_an_open_wait() {
         request: "systemctl start nightly.service".to_string(),
         reached: true,
         note: None,
+        hints: Vec::new(),
         source: Box::new(std::io::Error::from_raw_os_error(5)),
     });
 
@@ -1684,7 +1683,7 @@ fn a_stream_error_after_a_good_wait_names_the_exit() {
 // enable ==============================================================================================================
 
 const NOTHING_TO_ARM: &str =
-    "daemon `nightly`: `schedule` is missing, so there is nothing to arm: `enable` applies to a task with a schedule";
+    "`nightly`: `schedule` is missing, so there is nothing to arm: `enable` applies to a task with a schedule";
 
 fn enabled(fake: &Fake, id: &str) -> bool {
     fake.status(&Id::try_from(id).unwrap()).unwrap().common().enabled
@@ -1862,9 +1861,8 @@ fn a_stop_of_a_definition_that_will_not_decode_names_no_budget_reports_what_was_
     assert_eq!(
         e.report().to_string(),
         format!(
-            "the stop was refused and nothing was sent: with no `--timeout` or `--no-timeout` the wait comes from \
-             the daemon's stop action, which could not be taken from its installed definition: {kept_failure}. Pass \
-             `--timeout <duration>` or `--no-timeout` to name the wait yourself."
+            "nothing was sent: how long to wait comes from the daemon's `stop-action`, which could not be read from \
+             its installed definition: {kept_failure}. Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself."
         )
     );
     assert!(!e.is_indeterminate());

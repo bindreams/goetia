@@ -116,33 +116,26 @@ fn timed_out_names_the_id_the_state_and_how_long_it_waited() {
 fn timed_out_is_a_wait_timeout_carrying_the_budget_it_was_given() {
     match timed_out("frpc", "stopped", Budget::Bounded(Duration::from_secs(3))) {
         crate::Error::WaitTimeout {
-            id,
-            awaited,
-            waited,
-            recovery,
+            id, awaited, waited, ..
         } => {
             assert_eq!(id, "frpc");
             assert_eq!(awaited, "stopped");
             assert_eq!(waited, Duration::from_secs(3));
-            assert!(!recovery.is_empty());
         }
         other => panic!("expected Error::WaitTimeout, got {other:?}"),
     }
 }
 
-/// The three things `recovery` owes a reader, and the one it must not
-/// imply: goetia stopped waiting, the request was **not** cancelled, and
-/// both the way to look and the two ways to wait longer.
+/// What the timeout owes a reader, and what it must not imply: the request was **not** cancelled, how to look, and both
+/// ways to wait longer.
 #[skuld::test]
-fn the_recovery_says_the_request_was_not_cancelled_and_names_both_ways_to_wait_longer() {
-    let crate::Error::WaitTimeout { recovery, .. } = timed_out("frpc", "running", Budget::DEFAULT) else {
-        panic!("timed_out must produce Error::WaitTimeout");
-    };
+fn the_timeout_says_the_request_was_not_cancelled_and_names_both_ways_to_wait_longer() {
+    let report = timed_out("frpc", "running", Budget::DEFAULT).report().to_string();
 
-    assert!(recovery.contains("not cancelled"), "{recovery}");
-    assert!(recovery.contains("goetia daemon status frpc"), "{recovery}");
-    assert!(recovery.contains("--timeout"), "{recovery}");
-    assert!(recovery.contains("--no-timeout"), "{recovery}");
+    assert!(report.contains("not cancelled"), "{report}");
+    assert!(report.contains("goetia daemon status frpc"), "{report}");
+    assert!(report.contains("--timeout"), "{report}");
+    assert!(report.contains("--no-timeout"), "{report}");
 }
 
 /// Only a `Bounded` budget can expire: `Immediate` never waited, and
@@ -178,13 +171,11 @@ fn timed_out_accepts_a_zero_length_bound() {
 fn a_process_that_outlives_the_budget_after_a_confirmed_stop_says_so() {
     let e = process_timed_out("frpc", 4242, Budget::Bounded(Duration::from_secs(1)), None);
 
-    let expected = "`frpc` is stopped, but its process (pid 4242) had not exited within 1s. goetia stopped waiting. The \
-                    stop was not undone; until the process exits, the files it runs stay in use. `goetia daemon \
-                    status frpc` shows the manager's current view. Allow longer with `--timeout <duration>`, or wait \
-                    indefinitely with `--no-timeout`.";
+    let expected = "`frpc` is stopped, but its process 4242 had not exited within 1s. The files it runs stay in use until it exits";
+    let hint = "Wait until process 4242 has exited before you replace the files it runs. To have `stop` wait longer next \
+                time, pass `--timeout <duration>` or `--no-timeout`";
     assert_eq!(e.to_string(), expected);
-    assert_eq!(e.report().to_string(), expected);
-    assert!(e.hints().is_empty(), "the advice is in the text, as `WaitTimeout`'s is");
+    assert_eq!(e.report().to_string(), format!("{expected}. {hint}"));
     assert!(std::error::Error::source(&e).is_none());
     assert!(e.is_indeterminate());
 }
@@ -203,13 +194,13 @@ fn a_process_that_could_not_be_terminated_says_so_when_it_outlives_the_budget() 
     );
 
     let expected = format!(
-        "`frpc` is stopped, but its process (pid 4242) had not exited within 1s, and terminating it failed: {terminate_failed}. \
-         goetia stopped waiting. The stop was not undone; until the process exits, the files it runs stay in use. \
-         `goetia daemon status frpc` shows the manager's current view. Allow longer with `--timeout <duration>`, or \
-         wait indefinitely with `--no-timeout`."
+        "`frpc` is stopped, but its process 4242 had not exited within 1s, and terminating it failed: {terminate_failed}. \
+         The files it runs stay in use until it exits"
     );
+    let hint = "Wait until process 4242 has exited before you replace the files it runs. To have `stop` wait longer next \
+                time, pass `--timeout <duration>` or `--no-timeout`";
     assert_eq!(e.to_string(), expected);
-    assert_eq!(e.report().to_string(), expected);
+    assert_eq!(e.report().to_string(), format!("{expected}. {hint}"));
     assert_eq!(e.report().to_string().matches(&terminate_failed.to_string()).count(), 1);
     assert!(std::error::Error::source(&e).is_none());
     assert_eq!(e.raw_os_error(), None, "the timeout is no OS failure");

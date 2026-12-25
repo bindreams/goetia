@@ -324,24 +324,24 @@ fn a_wait_that_ends_inside_the_grace_names_the_limit() {
         procinfo(pid),
     ]);
 
-    let recovery = match stopping_as(
+    let said = match stopping_as(
         &fake,
         Budget::Bounded(Duration::from_millis(100)),
         StopAction::default(),
     ) {
-        Err(Error::WaitTimeout { recovery, .. }) => recovery,
+        Err(e @ Error::WaitTimeout { .. }) => e.report().to_string(),
         other => panic!("expected a wait timeout, got {other:?}"),
     };
 
     assert!(
-        recovery.contains("was sent SIGTERM and has the `stop-action` timeout to answer it")
-            && recovery.contains("sends SIGKILL after that only while it waits")
-            && recovery.contains(&format!("`goetia daemon kill {ID}` ends it")),
-        "{recovery}"
+        said.contains("was sent SIGTERM and has the `stop-action` timeout to answer it")
+            && said.contains("sends SIGKILL after that only while it waits")
+            && said.contains(&format!("Run `goetia daemon kill {ID}` to end it")),
+        "{said}"
     );
     assert!(
-        !recovery.contains("did not answer it within") && !recovery.contains("was sent SIGKILL"),
-        "the text of the other cases: {recovery}"
+        !said.contains("did not answer it within") && !said.contains("was sent SIGKILL"),
+        "the text of the other cases: {said}"
     );
 }
 
@@ -415,10 +415,10 @@ fn a_stop_with_a_spent_budget_sends_its_first_signal_and_then_reports_the_timeou
 
         let e = stopping_as(&fake, Budget::Bounded(budget), graced()).expect_err("a deadline that is spent");
 
-        let Error::WaitTimeout { recovery, .. } = &e else {
+        let Error::WaitTimeout { note, .. } = &e else {
             panic!("{budget:?}: expected a wait timeout, got {e:?}")
         };
-        assert!(recovery.contains("was sent SIGTERM"), "{budget:?}: {recovery}");
+        assert!(note.contains("was sent SIGTERM"), "{budget:?}: {note}");
         fake.assert_spent("the first signal, and the one reading after it");
         assert_eq!(run.finish(), Some(0), "{budget:?}: SIGTERM, ignored, and nothing more");
     }
@@ -443,10 +443,10 @@ fn a_stop_with_no_time_waits_for_a_queued_start_signals_it_and_reports_the_timeo
 
     let e = stopping_as(&fake, Budget::Bounded(Duration::ZERO), graced()).expect_err("a deadline that is spent");
 
-    let Error::WaitTimeout { recovery, .. } = &e else {
+    let Error::WaitTimeout { note, .. } = &e else {
         panic!("expected a wait timeout, got {e:?}")
     };
-    assert!(recovery.contains("was sent SIGTERM"), "{recovery}");
+    assert!(note.contains("was sent SIGTERM"), "{note}");
     fake.assert_spent("the queued start, the signal, and the one reading after it");
     assert_eq!(run.finish(), Some(0), "SIGTERM, ignored, and nothing more");
 }
@@ -513,7 +513,7 @@ fn a_timeout_says_what_the_stop_did_to_the_run_that_is_up() {
     };
     let spent = Budget::Bounded(Duration::ZERO);
     let timeout_of = |fake: &Fake, action| match stopping_as(fake, spent, action) {
-        Err(Error::WaitTimeout { recovery, .. }) => recovery,
+        Err(e @ Error::WaitTimeout { .. }) => e.report().to_string(),
         other => panic!("expected a wait timeout, got {other:?}"),
     };
 
@@ -589,40 +589,21 @@ fn a_send_after_the_first_is_refused_once_the_deadline_is_spent() {
 }
 
 /// What the timeout says of a pid launchd shows that is no run of the job's this stop can reach: that launchd
-/// still showed a process ID, that the process had ended or been replaced, and to stop again; no word of a
+/// still showed a process, that the process had ended or been replaced, and to stop again; no word of a
 /// signal or of `goetia daemon kill`, which would not help.
 fn assert_uncleared(e: &Error) {
-    let Error::WaitTimeout { recovery, .. } = e else {
-        panic!("expected a wait timeout, got {e:?}")
-    };
     assert!(
-        recovery.contains("still showed a process ID") && recovery.contains("daemon stop"),
-        "{recovery}"
+        matches!(e, Error::WaitTimeout { .. }),
+        "expected a wait timeout, got {e:?}"
+    );
+    let said = e.report().to_string();
+    assert!(
+        said.contains("still showed a process for the job") && said.contains("daemon stop"),
+        "{said}"
     );
     assert!(
-        !recovery.contains("not signalled") && !recovery.contains("daemon kill"),
-        "nothing was left to signal, and `kill` does not help: {recovery}"
-    );
-}
-
-/// The wording for a pid launchd shows and this stop cannot reach, as someone who has not read the code reads it.
-#[skuld::test]
-fn the_uncleared_timeout_says_what_launchd_showed_and_to_stop_again() {
-    let budget = Budget::Bounded(Duration::from_secs(3));
-    let Error::WaitTimeout { recovery: plain, .. } = budget::timed_out(ID, "stopped", budget) else {
-        panic!("a wait timeout")
-    };
-
-    let Error::WaitTimeout { recovery, .. } = timed_out_stopping(ID, budget, Escalation::Uncleared) else {
-        panic!("a wait timeout")
-    };
-
-    assert_eq!(
-        recovery,
-        format!(
-            "{plain} Launchd still showed a process ID for the job when the deadline passed, but that process \
-             had already ended or belonged to a run that replaced it; run `goetia daemon stop {ID}` again."
-        )
+        !said.contains("not signalled") && !said.contains("daemon kill"),
+        "nothing was left to signal, and `kill` does not help: {said}"
     );
 }
 
@@ -676,7 +657,7 @@ fn a_pid_shown_at_the_deadline_that_has_exited_is_a_run_that_ended_and_is_not_cl
 /// reach it: [`Error::StopUnconfirmed`] naming it, in the words of someone who has not read the code. The stop
 /// sent nothing, and says to run it again.
 fn assert_unreached(e: &Error, pid: u32) {
-    let Error::StopUnconfirmed { id, shown } = e else {
+    let Error::StopUnconfirmed { id, shown, hints } = e else {
         panic!("expected an unconfirmed stop, got {e:?}")
     };
     assert_eq!(id, ID);
@@ -685,10 +666,10 @@ fn assert_unreached(e: &Error, pid: u32) {
         "two readings in a row".to_owned(),
         "could not reach".to_owned(),
         "nothing was sent".to_owned(),
-        format!("`goetia daemon stop {ID}`"),
     ] {
         assert!(shown.contains(&said), "{said:?} is not in {shown}");
     }
+    assert_eq!(hints, &[format!("Run `goetia daemon stop {ID}` again")]);
     assert!(e.is_indeterminate(), "{e:?}");
 }
 
@@ -903,28 +884,6 @@ fn a_run_is_said_to_have_been_sent_what_this_stop_sent_it() {
             "another run was sent nothing, whatever this one was"
         );
     }
-}
-
-/// What the timeout says of a run the stop did not signal, word for word: one line, and its command is `goetia
-/// daemon kill <id>`.
-#[skuld::test]
-fn the_timeout_of_a_run_that_was_not_signalled_says_so_in_one_sentence_and_names_the_command() {
-    let budget = Budget::Bounded(Duration::from_secs(3));
-    let Error::WaitTimeout { recovery: plain, .. } = budget::timed_out(ID, "stopped", budget) else {
-        panic!("a wait timeout")
-    };
-
-    let Error::WaitTimeout { recovery, .. } = timed_out_stopping(ID, budget, Escalation::Unsent) else {
-        panic!("a wait timeout")
-    };
-
-    assert_eq!(
-        recovery,
-        format!(
-            "{plain} The run was not signalled before the deadline; nothing will signal it: \
-             `goetia daemon kill {ID}` ends it."
-        )
-    );
 }
 
 /// What a run is due, by what it has been sent and whether its grace is over: SIGTERM, or SIGKILL for
@@ -1313,46 +1272,57 @@ fn a_watch_that_cannot_be_made_is_an_error_before_any_request() {
     assert_eq!(fake.calls(), Vec::<Vec<String>>::new(), "nothing may be sent");
 }
 
-/// What a launchd task's stop that ran out of budget says of the signals it sent, by what it had sent: a wait
-/// that ended while the run still had its grace, or after the grace and before goetia could send SIGKILL, says
-/// nothing will end the run and what does; one that ended after SIGKILL went out says it was sent, and that the
-/// run is still there.
+/// What a launchd task's stop that ran out of budget says of the signals it sent, word for word: a wait that ended
+/// before SIGKILL went out says that nothing will end the run now, and its last hint is what does; one that ended after
+/// it says that the run is still there. A pid the stop could not reach has nothing for `kill` to end: stop again.
 #[skuld::test]
 fn a_stop_that_ran_out_says_which_signal_it_sent_and_what_ends_the_run() {
-    let say = |escalation| match timed_out_stopping("frpc", Budget::Bounded(Duration::from_secs(3)), escalation) {
-        Error::WaitTimeout {
-            id,
-            awaited: "stopped",
-            waited,
-            recovery,
-        } => {
-            assert_eq!((id.as_str(), waited), ("frpc", Duration::from_secs(3)));
-            recovery
-        }
-        other => panic!("expected Error::WaitTimeout, got {other:?}"),
-    };
+    let kill = Some("Run `goetia daemon kill frpc` to end it");
+    for (sent, said, hint) in [
+        (
+            Escalation::Unsent,
+            "The run was not signalled before the deadline, and nothing will signal it",
+            kill,
+        ),
+        (
+            Escalation::Pending,
+            "The run was sent SIGTERM and has the `stop-action` timeout to answer it. goetia sends SIGKILL after that \
+             only while it waits, so with this wait ended nothing will",
+            kill,
+        ),
+        (
+            Escalation::Spent,
+            "The run was sent SIGTERM and did not answer it within the `stop-action` timeout. This wait ended before \
+             goetia sent SIGKILL, and nothing will",
+            kill,
+        ),
+        (
+            Escalation::Sent,
+            "The run was sent SIGKILL and has not exited yet",
+            None,
+        ),
+        (
+            Escalation::Uncleared,
+            "launchd still showed a process for the job at the deadline, but that process had already ended or belonged \
+             to a run that replaced it",
+            Some("Run `goetia daemon stop frpc` again"),
+        ),
+    ] {
+        let e = timed_out_stopping("frpc", Budget::Bounded(Duration::from_secs(3)), sent);
 
-    let pending = say(Escalation::Pending);
-    assert!(
-        pending.contains("SIGTERM") && pending.contains("sends SIGKILL after that only while it waits"),
-        "{pending}"
-    );
-    assert!(pending.contains("`goetia daemon kill frpc` ends it"), "{pending}");
-
-    let spent = say(Escalation::Spent);
-    assert!(
-        spent.contains("did not answer it") && spent.contains("before goetia sent SIGKILL"),
-        "{spent}"
-    );
-    assert!(spent.contains("`goetia daemon kill frpc` ends it"), "{spent}");
-
-    let sent = say(Escalation::Sent);
-    assert!(
-        sent.contains("was sent SIGKILL") && sent.contains("has not exited"),
-        "{sent}"
-    );
-    assert!(
-        !sent.contains("goetia daemon kill"),
-        "nothing is left for `kill` to send: {sent}"
-    );
+        assert!(matches!(e, Error::WaitTimeout { .. }), "{e:?}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "`frpc` did not report stopped within 3s. The request was not cancelled, so it may still get there. \
+                 {said}"
+            )
+        );
+        let hints: Vec<String> = e.hints().iter().map(ToString::to_string).collect();
+        let shared = [
+            "Run `goetia daemon status frpc` to see its state",
+            "Wait longer with `--timeout <duration>` or `--no-timeout`",
+        ];
+        assert_eq!(hints, shared.into_iter().chain(hint).collect::<Vec<_>>(), "{sent:?}");
+    }
 }

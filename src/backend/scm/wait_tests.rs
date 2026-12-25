@@ -4417,7 +4417,7 @@ fn an_uninstall_whose_hold_failed_says_what_is_known_of_the_stop_marked_or_not()
             };
             assert_eq!(
                 err.report().to_string(),
-                format!("{lead_sentence} {sent} {left} {remedy}: blob: held badly"),
+                format!("{lead_sentence} {sent} {left} {remedy}: goetia's metadata cannot be used: held badly"),
                 "{cell}"
             );
         }

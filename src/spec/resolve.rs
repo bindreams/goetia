@@ -276,27 +276,31 @@ pub(super) struct Refused {
     /// The field the error is about. `None` for a defect no field's text is to blame for: the
     /// manifest directory's.
     pub(super) field: Option<Field>,
-    err: Error,
+    /// Boxed, as the field beside it makes a `Result` of this too large otherwise.
+    err: Box<Error>,
 }
 
 impl Refused {
     pub(super) fn at(field: Field, err: Error) -> Self {
         Refused {
             field: Some(field),
-            err,
+            err: Box::new(err),
         }
     }
 
     /// An error that carries its own blame, and that no field's text is to blame for in the merged
     /// spec: the manifest directory's (`-f`), or a value the override replaced.
     pub(super) fn unattributed(err: Error) -> Self {
-        Refused { field: None, err }
+        Refused {
+            field: None,
+            err: Box::new(err),
+        }
     }
 
     /// The error, prefixed "after substituting from .env" iff `.env` supplied some of the text of
     /// the field it is about, so `from_env` ([`interpolate::spec`]'s result) holds it.
     fn attributed(self, from_env: &BTreeSet<Field>) -> Error {
-        match (self.field, self.err) {
+        match (self.field, *self.err) {
             (
                 Some(field),
                 Error::Invalid {
@@ -316,7 +320,7 @@ impl Refused {
 
 impl From<Refused> for Error {
     fn from(refused: Refused) -> Self {
-        refused.err
+        *refused.err
     }
 }
 

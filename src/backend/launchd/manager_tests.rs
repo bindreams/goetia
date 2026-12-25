@@ -531,15 +531,14 @@ fn the_launchd_undetermined_recovery_names_both_causes_and_not_uninstall() {
         assert_eq!(id, "x");
         let reason = reason.report().to_string();
         assert!(reason.contains(&path.display().to_string()), "{rendered}: {reason}");
-        assert!(recovery.contains("re-run"), "{rendered}: {recovery}");
         assert_eq!(
-            recovery.contains("re-run as root"),
-            wants_elevation,
-            "{rendered}: {recovery}"
-        );
-        assert!(
-            !recovery.contains("uninstall"),
-            "{rendered}: uninstall certifies ownership this read never established: {recovery}"
+            recovery,
+            if wants_elevation {
+                "Run it as root (or under sudo)"
+            } else {
+                "Resolve that failure and run the command again"
+            },
+            "{rendered}"
         );
     }
 }
@@ -3182,7 +3181,11 @@ fn a_plist_taken_after_a_read_fails_the_install_without_further_launchctl_calls(
     let mgr = launchd_over(script.clone());
     let e = mgr.install(&spec, false).expect_err("the plist was taken after a read");
     assert!(matches!(e, Error::ConcurrentChange { .. }), "{e:?}");
-    assert!(e.to_string().contains("re-run"), "{e}");
+    assert!(
+        e.report().to_string().ends_with(". Run the command again"),
+        "{}",
+        e.report()
+    );
     assert!(e.to_string().contains(&target.display().to_string()), "{e}");
     script.assert_spent("nothing is sent after the race");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "someone else\n");
@@ -3215,7 +3218,11 @@ fn a_plist_removed_after_a_read_fails_the_install_without_further_launchctl_call
         .install(&spec, false)
         .expect_err("the plist was removed after a read");
     assert!(matches!(e, Error::ConcurrentChange { .. }), "{e:?}");
-    assert!(e.to_string().contains("re-run"), "{e}");
+    assert!(
+        e.report().to_string().ends_with(". Run the command again"),
+        "{}",
+        e.report()
+    );
     script.assert_spent("nothing is sent after the vanish");
     assert!(!target.exists(), "the install wrote a plist over the vanished one");
 }

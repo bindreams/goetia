@@ -141,11 +141,11 @@ pub fn timed_out(id: &str, awaited: &'static str, budget: Budget) -> crate::Erro
             Budget::Bounded(d) => d,
             Budget::Immediate | Budget::Unbounded => Duration::ZERO,
         },
-        recovery: format!(
-            "goetia stopped waiting. The request was not cancelled, so `{id}` may still reach \
-             {awaited}; `goetia daemon status {id}` shows the manager's current view. Allow longer \
-             with `--timeout <duration>`, or wait indefinitely with `--no-timeout`."
-        ),
+        note: "The request was not cancelled, so it may still get there".to_string(),
+        hints: vec![
+            crate::error::status_hint(id),
+            "Wait longer with `--timeout <duration>` or `--no-timeout`".to_string(),
+        ],
     }
 }
 
@@ -172,12 +172,17 @@ pub fn process_timed_out(
             Budget::Immediate | Budget::Unbounded => Duration::ZERO,
         },
         terminate_failed,
-        recovery: format!(
-            "goetia stopped waiting. The stop was not undone; until the process exits, the files it runs \
-             stay in use. `goetia daemon status {id}` shows the manager's current view. Allow longer with \
-             `--timeout <duration>`, or wait indefinitely with `--no-timeout`."
-        ),
+        note: "The files it runs stay in use until it exits".to_string(),
+        hints: vec![process_exit_hint(pid, "stop")],
     }
+}
+
+/// The hint of [`process_timed_out`] for a wait of `goetia daemon <subcommand>`.
+pub(crate) fn process_exit_hint(pid: u32, subcommand: &str) -> String {
+    format!(
+        "Wait until process {pid} has exited before you replace the files it runs. To have `{subcommand}` wait longer \
+         next time, pass `--timeout <duration>` or `--no-timeout`"
+    )
 }
 
 // Deadline ============================================================================================================

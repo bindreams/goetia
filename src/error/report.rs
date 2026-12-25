@@ -44,7 +44,7 @@ pub(crate) struct Sink<'a> {
     /// What the lines after the first begin with.
     indent: &'static str,
     /// Where the hints go instead of after the text.
-    hints: Option<Vec<String>>,
+    hints: Option<Vec<Hint<'static>>>,
 }
 
 /// Whose words a text is.
@@ -68,7 +68,7 @@ struct FirstLine {
 pub(crate) struct Line {
     pub(crate) text: String,
     /// Each once, and not escaped.
-    pub(crate) hints: Vec<String>,
+    pub(crate) hints: Vec<Hint<'static>>,
     /// Whose words the first line begins with.
     pub(crate) first: Voice,
     /// Whose words the first line ends with.
@@ -175,6 +175,18 @@ impl Sink<'_> {
         };
         self.write_str(join)?;
         self.write_str(remedy)
+    }
+
+    /// Writes `hint` after what is written so far, its commands on lines of their own: at the start of a line if
+    /// `after_commands`, which are the last line written, else as [`write_remedy`](Self::write_remedy) does.
+    fn write_hint(&mut self, hint: &Hint, after_commands: bool) -> fmt::Result {
+        if after_commands {
+            self.out.write_str("\n")?;
+            self.write_str(&hint.text)?;
+        } else {
+            self.write_remedy(&hint.text)?;
+        }
+        super::statement_lines(&hint.commands).write(self, &mut Vec::new())
     }
 }
 
@@ -494,14 +506,20 @@ pub(crate) fn os_error_in(e: &Dyn) -> Option<i32> {
     find(e, &|e| e.downcast_ref::<std::io::Error>()?.raw_os_error())
 }
 
-/// Hands `hints` to a sink that takes them, and writes each with [`Sink::write_remedy`] to one that does not.
+/// Hands `hints` to a sink that takes them, and writes each with [`Sink::write_hint`] to one that does not.
 fn write_hints(out: &mut Sink, hints: &[Hint]) -> fmt::Result {
-    for hint in hints.iter().map(Hint::to_string) {
-        match &mut out.hints {
-            Some(taken) if taken.contains(&hint) => {}
-            Some(taken) => taken.push(hint),
-            None => out.write_remedy(&hint)?,
+    if let Some(taken) = &mut out.hints {
+        for hint in hints {
+            if !taken.contains(hint) {
+                taken.push(hint.owned());
+            }
         }
+        return Ok(());
+    }
+    let mut after_commands = false;
+    for hint in hints {
+        out.write_hint(hint, after_commands)?;
+        after_commands = !hint.commands.is_empty();
     }
     Ok(())
 }

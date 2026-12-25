@@ -559,6 +559,7 @@ impl Systemd {
                     let source = Error::StopUnconfirmed {
                         id: id.to_string(),
                         shown,
+                        hints: Vec::new(),
                     };
                     // The restart's timer may fail the unit before a stop by hand reaches it.
                     let remedy = clearing_by_hand(&unit, kind);
@@ -605,9 +606,10 @@ fn done_of(id: &str, call: Call, whole: bool) -> String {
 /// request in doubt may have cleared the unit, and stays in doubt.
 fn left_listed(done: &str, unit: &str, listed: &str, remedy: &str, source: Error) -> Error {
     match source {
-        e @ Error::RequestInDoubt { .. } => {
-            e.in_doubt_context(format!("{done}, but `{unit}` may still be {listed}: {remedy}"))
-        }
+        e @ Error::RequestInDoubt { .. } => e.in_doubt_context(
+            format!("{done}, but `{unit}` may still be {listed}: {remedy}"),
+            Vec::new(),
+        ),
         source => {
             // An indeterminate source (a stop accepted that has not yet unlisted the unit) knows no outcome.
             let state = if source.is_indeterminate() {
@@ -654,9 +656,10 @@ fn unreloaded(done: &str, id: &str, gone: &[UnitKind], source: Error) -> Error {
         .join("; ");
     let remedy = format!("run `systemctl daemon-reload`, then {clear}");
     match source {
-        e @ Error::RequestInDoubt { .. } => {
-            e.in_doubt_context(format!("{done}, but the manager may not have reloaded: {remedy}"))
-        }
+        e @ Error::RequestInDoubt { .. } => e.in_doubt_context(
+            format!("{done}, but the manager may not have reloaded: {remedy}"),
+            Vec::new(),
+        ),
         source => Error::Step {
             what: format!("{done}, but the manager was not reloaded: {remedy}"),
             source: Box::new(source),

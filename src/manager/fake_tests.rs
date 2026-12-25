@@ -468,8 +468,8 @@ fn the_opaque_recovery_names_both_causes_and_not_uninstall() {
     };
 
     assert!(
-        recovery.contains("re-run") && recovery.contains("enough privilege"),
-        "recovery must offer re-running with more privilege: {recovery}"
+        recovery.contains("Run it with enough privilege"),
+        "recovery must offer running it with more privilege: {recovery}"
     );
     assert!(
         recovery.contains("any privilege level"),

@@ -217,6 +217,7 @@ fn lost(id: &Id, source: io::Error) -> Error {
         request: format!("start `{id}` in Task Scheduler"),
         reached: true,
         note: Some("its run could not be waited for".to_string()),
+        hints: Vec::new(),
         source: Box::new(Error::os(
             format!("wait for the process of `{id}`'s run to exit"),
             source,

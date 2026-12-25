@@ -1470,7 +1470,7 @@ fn kill_needs_elevation_and_asks_nothing_of_the_manager_without_it() {
     let (code, _out, err) = dispatch_with(&["goetia", "daemon", "kill", "frpc"], &fake, &|| false);
 
     assert_eq!(code, 1);
-    assert!(err.contains("requires elevation"), "{err}");
+    assert_eq!(err, "[ERROR] `daemon kill` needs root or Administrator rights.\n");
     assert_eq!(fake.status(&spec.common().id).unwrap().common().state, State::Running);
 }
 
@@ -1839,7 +1839,7 @@ fn dry_run_reports_a_refused_daemon() {
     if cfg!(windows) {
         assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
         assert!(
-            err.contains("[ERROR] Daemon `frpc`: `restart: always` cannot be honoured by the scm backend"),
+            err.contains("[ERROR] `frpc`: `restart: always` cannot be honoured by the scm backend"),
             "stderr:\n{err}"
         );
     } else {
@@ -1989,7 +1989,7 @@ fn diff_exits_four_when_the_installed_artifact_cannot_be_read() {
     let (code, out, err) = dispatch_read_only(&["goetia", "daemon", "diff", "-f", manifest.to_str().unwrap()], &fake);
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
-    assert!(err.contains("unusable"), "{err}");
+    assert!(err.contains("goetia's metadata cannot be used"), "{err}");
     assert!(!out.contains("would be created"), "stdout:\n{out}");
 }
 
@@ -3143,7 +3143,7 @@ fn status_json_is_the_only_thing_on_stdout_and_stderr_stays_empty() {
     }
 }
 
-/// `Error::Invalid`'s own `Display` prefixes ``daemon `X`: ``, and the text
+/// `Error::Invalid`'s own `Display` prefixes `` `X`: ``, and the text
 /// renderer prefixes the id as well, so carrying `Display` into `message`
 /// would name the same id three times on one line.
 #[skuld::test]
@@ -3546,7 +3546,7 @@ fn restart_exits_four_for_an_undetermined_id() {
 
     assert_eq!(code, 4, "{err}");
     assert!(
-        err.contains("stopped but failed to restart"),
+        err.contains("the stop succeeded, but the start is not confirmed"),
         "the context the wrap exists for survives it: {err}"
     );
 }
@@ -3566,7 +3566,7 @@ fn start_exits_four_for_a_step_over_an_undetermined_error() {
 
     assert_eq!(code, 4, "{err}");
     assert!(
-        err.contains("[ERROR] Start: cannot determine whether daemon `frpc` is installed"),
+        err.contains("[ERROR] Start: cannot tell whether `frpc` is installed"),
         "the step and its cause are one line: {err}"
     );
 }
@@ -3807,10 +3807,6 @@ fn start_that_times_out_exits_4_and_says_what_was_established() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(err.contains("did not report running"), "{err}");
-    assert!(
-        err.contains("stopped waiting"),
-        "goetia stopped waiting, it did not cancel: {err}"
-    );
     assert!(err.contains("not cancelled"), "{err}");
     assert!(
         err.contains("goetia daemon status"),
@@ -3891,7 +3887,7 @@ fn restart_whose_start_leg_times_out_exits_4_not_1() {
         "the context the wrap exists for survives it: {err}"
     );
     assert!(
-        err.contains("did not report running within 5s:"),
+        err.contains("did not report running within 5s."),
         "the budget reported is the `--timeout` given, not what the leg had left: {err}"
     );
     assert!(!out.contains("restarted"), "{out}");
@@ -3933,7 +3929,7 @@ fn restart_does_not_start_after_a_stop_that_timed_out() {
     assert!(err.contains("no start was issued"), "{err}");
     assert!(err.contains("may be left stopped"), "{err}");
     assert!(
-        err.contains("did not report stopped within 1s:"),
+        err.contains("did not report stopped within 1s."),
         "the budget reported is the `--timeout` given, as plain `stop` reports it, not what the \
          leg had left: {err}"
     );
@@ -4004,7 +4000,7 @@ fn restart_with_no_budget_reports_a_start_refused_over_a_service_still_up() {
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(out, "", "nothing may claim the daemon was restarted: {out}");
     assert!(
-        err.contains("was not restarted, and where it ended up is not established"),
+        err.contains("was not restarted, and whether it still runs is not known"),
         "{err}"
     );
     assert_eq!(
@@ -4035,7 +4031,7 @@ fn restart_with_no_budget_keeps_an_undetermined_start_undetermined() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("[ERROR] Cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] Cannot tell whether `frpc` is installed"),
         "the start leg's variant must survive the non-waiting path, not be nested inside another \
          error that denies the doubt: {err}"
     );
@@ -4067,11 +4063,11 @@ fn restart_with_no_budget_keeps_a_step_over_an_undetermined_start_undetermined()
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("[ERROR] Start: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] Start: cannot tell whether `frpc` is installed"),
         "{err}"
     );
     assert!(
-        !err.contains("where it ended up is not established"),
+        !err.contains("whether it still runs is not known"),
         "an `Unestablished` denies the doubt about what is installed: {err}"
     );
     assert!(
@@ -4097,11 +4093,11 @@ fn a_waited_restart_keeps_a_step_over_an_undetermined_start_undetermined() {
 
     assert_eq!(code, 4, "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        err.starts_with("[ERROR] Start: cannot determine whether daemon `frpc` is installed"),
+        err.starts_with("[ERROR] Start: cannot tell whether `frpc` is installed"),
         "{err}"
     );
     assert!(
-        err.contains("stopped but failed to restart"),
+        err.contains("the stop succeeded, but the start is not confirmed"),
         "what the stop leg established is still disclosed: {err}"
     );
     assert_eq!(out, "", "nothing may claim the daemon was restarted: {out}");
@@ -4126,7 +4122,7 @@ fn restart_with_no_budget_is_one_request_where_the_manager_has_one() {
 }
 
 /// A restart the manager refused is one it never started: nothing was stopped, so the refusal is
-/// the whole answer — exit `1`, not the two-step path's "where it ended up is not established".
+/// the whole answer — exit `1`, not the two-step path's "whether it still runs is not known".
 #[skuld::test]
 fn a_refused_request_only_restart_is_a_failure_that_changed_nothing() {
     let fake = Fake::new();
@@ -4391,7 +4387,7 @@ fn a_start_that_did_not_start_prints_what_the_log_gained_under_its_error() {
         ),
         (
             &["goetia", "daemon", "restart", "frpc"],
-            "[ERROR] Stopped but failed to restart: `frpc` did not start: ",
+            "[ERROR] The stop succeeded, but the start failed: `frpc` did not start: ",
         ),
         (
             &["goetia", "daemon", "install", "--force", "--file", manifest, "--start"],
@@ -4791,10 +4787,7 @@ fn status_by_id_where_no_manager_can_be_asked_answers_every_other_id() {
 
     let (code, _, err) = dispatch_read_only(&["goetia", "daemon", "status", "opaque", "frpc"], &fake);
     assert_eq!(code, 1, "{err}");
-    assert!(
-        err.contains("[ERROR] Cannot determine whether daemon `opaque`"),
-        "{err}"
-    );
+    assert!(err.contains("[ERROR] Cannot tell whether `opaque`"), "{err}");
     assert!(
         err.contains("[ERROR] Failed to read the status of `frpc`: goetia does not manage systemd here (seeded)"),
         "{err}"
@@ -5214,10 +5207,7 @@ fn run_of_a_service_says_not_a_task_exit_1() {
     let (code, out, err) = dispatch_elevated(&["goetia", "daemon", "run", "frpc"], &fake);
 
     assert_eq!(code, 1, "{out}{err}");
-    assert_eq!(
-        err,
-        "[ERROR] `frpc` is a service, not a task: `run` applies only to a task.\n"
-    );
+    assert_eq!(err, "[ERROR] `frpc` is a service, and `run` applies only to a task.\n");
     assert!(!began_a_run(&fake));
 }
 
@@ -5533,7 +5523,7 @@ fn the_stop_leg_of_a_restart_waits_the_stop_timeout_plus_ten_seconds() {
 stderr:
 {err}"
     );
-    assert!(err.contains("did not report stopped within 40s:"), "{err}");
+    assert!(err.contains("did not report stopped within 40s."), "{err}");
 }
 
 #[skuld::test]
@@ -5550,7 +5540,7 @@ fn the_start_leg_of_a_restart_waits_ten_seconds_whatever_the_stop_action_gave_th
 stderr:
 {err}"
     );
-    assert!(err.contains("did not report running within 10s:"), "{err}");
+    assert!(err.contains("did not report running within 10s."), "{err}");
 }
 
 #[skuld::test]
@@ -5570,10 +5560,13 @@ fn a_wait_flag_overrides_the_stop_actions_wait() {
 /// What a refused flagless stop of a definition that will not decode tells the user: the stop was refused and
 /// nothing was sent, both flags that name the wait, and the decode failure it stands on.
 fn assert_names_the_flags_that_name_the_wait(err: &str) {
-    assert!(err.contains("the stop was refused and nothing was sent"), "{err}");
+    assert!(err.contains("nothing was sent"), "{err}");
     assert!(err.contains("--timeout <duration>"), "{err}");
     assert!(err.contains("--no-timeout"), "{err}");
-    assert!(err.contains("blob"), "the decode failure: {err}");
+    assert!(
+        err.contains("goetia's metadata cannot be used"),
+        "the decode failure: {err}"
+    );
 }
 
 /// The daemon's own wait is read from its stop action, and a definition that will not decode has none: the
@@ -5720,10 +5713,7 @@ fn an_error_and_a_warning_are_coloured_on_a_styled_stderr() {
             &["goetia", "daemon", "list"][..],
             format!("{WARNING}`broken`: installed but unusable: "),
         ),
-        (
-            &["goetia", "daemon", "stop", "absent"],
-            format!("{ERROR}Daemon `absent` "),
-        ),
+        (&["goetia", "daemon", "stop", "absent"], format!("{ERROR}`absent` ")),
         (
             &["goetia", "daemon", "install", "--timeout", "1s"],
             format!("{ERROR}`--timeout`"),

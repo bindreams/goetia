@@ -743,7 +743,7 @@ rejects the Windows-only mistake:
 
 ```console
 $ goetia daemon show -f goetia.yaml
-[ERROR] Daemon `frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account.
+[ERROR] `frpc`: backend-specific.scm: `1000` is a numeric uid, which is never a Windows account.
 ```
 
 **`restart: always` is valid in the base spec, and refused when installing on
@@ -755,7 +755,7 @@ in `install` and `install --dry-run`:
 
 ```console
 $ goetia daemon install --dry-run -f goetia.yaml
-[ERROR] Daemon `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit. To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`.
+[ERROR] `frpc`: `restart: always` cannot be honoured by the scm backend: SCM recovery actions never fire after a clean exit. To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`.
 ```
 
 Override `restart: always` for Windows:
@@ -1120,7 +1120,7 @@ with the request standing.
   program's tree with it. A run in flight at a system shutdown is ended by
   Windows and may leave no record.
   `kill` terminates the host, and its Job Object takes the program's tree with
-  it; a waiting `run` then reports that the run ended without recording its exit
+  it; a waiting `run` then reports that the run's exit status is not known
   (exit `4`), as it does for a shutdown or a host failure. When a stop could not
   end everything the program started, the command that stopped it says so (it reads
   that in the run's record, so not if that write missed), and so do the host's log
@@ -1205,7 +1205,7 @@ group is one trigger per hour it names (a repetition inside the hour, or a lone
 trigger for one minute). A schedule that compiles to more than 48 is refused:
 
 ```console
-[ERROR] Daemon `backup`: schedule `0-10,30 * * * *` compiles to 72 Task Scheduler triggers, and a task holds at most 48.
+[ERROR] `backup`: schedule `0-10,30 * * * *` compiles to 72 Task Scheduler triggers, and a task holds at most 48.
 ```
 
 `*/15 * * * *` and `* * * * *` are 48 each. The grouping is greedy and does not
@@ -1856,7 +1856,9 @@ Tasks run under the same host, which Task Scheduler starts with `--goetia-task
 arguments through its own argument parser, and leave them last. The last is a
 registration token that the host must pass on unchanged.
 
-Any other source of the shim implements `goetia::shim::ShimProvider`.
+Any other source of the shim implements `goetia::shim::ShimProvider`. An install whose provider places another host
+than its `preview` named fails and registers nothing. The file it placed stays, and the provider's next sweep may
+remove it if nothing references it.
 
 ## Waiting for a start or stop
 
@@ -2847,7 +2849,7 @@ Per platform:
   `<id>.service.d` drop-in that could not be read is reported the same way,
   named, **with no fragment at all** — that read is what would have told
   goetia whether anything occupies the id, so `status` and `list` answer it
-  identically instead of one saying "cannot determine" while the other
+  identically instead of one saying "cannot tell whether" while the other
   leaves the id out. A task's `<id>.timer` is read as part of its id: a `<id>.timer`
   that is not goetia's makes the id foreign when goetia's own unit is a task, or
   absent, and an unreadable one beside a task is a failed read of the id. Beside

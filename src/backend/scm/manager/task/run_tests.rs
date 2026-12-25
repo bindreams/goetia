@@ -632,7 +632,7 @@ fn an_unfollowed_run_returns_the_failure_that_left_it_unfollowed() {
     assert_eq!(
         failed.report().to_string(),
         format!(
-            "the run of `nightly` ended without recording its exit status: goetia could not tell which run it \
+            "the exit status of the run of `nightly` is not known: goetia could not tell which run it \
              began: failed to list the runs: {}",
             io::Error::from_raw_os_error(1722)
         )
@@ -660,7 +660,7 @@ fn a_run_whose_record_cannot_be_read_returns_the_failed_read() {
     let report = failed.report().to_string();
     assert!(
         report.starts_with(
-            "the run of `nightly` ended without recording its exit status: its record could not be read: failed to read it: "
+            "the exit status of the run of `nightly` is not known: its record could not be read: failed to read it: "
         ),
         "{report}"
     );

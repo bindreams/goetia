@@ -47,7 +47,7 @@ fn a_subcommand_that_needs_elevation_is_named_in_backticks() {
 
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "[ERROR] `daemon install` requires elevation (root/Administrator): re-run as root or Administrator.\n"
+        "[ERROR] `daemon install` needs root or Administrator rights.\n"
     );
 }
 

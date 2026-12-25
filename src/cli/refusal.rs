@@ -98,7 +98,13 @@ impl Lines<'_> {
     fn other_daemon(&self, installed: &Id, out: &mut dyn Write, err: &mut EscapedStream<'_>) -> ExitCode {
         let mood = refused(self.mood);
         self.emit("", out, err, |sink| {
-            write!(sink, "{mood}: {}", decide::other_daemon_refusal(installed.as_str()))
+            let installed = installed.as_str();
+            write!(
+                sink,
+                "{mood}: {}. {}.",
+                decide::other_daemon_refusal(installed),
+                decide::other_daemon_recovery(installed)
+            )
         });
         ExitCode::Error
     }

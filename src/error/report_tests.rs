@@ -42,7 +42,10 @@ fn an_embedded_errors_remedy_prints_last_not_inside_the_sentence() {
         assert!(text.ends_with(". re-run as root"), "{text}");
         assert!(text.contains("failed to read /p: denied)"), "{text}");
         assert!(!e.to_string().contains("re-run as root"), "Display drops it: {e}");
-        assert!(e.hints().is_empty(), "the embedding error has no hint of its own");
+        assert!(
+            !e.hints().iter().any(|hint| hint.to_string().contains("re-run as root")),
+            "it is the embedded error's: {e:?}"
+        );
     }
 }
 
@@ -63,7 +66,7 @@ fn a_chain_is_written_without_remedies() {
     let e = undetermined("re-run as root");
     assert_eq!(
         Chain(&e).to_string(),
-        "cannot determine whether daemon `x` is installed: failed to read /p: denied"
+        "cannot tell whether `x` is installed: failed to read /p: denied"
     );
 }
 
@@ -335,16 +338,18 @@ fn display_of_a_sentence_variant_and_its_report_agree_on_the_words() {
         let report = e.report().to_string();
         assert!(report.starts_with(&e.to_string()), "{report}");
     }
-    assert_eq!(loaded.report().to_string(), loaded.to_string());
 
-    // With stderr in the embedded error, the report is `Display` with the stderr put in.
+    // With stderr in the embedded error, the report is `Display` with the stderr put in, then its hint.
     let loaded = Error::LoadedStateInDoubt {
         id: id(),
         read_failed: Box::new(command("diagnostic")),
         restore_failed: None,
     };
     let (display, report) = (loaded.to_string(), loaded.report().to_string());
-    assert_eq!(report.replacen(": diagnostic", "", 1), display);
+    assert_eq!(
+        report.replacen(": diagnostic", "", 1),
+        format!("{display}. {}", loaded.hints()[0])
+    );
 }
 
 /// A goetia error holding a `cosca` error prints it as `cosca::error::Report` does.
@@ -435,7 +440,7 @@ fn a_boths_display_is_its_two_halves() {
     };
     assert_eq!(
         both.to_string(),
-        "failed to read /p: first failure; then: cannot determine whether daemon `x` is installed: failed to read /p: denied"
+        "failed to read /p: first failure; then: cannot tell whether `x` is installed: failed to read /p: denied"
     );
     assert!(std::error::Error::source(&both).is_none());
 }

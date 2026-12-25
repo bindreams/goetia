@@ -36,7 +36,8 @@ fn of_maps_an_error_by_whether_it_left_the_outcome_open() {
         id: "x".to_string(),
         awaited: "running",
         waited: std::time::Duration::ZERO,
-        recovery: String::new(),
+        note: String::new(),
+        hints: Vec::new(),
     };
     let failed = crate::Error::NotInstalled { id: "x".to_string() };
 

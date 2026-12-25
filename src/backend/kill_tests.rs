@@ -637,7 +637,7 @@ fn a_failed_read_after_a_refused_open_is_the_reads_class_and_tells_the_open() {
     assert_eq!(
         failed.report().to_string(),
         "failed to kill `frpc`: the process (pid 100) could not be opened (access denied), and the re-read of \
-         what runs the daemon failed: cannot determine whether daemon `frpc` is installed: failed to read: \
+         what runs the daemon failed: cannot tell whether `frpc` is installed: failed to read: \
          manager read failed. re-run"
     );
 }

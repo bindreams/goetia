@@ -358,7 +358,7 @@ pub(crate) fn status_error(id: &str, e: Error) -> ErrorReport {
 /// was given, even though that id never became an [`crate::spec::Id`].
 ///
 /// Carries [`Error::Invalid`]'s `message` field rather than its `Display`,
-/// which prefixes ``daemon `X`: ``: the `id` field and the text renderer both
+/// which prefixes `` `X`: ``: the `id` field and the text renderer both
 /// carry the id already.
 pub(crate) fn invalid_id(id: &str, e: Error) -> ErrorReport {
     let id = Some(id.to_string());

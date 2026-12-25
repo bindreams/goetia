@@ -273,8 +273,8 @@ impl Store {
         Error::Undetermined {
             id: id.as_str().to_string(),
             reason: Box::new(opaque_reason()),
-            recovery: "re-run with enough privilege to read the artifact; if it is unreadable at \
-                       any privilege level, repair or remove it out of band"
+            recovery: "Run it with enough privilege to read the artifact. If it is unreadable at any privilege \
+                       level, repair or remove it out of band"
                 .to_string(),
         }
     }
@@ -862,6 +862,7 @@ fn lost(ids: &BTreeSet<String>, verb: &str, id: &Id) -> Result<()> {
             request: format!("fake {verb} {id}"),
             reached: false,
             note: None,
+            hints: Vec::new(),
             source: std::io::Error::other("lost (seeded)").into(),
         });
     }

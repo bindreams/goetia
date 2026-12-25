@@ -109,11 +109,7 @@ fn only_a_permission_denial_recommends_elevation() {
         };
         let reason = reason.report().to_string();
         assert!(reason.contains("x.service.d"), "{rendered}: {reason}");
-        assert_eq!(
-            recovery.contains("re-run as root"),
-            wants_elevation,
-            "{rendered}: {recovery}"
-        );
+        assert_eq!(recovery.contains("as root"), wants_elevation, "{rendered}: {recovery}");
         assert!(!recovery.contains("uninstall"), "{rendered}: {recovery}");
     }
 }

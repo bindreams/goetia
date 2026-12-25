@@ -1,6 +1,6 @@
 use super::*;
 use crate::cli::Styling;
-use crate::decide::{self, Outcome};
+use crate::decide::Outcome;
 use crate::error::{Error, Reason};
 
 fn id() -> Id {
@@ -51,7 +51,8 @@ fn a_conflict_that_force_resolves_names_force() {
 #[skuld::test]
 fn each_refusal_is_one_line_on_both_streams_and_its_own_exit_code() {
     let other = Id::try_from("other").unwrap();
-    let other_text = decide::other_daemon_refusal("other");
+    let other_text = "the service manager finds the installed daemon `other` at this id, and installing would replace \
+                      it. Give this daemon a different id, or uninstall `other` first.";
     for (mood, foreign_line, other_line, unusable_line, unusable_code) in [
         (
             Mood::Done,

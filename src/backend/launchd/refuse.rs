@@ -184,6 +184,7 @@ pub(crate) fn run_vanished(id: &Id, pid: u32) -> Error {
              could watch it: if it was gone, it was this run's (its program may have failed to start, or a \
              `stop` or `kill` ended it), or a scheduled run that was in flight"
         )),
+        hints: Vec::new(),
         source: Box::new(io::Error::new(
             io::ErrorKind::NotFound,
             format!("process {pid} was gone, or was not the job's launch"),
@@ -225,6 +226,7 @@ pub(crate) fn run_lost(id: &Id, source: Error) -> Error {
         request: format!("launchctl kickstart -p system/{id}"),
         reached: true,
         note: Some("its run could not be waited for".to_string()),
+        hints: Vec::new(),
         source: Box::new(source),
     }
 }

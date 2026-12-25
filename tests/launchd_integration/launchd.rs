@@ -1509,7 +1509,7 @@ fn a_command_that_cannot_run_shows_why(#[fixture(launchd_group)] _group: &Group)
         let id = support::random_test_id();
         let _guard = Guard(Id::try_from(id.clone()).unwrap());
         let account = format!(
-            "launchd cannot run {}: it is missing or not executable",
+            "launchd cannot run {}: it is missing, not executable, or not a program this Mac can run",
             program.path.display()
         );
 
@@ -1539,7 +1539,7 @@ fn a_command_that_is_missing_shows_why(#[fixture(launchd_group)] _group: &Group)
             &install_and_start(&id, &program, restart, &["--no-timeout"]),
             &id,
             &format!(
-                "launchd cannot run {}: it is missing or not executable",
+                "launchd cannot run {}: it is missing, not executable, or not a program this Mac can run",
                 program.path.display()
             ),
         );

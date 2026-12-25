@@ -178,7 +178,7 @@ fn a_step_over_not_installed_is_reported_as_not_installed() {
 
     assert_eq!(report.kind, Kind::NotInstalled);
     assert_eq!(
-        report.message, "query the live state: daemon `frpc` is not installed",
+        report.message, "query the live state: `frpc` is not installed",
         "the message is the whole chain"
     );
 }

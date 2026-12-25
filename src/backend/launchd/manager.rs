@@ -212,15 +212,13 @@ fn locate(dirs: Dirs, id: &str, stem: &str) -> Result<Option<Location>> {
 /// routinely of a stranger's service, since `/Library/LaunchDaemons` holds every vendor's daemons.
 ///
 /// Every failure but `NotFound` lands here: an `EIO` leaves goetia as ignorant of the id as an
-/// `EACCES`. The errno chooses only `recovery`: re-running elevated is advice only a permission
+/// `EACCES`. The errno chooses only `recovery`: running it elevated is advice only a permission
 /// boundary earns.
 fn undetermined(id: &str, op: &str, path: &Path, source: io::Error) -> Error {
     let recovery = if source.kind() == io::ErrorKind::PermissionDenied {
-        "re-run as root (or under sudo): that read is what tells goetia whether anything is \
-         installed at this id"
+        "Run it as root (or under sudo)"
     } else {
-        "resolve that failure and re-run: that read is what tells goetia whether anything is \
-         installed at this id"
+        "Resolve that failure and run the command again"
     };
     Error::Undetermined {
         id: id.to_string(),
@@ -693,6 +691,7 @@ fn failed(args: &[&str], request: bool, error: ClientError) -> Error {
             // `launchctl` never says when launchd has the request.
             reached: false,
             note: None,
+            hints: Vec::new(),
             source: source.into(),
         }
     } else {
