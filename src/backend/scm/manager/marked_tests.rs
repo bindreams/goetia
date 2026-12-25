@@ -56,53 +56,150 @@ fn a_marked_service_whose_state_cannot_be_read_is_neither_there_nor_gone() {
     assert!(matches!(record, Err(Error::Blob { .. })), "{record:?}");
 }
 
-/// What [`clear_once_gone`] makes of `looks` that find these in turn, and of `again` that gives these; with how often
-/// it said that it waits. An answer not stated fails the test, and so does one not used.
-fn waited(looks: Vec<Result<Record<()>>>, again: Vec<bool>) -> (Result<bool>, usize) {
-    let (mut looks, mut again) = (looks.into_iter(), again.into_iter());
+/// What [`gate_over`] answers, with `None` where `writes` was not asked, and how often it said that it waits: over
+/// `looks` that find these in turn, `writes` that answers this once, and `again` that gives these. An answer not
+/// stated fails the test, and so does one not used.
+fn gated(
+    looks: Vec<Result<Record<()>>>,
+    writes: Option<Result<bool>>,
+    again: Vec<bool>,
+) -> (Result<Option<bool>>, usize) {
+    let (mut looks, mut writes, mut again) = (looks.into_iter(), writes, again.into_iter());
     let mut said = 0;
-    let clear = clear_once_gone(
+    let gate = gate_over(
         "x",
         || looks.next().expect("a stated look"),
+        || writes.take().expect("a stated `writes`"),
         || said += 1,
         || again.next().expect("a stated `again`"),
+    )
+    .map(|writes| match writes {
+        Writes::Asked(answer) => Some(answer),
+        Writes::Unasked(_) => None,
+    });
+    assert_eq!(
+        (looks.count(), writes.is_some(), again.count()),
+        (0, false, 0),
+        "answers that were not used"
     );
-    assert_eq!((looks.count(), again.count()), (0, 0), "answers that were not used");
-    (clear, said)
+    (gate, said)
 }
 
-const STANDING: Record<()> = Record::Standing {
-    service: (),
-    marked: false,
-};
-
-#[skuld::test]
-fn an_id_with_no_service_is_clear_at_once() {
-    let (clear, said) = waited(vec![Ok(Record::Absent)], vec![]);
-
-    assert_eq!((clear.expect("nothing failed"), said), (true, 0));
+/// A service that stands, `marked` for deletion or not.
+fn standing(marked: bool) -> Result<Record<()>> {
+    Ok(Record::Standing { service: (), marked })
 }
 
-/// The id is read again: what was read before the wait may be old.
 #[skuld::test]
-fn a_dead_service_is_waited_for_and_then_the_id_is_read_again() {
-    let looks = vec![Ok(Record::Dead), Ok(Record::Dead), Ok(Record::Absent)];
+fn an_id_with_no_service_or_one_that_is_not_marked_is_free_to_go_on_with_and_writes_is_not_asked() {
+    for look in [Ok(Record::Absent), standing(false)] {
+        let what = format!("{look:?}");
 
-    let (clear, said) = waited(looks, vec![true, true]);
+        let (gate, said) = gated(vec![look], None, vec![]);
 
-    assert_eq!((clear.expect("nothing failed"), said), (false, 1));
+        assert_eq!((gate.expect("nothing failed"), said), (None, 0), "{what}");
+    }
+}
+
+#[skuld::test]
+fn an_install_that_writes_nothing_does_not_wait_for_a_dead_service() {
+    let (gate, said) = gated(vec![Ok(Record::Dead)], Some(Ok(false)), vec![]);
+
+    assert_eq!((gate.expect("nothing failed"), said), (Some(false), 0));
+}
+
+/// Whatever is at the id then is the install's to judge.
+#[skuld::test]
+fn an_install_that_writes_waits_until_no_dead_service_is_found() {
+    for last in [Ok(Record::Absent), standing(false)] {
+        let what = format!("{last:?}");
+        let looks = vec![Ok(Record::Dead), Ok(Record::Dead), Ok(Record::Dead), last];
+
+        let (gate, said) = gated(looks, Some(Ok(true)), vec![true, true]);
+
+        assert_eq!((gate.expect("nothing failed"), said), (Some(true), 1), "{what}");
+    }
+}
+
+/// The record went while `writes` read.
+#[skuld::test]
+fn a_dead_service_that_is_gone_once_writes_has_answered_is_not_waited_for() {
+    let (gate, said) = gated(vec![Ok(Record::Dead), Ok(Record::Absent)], Some(Ok(true)), vec![]);
+
+    assert_eq!((gate.expect("nothing failed"), said), (Some(true), 0));
+}
+
+/// Goetia's own service that is marked for deletion and runs fails the read `writes` makes.
+#[skuld::test]
+fn a_failed_writes_is_the_error_and_nothing_is_waited_for() {
+    for look in [Ok(Record::Dead), standing(true)] {
+        let what = format!("{look:?}");
+
+        let (gate, said) = gated(vec![look], Some(Err(Error::blob("refused"))), vec![]);
+
+        assert!(matches!(gate, Err(Error::Blob { .. })), "{what}: {gate:?}");
+        assert_eq!(said, 0, "{what}");
+    }
+}
+
+/// A stranger's, which the install refuses.
+#[skuld::test]
+fn a_marked_service_that_runs_is_not_waited_for_by_an_install_that_writes_nothing() {
+    let (gate, said) = gated(vec![standing(true)], Some(Ok(false)), vec![]);
+
+    assert_eq!((gate.expect("nothing failed"), said), (Some(false), 0));
+}
+
+#[skuld::test]
+fn a_marked_service_that_stops_before_writes_reads_it_is_waited_for() {
+    let looks = vec![standing(true), Ok(Record::Dead), Ok(Record::Absent)];
+
+    let (gate, said) = gated(looks, Some(Ok(true)), vec![true]);
+
+    assert_eq!((gate.expect("nothing failed"), said), (Some(true), 1));
+}
+
+/// A handle the gate kept would keep the record it waits for.
+#[skuld::test]
+fn a_marked_service_is_closed_before_writes_is_asked() {
+    let service = std::rc::Rc::new(());
+    let mut looks = vec![
+        Record::Absent,
+        Record::Standing {
+            service: std::rc::Rc::clone(&service),
+            marked: true,
+        },
+    ];
+    let mut open = None;
+
+    gate_over(
+        "x",
+        || Ok(looks.pop().expect("a stated look")),
+        || {
+            open = Some(std::rc::Rc::strong_count(&service) > 1);
+            Ok(true)
+        },
+        || panic!("it waited"),
+        || panic!("it waited"),
+    )
+    .map(drop)
+    .expect("nothing failed");
+
+    assert_eq!(open, Some(false));
 }
 
 #[skuld::test]
 fn a_dead_service_that_stays_until_the_limit_is_an_error() {
-    let (clear, said) = waited(vec![Ok(Record::Dead), Ok(Record::Dead)], vec![true, false]);
+    let looks = vec![Ok(Record::Dead), Ok(Record::Dead), Ok(Record::Dead)];
+
+    let (gate, said) = gated(looks, Some(Ok(true)), vec![true, false]);
 
     assert!(
         matches!(
-            &clear,
+            &gate,
             Err(Error::MarkedForDeletion { id, kept_by: RecordHolder::Handle }) if id == "x"
         ),
-        "{clear:?}"
+        "{gate:?}"
     );
     assert_eq!(said, 1);
 }
@@ -111,20 +208,15 @@ fn a_dead_service_that_stays_until_the_limit_is_an_error() {
 fn a_look_that_fails_ends_the_wait() {
     let failed = || Err(Error::blob("unreadable"));
 
-    let (first, _) = waited(vec![failed()], vec![]);
-    let (later, _) = waited(vec![Ok(Record::Dead), failed()], vec![true]);
+    let (first, _) = gated(vec![failed()], None, vec![]);
+    let (later, _) = gated(
+        vec![Ok(Record::Dead), Ok(Record::Dead), failed()],
+        Some(Ok(true)),
+        vec![true],
+    );
 
     assert!(matches!(first, Err(Error::Blob { .. })), "{first:?}");
     assert!(matches!(later, Err(Error::Blob { .. })), "{later:?}");
-}
-
-#[skuld::test]
-fn a_service_that_stands_is_not_waited_for_but_read_again() {
-    let (first, said_first) = waited(vec![Ok(STANDING)], vec![]);
-    let (later, said_later) = waited(vec![Ok(Record::Dead), Ok(STANDING)], vec![true]);
-
-    assert_eq!((first.expect("nothing failed"), said_first), (false, 0));
-    assert_eq!((later.expect("nothing failed"), said_later), (false, 1));
 }
 
 #[skuld::test]

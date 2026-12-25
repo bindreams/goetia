@@ -11,8 +11,9 @@ use goetia::decide::Outcome;
 use goetia::error::{Error, RecordHolder};
 use goetia::manager::conformance;
 use goetia::manager::{Budget, Installed, RunInFlight, ServiceManager as _, State};
+use goetia::shim::CheckPermissions;
 use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, Protocol, Restart, ServiceFields, ServiceSpec, User};
-use goetia::testing::{EVENT_SOURCE_KEY, EVENT_TYPES_SUPPORTED, service_fields, shown_sid};
+use goetia::testing::{EVENT_SOURCE_KEY, EVENT_TYPES_SUPPORTED, FakeProvider, command, service_fields, shown_sid};
 use windows_service::service::ServiceAccess;
 use windows_service::service_manager::{ServiceManager as WinServiceManager, ServiceManagerAccess};
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
@@ -26,7 +27,7 @@ use crate::support::registry::{
     create_parameters_key, parameters_key, service_key, try_parameters_key, try_service_key,
 };
 use crate::support::{self, ConnectBack, Group, ScratchKey, ServiceGuard, scm_group};
-use crate::tasks::task_as;
+use crate::tasks::{assert_places_nothing, service_as, task_as};
 
 /// Held by every test that denies an elevated reader something under
 /// `HKLM\SYSTEM\CurrentControlSet\Services` (the `Parameters` key or a service object), by every
@@ -522,6 +523,22 @@ fn an_install_over_a_running_service_marked_for_deletion_is_refused_until_it_sto
             "{verb}: {answer:?}"
         );
     }
+    // One that runs the shim host is refused before it places the host.
+    let shim = command(env!("CARGO_BIN_EXE_goetia-shim"));
+    let (provider, calls) = FakeProvider::new(shim.clone(), shim);
+    let hosted = Scm::with_shim(provider, CheckPermissions::Disable)
+        .install(&service_as(&spec.common().id, Protocol::Plain), false);
+    assert!(
+        matches!(
+            &hosted,
+            Err(Error::MarkedForDeletion {
+                kept_by: RecordHolder::Service,
+                ..
+            })
+        ),
+        "{hosted:?}"
+    );
+    assert_places_nothing(&calls.lock().unwrap());
     // An id that differs in case finds the same service, which is another daemon's to that id.
     let upper = reporting(&id.to_uppercase(), Restart::Never, &started, &stopped);
     let other = mgr.preview_install(&upper).expect("preview the id in upper case");

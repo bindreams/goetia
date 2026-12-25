@@ -88,6 +88,27 @@ fn clear_once_gone<S>(
     })
 }
 
+/// What an install knows of whether it writes, once the gate let it on.
+pub(super) enum Writes<W> {
+    /// The gate asked, and this is the answer.
+    Asked(bool),
+    /// The gate had no need to ask: what answers.
+    Unasked(W),
+}
+
+/// Stub.
+#[allow(dead_code)]
+fn gate_over<S, W: FnOnce() -> Result<bool>>(
+    _id: &str,
+    mut look: impl FnMut() -> Result<Record<S>>,
+    writes: W,
+    _waiting: impl FnOnce(),
+    _again: impl FnMut() -> bool,
+) -> Result<Writes<W>> {
+    look()?;
+    Ok(Writes::Unasked(writes))
+}
+
 /// Writes the notice to `out`, ignoring a failed write: a closed stderr must not fail a wait that succeeds.
 fn say_waiting(id: &str, out: &mut impl Write) {
     let _ = writeln!(out, "waiting for Windows to finish removing the old service `{id}`");

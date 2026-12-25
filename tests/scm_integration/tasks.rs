@@ -10,14 +10,15 @@ use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
 use goetia::error::{Error, RecordHolder};
 use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State, Status, conformance};
+use goetia::shim::CheckPermissions;
 use goetia::spec::{DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
-use goetia::testing::{remove_task, service_fields};
+use goetia::testing::{FakeProvider, command, remove_task, service_fields};
 
 use crate::common::conformance_mk;
 use crate::managed::{EventSourceChanged, UNIT_DIR_EXCLUSIVE, opened_elsewhere, seed_foreign};
 use crate::support::sentinel::{PRINT_AND_EXIT, RUN_UNTIL_KILLED};
 use crate::support::windows_tasks::{EndsTheRunOnPanic, ProcessHandle, task_spec, task_status};
-use crate::support::{self, ConnectBack, Group, ServiceGuard, scm_group};
+use crate::support::{self, ConnectBack, Group, LocalUserGuard, NeverAsked, ServiceGuard, scm_group};
 
 pub(crate) const SCHEDULE: &str = "30 3 * * *";
 
@@ -298,25 +299,80 @@ fn a_task_stays_when_the_service_it_was_keeps_it_from_being_one_again(#[fixture(
 }
 
 /// A deleted service that another program keeps open answers for the id before a task does, so no task is registered
-/// beside it. Whose service it was does not matter.
+/// beside it. Whose service it was does not matter. The install is refused before it asks for the password of the
+/// task's account and before it places a shim.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_task_is_not_installed_beside_a_deleted_service_that_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
-    let mgr = support::stock_shim_manager();
+    assert!(
+        std::env::var_os("GOETIA_SERVICE_PASSWORD").is_none(),
+        "precondition: this process holds no password, so an install that needs one asks the prompt"
+    );
+    // Declared first, so the account goes after the task.
+    let user = LocalUserGuard::create_random();
     let guard = TaskGuard::new();
     let id = &guard.id;
     seed_foreign(id.as_str());
     let kept = opened_elsewhere(id.as_str());
     support::cmd::run("sc.exe", &["delete", id.as_str()]).expect_ok();
-    let task = task_as(id, User::Root, Some(SCHEDULE));
+    let shim = command(env!("CARGO_BIN_EXE_goetia-shim"));
+    let (provider, calls) = FakeProvider::new(shim.clone(), shim);
 
-    let refused = mgr.install(&task, false);
+    let refused = Scm::with_shim(provider, CheckPermissions::Disable)
+        .with_password_prompt(NeverAsked)
+        .install(&task_as(id, User::Name(user.name().to_owned()), Some(SCHEDULE)), false);
 
     assert_kept_by_a_handle(&refused, id);
     assert!(!task_exists(id), "a task was registered beside the service");
+    assert_places_nothing(&calls.lock().unwrap());
     drop(kept);
-    let installed = mgr.install(&task, false).expect("install once the handle is closed");
+    let mgr = support::stock_shim_manager();
+    let installed = mgr
+        .install(&task_as(id, User::Root, Some(SCHEDULE)), false)
+        .expect("install once the handle is closed");
     assert!(matches!(installed, Outcome::Create), "{installed:?}");
     assert_eq!(task_status(&mgr, id).common.state, State::Idle);
+}
+
+/// Asserts that an install whose provider got `calls` took no shim from it and swept none.
+#[track_caller]
+pub(crate) fn assert_places_nothing(calls: &[&str]) {
+    assert!(
+        !calls.contains(&"provide") && !calls.contains(&"sweep"),
+        "the install changed the shims: {calls:?}"
+    );
+}
+
+/// Both a service and a task of goetia's are at the id. The task's install removes the service, whose record another
+/// program keeps, and finds the task that was there: it does not wait for a record that it left itself.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_task_install_does_not_wait_for_the_service_that_it_removed(#[fixture(scm_group)] _group: &Group) {
+    let mgr = support::stock_shim_manager();
+    let guard = TaskGuard::new();
+    let id = &guard.id;
+    let task = task_as(id, User::Root, Some(SCHEDULE));
+    let name = format!(r"\Goetia\{id}");
+    mgr.install(&task, false).expect("install the task");
+    let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &name, "/xml"]).expect_ok();
+    mgr.uninstall(id, RunInFlight::Stop).expect("uninstall the task");
+    mgr.install(&service_as(id, Protocol::Native), false)
+        .expect("install the service");
+    let dir = tempfile::tempdir().expect("make a scratch directory");
+    let xml = dir.path().join("task.xml");
+    // The declaration in the text says UTF-16.
+    let utf16: Vec<u8> = format!("\u{feff}{}", stored.stdout.trim())
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(&xml, utf16).unwrap_or_else(|e| panic!("write {}: {e}", xml.display()));
+    let xml = xml.to_str().expect("a scratch path is text");
+    support::cmd::run("schtasks.exe", &["/create", "/tn", &name, "/xml", xml]).expect_ok();
+    let kept = opened_elsewhere(id.as_str());
+
+    let installed = mgr.install(&task, false);
+
+    kept.query_status().expect("the handle keeps the record");
+    installed.unwrap_or_else(|e| panic!("install the task: {}", e.report()));
+    assert!(task_exists(id), "the task is there");
 }
 
 // Running =============================================================================================================
