@@ -13,7 +13,7 @@ use skuld::temp_dir;
 use super::*;
 use crate::backend::scm::exit_status::{RecordedExit, Reported};
 #[cfg(windows)]
-use crate::backend::scm::manager::Runs;
+use crate::backend::scm::manager::{Daemon, Runs};
 use crate::backend::scm::test_support::{spent, unbounded};
 #[cfg(windows)]
 use crate::error::AccountKey;
@@ -2238,7 +2238,12 @@ fn a_failed_start_checks_what_its_code_is_about(#[fixture(temp_dir)] dir: &std::
         common.command = vec![daemon.display().to_string()];
         common.cwd = Some(gone.clone());
         let runs = Runs {
-            hosted: (protocol == Protocol::Plain).then_some(common),
+            daemon: Some(match protocol {
+                Protocol::Plain => Daemon::Hosted(common),
+                Protocol::Native => Daemon::Native {
+                    program: daemon.display().to_string(),
+                },
+            }),
             image: Some(format!("\"{}\" --service", image.display())),
         };
         let err = start_on(
@@ -2287,17 +2292,21 @@ fn a_failed_start_checks_what_its_code_is_about(#[fixture(temp_dir)] dir: &std::
 }
 
 /// The image is a command line: a path with no extension stands for one with `.exe` too, and one with a variable in it is
-/// not looked at, since SCM expands it with another environment.
+/// not looked at, since SCM expands it with another environment. Without quotes, a blank can be in the path or after it.
 #[cfg(windows)]
 #[skuld::test]
 fn an_image_is_looked_for_as_scm_does(#[fixture(temp_dir)] dir: &std::path::Path) {
-    let cause = |image: String| {
+    use crate::backend::scm::test_support::SHIM_HEX;
+
+    let cause_with = |daemon, image: String| {
         let runs = Runs {
-            hosted: None,
+            daemon,
             image: Some(image),
         };
         runs.cause(StartCode::StartService(2), None)
     };
+    let cause = |image| cause_with(None, image);
+    let missing = |path: &str| Some(crate::error::Finding::ProgramMissing { path: path.into() });
     let program = dir.join("a b");
     std::fs::write(dir.join("a b.exe"), "").unwrap();
     assert_eq!(cause(format!("\"{}\" x", program.display())), None);
@@ -2305,9 +2314,24 @@ fn an_image_is_looked_for_as_scm_does(#[fixture(temp_dir)] dir: &std::path::Path
     let gone = dir.join("gone");
     assert_eq!(
         cause(format!("\"{}\" x", gone.display())),
-        Some(crate::error::Finding::ProgramMissing { path: gone.clone() })
+        missing(gone.to_str().unwrap())
     );
     assert_eq!(cause(format!(r"{}\%GOETIA_NONE%\x.exe", gone.display())), None);
+
+    let native = |program: &str| {
+        Some(Daemon::Native {
+            program: program.to_string(),
+        })
+    };
+    let (app, spaced) = (r"C:\goetia-none\gone.exe", r"C:\goetia none\gone.exe");
+    let shim = format!(r"C:\goetia-none\goetia-shim-{SHIM_HEX}.exe");
+    assert_eq!(cause(app.to_string()), missing(app));
+    assert_eq!(cause_with(native(app), format!("{app} --flag")), missing(app));
+    assert_eq!(cause(format!("{shim} --service-host")), missing(&shim));
+    assert_eq!(cause(format!("{app} --flag")), None);
+    assert_eq!(cause_with(native(app), format!("{app}x --flag")), None);
+    assert_eq!(cause(spaced.to_string()), None);
+    assert_eq!(cause_with(native(spaced), spaced.to_string()), None);
 }
 
 /// A start that does not wait, and the start of a `restart` that does not, name the cause as one that waits does.
@@ -2323,7 +2347,7 @@ fn a_request_that_windows_refuses_names_the_cause(#[fixture(temp_dir)] dir: &std
     let answer = shim_answer(Ok(&blob), || panic!("a blob that decodes decides"));
     let gone = dir.join("gone.exe");
     let runs = Runs {
-        hosted: None,
+        daemon: None,
         image: Some(gone.display().to_string()),
     };
     let fake = || FakeScm::new([]).rejecting_start(2);

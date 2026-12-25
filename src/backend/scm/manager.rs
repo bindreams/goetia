@@ -126,6 +126,8 @@ use windows_sys::Win32::System::Services::{
 };
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
+#[cfg(test)]
+pub(super) use self::cause::Daemon;
 pub(super) use self::cause::Runs;
 use self::identity::{Answer, DaemonAccount};
 use self::registry::RegistryReadOutcome;

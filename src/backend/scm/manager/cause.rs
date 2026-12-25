@@ -5,30 +5,45 @@ use std::path::PathBuf;
 use super::ScmSnapshot;
 use crate::backend::InstalledService as _;
 use crate::backend::scm::generate;
+use crate::backend::scm::shim::embedded::shim_file;
 use crate::backend::scm::shim::sweep::host_candidates;
 use crate::diagnose::{Cwd, Start, StartCode, diagnose};
 use crate::error::{AccountKey, Finding};
-use crate::spec::DaemonFields;
+use crate::spec::{DaemonFields, DaemonSpec};
 
 /// What a service runs, for the look at why its start failed.
 #[derive(Default)]
 pub(in crate::backend::scm) struct Runs {
-    /// The daemon that goetia-shim runs. `None` for a service that is its own program, and where the metadata cannot be
-    /// read.
-    pub(in crate::backend::scm) hosted: Option<DaemonFields>,
+    /// The daemon as the spec says it, where the metadata can be read.
+    pub(in crate::backend::scm) daemon: Option<Daemon>,
     /// The registered `ImagePath`, where it can be read.
     pub(in crate::backend::scm) image: Option<String>,
+}
+
+/// What runs a service's daemon.
+pub(in crate::backend::scm) enum Daemon {
+    /// goetia-shim, which is the service.
+    Hosted(DaemonFields),
+    /// SCM: the daemon is the service, and this is its program.
+    Native { program: String },
+}
+
+impl Daemon {
+    fn of(spec: &DaemonSpec) -> Option<Self> {
+        let common = spec.common();
+        Some(match generate::hosted(spec) {
+            true => Daemon::Hosted(common.clone()),
+            false => Daemon::Native {
+                program: common.command.first()?.clone(),
+            },
+        })
+    }
 }
 
 impl Runs {
     pub(super) fn of(snapshot: &ScmSnapshot) -> Self {
         Runs {
-            hosted: snapshot
-                .blob()
-                .ok()
-                .map(|blob| &blob.spec)
-                .filter(|spec| generate::hosted(spec))
-                .map(|spec| spec.common().clone()),
+            daemon: snapshot.blob().ok().and_then(|blob| Daemon::of(&blob.spec)),
             image: snapshot
                 .config()
                 .ok()
@@ -47,7 +62,9 @@ impl Runs {
         // the shim.
         let (cwd, programs) = match code {
             StartCode::Shim(_) => {
-                let daemon = self.hosted.as_ref()?;
+                let Some(Daemon::Hosted(daemon)) = &self.daemon else {
+                    return None;
+                };
                 (daemon.cwd.as_deref(), program_candidates(daemon.command.first()?))
             }
             _ => (None, self.image_candidates()),
@@ -62,13 +79,36 @@ impl Runs {
         )
     }
 
-    /// Each file SCM may start for the registered image. None for one with a `%` in it: SCM expands variables with the
-    /// system's environment, and goetia has another.
+    /// Each file SCM may start for the registered image, where goetia knows which one it was told to start.
+    ///
+    /// None for an image with a `%` in it: SCM expands variables with the system's environment, and goetia has another.
     fn image_candidates(&self) -> Vec<PathBuf> {
         match &self.image {
-            Some(image) if !image.contains('%') => host_candidates(image).into_iter().map(PathBuf::from).collect(),
+            Some(image) if !image.contains('%') && self.names_one_program(image) => {
+                host_candidates(image).into_iter().map(PathBuf::from).collect()
+            }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether the command line `image` says where its program's path ends. One without quotes and with a blank does not:
+    /// the blank can be in the path. There the first piece has to be a program goetia knows, the spec's own or a shim.
+    ///
+    /// A [`StandaloneShim`](crate::shim::StandaloneShim) can have any name, so a missing one that is registered with
+    /// arguments and no quotes is not found, and the error is Windows' own.
+    fn names_one_program(&self, image: &str) -> bool {
+        let image = image.trim();
+        let Some((first, _)) = image.split_once([' ', '\t']) else {
+            return true;
+        };
+        let is_the_specs = matches!(&self.daemon, Some(Daemon::Native { program }) if program == first);
+        let is_a_shim = || {
+            first
+                .rsplit(['\\', '/'])
+                .next()
+                .is_some_and(|name| shim_file(name).is_some())
+        };
+        image.starts_with('"') || is_the_specs || is_a_shim()
     }
 }
 
