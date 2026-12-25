@@ -6,9 +6,9 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::backend::scm::shim::run::os::fake::{
-    AskReply, Fake, FakeGuard, FakeProcess, KillReply, Op, ProcessCall, TreeWaitReply, WaitReply, WaiterEnd, ask_io,
-    ask_may_have_started, ask_unassessable, ask_unsupported, tree_kill_refused, try_wait_failed, wait_failed,
-    wait_failed_with_code, wait_tree_failed,
+    AskReply, Fake, FakeGuard, FakeProcess, KillReply, Op, ProcessCall, TreeWaitReply, WaitReply, WaiterEnd,
+    ask_beside_sent, ask_io, ask_may_have_started, ask_no_console, ask_not_yet, ask_unassessable, ask_untold,
+    tree_kill_refused, try_wait_failed, wait_failed, wait_failed_with_code, wait_tree_failed,
 };
 use crate::backend::scm::shim::run::test_support::{
     assert_failures, assert_one_failure, began, fallback_refused_failure, supervisor, tree_refused_failure,
@@ -838,7 +838,7 @@ fn a_read_before_a_second_ask_that_finds_the_daemon_gone_keeps_its_exit_when_the
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::FailsWhenEnded)
-        .ask(AskReply::UnsupportedAndExitedUnreported(5))
+        .ask(AskReply::NotYetAndExitedUnreported(5))
         .send_kill_tree(KillReply::Ends);
 
     let (outcome, told) = stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
@@ -850,7 +850,7 @@ fn a_read_before_a_second_ask_that_finds_the_daemon_gone_keeps_its_exit_when_the
     assert_eq!(told, [WaitEnd::Stop]);
     assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
     assert_eq!(fake.take_failures().len(), 1, "the waiter's failure");
-    assert_eq!(fake.take_warnings(), [unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [asked_again_warning()]);
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
         [exited_unasked_line()]
@@ -1169,8 +1169,8 @@ fn a_short_period_cuts_a_short_timeout_into_slices_and_ends_it_at_its_deadline()
 #[skuld::test]
 fn the_reasks_report_the_stop_as_going_on_at_their_own_pace() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
-        .ask(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
+        .ask(AskReply::NotYet)
         .ask(AskReply::SentAndExits(0))
         .wait_tree(TreeWaitReply::Drained);
 
@@ -1435,29 +1435,142 @@ fn failure_line(text: String) -> [String; 1] {
     [text]
 }
 
-/// `Error::Io`: nothing was sent, and asking again cannot help: no wait, the teardown at once.
+/// Nothing was sent, and asking again cannot help: no wait, the teardown at once, with a `timeout` and without.
 #[skuld::test]
 fn an_ask_that_sent_nothing_is_logged_and_the_daemon_is_ended_at_once() {
+    let answers: [(AskReply, fn() -> cosca::error::Error); 2] =
+        [(AskReply::Io, ask_io), (AskReply::NoConsole, ask_no_console)];
+    for ((reply, error), timeout) in answers.into_iter().flat_map(|a| [Some(HOUR), None].map(|t| (a, t))) {
+        let fake = FakeGuard::new();
+        let daemon = asked(reply);
+
+        let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(timeout));
+
+        assert!(matches!(outcome, WaitOutcome::Stopping { .. }), "{reply:?}");
+        assert_eq!(
+            daemon.calls(),
+            [ProcessCall::Ask, ProcessCall::SendKillTree],
+            "{reply:?}"
+        );
+        assert_failures(
+            &fake.take_failures(),
+            ID,
+            &failure_line(format!(
+                "the stop could not ask the daemon to exit: {}; nothing was sent, so the daemon is ended without being asked",
+                Chain(&error())
+            )),
+        );
+        assert_eq!(fake.take_warnings(), Vec::<String>::new(), "{reply:?}");
+        assert_eq!(
+            fake.take_infos().len(),
+            1,
+            "{reply:?}: the line comes before the ask, so an ask that sent nothing has it too"
+        );
+    }
+}
+
+/// The daemon exited by itself between the read before the ask and the ask: nothing was sent, which is no failure. Its
+/// exit is the stop's, and what it left was never asked, so it is not waited for.
+#[skuld::test]
+fn an_ask_that_finds_the_daemon_gone_is_told_as_its_exit_and_waits_for_nothing() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Io);
+    let daemon = asked(AskReply::FoundExited(3));
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
 
-    assert!(matches!(outcome, WaitOutcome::Stopping { .. }));
+    let WaitOutcome::Stopping(RootExit::Status(status)) = outcome else {
+        panic!("not a stop of a root that exited with a status");
+    };
+    assert_eq!(status.code(), Some(3));
     assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
-    assert_failures(
-        &fake.take_failures(),
-        ID,
-        &failure_line(format!(
-            "the stop could not ask the daemon to exit: {}; nothing was sent, so the daemon is ended without being asked",
-            Chain(&ask_io())
-        )),
-    );
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    assert_eq!(fake.take_warnings(), Vec::<String>::new());
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
-        Vec::<String>::new(),
-        "the line comes before the ask, so an ask that sent nothing has it too"
+        [exited_unasked_line()]
     );
+}
+
+/// cosca could not tell whether the daemon had finished starting (a 32-bit one, right after its start): it is asked
+/// again, as one that had not.
+#[skuld::test]
+fn an_ask_that_cosca_could_not_judge_is_asked_again_until_it_is_sent() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::Untold)
+        .ask(AskReply::SentAndExits(0))
+        .wait_tree(TreeWaitReply::Drained);
+
+    stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
+
+    let [
+        ProcessCall::Ask,
+        ProcessCall::Ask,
+        ProcessCall::WaitTree(_),
+        ProcessCall::SendKillTree,
+    ] = daemon.calls()[..]
+    else {
+        panic!("asked twice, waited, then ended: {:?}", daemon.calls());
+    };
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    assert_eq!(fake.take_warnings(), [asked_again_warning_of(&ask_untold())]);
+    let _ = fake.take_infos();
+}
+
+/// The event went out and a check after it failed: the error is told, and the daemon has its `timeout`.
+#[skuld::test]
+fn an_error_beside_a_sent_ask_is_logged_and_the_daemon_is_waited_for() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::SentWithError).wait_tree(TreeWaitReply::Drained);
+
+    stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
+
+    let [ProcessCall::Ask, ProcessCall::WaitTree(_), ProcessCall::SendKillTree] = daemon.calls()[..] else {
+        panic!("asked, waited, then ended: {:?}", daemon.calls());
+    };
+    assert_eq!(fake.take_failures(), Vec::<String>::new());
+    assert_eq!(
+        fake.take_warnings(),
+        [format!(
+            "goetia-shim[{ID}]: the stop sent Ctrl+C to ask the daemon to exit, and then failed: {}; waiting for it as asked",
+            Chain(&ask_beside_sent())
+        )]
+    );
+    let _ = fake.take_infos();
+}
+
+/// Each ask may take what is left of the `timeout`, which counts from when the stop was seen: the second has the pause
+/// before it less.
+#[skuld::test]
+fn each_ask_is_bounded_by_what_is_left_of_the_timeout() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::NotYet)
+        .ask(AskReply::Sent)
+        .wait_tree(TreeWaitReply::Drained);
+    let started = Instant::now();
+
+    stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
+
+    let spent = started.elapsed();
+    let [Some(first), Some(second)] = daemon.ask_bounds()[..] else {
+        panic!("two asks, each with a bound: {:?}", daemon.ask_bounds());
+    };
+    assert!(first <= HOUR && first >= HOUR - spent, "{first:?} of {HOUR:?}");
+    assert!(
+        second <= HOUR - REASK_PACE_FIRST && second >= HOUR - spent,
+        "{second:?} of {HOUR:?}"
+    );
+    let _ = (fake.take_warnings(), fake.take_infos());
+}
+
+#[skuld::test]
+fn an_ask_with_no_timeout_has_no_bound() {
+    let fake = FakeGuard::new();
+    let daemon = asked(AskReply::Sent).wait_tree(TreeWaitReply::Drained);
+
+    stopped_by(&fake, &daemon, ask_and_wait(None));
+
+    assert_eq!(daemon.ask_bounds(), [None]);
+    let _ = fake.take_infos();
 }
 
 /// The answer is a warning, not a failure, and it says which event may have been sent.
@@ -1495,12 +1608,12 @@ fn an_ask_that_may_have_been_sent_is_waited_for() {
     }
 }
 
-/// Right after a start the first ask is `Unsupported` (no console yet), and the second, a few
+/// Right after a start the first ask is `NotYet`, and the second, a few
 /// milliseconds later, is sent (measured).
 #[skuld::test]
-fn an_ask_that_is_unsupported_is_asked_again_until_it_is_sent() {
+fn an_ask_that_is_not_yet_possible_is_asked_again_until_it_is_sent() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
         .ask(AskReply::SentAndExits(0))
         .wait_tree(TreeWaitReply::Drained);
 
@@ -1517,29 +1630,33 @@ fn an_ask_that_is_unsupported_is_asked_again_until_it_is_sent() {
         panic!("asked twice, waited, then ended: {:?}", daemon.calls());
     };
     assert_eq!(fake.take_failures(), Vec::<String>::new());
-    assert_eq!(fake.take_warnings(), [unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [asked_again_warning()]);
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
         [exited_line()]
     );
 }
 
-fn unsupported_warning() -> String {
+fn asked_again_warning() -> String {
+    asked_again_warning_of(&ask_not_yet())
+}
+
+fn asked_again_warning_of(error: &cosca::error::Error) -> String {
     format!(
-        "goetia-shim[{ID}]: the daemon cannot be sent the exit event yet (it has no console, or never will): {}; asking again until it answers otherwise, the daemon exits or the timeout is over",
-        Chain(&ask_unsupported())
+        "goetia-shim[{ID}]: the daemon could not be asked to exit, and may still be starting: {}; asking again until it answers otherwise, the daemon exits or the timeout is over",
+        Chain(error)
     )
 }
 
 /// The daemon may or may not have been asked again before its exit is reported, so the answers after the first are
 /// not counted.
 #[skuld::test]
-fn an_ask_that_is_unsupported_stops_when_the_daemon_exits() {
+fn an_ask_that_is_not_yet_possible_stops_when_the_daemon_exits() {
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
-        .ask(AskReply::UnsupportedAndExits(3))
-        .asking_always(AskReply::Unsupported)
+        .ask(AskReply::NotYetAndExits(3))
+        .asking_always(AskReply::NotYet)
         .send_kill_tree(KillReply::Ends);
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
@@ -1553,7 +1670,7 @@ fn an_ask_that_is_unsupported_stops_when_the_daemon_exits() {
         "the daemon had exited, yet it was waited for: {calls:?}"
     );
     assert_eq!(fake.take_failures(), Vec::<String>::new());
-    assert_eq!(fake.take_warnings(), [unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [asked_again_warning()]);
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
         [exited_unasked_line()]
@@ -1577,9 +1694,9 @@ fn a_daemon_that_has_exited_unreported_is_neither_asked_nor_waited_for() {
     assert_eq!(fake.take_warnings(), Vec::<String>::new());
 }
 
-/// A daemon that exited after an `Unassessable` ask is still waited for (see `judge_ask`).
+/// A launcher that may have been sent the event and exited can have a worker that is shutting down.
 #[skuld::test]
-fn an_ask_answered_unassessable_is_waited_for_though_the_daemon_has_exited() {
+fn an_ask_that_may_have_been_sent_is_waited_for_though_the_daemon_has_exited() {
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
@@ -1613,14 +1730,14 @@ fn a_daemon_that_exited_while_it_was_asked_again_is_not_asked_a_third_time() {
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
-        .ask(AskReply::UnsupportedAndExitedUnreported(3))
+        .ask(AskReply::NotYetAndExitedUnreported(3))
         .send_kill_tree(KillReply::Ends);
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(HOUR)));
 
     assert!(matches!(outcome, WaitOutcome::Stopping { .. }));
     assert_eq!(daemon.calls(), [ProcessCall::Ask, ProcessCall::SendKillTree]);
-    assert_eq!(fake.take_warnings(), [unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [asked_again_warning()]);
     assert_eq!(
         told_asking_within_the_hour(fake.take_infos(), "Ctrl+C"),
         [exited_unasked_line()]
@@ -1632,8 +1749,8 @@ fn a_daemon_that_exited_while_it_was_asked_again_is_not_asked_a_third_time() {
 #[skuld::test]
 fn an_exit_that_cannot_be_read_is_told_once_however_often_the_daemon_is_asked() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
-        .ask(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
+        .ask(AskReply::NotYet)
         .ask(AskReply::Sent)
         .try_wait_fails()
         .wait_tree(TreeWaitReply::Drained);
@@ -1645,7 +1762,7 @@ fn an_exit_that_cannot_be_read_is_told_once_however_often_the_daemon_is_asked() 
         "goetia-shim[{ID}]: could not read whether the daemon has exited: {}",
         Chain(&try_wait_failed())
     );
-    assert_eq!(fake.take_warnings(), [unreadable, unsupported_warning()]);
+    assert_eq!(fake.take_warnings(), [unreadable, asked_again_warning()]);
     let _ = fake.take_infos();
 }
 
@@ -1682,13 +1799,13 @@ fn an_exit_that_cannot_be_read_leaves_an_unassessable_ask_waited_for() {
 }
 
 /// The tree wait's deadline counts from when the stop was seen, not from when the wait begins: the time the re-asks
-/// took is spent. One `Unsupported` answer is followed by the first pause, which never ends before it is over, so the
+/// took is spent. One `NotYet` answer is followed by the first pause, which never ends before it is over, so the
 /// first slice, which the period does not cut here, is at most the `timeout` less that pause. The `timeout` is an hour,
 /// so no scheduler delay can use it up.
 #[skuld::test]
 fn the_tree_wait_counts_its_timeout_from_when_the_stop_was_seen() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
         .ask(AskReply::SentAndExits(0))
         .wait_tree(TreeWaitReply::Drained);
     let (supervisor, waiter, child) = launched_with_period(&fake, &daemon, HOUR);
@@ -1712,7 +1829,7 @@ fn the_tree_wait_counts_its_timeout_from_when_the_stop_was_seen() {
     let _ = (fake.take_warnings(), fake.take_infos());
 }
 
-/// Every pass of `Unsupported` starts a proxy, so the pauses between passes grow: the first re-ask is fast, and
+/// Every ask starts a proxy, so the pauses between passes grow: the first re-ask is fast, and
 /// the pauses stop growing at the ceiling.
 #[skuld::test]
 fn the_pauses_between_reasks_grow_and_stop_growing_at_the_ceiling() {
@@ -1726,14 +1843,14 @@ fn the_pauses_between_reasks_grow_and_stop_growing_at_the_ceiling() {
     assert_eq!(ms, [25, 50, 100, 200, 400, 800, 1000, 1000, 1000]);
 }
 
-/// The loop takes the growing pauses: three `Unsupported` answers are followed by pauses of at least
+/// The loop takes the growing pauses: three `NotYet` answers are followed by pauses of at least
 /// 25, 50 and 100 ms. A lower bound only: a pause never ends before it is over, so a slow host cannot fail it.
 #[skuld::test]
-fn the_loop_pauses_longer_between_each_unsupported_answer() {
+fn the_loop_pauses_longer_between_each_unsent_answer() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported)
-        .ask(AskReply::Unsupported)
-        .ask(AskReply::Unsupported)
+    let daemon = asked(AskReply::NotYet)
+        .ask(AskReply::NotYet)
+        .ask(AskReply::NotYet)
         .ask(AskReply::Sent)
         .wait_tree(TreeWaitReply::Drained);
     let started = Instant::now();
@@ -1759,8 +1876,8 @@ fn a_wait_that_fails_while_the_daemon_is_asked_again_ends_the_asking_and_is_not_
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
-        .ask(AskReply::UnsupportedAndWaitFails)
-        .asking_always(AskReply::Unsupported)
+        .ask(AskReply::NotYetAndWaitFails)
+        .asking_always(AskReply::NotYet)
         .send_kill_tree(KillReply::Refuses)
         .kill(KillReply::Ends);
 
@@ -1799,9 +1916,9 @@ fn a_wait_that_fails_while_the_daemon_is_asked_again_ends_the_asking_and_is_not_
 /// A `timeout` already over ends the asking at its first check: no clock is read but the one the spec's
 /// `timeout` is counted on.
 #[skuld::test]
-fn an_ask_that_is_unsupported_with_the_timeout_spent_is_not_asked_again() {
+fn an_ask_that_is_not_yet_possible_with_the_timeout_spent_is_not_asked_again() {
     let fake = FakeGuard::new();
-    let daemon = asked(AskReply::Unsupported);
+    let daemon = asked(AskReply::NotYet);
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::ZERO)));
 
@@ -1812,7 +1929,7 @@ fn an_ask_that_is_unsupported_with_the_timeout_spent_is_not_asked_again() {
         ID,
         &failure_line(format!(
             "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked",
-            Chain(&ask_unsupported())
+            Chain(&ask_not_yet())
         )),
     );
     assert_eq!(fake.take_warnings(), Vec::<String>::new());
@@ -1831,7 +1948,7 @@ fn a_timeout_that_runs_out_while_the_daemon_is_asked_again_is_followed_by_the_te
     let fake = FakeGuard::new();
     let daemon = FakeProcess::new()
         .wait(WaitReply::Blocks)
-        .asking_always(AskReply::Unsupported)
+        .asking_always(AskReply::NotYet)
         .send_kill_tree(KillReply::Ends);
 
     let (outcome, _) = stopped_by(&fake, &daemon, ask_and_wait(Some(Duration::from_millis(1))));
@@ -1849,7 +1966,7 @@ fn a_timeout_that_runs_out_while_the_daemon_is_asked_again_is_followed_by_the_te
         ID,
         &failure_line(format!(
             "the daemon was never asked to exit: {}; its timeout is over, so it is ended without being asked",
-            Chain(&ask_unsupported())
+            Chain(&ask_not_yet())
         )),
     );
     let _ = fake.take_warnings();

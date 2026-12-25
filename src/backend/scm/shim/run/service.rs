@@ -125,7 +125,7 @@ fn run_service(id: &str, log: Arc<Log>, real: Arc<Real>) {
         &supervisor,
         id,
         || report_running(&log, id, status_handle),
-        // Nothing is reported while the ask itself is being made: cosca's `terminate_tree` has no bound.
+        // Nothing is reported while the ask itself is being made: it can take what is left of the `timeout`.
         |event| {
             let status = stop_report(event, blob.spec.stop_action(), &mut progress);
             report_stopping(&log, id, status_handle, &status);

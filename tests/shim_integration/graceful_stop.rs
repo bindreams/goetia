@@ -6,7 +6,7 @@
 //! it is told to exit on. A record that shows the event *and* the daemon's own exit is what says the daemon was
 //! asked and answered, which a stop that ended it at once never produces.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use goetia::backend::scm::exit_status::{RecordedExit, SHIM_REFUSED};
@@ -87,6 +87,14 @@ fn event_name(exit_on: &str) -> &'static str {
     }
 }
 
+/// What the daemon runs.
+enum Program {
+    /// `catch` of this executable: the test binary, or a copy of it that an account can execute.
+    Catcher(String),
+    /// This command, which reports nothing to the test: only for a [`Setup::stop_at_once`].
+    Other(Vec<String>),
+}
+
 /// One service to install, start and stop.
 struct Run<'a> {
     mgr: &'a Scm,
@@ -94,8 +102,7 @@ struct Run<'a> {
     setup: Setup,
     logs: LogDir,
     id: String,
-    /// The program the daemon runs: this test binary, or a copy of it that an account can execute.
-    exe: String,
+    program: Program,
     user: User,
 }
 
@@ -176,22 +183,26 @@ fn run_to_stop(run: Run) -> Stopped {
         setup,
         logs,
         id,
-        exe,
+        program,
         user,
     } = run;
     let guard = ShimGuard::new(&id);
     let reported = ConnectBack::listen();
     let record = logs.path().join("record.txt");
-    let mut args = vec![
-        reported.port().to_string(),
-        record.to_str().expect("a UTF-8 path").to_string(),
-        setup.exit_on.to_string(),
-    ];
-    if setup.launcher {
-        args.push("launcher".to_string());
-    }
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let command = fixture_command_with_exe(&exe, "catch", &args);
+    let command = match program {
+        Program::Catcher(exe) => {
+            let port = reported.port().to_string();
+            let mut args = vec![&port, record.to_str().expect("a UTF-8 path"), setup.exit_on];
+            if setup.launcher {
+                args.push("launcher");
+            }
+            fixture_command_with_exe(&exe, "catch", &args)
+        }
+        Program::Other(command) => {
+            assert!(setup.stop_at_once, "{command:?} does not report in");
+            command
+        }
+    };
     let spec = support::run_as(
         support::stopping_by(
             simple_spec(&id, command.clone(), &logs),
@@ -252,7 +263,7 @@ fn stop_the_catcher(how: StopBy, setup: Setup) -> Stopped {
         setup,
         logs: LogDir::new(),
         id: support::random_test_id(),
-        exe: support::current_exe_str(),
+        program: Program::Catcher(support::current_exe_str()),
         user: User::Root,
     })
 }
@@ -434,6 +445,97 @@ fn a_stop_right_after_the_start_still_asks_the_daemon(#[fixture(scm_group)] _gro
     stopped.log_timing("goetia-stop-right-after-start");
 }
 
+/// The same stop of a 32-bit daemon: cosca cannot read whether one has finished starting, so an ask before it has its
+/// console is not told apart from one of a program that never has a console, and is made again all the same. `ping`
+/// exits on Ctrl+C by itself. Which answer the first ask gets differs from run to run, and the daemon is asked either way.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
+fn a_stop_right_after_the_start_still_asks_a_32_bit_daemon(#[fixture(scm_group)] _group: &Group) {
+    let timeout = Duration::from_secs(20);
+    let setup = Setup {
+        timeout: Some(timeout),
+        stop_at_once: true,
+        ..Setup::asked_by(StopSignal::CtrlC)
+    };
+    let windows = std::env::var("SystemRoot").expect("SystemRoot");
+    let ping = [&format!(r"{windows}\SysWOW64\PING.EXE"), "-t", "127.0.0.1"].map(str::to_string);
+
+    let stopped = run_to_stop(Run {
+        mgr: &manager(),
+        how: StopBy::Goetia,
+        setup,
+        logs: LogDir::new(),
+        id: support::random_test_id(),
+        program: Program::Other(ping.to_vec()),
+        user: User::Root,
+    });
+
+    assert_asked_not_killed(&stopped, setup.exit_on);
+    assert!(
+        stopped.stop_took < timeout,
+        "the stop took {:?}, which is its timeout: the daemon was never asked",
+        stopped.stop_took
+    );
+    stopped.assert_clean_and_gone();
+    stopped.log_timing("goetia-stop-32-bit-right-after-start");
+}
+
+/// A GUI program has no console to be sent the event on: it is ended at once, not at its `timeout`, and the log says
+/// that it was not asked.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
+fn a_gui_program_is_ended_at_once_without_being_asked(#[fixture(scm_group)] _group: &Group) {
+    let setup = Setup::asked_by(StopSignal::CtrlC);
+    let id = support::random_test_id();
+    // Held until the service has stopped: the service runs it.
+    let exe = WorldReadableExe::new(&id);
+    make_gui(Path::new(&exe.path_str()));
+
+    let stopped = run_to_stop(Run {
+        mgr: &manager(),
+        how: StopBy::Goetia,
+        setup,
+        logs: LogDir::new(),
+        program: Program::Catcher(exe.path_str()),
+        user: User::Root,
+        id,
+    });
+
+    assert_eq!(
+        stopped.record(),
+        Vec::<String>::new(),
+        "a program with no console got an event"
+    );
+    let log = std::fs::read_to_string(stopped.logs.path_for(&stopped.id)).expect("read the daemon's log");
+    let unasked = format!(
+        "goetia-shim[{}]: the stop could not ask the daemon to exit: ",
+        stopped.id
+    );
+    assert!(
+        log.lines().any(|line| line.starts_with(&unasked)),
+        "the log does not say that the daemon was not asked:\n{log}"
+    );
+    assert!(
+        stopped.stop_took < setup.timeout.expect("a timeout"),
+        "the stop took {:?}, which is its timeout",
+        stopped.stop_took
+    );
+    stopped.assert_clean_and_gone();
+    stopped.log_timing("goetia-stop-gui");
+}
+
+/// Makes the program at `path` a GUI one: the `Subsystem` field of its PE header, which is all that tells the two apart.
+fn make_gui(path: &Path) {
+    const CONSOLE: u8 = 3;
+    const GUI: u8 = 2;
+    let mut image = std::fs::read(path).expect("read the program");
+    let pe = u32::from_le_bytes(image[0x3c..0x40].try_into().expect("four bytes")) as usize;
+    assert_eq!(&image[pe..pe + 4], b"PE\0\0", "{} has no PE header", path.display());
+    // The signature (4 bytes), the file header (20), then 68 bytes into the optional header.
+    let subsystem = &mut image[pe + 92];
+    assert_eq!(*subsystem, CONSOLE);
+    *subsystem = GUI;
+    std::fs::write(path, image).expect("write the program");
+}
+
 /// A launcher exits at the event while its worker, which got the event too, takes 600 ms to shut down: the
 /// stop waits for the worker, whose record shows it finished, and does not end it at the launcher's exit.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE])]
@@ -491,7 +593,7 @@ fn a_service_account_is_asked_through_the_proxy(#[fixture(scm_group)] _group: &G
                 how: StopBy::Goetia,
                 setup,
                 logs,
-                exe: exe.path_str(),
+                program: Program::Catcher(exe.path_str()),
                 user,
                 id,
             });
@@ -527,7 +629,7 @@ fn a_consumer_style_host_asks_the_daemon(#[fixture(scm_group)] _group: &Group) {
         setup,
         logs: LogDir::new(),
         id: support::random_test_id(),
-        exe: support::current_exe_str(),
+        program: Program::Catcher(support::current_exe_str()),
         user: User::Root,
     });
 
@@ -605,7 +707,7 @@ fn a_host_that_did_not_initialise_runs_a_service_that_is_killed(#[fixture(scm_gr
         setup,
         logs: LogDir::new(),
         id: support::random_test_id(),
-        exe: support::current_exe_str(),
+        program: Program::Catcher(support::current_exe_str()),
         user: User::Root,
     });
 

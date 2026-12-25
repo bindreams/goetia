@@ -21,11 +21,12 @@ use std::time::{Duration, Instant};
 
 use cosca::CtrlEvent;
 use cosca::containment::TreeDrain;
+use cosca::stop::SendOutcome;
 
 use crate::backend::scm::exit_status::Reported;
 
 use super::logging::Log;
-use super::os::{Os, Spawned};
+use super::os::{AskError, Os, Spawned};
 use crate::backend::standby::Standby;
 use crate::error::{Chain, os_error_in};
 use crate::spec::{DaemonSpec, StopSignal};
@@ -433,8 +434,8 @@ impl Supervisor {
     /// that left members and had a next one, and after each pause of the re-ask loop whose deadline has not passed
     /// (another ask follows only if the daemon is still there).
     /// The service reports `STOP_PENDING` with a higher checkpoint in it, which is what keeps Windows from ending a
-    /// service whose stop takes long at a shutdown. Nothing is told while the ask itself is being made: cosca's
-    /// `terminate_tree` waits for its proxy with no bound.
+    /// service whose stop takes long at a shutdown. Nothing is told while the ask itself is being made,
+    /// which can take what is left of the `timeout`.
     ///
     /// **The read** of the process, once, where the stop is seen and before `Began` (a read that fails counts as
     /// gone if the waiter has reported the exit): a root already gone is
@@ -446,7 +447,7 @@ impl Supervisor {
     /// before the plan is neither asked nor waited for, and the tree it left is ended as after any exit. A
     /// wait-only plan has no `timeout`: it waits as long as the daemon lives, so what ends the daemon is outside
     /// this call (a task's close event, which Windows follows by ending the shim).
-    /// The ask's answers are mapped in one place ([`judge_ask`]). The waiter stays in `child.wait()`
+    /// The ask's answers are mapped in one place ([`judge_console_ask`]). The waiter stays in `child.wait()`
     /// throughout, which cosca supports beside `terminate_tree` and `wait_tree_timeout`.
     ///
     /// **Which teardown** is chosen by the status a read gave, the stop's or one the plan made, and with none by the
@@ -673,11 +674,11 @@ impl Supervisor {
 /// How often the wait for the tree is cut, so that the stop can be reported as going on: the length of one slice.
 pub(super) const PROGRESS_PERIOD: Duration = Duration::from_secs(5);
 
-/// How long the asking pauses after the first answer of `Unsupported`, which says the daemon has no console to be
-/// sent the event on yet. Each such pass starts a proxy process, so the pause doubles ([`grown_pace`]) up to
-/// [`REASK_PACE_CEILING`]: the first re-ask is fast, which is the case that matters (a daemon right after its
-/// start), and a program that never has a console is asked about once a second. A pause only spaces the re-asks of a
-/// question each answer decides; a daemon's exit ends it at once.
+/// How long the asking pauses after the first answer to ask again ([`Ask::Again`]). Each ask starts a proxy process,
+/// so the pause doubles ([`grown_pace`]) up to [`REASK_PACE_CEILING`]: the first re-ask is fast, which is the case that
+/// matters (a daemon right after its start), and a program with no console that cosca cannot read (a 32-bit GUI
+/// program) is asked about once a second. A pause only spaces the re-asks of a question each answer decides; a
+/// daemon's exit ends it at once.
 const REASK_PACE_FIRST: Duration = Duration::from_millis(25);
 const REASK_PACE_CEILING: Duration = Duration::from_secs(1);
 
@@ -724,14 +725,13 @@ impl Supervisor {
     /// report when that read fails): one that has exited is neither asked (again) nor waited for. The first ask is
     /// told in the log before it is made, so that the line comes before whatever the daemon does in answer.
     ///
-    /// A tree is waited for after any answer that may mean the event was sent, whether or not the root has exited
-    /// since. That includes a root that exits by itself between the read before an ask and that ask, which is then
-    /// waited for though never asked: waiting is the safe side.
+    /// Each ask is bounded by what is left of `timeout`. A tree is waited for after any answer that may mean the event
+    /// was sent, whether or not the root has exited since: a launcher that was sent it can leave a worker shutting down.
+    /// After an answer that nothing was sent there is no wait.
     ///
-    /// **To delete when cosca ships it.** That window, when bindreams/cosca#1054 tells the two `Unassessable` answers
-    /// apart. The re-ask loop, when bindreams/cosca#1053 answers "no console yet" apart from "never". The ask's own
-    /// bound, when bindreams/cosca#1057 bounds it: `terminate_tree` waits for its proxy with no cap.
-    /// This whole composition, when bindreams/cosca#1055 has a graceful stop that does not drain.
+    /// **To delete when cosca ships it.** [`cosca_could_not_tell`], when a `SendOutcome` of its own says so. (Reading
+    /// 32-bit children, bindreams/cosca#1059, only makes that answer rarer.) This whole composition, when a graceful stop
+    /// of cosca's asks again by itself, tells of its progress and does not drain.
     fn ask_and_wait(
         &self,
         child: &dyn Spawned,
@@ -760,17 +760,26 @@ impl Supervisor {
                 asking_told = true;
                 self.log.info(id, &asking(event, left()));
             }
-            match judge_ask(child.terminate_tree()) {
-                Ask::Sent => break,
+            match judge_console_ask(child.terminate_tree(left())) {
+                Ask::Sent(None) => break,
+                Ask::Sent(Some(e)) => {
+                    self.log.warning(id, &sent_with_error(event, &e));
+                    break;
+                }
                 Ask::MaySent(e) => {
                     self.log.warning(id, &may_have_sent(event, &e));
                     break;
                 }
                 Ask::NothingSent(e) => {
+                    // It may have exited since the read above, which is then why nothing was sent.
+                    if let Some(gone) = self.find_gone(child, id, &mut unreadable_told) {
+                        self.log.info(id, EXITED_UNASKED);
+                        return gone.status;
+                    }
                     self.log.failure(id, &could_not_ask(&e));
                     return None;
                 }
-                Ask::NotYet(e) => {
+                Ask::Again(e) => {
                     if timeout.is_some_and(|t| seen.elapsed() >= t) {
                         self.log.failure(id, &never_asked(&e));
                         return None;
@@ -868,30 +877,45 @@ struct Gone {
     status: Option<ExitStatus>,
 }
 
-/// What an ask answered, by the contract of `terminate_tree` with a proxy send.
+/// What the supervisor does about an ask's answer.
 enum Ask {
-    /// The event was sent.
-    Sent,
-    /// It may have been sent ([`judge_ask`]), so the wait is made.
+    /// It was sent; the error, if any, is what a check after the send found.
+    Sent(Option<cosca::error::Error>),
+    /// It may have been sent, so the wait is made.
     MaySent(cosca::error::Error),
-    /// Nothing was sent, and asking again cannot help: the proxy could not be started.
+    /// Nothing was sent, and asking again cannot help.
     NothingSent(cosca::error::Error),
-    /// Nothing was sent: the daemon has no console to send it on, yet or ever.
-    NotYet(cosca::error::Error),
+    /// Nothing was sent, and asking again can help.
+    Again(cosca::error::Error),
 }
 
-/// The one mapping of an ask's answer. `Error` is non-exhaustive and cosca's contract names no other answer, so one it
-/// does not name is read as "may have been sent". That includes `Unassessable`: cosca answers it both for a root that
-/// had exited when it looked (nothing sent) and for an event the proxy generated and could not confirm (sent), and a
-/// launcher that was sent the event and exited at once has a worker that needs its `timeout`. Ending a tree that may be
-/// shutting down is the worse mistake, so the tree is waited for.
-fn judge_ask(answer: Result<(), cosca::error::Error>) -> Ask {
-    match answer {
-        Ok(()) => Ask::Sent,
-        Err(e @ cosca::error::Error::Io(_)) => Ask::NothingSent(e),
-        Err(e @ cosca::error::Error::Unsupported { .. }) => Ask::NotYet(e),
-        Err(e) => Ask::MaySent(e),
+/// The one mapping of an ask's answer, by cosca's `SendOutcome`. An outcome it does not name (the enum is
+/// non-exhaustive) is read as "may have been sent": ending a tree that may be shutting down is the worse mistake.
+fn judge_ask(answer: Result<(), AskError>) -> Ask {
+    let Err(AskError { error, outcome }) = answer else {
+        return Ask::Sent(None);
+    };
+    match outcome {
+        SendOutcome::Sent => Ask::Sent(Some(error)),
+        SendOutcome::NotSent => Ask::NothingSent(error),
+        SendOutcome::NotYet => Ask::Again(error),
+        _ => Ask::MaySent(error),
     }
+}
+
+/// [`judge_ask`] for a console event, which is also asked again where cosca could not tell whether that can help.
+fn judge_console_ask(answer: Result<(), AskError>) -> Ask {
+    match judge_ask(answer) {
+        Ask::NothingSent(e) if cosca_could_not_tell(&e) => Ask::Again(e),
+        judged => judged,
+    }
+}
+
+/// Whether an unsent console event's error says that cosca could not read whether the daemon has finished starting:
+/// the one `Unsupported` with a source, the failed read. A 32-bit daemon right after its start answers it, a 64-bit one
+/// in the middle of its exit can, and a 32-bit program with no console always does.
+fn cosca_could_not_tell(e: &cosca::error::Error) -> bool {
+    matches!(e, cosca::error::Error::Unsupported { source: Some(_), .. })
 }
 
 // Waiter panic --------------------------------------------------------------------------------------------------------
@@ -991,13 +1015,21 @@ fn may_have_sent(event: CtrlEvent, e: &cosca::error::Error) -> String {
     )
 }
 
+fn sent_with_error(event: CtrlEvent, e: &cosca::error::Error) -> String {
+    format!(
+        "the stop sent {} to ask the daemon to exit, and then failed: {}; waiting for it as asked",
+        event_name(event),
+        Chain(e)
+    )
+}
+
 fn exit_unreadable(e: &cosca::error::Error) -> String {
     format!("could not read whether the daemon has exited: {}", Chain(e))
 }
 
 fn not_asked_yet(e: &cosca::error::Error) -> String {
     format!(
-        "the daemon cannot be sent the exit event yet (it has no console, or never will): {}; asking again until it answers otherwise, the daemon exits or the timeout is over",
+        "the daemon could not be asked to exit, and may still be starting: {}; asking again until it answers otherwise, the daemon exits or the timeout is over",
         Chain(e)
     )
 }

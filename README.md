@@ -19,9 +19,10 @@ specific commit if working ahead of one.
 
 On macOS goetia requires **15+**: nothing older can be tested, since GitHub
 offers no runner for it. On Linux it requires **kernel 5.6+**,
-with `pidfd_open`, `pidfd_send_signal` and `openat2` not blocked by a seccomp
-profile or an LSM: the process library goetia runs `systemctl` with, and holds a
-daemon's process with for `kill`, needs all three. It also requires
+with `pidfd_open`, `pidfd_send_signal`, `openat2` and `clone` with `CLONE_PIDFD`
+not blocked by a seccomp profile or an LSM: the process library goetia runs
+`systemctl` with, and holds a daemon's process with for `kill`, needs all four.
+It also requires
 **systemd 255.1+** (2023), and refuses to install, uninstall, start, stop,
 restart, enable or disable anything on an older one, before writing or running
 anything. It checks both the running systemd and the `systemctl` client. A
@@ -280,19 +281,19 @@ records the end as it does.
   attaches to the daemon's console, and then waits for the daemon's whole process tree to exit for up to
   `timeout` (as long as it takes for `null`) before it ends what is left. A launcher whose worker needs time
   to exit, and whatever a daemon that honoured the event left running, have the `timeout` too. A daemon that
-  had exited when the stop looked is not asked, and what it left in the job is ended at once; one that exits
-  as it is being asked is waited for like one that was asked. `kill` sends nothing and ends
-  the daemon at once. `wm-close` still does too: it sends nothing yet. A stop that asks writes its lines to the
+  had exited before the event could be sent is not asked, and what it left in the job is ended at once. `kill`
+  sends nothing and ends the daemon at once. `wm-close` still does too: it sends nothing yet. A stop that asks writes its lines to the
   daemon's log (the file `logs` names, or the default log when it has none) and to the Windows Event Log: one
   before the first ask, naming the event and how long the daemon and what it started are given, and one saying
   how the stop ended: that they exited within the wait, or (a warning) that the daemon's process tree had not
   been seen to exit when the `timeout` was over and is being ended. The limits:
   - The event reaches every process that shares the daemon's console, not only the daemon.
-  - A program with no console (a GUI program) cannot be sent the event, so it is ended only when its
-    `timeout` is over; write `send-signal: kill` for one. A stop right after a `start` finds the daemon
-    without its console for a few milliseconds: the shim asks again until the daemon has it, exits, or the
-    `timeout` is over. The pause between asks doubles from 25 ms to 1 s, so with `timeout: null` a program
-    that never has a console is asked again, about once a second, until `goetia daemon kill`.
+  - A program with no console (a GUI program) cannot be sent the event, so it is ended at once, and the log
+    says why. A stop right after a `start` finds the daemon without its console for a few milliseconds: the
+    shim asks again until the daemon has it, exits, or the `timeout` is over.
+  - A 32-bit program with no console, or an x64 one on ARM64, cannot be told from one that is still starting. It
+    is asked again, after a pause that doubles from 25 ms to 1 s, and ended when its `timeout` is over; with
+    `timeout: null` it is asked until `goetia daemon kill`. Write `send-signal: kill` for one.
   - `stop` and `restart` wait the `timeout` plus 10 s, as above. `uninstall` waits up to the `timeout`
     too, holding the machine-wide install lock as it does for any stop, so an `install` or `uninstall` of
     another daemon waits behind it, saying on stderr that it waits for the lock. The uninstall, for
