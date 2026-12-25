@@ -113,27 +113,29 @@ fn name_key(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// What the image `read` from a service's registry key references.
+/// What a service references, by the `read` of its registry key: its image. One marked for deletion references it until
+/// it is dead (`is_dead`: stopped or gone), as SCM may still be starting it with no process yet. If that cannot be read,
+/// it references it.
 pub(crate) fn referenced_image(
     read: RegistryReadOutcome<Option<RegisteredImage>>,
-    _is_dead: impl FnOnce() -> Result<bool>,
+    is_dead: impl FnOnce() -> Result<bool>,
 ) -> RegistryReadOutcome<Option<String>> {
     match read {
         RegistryReadOutcome::ServiceGone => RegistryReadOutcome::ServiceGone,
         RegistryReadOutcome::Read(image) => {
-            RegistryReadOutcome::Read(image.filter(|image| !image.marked).map(|image| image.command_line))
+            let references = |image: &RegisteredImage| !image.marked || !is_dead().unwrap_or(false);
+            RegistryReadOutcome::Read(image.filter(references).map(|image| image.command_line))
         }
     }
 }
 
-/// The `ImagePath` of the service `name`, from `from_registry` (the read of its key: `Read(None)`
-/// for a service that starts nothing, being marked for deletion or having no `ImagePath` that is a
-/// string) or from `through_scm`, which is asked when the read failed or found the service gone: a
-/// key that denies `KEY_READ` to Administrators still answers SCM, which reads it as the service
-/// control manager, and a registry that says gone and a registry link to a missing key (a read
-/// failure) both leave SCM's word to settle. Only SCM's answer makes a service gone. An error only
-/// when SCM failed too; it names the service, since one unreadable service must not fail every
-/// uninstall without saying which.
+/// The `ImagePath` of the service `name`, from `from_registry` (the read of its key: `Read(None)` for a service that
+/// references nothing, see [`referenced_image`], or has no `ImagePath` that is a string) or from `through_scm`, which
+/// is asked when the read failed or found the service gone: a key that denies `KEY_READ` to Administrators still
+/// answers SCM, which reads it as the service control manager, and a registry that says gone and a registry link to a
+/// missing key (a read failure) both leave SCM's word to settle. Only SCM's answer makes a service gone. What SCM gives
+/// is referenced whether the service is marked for deletion or not, since SCM does not say. An error only when SCM
+/// failed too; it names the service, since one unreadable service must not fail every uninstall without saying which.
 pub(crate) fn image_of(
     name: &str,
     from_registry: Result<RegistryReadOutcome<Option<String>>>,
@@ -372,8 +374,9 @@ mod system {
 
     /// Every executable SCM may start for any service's `ImagePath` (see
     /// [`host_candidates`](super::host_candidates)), with its environment variables expanded,
-    /// [`normalise`]d. A service marked for deletion references nothing (its record outlives it until
-    /// a handle closes), and one with no `ImagePath` has nothing to start. A service whose entry could
+    /// [`normalise`]d. A service marked for deletion references its image until it has stopped (see
+    /// [`referenced_image`]; its record outlives it until a handle closes), or until it is gone where only SCM could be
+    /// asked, which does not tell the mark. One with no `ImagePath` has nothing to start. A service whose entry could
     /// not be read through its registry key or through SCM (see [`image_of`]), or an enumeration
     /// that did not finish, is an error: what the unread entries reference is unknown, and it must
     /// not be taken for nothing.

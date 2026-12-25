@@ -85,9 +85,9 @@ pub trait ServiceManager {
     /// original manifest. `in_flight` is what it does with a run in flight:
     /// [`RunInFlight::Stop`] stops it first, and [`RunInFlight::Leave`] sends it nothing and waits for
     /// nothing of it (`goetia daemon uninstall --no-stop`). The definition and everything that would
-    /// start another run are removed either way. With no run in flight the two do the same, so a run
-    /// is never left for want of one, except for a stopped Windows service (below). Which backends honour `Leave`, and what each leaves while the
-    /// run lives, is the README's "Uninstalling a daemon".
+    /// start another run are removed either way. With no run in flight the two do the same, except for a
+    /// stopped Windows service (below). Which backends honour `Leave`, and what each leaves while the run lives, is the
+    /// README's "Uninstalling a daemon".
     ///
     /// **systemd**: a run still in its start job gets a stand-in unit under `/run/systemd/system` (see
     /// `generate::standin`) so the reload does not end it; any other run is left as is. A foreign file at the
