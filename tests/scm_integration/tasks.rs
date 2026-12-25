@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 
 use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
-use goetia::error::Error;
+use goetia::error::{Error, RecordHolder};
 use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State, Status, conformance};
 use goetia::spec::{DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
 use goetia::testing::{remove_task, service_fields};
 
 use crate::common::conformance_mk;
-use crate::managed::{EventSourceChanged, UNIT_DIR_EXCLUSIVE};
+use crate::managed::{EventSourceChanged, UNIT_DIR_EXCLUSIVE, opened_elsewhere, seed_foreign};
 use crate::support::sentinel::{PRINT_AND_EXIT, RUN_UNTIL_KILLED};
 use crate::support::windows_tasks::{EndsTheRunOnPanic, ProcessHandle, task_spec, task_status};
 use crate::support::{self, ConnectBack, Group, ServiceGuard, scm_group};
@@ -257,6 +257,66 @@ fn a_service_changes_to_a_task_and_back(#[fixture(scm_group)] _group: &Group) {
         );
         mgr.uninstall(id, RunInFlight::Stop).expect("uninstall");
     }
+}
+
+/// The install waited for the record of the old service, which a handle kept for as long as it waited.
+fn assert_kept_by_a_handle(answer: &Result<Outcome, Error>, id: &Id) {
+    assert!(
+        matches!(
+            answer,
+            Err(Error::MarkedForDeletion { id: refused, kept_by: RecordHolder::Handle }) if refused == id.as_str()
+        ),
+        "{answer:?}"
+    );
+}
+
+/// The service an install changed into a task can outlast it, in a handle another program holds. Changing the task back
+/// waits for that service before it removes the task. Task Scheduler is asked for the task, since `status` shows the
+/// old service.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_task_stays_when_the_service_it_was_keeps_it_from_being_one_again(#[fixture(scm_group)] _group: &Group) {
+    let mgr = support::stock_shim_manager();
+    let guard = TaskGuard::new();
+    let id = &guard.id;
+    let service = service_as(id, Protocol::Native);
+    mgr.install(&service, false).expect("install the service");
+    let kept = opened_elsewhere(id.as_str());
+    mgr.install(&task_as(id, User::Root, Some(SCHEDULE)), false)
+        .expect("change it to a task");
+
+    let refused = mgr.install(&service, false);
+
+    assert_kept_by_a_handle(&refused, id);
+    assert!(task_exists(id), "the task was removed");
+    drop(kept);
+    let back = mgr
+        .install(&service, false)
+        .expect("change it back once the handle is closed");
+    assert!(matches!(back, Outcome::Update { .. }), "{back:?}");
+    assert!(!task_exists(id), "the task stayed beside the service");
+    assert!(matches!(mgr.status(id).expect("status"), Status::Service(_)));
+}
+
+/// A deleted service that another program keeps open answers for the id before a task does, so no task is registered
+/// beside it. Whose service it was does not matter.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_task_is_not_installed_beside_a_deleted_service_that_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
+    let mgr = support::stock_shim_manager();
+    let guard = TaskGuard::new();
+    let id = &guard.id;
+    seed_foreign(id.as_str());
+    let kept = opened_elsewhere(id.as_str());
+    support::cmd::run("sc.exe", &["delete", id.as_str()]).expect_ok();
+    let task = task_as(id, User::Root, Some(SCHEDULE));
+
+    let refused = mgr.install(&task, false);
+
+    assert_kept_by_a_handle(&refused, id);
+    assert!(!task_exists(id), "a task was registered beside the service");
+    drop(kept);
+    let installed = mgr.install(&task, false).expect("install once the handle is closed");
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+    assert_eq!(task_status(&mgr, id).common.state, State::Idle);
 }
 
 // Running =============================================================================================================
