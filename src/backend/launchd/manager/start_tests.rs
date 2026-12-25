@@ -1,7 +1,6 @@
 //! A service's `start` over a scripted `launchctl`, which is asked exactly what each table states, in its order.
 //! Nothing here touches the system's own directories or services.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use skuld::temp_dir;

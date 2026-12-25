@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 
 use nix::sys::stat::Mode;
 use skuld::temp_dir;
