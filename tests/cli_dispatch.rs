@@ -5162,29 +5162,6 @@ fn run_streams_the_log_and_exits_with_the_runs_code() {
     assert_eq!(err, "");
 }
 
-/// A terminal shows both streams, so an error after output that left its line open starts a line of its own. The line
-/// break is goetia's, so it is on stderr.
-#[skuld::test]
-fn an_error_after_a_run_starts_a_line_of_its_own() {
-    for (written, lead) in [("progress 50%", "\n"), ("done\n", ""), ("", "")] {
-        let dir = tempfile::tempdir().unwrap();
-        let fake = Fake::new();
-        fake.install(&a_task("nightly"), false).unwrap();
-        fake.seed_run_writes("nightly", &dir.path().join("job.log"), written);
-        fake.seed_run_wait_fails("nightly", || goetia::Error::RunUnrecorded {
-            id: "nightly".to_string(),
-            reason: "no record (seeded)".to_string(),
-            source: None,
-        });
-
-        let (code, out, err) = dispatch_elevated(&["goetia", "daemon", "run", "nightly"], &fake);
-
-        assert_eq!(code, 4, "{err}");
-        assert_eq!(out, written);
-        assert!(err.starts_with(&format!("{lead}[ERROR] ")), "{written:?}: {err:?}");
-    }
-}
-
 #[skuld::test]
 fn run_of_a_signalled_task_exits_128_plus_n() {
     let fake = Fake::new();

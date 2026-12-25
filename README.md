@@ -2934,6 +2934,8 @@ Windows, `SYSTEMD` on Linux, `LAUNCHD` on macOS):
 - `GOETIA_TEST_<GROUP>_CONSENT`: a group's test that runs **fails** unless this is exactly `1`.
   Unset is `0`. Any other value fails it too.
 
+A test that only reads the host's service manager is ignored with its group, and needs no consent.
+
 A consented group also needs elevation (root, or an Administrator shell) and fails without it. On a
 machine you care about, in any shell, set the group switches to `0` and run everything else (drop
 `GOETIA_TEST_DEBUG_PRIVILEGE=0` where the token holds `SeDebugPrivilege`, and `GOETIA_TEST_ROOT_DIRS=0` where the

@@ -50,7 +50,14 @@ impl Streaming {
         let (err, said) = crossbeam_channel::unbounded();
         let thread = std::thread::spawn(move || {
             let exit_recorded = AtomicBool::new(true);
-            stream(source, &id(), &mut Shown(out), &mut Shown(err), &ended, &exit_recorded)
+            stream(
+                source,
+                &id(),
+                &mut RunOutput::new(&mut Shown(out)),
+                &mut Shown(err),
+                &ended,
+                &exit_recorded,
+            )
         });
         Self {
             end,
@@ -122,7 +129,7 @@ fn streamed(source: OutputSource, exit_recorded: bool) -> (Result<()>, String, S
     let result = stream(
         source,
         &id(),
-        &mut out,
+        &mut RunOutput::new(&mut out),
         &mut err,
         &ended,
         &AtomicBool::new(exit_recorded),
@@ -290,12 +297,16 @@ fn an_open_line_is_ended_once() {
     note(&mut out, &mut said, notice("three"));
     show(&mut out, b"60%").unwrap();
     note(&mut out, &mut said, notice("four"));
+    out.end_line(&mut said);
+    show(&mut out, b"70%").unwrap();
+    out.end_line(&mut said);
+    out.end_line(&mut said);
 
     assert_eq!(
         String::from_utf8(said).unwrap(),
-        "[INFO] One.\n\n[INFO] Two.\n[INFO] Three.\n\n[INFO] Four.\n"
+        "[INFO] One.\n\n[INFO] Two.\n[INFO] Three.\n\n[INFO] Four.\n\n"
     );
-    assert_eq!(shown, b"done\n50%60%");
+    assert_eq!(shown, b"done\n50%60%70%");
 }
 
 #[skuld::test]
@@ -339,7 +350,7 @@ fn a_failed_write_ends_the_stream_with_its_error() {
             marker: None,
         },
         &id(),
-        &mut Refuses,
+        &mut RunOutput::new(&mut Refuses),
         &mut Vec::new(),
         &ended,
         &AtomicBool::new(true),
@@ -779,7 +790,7 @@ fn a_notice_that_cannot_be_written_does_not_end_the_stream() {
     stream(
         OutputSource::None,
         &id(),
-        &mut Vec::new(),
+        &mut RunOutput::new(&mut Vec::new()),
         &mut Closed,
         &ended,
         &AtomicBool::new(true),

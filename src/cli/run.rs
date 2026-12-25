@@ -5,11 +5,10 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
-use super::messages::{About, Verb, error_message, print_error};
+use super::messages::{About, Verb, print_error};
 use super::support::{parse_id, require_elevation};
 use crate::error::{EscapedStream, Result};
 use crate::manager::ServiceManager;
-use crate::manager::output::RunOutput;
 
 #[derive(ClapArgs, Debug)]
 pub struct Args {
@@ -43,12 +42,10 @@ pub(crate) fn run(
         }
     };
 
-    let mut out = RunOutput::new(out);
-    match mgr.run(&id, &mut out) {
+    match mgr.run(&id, out) {
         Ok(exit) => ExitCode::of_run(exit),
         Err(e) => {
-            let message = error_message(Some(About::new(id.as_str(), Verb::Run)), &e);
-            let _ = err.write_message(&message.after_a_line(out.left_open()));
+            print_error(err, Some(About::new(id.as_str(), Verb::Run)), &e);
             ExitCode::of(&e)
         }
     }

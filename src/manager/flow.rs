@@ -14,7 +14,8 @@ use crate::backend::{
 };
 use crate::decide::{self, ExternalConfig, Outcome, Ownership};
 use crate::error::{Error, Reason, Result};
-use crate::manager::{Budget, Exit, Installed, State, Status, Step, output};
+use crate::manager::output::{self, RunOutput};
+use crate::manager::{Budget, Exit, Installed, State, Status, Step};
 use crate::message::{Message, notice_to};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
@@ -596,12 +597,17 @@ impl<R: RunHandle> Waiter<R> {
         let handed = self.hand_over.send(run).is_ok();
         debug_assert!(handed, "the wait thread ended before it was given the run");
 
+        let out = &mut RunOutput::new(out);
         let shown = output::stream(source, id, out, err, &self.ended, &self.exit_recorded);
         let waited = match self.thread.join() {
             Ok(Some(waited)) => waited,
             Ok(None) => unreachable!("the wait thread was given the run"),
             Err(panic) => std::panic::resume_unwind(panic),
         };
+        if waited.is_err() || shown.is_err() {
+            // The caller reports the error, and cannot see whether a notice has ended the line.
+            out.end_line(err);
+        }
         match (waited, shown) {
             // `Both` is indeterminate only when both halves are: a wait that left the outcome open must
             // stay open, so the output's failure is said in a wrapper around the wait.

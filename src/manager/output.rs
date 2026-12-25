@@ -32,12 +32,11 @@ pub(crate) const TAIL_INTERVAL: Duration = Duration::from_millis(100);
 pub(crate) fn stream(
     source: OutputSource,
     id: &Id,
-    out: &mut dyn Write,
+    out: &mut RunOutput<'_>,
     err: &mut dyn Write,
     ended: &Receiver<()>,
     exit_recorded: &AtomicBool,
 ) -> Result<()> {
-    let out = &mut RunOutput::new(out);
     match source {
         OutputSource::LogFile { path, offset, marker } => tail(path, offset, marker, out, err, ended, exit_recorded),
         #[cfg(target_os = "linux")]
@@ -399,9 +398,12 @@ impl<'a> RunOutput<'a> {
         Self { out, left_open: false }
     }
 
-    /// Whether the last byte written is no line feed, and no [`note`] came after it.
-    pub(crate) fn left_open(&self) -> bool {
-        self.left_open
+    /// Ends on `err` a line that the output left open, so that what is said next starts one of its own. A failed write
+    /// is ignored: the run does not depend on it.
+    pub(crate) fn end_line(&mut self, err: &mut dyn Write) {
+        if std::mem::take(&mut self.left_open) {
+            let _ = err.write_all(b"\n");
+        }
     }
 }
 
@@ -422,8 +424,7 @@ impl Write for RunOutput<'_> {
 /// Says `message` on `err`, on a line of its own where `out` left one open. A failed write is ignored: the run does not
 /// depend on it.
 pub(crate) fn note(out: &mut RunOutput<'_>, err: &mut dyn Write, message: Message) {
-    notice_to(err, &message.after_a_line(out.left_open()));
-    out.left_open = false;
+    notice_to(err, &message.after_a_line(std::mem::take(&mut out.left_open)));
 }
 
 /// `bytes` to `out`, flushed: the output is read as it is written.

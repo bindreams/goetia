@@ -111,13 +111,8 @@ pub(crate) fn print_labeled(
     }));
 }
 
-/// Writes [`error_message`] to `err`.
+/// Writes the report of `e` to `err` as an error, which `about` leads. A log tail `e` carries is under it.
 pub(crate) fn print_error(err: &mut EscapedStream<'_>, about: Option<About<'_>>, e: &Error) {
-    let _ = err.write_message(&error_message(about, e));
-}
-
-/// The report of `e` as an error, which `about` leads. A log tail `e` carries is under it.
-pub(crate) fn error_message(about: Option<About<'_>>, e: &Error) -> Message {
     let mut message = Message::new(Label::Error, |sink| {
         if let Some(about) = about {
             about.write_lead(e, sink)?;
@@ -127,7 +122,7 @@ pub(crate) fn error_message(about: Option<About<'_>>, e: &Error) -> Message {
     if let Some(log) = e.log_tail() {
         push_log_tail(&mut message, log);
     }
-    message
+    let _ = err.write_message(&message);
 }
 
 #[cfg(test)]
