@@ -1226,7 +1226,7 @@ fn no_marker_after_the_end_is_a_note_and_nothing_else() {
         said,
         "[INFO] The output of this run is not shown: its marker line is not in the journal.\n\
          Hint: On systemd 255.0, update to 255.1 or newer.\n\
-         Hint: journald drops lines above its rate limit: to lift it for the whole host, set `RateLimitBurst=0` under \
+         Hint: Journald drops lines above its rate limit: to lift it for the whole host, set `RateLimitBurst=0` under \
          `[Journal]` in a journald.conf.d drop-in and restart systemd-journald.\n"
     );
     assert_eq!(

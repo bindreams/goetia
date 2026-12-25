@@ -2128,7 +2128,10 @@ stderr:
 {err}"
     );
     assert!(err.contains("enable: ") && err.contains("interrupted"), "{err}");
-    assert!(!err.contains("start: "), "the start was not tried: {err}");
+    assert!(
+        !err.contains("Failed to start") && !err.contains("`--start`"),
+        "the start was not tried: {err}"
+    );
 }
 
 /// `install` combines its own steps by the greatest `ExitCode`, not by the integers: a hard failure

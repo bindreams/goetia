@@ -1822,7 +1822,7 @@ fn diff_reports_a_dropin_directory_it_cannot_read_as_indeterminate(#[fixture(sys
 
     // Root would read the drop-in and report a conflict (`5`), so this cannot pass vacuously either.
     assert_eq!(output.status.code(), Some(4), "{context}");
-    assert!(stderr.contains("cannot determine"), "{context}");
+    assert!(stderr.contains("[ERROR] Cannot determine"), "{context}");
     assert!(!stderr.contains("uninstall"), "{context}");
 }
 
@@ -1887,7 +1887,7 @@ fn diff_refuses_our_own_fragment_with_an_unreadable_dropin(#[fixture(systemd_gro
     assert_eq!(output.status.code(), Some(4), "{context}");
     assert!(stdout.contains("would be refused"), "{context}");
     assert!(
-        !stdout.contains("cannot determine") && !stderr.contains("cannot determine"),
+        !stdout.contains("determine whether daemon") && !stderr.contains("determine whether daemon"),
         "the fragment was read and its marker decoded, so this id's installation is not in doubt: \
          {context}"
     );

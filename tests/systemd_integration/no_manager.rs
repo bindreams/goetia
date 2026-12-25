@@ -36,8 +36,8 @@ const REPORT: &str = "Running in chroot, ignoring command '$1'";
 
 const EVERY_WAY: [NoManager; 3] = [NoManager::Offline, NoManager::Reported, NoManager::Unbooted];
 
-/// How the refusal starts, before its evidence.
-const REFUSAL: &str = "goetia does not manage systemd here (";
+/// How the refusal starts after goetia's name, before its evidence.
+const REFUSAL: &str = "does not manage systemd here (";
 
 impl NoManager {
     /// What the refusal names as its evidence. Every verb that reaches the manager asks it with
@@ -384,7 +384,7 @@ fn a_live_state_read_where_no_manager_can_be_asked_is_refused(#[fixture(systemd_
         );
         assert!(
             stderr.contains(&format!(
-                "[ERROR] Failed to read the status of `{}`: {REFUSAL}",
+                "[ERROR] Failed to read the status of `{}`: goetia {REFUSAL}",
                 guard.id()
             )),
             "{way:?}: {stderr}"
