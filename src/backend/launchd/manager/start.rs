@@ -10,7 +10,9 @@
 //!   a start, as it does through a restart delay, nothing is sent: that launch is the one waited for. A job that is
 //!   unloaded during that wait, by a `goetia daemon stop` for example, is not loaded again: the start ends and says so.
 //! - **What launchd could not run.** A program or an account that is missing puts the job in launchd's penalty box:
-//!   `print` says so and names it, and that is the reason given.
+//!   `print` says so and names it, and that is the reason given. A launch that could not run its program for any other
+//!   reason ends with 78 alone, as a program can: goetia then looks for what is missing ([`cause_of_78`]), and where it
+//!   finds nothing the start is unconfirmed.
 //! - **A start under `--no-timeout` ends** only because `print` says how a launch ended (`last exit code`,
 //!   `last terminating signal`), counts the launches (`runs`), and lists `penalty box` among the job's properties, and
 //!   a start of a stopped job sends its request only because `print` says `not running` or `exited`. A macOS that words
@@ -25,10 +27,12 @@
 //!   leaves the daemon unloaded.
 
 use super::*;
-use crate::backend::launchd::state::{StartVerdict, request_step, start_step};
-use crate::error::StartDoubt;
+use crate::backend::launchd::state::{Launched, StartVerdict, request_step, start_step};
+use crate::diagnose::{self, Cwd, StartCode, diagnose};
+use crate::error::{Finding, LaunchEnd, StartDoubt};
 use crate::manager::log_tail::with_log;
 use crate::manager::{Excerpt, LogTail, NoLog};
+use crate::spec::DaemonFields;
 
 /// One `start` of the service `id`, whose plist is at `path`.
 struct Start<'a> {
@@ -62,18 +66,43 @@ impl Launchd {
         };
         match start.run(reservation)? {
             StartVerdict::Started | StartVerdict::Requested => Ok(()),
-            StartVerdict::ExitCode78 => Err(unconfirmed(&id, StartDoubt::ExitCode78)),
+            StartVerdict::ExitCode78(launched) => Err(match cause_of_78(&service.common, &launched) {
+                Some(finding) => not_started(&id, LaunchEnd::ExitCode78 { finding }),
+                None => unconfirmed(&id, StartDoubt::ExitCode78),
+            }),
             StartVerdict::NoState => Err(unconfirmed(&id, StartDoubt::NoState)),
             StartVerdict::Unloaded => Err(unconfirmed(&id, StartDoubt::Unloaded)),
-            StartVerdict::NotStarted(end) => {
-                let failed = Error::NotStarted {
-                    id: id.to_string(),
-                    account: StartAccount::Launch(end),
-                };
-                Err(with_log(failed, || LogTail(vec![Excerpt::NoLog(NoLog::BeforeProgram)])))
-            }
+            StartVerdict::NotStarted(end) => Err(not_started(&id, end)),
         }
     }
+}
+
+/// What kept launchd from running the program of `common`, if that is what it `launched`: it can hold another job than
+/// the file says.
+///
+/// A program that ran, removed its own `cwd` or interpreter and then exited with 78 itself is told as one that did not
+/// start.
+fn cause_of_78(common: &DaemonFields, launched: &Launched) -> Option<Finding> {
+    let program = common.command.first().map(PathBuf::from);
+    diagnose(
+        StartCode::Launchd78,
+        &diagnose::Start {
+            missing_account: &|| None,
+            cwd: Cwd::used(common.cwd.as_deref(), launched.cwd.as_deref()),
+            programs: program
+                .filter(|program| Some(program) == launched.program.as_ref())
+                .into_iter()
+                .collect(),
+        },
+    )
+}
+
+fn not_started(id: &Id, end: LaunchEnd) -> Error {
+    let failed = Error::NotStarted {
+        id: id.to_string(),
+        account: StartAccount::Launch(end),
+    };
+    with_log(failed, || LogTail(vec![Excerpt::NoLog(NoLog::BeforeProgram)]))
 }
 
 fn unconfirmed(id: &Id, doubt: StartDoubt) -> Error {

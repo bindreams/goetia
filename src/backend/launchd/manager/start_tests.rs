@@ -1,16 +1,22 @@
 //! A service's `start` over a scripted `launchctl`, which is asked exactly what each table states, in its order.
 //! Nothing here touches the system's own directories or services.
 
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+
+use skuld::temp_dir;
 
 use super::super::manager_tests::{
     Answer, BOXED, DONE, GONE, LAUNCHING, NOT_LOADED, NOT_RUNNING, REFUSED, RUNNING, SIGTERMED, SPAWN_SCHEDULED,
-    UNREADABLE, answer, launchd_over, marked_plist_restarting, never_installed, reserved,
+    UNREADABLE, answer, launchd_over, marked_plist_of, marked_plist_restarting, never_installed, reserved,
 };
 use super::*;
 use crate::backend::Backend as _;
+use crate::backend::Identity;
 use crate::backend::client::fake::{Entry, Fake, exited, reply};
+use crate::backend::launchd::generate;
 use crate::error::{LaunchEnd, StartDoubt};
+use crate::spec::{DaemonSpec, ServiceSpec};
 
 // Fixtures ============================================================================================================
 
@@ -390,6 +396,88 @@ fn a_job_found_going_away_is_waited_out_and_loaded() {
             assert!(started.is_ok(), "{restart:?}, {budget:?}: {started:?}");
         }
     }
+}
+
+// The cause of a 78 ===================================================================================================
+
+/// The service `x`, which runs `program` in `cwd`.
+fn service(program: &Path, cwd: Option<&Path>) -> Plist {
+    let mut fields = crate::testing::base_fields("x", vec![program.display().to_string()]);
+    fields.common.cwd = cwd.map(Path::to_path_buf);
+    let spec = ServiceSpec::new(fields).map(DaemonSpec::from).unwrap();
+    let user = "root".to_string();
+    let text = generate::plists(&spec, &Identity { user }).unwrap().job;
+    marked_plist_of(&spec.common().id, text)
+}
+
+/// What a start of `plist` ends with whose launch of `program` in `cwd` left 78.
+#[track_caller]
+fn ends_with_78(plist: Plist, program: &Path, cwd: Option<&Path>) -> Error {
+    let cwd = cwd.map_or(String::new(), |cwd| {
+        format!("\tworking directory = {}\n", cwd.display())
+    });
+    let shown = format!("{}\tprogram = {}\n{cwd}", CANNOT_RUN.1, program.display());
+    let fake = Fake::new(calls([loads(), vec![reply(&["print"], exited(0, &shown, ""))]]));
+    let e = launchd_over(fake.clone())
+        .start(plist, Budget::Unbounded, &mut reserved(&[Step::Start]))
+        .expect_err("78");
+    fake.assert_spent(&shown);
+    e
+}
+
+/// A program whose first line is `line`.
+fn program_in(dir: &Path, line: &str) -> PathBuf {
+    let path = dir.join("pro gram");
+    std::fs::write(&path, format!("{line}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[skuld::test]
+fn the_cause_of_a_78_is_named(#[fixture(temp_dir)] dir: &Path) {
+    let bad = program_in(dir, "#!/nonexistent/sh");
+    let gone = dir.join("gone");
+    let interpreter = format!(
+        "{} names the interpreter /nonexistent/sh, which does not exist",
+        bad.display()
+    );
+    let no_cwd = format!("its `cwd` {} does not exist", gone.display());
+    for (cwd, said) in [
+        (None, &interpreter),
+        (Some(dir), &interpreter),
+        // launchd needs the directory first.
+        (Some(gone.as_path()), &no_cwd),
+    ] {
+        let e = ends_with_78(service(&bad, cwd), &bad, cwd);
+        assert_eq!(
+            e.report().to_string(),
+            format!("`x` did not start: {said}. (exit code 78)")
+        );
+        assert!(!e.is_indeterminate(), "{e:?}");
+        let log = e.log_tail().expect("what is known of its output");
+        assert!(matches!(&log.0[..], [Excerpt::NoLog(NoLog::BeforeProgram)]), "{e:?}");
+    }
+}
+
+/// A program can exit with 78 itself, and launchd can hold another job than the file says.
+#[skuld::test]
+fn a_78_with_no_cause_in_sight_is_open(#[fixture(temp_dir)] dir: &Path) {
+    let gone = dir.join("gone");
+    let ends = |plist, program: &Path, cwd: Option<&Path>| {
+        let e = ends_with_78(plist, program, cwd);
+        assert!(unconfirmed_78(e.cause()), "{e:?}");
+        assert!(e.is_indeterminate(), "{e:?}");
+    };
+    let good = program_in(dir, "#!/bin/sh");
+    ends(service(&good, Some(dir)), &good, Some(dir));
+    ends(service(&good, None), &good, None);
+
+    ends(service(&gone, None), Path::new("/opt/other"), None);
+    ends(service(&good, Some(&gone)), &good, Some(dir));
+    ends(service(&good, Some(&gone)), &good, None);
+    // It names an interpreter in the directory it starts in, which is not the spec's.
+    let relative = program_in(dir, "#!nonexistent");
+    ends(service(&relative, None), &relative, Some(dir));
 }
 
 // A job this start loaded =============================================================================================

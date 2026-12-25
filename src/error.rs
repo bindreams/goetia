@@ -1916,6 +1916,8 @@ pub enum LaunchEnd {
     CannotExecute { path: PathBuf },
     /// The service's account `name` does not exist.
     NoAccount { name: String },
+    /// The launch ended with exit code 78, which launchd leaves when it cannot run the program, and goetia found why.
+    ExitCode78 { finding: Finding },
 }
 
 impl fmt::Display for LaunchEnd {
@@ -1929,6 +1931,7 @@ impl fmt::Display for LaunchEnd {
                 )
             }
             LaunchEnd::NoAccount { name } => write!(f, "the account `{name}` does not exist"),
+            LaunchEnd::ExitCode78 { finding } => write!(f, "{finding}. ({})", Exit::Code(78)),
         }
     }
 }
@@ -1937,7 +1940,7 @@ impl fmt::Display for LaunchEnd {
 #[derive(Debug)]
 pub enum StartDoubt {
     /// The launch ended with launchd's exit code 78, which one leaves whose interpreter or `cwd` is missing, and which
-    /// a program can exit with too.
+    /// a program can exit with too. Where goetia finds what is missing, the error is [`LaunchEnd::ExitCode78`].
     ExitCode78,
     /// The manager's record of the launch cannot be read, for this reason.
     Unreadable(Box<Error>),

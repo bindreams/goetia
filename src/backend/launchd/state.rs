@@ -106,14 +106,33 @@ impl PenaltyBox {
     }
 }
 
+/// What launchd launches for a job, as `launchctl print` shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Launched {
+    pub(crate) program: Option<PathBuf>,
+    /// `None` for a job with no `cwd` of its own.
+    pub(crate) cwd: Option<PathBuf>,
+}
+
+impl Launched {
+    fn read(print_body: &str) -> Launched {
+        let path = |key| find_field(print_body, key).map(PathBuf::from);
+        Launched {
+            program: path("program"),
+            cwd: path("working directory"),
+        }
+    }
+}
+
 /// What `launchctl print` shows of a job's launches that are over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Past {
     /// How many there are: `runs`, which counts a launch from its start, less the one that a process is of. `None` for
     /// a body without `runs`.
     pub(crate) launches: Option<u32>,
     /// How the last of them ended.
     pub(crate) ended: Option<Exit>,
+    pub(crate) launched: Launched,
 }
 
 impl Past {
@@ -123,12 +142,13 @@ impl Past {
         Past {
             launches: runs.map(|runs| runs.saturating_sub(in_flight)),
             ended: last_result(print_body),
+            launched: Launched::read(print_body),
         }
     }
 
     /// Whether the last of them ended after the start had `asked` for that, or after its first read if it has asked for
     /// nothing. `false` where a body lacks what tells.
-    fn is_since(self, asked: LastRequest) -> bool {
+    fn is_since(&self, asked: LastRequest) -> bool {
         let before = match asked {
             LastRequest::Nothing { past } => past,
             LastRequest::Load | LastRequest::Kickstart => Some(0),
@@ -158,10 +178,10 @@ pub(crate) enum PrintedJob {
 
 impl PrintedJob {
     /// Its launches that are over, where the start has a use for them.
-    pub(crate) fn past(&self) -> Option<Past> {
+    pub(crate) fn past(&self) -> Option<&Past> {
         match self {
             PrintedJob::Launching { past } | PrintedJob::HeldBack { past, .. } | PrintedJob::NoProcess { past, .. } => {
-                Some(*past)
+                Some(past)
             }
             PrintedJob::Absent | PrintedJob::TearingDown | PrintedJob::Running => None,
         }
@@ -345,8 +365,8 @@ pub(crate) enum StartVerdict {
     /// launchd has the request, and the start does not wait for more.
     Requested,
     NotStarted(LaunchEnd),
-    /// Neither is known: the launch ended with [`CANNOT_RUN`].
-    ExitCode78,
+    /// Neither is known: this was launched, and ended with [`CANNOT_RUN`].
+    ExitCode78(Launched),
     /// Neither is known, from what `print` shows.
     NoState,
     /// Neither is known: the job, which the start found loaded or loaded, is not loaded any more or is going away.
@@ -390,9 +410,14 @@ pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) 
     let past = job.past();
     let is_since = past.is_some_and(|past| past.is_since(asked));
     if let (true, PrintedJob::Launching { .. } | PrintedJob::NoProcess { .. }) = (is_since, &job)
-        && let Some(end) = past.and_then(|past| past.ended)
+        && let Some(past) = past
+        && let Some(end) = past.ended
     {
-        return Done(if end == CANNOT_RUN { ExitCode78 } else { Started });
+        return Done(if end == CANNOT_RUN {
+            ExitCode78(past.launched.clone())
+        } else {
+            Started
+        });
     }
     match (asked, job) {
         (_, PrintedJob::Running) => Done(Started),

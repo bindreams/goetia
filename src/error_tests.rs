@@ -1000,6 +1000,12 @@ fn report_of_a_launch_that_never_ran_its_program() {
             },
             "the account `frp` does not exist",
         ),
+        (
+            LaunchEnd::ExitCode78 {
+                finding: Finding::DirectoryMissing { path: "/srv/x".into() },
+            },
+            "its `cwd` /srv/x does not exist. (exit code 78)",
+        ),
     ];
     for (end, said) in cases {
         let failed = Error::NotStarted {

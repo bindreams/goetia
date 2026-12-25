@@ -7,7 +7,7 @@ use crate::backend::scm::shim::sweep::image_of;
 use crate::backend::systemd::manager::unreadable_last_run;
 use crate::cli::ExitCode;
 use crate::error::error_tests::{exit_status, os};
-use crate::error::{KillProgress, LaunchEnd, StartAccount, StartDoubt, kill_unconfirmed, within};
+use crate::error::{Finding, KillProgress, LaunchEnd, StartAccount, StartDoubt, kill_unconfirmed, within};
 use crate::manager::{Excerpt, LogTail, NoLog};
 use crate::message::Styling;
 
@@ -226,6 +226,17 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
             }),
             "`prometheus` did not start: the account `prometheus` does not exist.\n    \
              launchd keeps no output of a launch whose program did not run",
+            ExitCode::Error,
+        ),
+        (
+            never_ran(LaunchEnd::ExitCode78 {
+                finding: Finding::InterpreterMissing {
+                    program: "/opt/prometheus/run".into(),
+                    interpreter: "/opt/venv/bin/python".into(),
+                },
+            }),
+            "`prometheus` did not start: /opt/prometheus/run names the interpreter /opt/venv/bin/python, which does not \
+             exist. (exit code 78)\n    launchd keeps no output of a launch whose program did not run",
             ExitCode::Error,
         ),
     ]

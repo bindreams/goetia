@@ -874,7 +874,7 @@ fn marked_task_plist(id: &Id) -> Plist {
 }
 
 /// The plist `text` is the job of, with no file behind it.
-fn marked_plist_of(id: &Id, text: String) -> Plist {
+pub(super) fn marked_plist_of(id: &Id, text: String) -> Plist {
     let blob = generate::extract(&text)
         .transpose()
         .expect("sample_plist carries the marker");
