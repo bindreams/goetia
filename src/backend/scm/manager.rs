@@ -563,9 +563,7 @@ impl Scm {
         };
         let read = classify_service(id, service)?;
         match &read {
-            ReadOutcome::Marked(snapshot)
-                if marked && snapshot.blob().map_or(true, |blob| blob.spec.common().id == *id) =>
-            {
+            ReadOutcome::Marked(snapshot) if marked && snapshot.other_daemon().is_none() => {
                 Err(Error::MarkedForDeletion {
                     id: id.to_string(),
                     kept_by: RecordHolder::Service,

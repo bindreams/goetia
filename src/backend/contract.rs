@@ -44,6 +44,14 @@ pub(crate) trait InstalledService {
     fn stop_action(&self) -> std::result::Result<StopAction, &Arc<Error>> {
         self.blob().map(|blob| *blob.spec.stop_action())
     }
+
+    /// The daemon whose service this is, when it is not [`Self::id`]'s: a manager that matches ids
+    /// case-insensitively finds `frpc`'s service for `FRPC`. `None` for metadata that does not decode, as the marker
+    /// alone makes the service this id's.
+    fn other_daemon(&self) -> Option<&Id> {
+        let installed = &self.blob().ok()?.spec.common().id;
+        (installed != self.id()).then_some(installed)
+    }
 }
 
 /// One platform's primitives. See the module doc.

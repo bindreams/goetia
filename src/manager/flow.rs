@@ -91,12 +91,11 @@ fn judge<B: Backend>(b: &B, snapshot: &B::Snapshot) -> (Ownership, ExternalConfi
         Ok(blob) => blob,
         Err(e) => return unusable(Reason::failed(Arc::clone(e)), uninstall_advice()),
     };
-    // A manager that matches ids case-insensitively finds `frpc`'s service for `FRPC`. Nothing else
-    // is read: writing would replace that daemon's service.
-    if blob.spec.common().id != *id {
+    // Nothing else is read: writing would replace that daemon's service.
+    if let Some(installed) = snapshot.other_daemon() {
         return (
             Ownership::OtherDaemon {
-                installed: blob.spec.common().id.clone(),
+                installed: installed.clone(),
             },
             ExternalConfig::Absent,
             None,
