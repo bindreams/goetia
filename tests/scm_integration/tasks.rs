@@ -353,18 +353,16 @@ fn a_task_install_does_not_wait_for_the_service_that_it_removed(#[fixture(scm_gr
     let name = format!(r"\Goetia\{id}");
     mgr.install(&task_as(id, User::Root, Some("15 4 * * *")), false)
         .expect("install the older task");
-    let stored = support::cmd::run("schtasks.exe", &["/query", "/tn", &name, "/xml"]).expect_ok();
+    // Task Scheduler's own copy: what `schtasks /query /xml` prints has other line ends in goetia's metadata.
+    let stored = Path::new(&std::env::var("SystemRoot").expect("Windows sets SystemRoot"))
+        .join(r"System32\Tasks\Goetia")
+        .join(id.as_str());
+    let dir = tempfile::tempdir().expect("make a scratch directory");
+    let xml = dir.path().join("task.xml");
+    std::fs::copy(&stored, &xml).unwrap_or_else(|e| panic!("copy {}: {e}", stored.display()));
     mgr.uninstall(id, RunInFlight::Stop).expect("uninstall the task");
     mgr.install(&service_as(id, Protocol::Native), false)
         .expect("install the service");
-    let dir = tempfile::tempdir().expect("make a scratch directory");
-    let xml = dir.path().join("task.xml");
-    // The declaration in the text says UTF-16.
-    let utf16: Vec<u8> = format!("\u{feff}{}", stored.stdout.trim())
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    std::fs::write(&xml, utf16).unwrap_or_else(|e| panic!("write {}: {e}", xml.display()));
     let xml = xml.to_str().expect("a scratch path is text");
     support::cmd::run("schtasks.exe", &["/create", "/tn", &name, "/xml", xml]).expect_ok();
     let kept = opened_elsewhere(id.as_str());
