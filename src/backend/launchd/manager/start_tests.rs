@@ -273,7 +273,7 @@ fn a_launch_since_the_load_decides_the_start() {
 }
 
 /// Neither a launch before its exec nor one that launchd has yet to make decides anything, and no `kickstart` goes
-/// out for either: launchd makes the launch of these policies at the load, however long it throttles it.
+/// out for either: launchd makes the launch of these policies at the load.
 #[skuld::test]
 fn a_launch_that_has_not_ended_is_read_again() {
     let undecided = [NOT_RUNNING, SPAWN_SCHEDULED, LAUNCHING, NOT_RUNNING, LAUNCHING];

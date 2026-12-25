@@ -7,18 +7,17 @@
 //!   and nothing runs. A plist that would change what a loaded job reads is refused and nothing is
 //!   written (see `refuse`). A `Create` over a loaded job of the same label boots that job out
 //!   first.
-//! - `start` `launchctl bootstrap`s the plist from wherever it is, and loads a job again that it finds with no
-//!   process. It `launchctl kickstart`s a `restart: never` daemon, which has no `KeepAlive`/`RunAtLoad` to launch
-//!   it at the load. Under a budget that waits, `launchctl print` then says how the launch went (see `start`), and
-//!   the kickstart asks for the pid (`-p`), and so blocks on launchd's respawn throttle whenever the job has
-//!   respawn history. The throttle holds back the launch at a load too. It is launchd's `ThrottleInterval`:
-//!   goetia writes it from `spec.restart_delay` when `restart` is not `never`, and launchd's default is about 10s.
-//!   It runs from the job's last fork, and the budget from the verb's entry, so a throttle that outlasts what is
-//!   left of the budget is a `WaitTimeout`. The request then stands. A `kickstart`'s `launchctl` is ended only
-//!   once one `launchctl print` shows launchd holding the start (`Evidence`): ended before launchd has the
-//!   request, the start is lost. On any doubt, including a `print` that fails, is cut or outlasts
-//!   `HELD_READ_BOUND`, it is left running until the throttle ends. The budget bounds the waits for a launch and
-//!   nothing else: every `launchctl` call that issues the request runs to completion.
+//! - `start` `launchctl bootstrap`s the plist from wherever it is. A start that waits loads a job again that it finds
+//!   with no process. It `launchctl kickstart`s a `restart: never` daemon, which has no `KeepAlive`/`RunAtLoad` to
+//!   launch it at the load. Under a budget that waits, `launchctl print` then says how the launch went (see `start`),
+//!   and the kickstart asks for the pid (`-p`). A `-p` of a job with respawn history blocks on launchd's respawn
+//!   throttle: `ThrottleInterval`, which goetia writes from `spec.restart_delay` when `restart` is not `never`, and
+//!   about 10s by default. A reload drops it. A start that waits kicks only a job it has just loaded, so its `-p` does
+//!   not meet the throttle: only the plain `kickstart` of `--timeout 0` does. A wait that outlasts the budget is a
+//!   `WaitTimeout`, and the request then stands. A `kickstart`'s `launchctl` is ended only once one `launchctl print`
+//!   shows launchd holding the start (`Evidence`): ended before launchd has the request, the start is lost. On any
+//!   doubt, including a `print` that fails, is cut or outlasts `HELD_READ_BOUND`, it is left running. The budget bounds
+//!   the waits for a launch and nothing else: every `launchctl` call that issues the request runs to completion.
 //! - `stop` `launchctl bootout`s the job, from whichever directory it was loaded, and waits for it to
 //!   be removed (see "Waits for a job's removal").
 //! - `enable` moves the plist from [`STAGING_DIR`] into [`ENABLED_DIR`] (`/Library/LaunchDaemons`).
@@ -943,9 +942,9 @@ impl Launchctl {
     /// launchd's respawn throttle every time.
     ///
     /// `budget.waits()` picks the form. A budget that waits uses `-p`, which returns once launchd
-    /// has forked the job and writes the bare pid on stdout. That is launchd's whole answer, so a
-    /// pid parsed from a successful `-p` is the confirmation and no follow-up `print` is needed. A
-    /// budget that does not wait uses the plain form, which only requests the spawn.
+    /// has forked the job and writes the bare pid on stdout. A fork is not an exec, so a service's
+    /// `start` then reads `print`. A budget that does not wait uses the plain form, which only
+    /// requests the spawn.
     ///
     /// On an expiry the `kickstart` is left running unless a `print` of the job shows `evidence`: see
     /// [`Self::end_if_held`].

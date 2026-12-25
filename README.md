@@ -1897,9 +1897,11 @@ task](#stopping-and-killing-a-task)):
   wait counts against `--timeout`.
 - A start that finds the job loaded with no process boots it out, waits without
   bound until it is gone, and loads it again, so that what launchd records from
-  then on is this start's. Under `--timeout 0` it does so only for a job that
-  launchd holds back because its program or its account was missing at the last
-  try.
+  then on is this start's. So a `start` of a daemon that is waiting out its
+  `restart-delay` runs it now. Under `--timeout 0` it does not: goetia only
+  passes the request on, and launchd runs the daemon when the delay ends. Under
+  `--timeout 0`, only a job that launchd holds back because its program or its
+  account was missing at the last try is loaded again.
 
 These waits normally end within the job's `ExitTimeOut`, after which launchd
 kills it. A wait with no bound can last forever if the job's process never
