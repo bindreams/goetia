@@ -610,6 +610,18 @@ fn left_unloaded(e: &Error, cause: fn(&Error) -> bool) -> bool {
                      loaded again")
 }
 
+/// A `start` whose reload booted the job out and was refused the `bootstrap`.
+pub(crate) fn refused_reload(restart: Restart) -> Error {
+    let refused = calls([
+        shows([EXITED_3]),
+        vec![answer("bootout", DONE)],
+        shows([NOT_LOADED]),
+        vec![answer("bootstrap", REFUSED)],
+        shows([NOT_LOADED]),
+    ]);
+    start(restart, Budget::Unbounded, refused).expect_err("a refused bootstrap")
+}
+
 #[skuld::test]
 fn a_read_that_fails_in_a_reload_is_made_again_once() {
     let boots_out = || vec![answer("bootout", DONE)];
@@ -630,13 +642,7 @@ fn a_read_that_fails_in_a_reload_is_made_again_once() {
         assert!(left_unloaded(&e, read_of), "{restart:?}: {e:?}");
         assert!(!e.is_indeterminate(), "{restart:?}");
 
-        let refused = calls([
-            found(),
-            shows([NOT_LOADED]),
-            vec![answer("bootstrap", REFUSED)],
-            shows([NOT_LOADED]),
-        ]);
-        let e = start(restart, Budget::Unbounded, refused).expect_err("a refused bootstrap");
+        let e = refused_reload(restart);
         assert!(left_unloaded(&e, bootstrap_of), "{restart:?}: {e:?}");
 
         // launchd may have taken this one, and nothing tells whether it did.

@@ -21,8 +21,9 @@ use crate::backend::scm::task_xml::{TaskXml, Token, account_of, extract_from_dat
 use crate::backend::{Decoded, Identity, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry, Unnamed};
 use crate::blob::Blob;
 use crate::decide::ExternalConfig;
-use crate::error::{Error, Reason, Result};
+use crate::error::{Error, Pieces, Reason, Result};
 use crate::manager::{Installed, State, Status};
+use crate::message::{Label, Message};
 use crate::spec::{DaemonSpec, Id};
 
 /// What `read` saw of a task goetia marked: its stored definition, as Task Scheduler gave it.
@@ -65,7 +66,7 @@ impl TaskSnapshot {
         let principal = match stored.principal {
             Some(principal) => {
                 known_account(identity::sid_of_principal(principal.user_id())).map_err(|e| Error::Step {
-                    what: format!("look up the account of the registration of `{}`", self.id),
+                    what: format!("could not look up the account of the registration of `{}`", self.id),
                     source: Box::new(e),
                 })?
             }
@@ -88,7 +89,7 @@ impl TaskSnapshot {
     ) -> Result<(&Blob, Option<String>)> {
         let (blob, compared) = self.other_account(lookup)?;
         let other = compared.map_err(|e| Error::Step {
-            what: format!("check the account the task `{}` is registered for", self.id),
+            what: format!("could not check the account the task `{}` is registered for", self.id),
             source: Box::new(e),
         })?;
         Ok((blob, other))
@@ -111,7 +112,7 @@ impl TaskSnapshot {
             return Ok((blob, Ok(None)));
         };
         let principal = TaskXml::principal(&self.registered.xml).map_err(|e| Error::Step {
-            what: format!("read the principal of the registration of `{}`", self.id),
+            what: format!("could not read the principal of the registration of `{}`", self.id),
             source: Box::new(e),
         })?;
         let Some(principal) = principal else {
@@ -158,12 +159,16 @@ fn classify(registered: Registered) -> ReadOutcome<Unnamed<Registered>> {
     ReadOutcome::Marked(Unnamed { blob, body: registered })
 }
 
-/// The line that says the account the task `id` is registered for could not be checked, `failed` being why.
-fn unchecked_warning(id: &Id, failed: &Error) -> String {
-    format!(
-        "warning: the account the task `{id}` is registered for could not be checked, so it is taken to be the one \
-         its user names: {}",
-        failed.report()
+/// The warning that the account the task `id` is registered for could not be checked, `failed` being why.
+fn unchecked_warning(id: &Id, failed: &Error) -> Message {
+    Message::of(
+        Label::Warning,
+        &Pieces::new()
+            .text(format!(
+                "the account the task `{id}` is registered for could not be checked, so goetia takes it to be the one \
+                 its user names: "
+            ))
+            .cause(failed),
     )
 }
 

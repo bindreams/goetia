@@ -29,11 +29,11 @@ use yaml_serde::{Mapping, Value};
 use crate::spec::{AccountId, DaemonSpec, Protocol, Restart, StopAction, User, Written};
 
 /// Renders the artifact-level diff shown on `Conflict`/exit code 5: a
-/// unified text diff between the artifact installed on disk (`was`) and
-/// the artifact Goetia would generate (`now`). Identical input renders as
-/// the empty string.
-pub fn artifact_diff(was: &str, now: &str) -> String {
-    unified_diff(was, now, "installed", "generated")
+/// unified text diff from the artifact goetia generates for the installed
+/// spec to the one installed on disk, so a hand-edit reads as an addition.
+/// Identical input renders as the empty string.
+pub fn artifact_diff(generated: &str, installed: &str) -> String {
+    unified_diff(generated, installed, "generated", "installed")
 }
 
 /// Renders the update diff shown when an unmodified artifact is about to

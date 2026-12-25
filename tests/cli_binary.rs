@@ -105,7 +105,11 @@ stderr:
 ///
 /// `support::list_json` ties the exit code to the `--json` document: `errors`
 /// empty, and `4` exactly when `undetermined` is not.
-#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE, SCM_DENIAL], serial = UNIT_DIR_EXCLUSIVE | SCM_DENIAL)]
+#[skuld::test(
+    requires = [support::native_manager_enabled],
+    labels = [UNIT_DIR_EXCLUSIVE, SCM_DENIAL],
+    serial = UNIT_DIR_EXCLUSIVE | SCM_DENIAL
+)]
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn native_backend_answers_list_unelevated() {
     let dir = tempfile::tempdir().unwrap();
@@ -243,7 +247,7 @@ fn warnings_are_printed_to_stderr() {
     let (code, out, err) = run_cli(&["daemon", "show", "-f", "goetia.yaml"], dir.path());
 
     assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
-    assert!(err.contains("warning:"), "stderr:\n{err}");
+    assert!(err.contains("[WARNING] "), "stderr:\n{err}");
     assert!(err.contains("restart-delay"), "stderr:\n{err}");
     assert!(out.contains("frpc"), "stdout:\n{out}");
 }
@@ -266,7 +270,7 @@ fn drive_letter(path: &Path) -> char {
 
 /// `print_warnings`' id-less arm, end to end. A drive-relative `-f` is the
 /// only advisory that belongs to no daemon, so its stderr line must carry
-/// no `<id>: ` between `warning: ` and the message. Windows-only: this
+/// no `` `<id>`: `` between the label and the message. Windows-only: this
 /// advisory fires only where `std::path::absolute` leaves a path
 /// non-absolute, which is a Windows prefix-without-root property.
 #[cfg(windows)]
@@ -283,10 +287,10 @@ fn a_manifest_level_warning_prints_with_no_daemon_id() {
     let (code, out, err) = run_cli(&["daemon", "show", "-f", &relative], dir.path());
 
     assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
-    let lines: Vec<&str> = err.lines().filter(|l| l.starts_with("warning: ")).collect();
+    let lines: Vec<&str> = err.lines().filter(|l| l.starts_with("[WARNING] ")).collect();
     assert_eq!(lines.len(), 1, "stderr:\n{err}");
     assert!(
-        lines[0].starts_with("warning: manifest directory "),
+        lines[0].starts_with("[WARNING] Manifest directory "),
         "a manifest-level warning must not be prefixed with a daemon id: {}",
         lines[0]
     );
@@ -315,7 +319,7 @@ fn an_unknown_backend_key_is_a_manifest_error() {
 /// backend override present: a `backend-specific:` block that touches a
 /// field the advisory does not read must not duplicate that warning across
 /// the all-backends sweep (see `spec::resolve`'s step 4) — stderr still
-/// carries exactly one `warning:` line.
+/// carries exactly one `[WARNING]` line.
 #[cfg(any(target_os = "macos", windows))]
 #[skuld::test]
 fn warnings_still_fire_once_with_backend_overrides_present() {
@@ -331,7 +335,7 @@ fn warnings_still_fire_once_with_backend_overrides_present() {
     let (code, out, err) = run_cli(&["daemon", "show", "-f", "goetia.yaml"], dir.path());
 
     assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
-    let warning_lines = err.lines().filter(|line| line.contains("warning:")).count();
+    let warning_lines = err.lines().filter(|line| line.contains("[WARNING]")).count();
     assert_eq!(warning_lines, 1, "stderr:\n{err}");
     assert!(err.contains("restart-delay"), "stderr:\n{err}");
     assert!(out.contains("frpc"), "stdout:\n{out}");
@@ -504,7 +508,7 @@ fn a_real_users_install_without_the_password_or_a_console_names_the_remedies_tha
 
         let err = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{flags:?}: {err}");
-        let line = format!("{refusal}{remedy}");
+        let line = format!("{refusal}{remedy}.");
         assert!(err.lines().any(|l| l.ends_with(&line)), "{flags:?}: {err}");
         let (code, _, status) = run_cli(&["daemon", "status", &id], dir.path());
         assert_ne!(code, 0, "{flags:?}: nothing was installed: {status}");
@@ -592,7 +596,7 @@ fn piped_output_is_plain_by_default() {
     for args in [
         &["--help"][..],
         &["daemon", "bogus"],
-        // goetia's own `error:`: there is no such file.
+        // goetia's own `[ERROR]`: there is no such file.
         &["daemon", "show", "-f", manifest.to_str().unwrap()],
     ] {
         for vars in [&[][..], &[("TERM", "xterm-256color")]] {
@@ -708,7 +712,7 @@ fn a_control_character_in_a_usage_error_does_not_reach_a_terminal() {
     }
 }
 
-/// On a console window, which starts by showing ANSI codes as text, `error:` is in red and no code is seen.
+/// On a console window, which starts by showing ANSI codes as text, `[ERROR]` is in red and no code is seen.
 #[cfg(windows)]
 #[skuld::test]
 fn a_console_window_shows_the_colour_and_no_codes() {
@@ -787,7 +791,7 @@ fn only_a_command_that_writes_colour_changes_the_consoles_mode() {
 
         assert!(
             !show(&missing).success(),
-            "goetia's own `error:`: there is no such file"
+            "goetia's own `[ERROR]`: there is no such file"
         );
         assert_eq!(screen_mode(&screen), before | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
     });

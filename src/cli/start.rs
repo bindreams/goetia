@@ -5,6 +5,7 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
+use super::messages::Verb;
 use super::support::{WordedVerbCall, run_worded_verb};
 use super::wait::{self, WaitArgs};
 use crate::error::{EscapedStream, Result};
@@ -31,11 +32,11 @@ pub(crate) fn run(
     let budget = args.wait.budget();
     run_worded_verb(
         WordedVerbCall {
-            subcommand: "daemon start",
+            verb: Verb::Start,
             ids: &args.ids,
             get_manager,
             is_elevated,
-            verb: &|mgr, id| {
+            act: &|mgr, id| {
                 // A flag is read against the installed blob's kind before anything is sent. A
                 // start without one reads no more than it did: it learns the kind from the start.
                 if args.wait.was_given() && mgr.kind(id)? == DaemonKind::Task {

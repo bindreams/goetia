@@ -329,8 +329,8 @@ fn an_errors_message_in_the_document_is_its_unescaped_chain() {
     );
 }
 
-/// The three places that say `installed but unusable: ` (the document's message, the `error:` line
-/// and the `warning:` line) take it from the one reason, so they agree, whatever the reason is.
+/// The three places that say `installed but unusable: ` (the document's message, the `[ERROR]` line
+/// and the `[WARNING]` line) take it from the one reason, so they agree, whatever the reason is.
 #[skuld::test]
 fn every_rendering_of_an_unusable_entry_has_the_same_prefix_and_reason() {
     use crate::cli::support::{partition_installed, print_unusable_warnings};
@@ -338,11 +338,12 @@ fn every_rendering_of_an_unusable_entry_has_the_same_prefix_and_reason() {
     use crate::manager::Installed;
 
     let reasons = [
-        Reason::said("damaged"),
-        Reason::failed(os("read", "/p", "denied")),
-        Reason::around("scan (", os("read", "/p", "denied"), ")."),
+        (Reason::said("damaged"), "."),
+        // A text ending in the OS's words, or already in a period, gets none added.
+        (Reason::failed(os("read", "/p", "denied")), ""),
+        (Reason::around("scan (", os("read", "/p", "denied"), ")."), ""),
     ];
-    for reason in reasons {
+    for (reason, period) in reasons {
         let index = partition_installed(vec![Installed::OursUnusable {
             name: "x".to_string(),
             reason: reason.clone(),
@@ -354,8 +355,14 @@ fn every_rendering_of_an_unusable_entry_has_the_same_prefix_and_reason() {
         let (mut err, mut warn) = (Vec::new(), Vec::new());
         print_errors(&report, &mut EscapedStream::new(&mut err, Styling::Plain));
         print_unusable_warnings(&index.unusable, &mut EscapedStream::new(&mut warn, Styling::Plain));
-        assert_eq!(String::from_utf8(err).unwrap(), format!("error: x: {message}\n"));
-        assert_eq!(String::from_utf8(warn).unwrap(), format!("warning: x: {message}\n"));
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            format!("[ERROR] `x`: {message}{period}\n")
+        );
+        assert_eq!(
+            String::from_utf8(warn).unwrap(),
+            format!("[WARNING] `x`: {message}{period}\n")
+        );
     }
 }
 

@@ -82,6 +82,9 @@ mod task;
 mod unit_log;
 mod write;
 
+#[cfg(all(test, feature = "cli"))]
+pub(crate) use task::task_tests::unreadable_last_run;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -95,7 +98,7 @@ pub(crate) use run::{JournalOutput, Run};
 use systemctl::{Held, StartOutcome, Systemctl};
 pub(crate) use task::Fragment;
 
-use crate::backend::created_dirs::{self, CreatedDirs};
+use crate::backend::created_dirs::CreatedDirs;
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{
@@ -106,6 +109,7 @@ use crate::decide::Outcome;
 use crate::error::{Error, Reason, Result};
 use crate::manager::log_tail::with_log;
 use crate::manager::{Budget, Installed, LogTail, RunInFlight, State, Status, Step, flow};
+use crate::message::{Label, Message, notice};
 use crate::spec::{AccountId, DaemonKind, DaemonSpec, Id, User};
 
 /// Where systemd looks for system unit files. Never overridden — the integration tests run for real
@@ -229,7 +233,7 @@ impl Backend for Systemd {
         // with a run in flight stays: systemd adopts the run under the new definition.
         let over_job = snapshot.is_some_and(|old| old.service_text().is_some());
         if let Some(uncleared) = self.release_standin(spec.common().id.as_str(), over_job, reservation)? {
-            created_dirs::report(format_args!("{}", uncleared.report()));
+            notice(&Message::new(Label::Warning, |sink| uncleared.write_report(sink)));
         }
         match outcome {
             Outcome::Create => self.create_units(spec.common().id.as_str(), definition, reservation),
@@ -409,7 +413,7 @@ impl Backend for Systemd {
     }
 
     /// See [`Systemd::begin_run`], which is the journal-less host's stated contract too.
-    fn begin_run(&self, snapshot: Fragment, reservation: &mut Held, _notes: &mut dyn std::io::Write) -> Result<Run> {
+    fn begin_run(&self, snapshot: Fragment, reservation: &mut Held) -> Result<Run> {
         Systemd::begin_run(self, snapshot, reservation)
     }
 }

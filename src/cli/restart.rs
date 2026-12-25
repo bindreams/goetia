@@ -17,6 +17,7 @@ use std::time::Duration;
 use clap::Args as ClapArgs;
 
 use super::ExitCode;
+use super::messages::Verb;
 use super::support::{WordedVerbCall, run_worded_verb};
 use super::wait::{self, WaitArgs};
 use crate::error::{Error, EscapedStream, Result};
@@ -42,12 +43,12 @@ pub(crate) fn run(
 ) -> ExitCode {
     run_worded_verb(
         WordedVerbCall {
-            subcommand: "daemon restart",
+            verb: Verb::Restart,
             ids: &args.ids,
             get_manager,
             is_elevated,
             // With no flag both legs wait, so the word follows the flag.
-            verb: &|mgr, id| {
+            act: &|mgr, id| {
                 let given = args.wait.given();
                 restart(mgr, id, given)?;
                 Ok(wait::reported(

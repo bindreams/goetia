@@ -4,7 +4,7 @@ use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
 use super::Error;
-use super::report::{Pieces, Sink, write_chain, write_remedies};
+use super::report::{Pieces, Sink, write_report};
 
 /// Why goetia says what it does about an id it cannot use or classify: a refused install, or a
 /// `list` entry. It is cheap to clone, and two reasons are equal when they read the same.
@@ -60,7 +60,7 @@ impl Reason {
 
 impl fmt::Display for Reason {
     /// As [`Error::report`] prints an error: the control and direction characters of every part
-    /// are written as `\u{XXXX}`. An [`Around`](Reason::Around) error's remedies print after
+    /// are written as `\u{XXXX}`. An [`Around`](Reason::Around) error's hints print after
     /// `after`, as `report` prints them after a chain.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write_to(&mut Sink::new(f, true))
@@ -77,17 +77,15 @@ impl Reason {
     /// `Display`, written into `out`, which decides how it is escaped: a caller writes what follows
     /// into the same sink.
     pub(crate) fn write_to(&self, out: &mut Sink) -> fmt::Result {
-        let mut remedies = Vec::new();
         match self {
-            Reason::Said(text) => out.write_str(text)?,
-            Reason::Failed(error) => write_chain(error.as_ref(), out, &mut remedies)?,
+            Reason::Said(text) => out.write_str(text),
+            Reason::Failed(error) => write_report(error, out),
             Reason::Around { before, error, after } => Pieces::new()
                 .text(before.as_str())
                 .cause(error.as_ref())
                 .text(after.as_str())
-                .write(out, &mut remedies)?,
+                .write_to(out),
         }
-        write_remedies(out, &remedies)
     }
 
     /// This reason said after `installed but unusable: `: what `list` and `status` say of an

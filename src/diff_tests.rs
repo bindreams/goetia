@@ -36,7 +36,7 @@ fn spec_fixture() -> DaemonSpec {
 
 #[skuld::test]
 fn artifact_diff_shows_a_hand_edit_the_spec_cannot_express() {
-    let was = "\
+    let generated = "\
 [Unit]
 Description=frpc
 
@@ -50,7 +50,7 @@ WantedBy=multi-user.target
     // A hand-added `MemoryMax=8G` is not expressible in `DaemonSpec` at
     // all, so a spec-level diff would render this pair as identical — the
     // one outcome `artifact_diff` exists to avoid.
-    let now = "\
+    let installed = "\
 [Unit]
 Description=frpc
 
@@ -63,7 +63,7 @@ MemoryMax=8G
 WantedBy=multi-user.target
 ";
 
-    let diff = artifact_diff(was, now);
+    let diff = artifact_diff(generated, installed);
 
     assert!(
         diff.contains("+MemoryMax=8G"),

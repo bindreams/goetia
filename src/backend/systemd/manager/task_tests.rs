@@ -2391,9 +2391,8 @@ fn no_timer_is_not_enabled_and_has_no_next_run() {
     assert_eq!(systemctl.calls().len(), 1, "{:?}", systemctl.calls());
 }
 
-/// A journal that cannot be read is the error: a status that said "never run" would be made up.
-#[skuld::test]
-fn a_task_status_with_an_unreadable_journal_is_the_error() {
+/// The error of a `status` of the task `x` whose journal cannot be read.
+pub(crate) fn unreadable_last_run() -> Error {
     let spec = task_spec("x", "/bin/a", None);
     let mgr = manager(
         &Fake::new([show("inactive", 0)]),
@@ -2401,14 +2400,22 @@ fn a_task_status_with_an_unreadable_journal_is_the_error() {
         JournalFake::unreadable(),
     );
 
-    let e = mgr
-        .status_of(&job_alone(&spec))
-        .expect_err("the journal cannot be read");
+    mgr.status_of(&job_alone(&spec))
+        .expect_err("the journal cannot be read")
+}
+
+/// A journal that cannot be read is the error: a status that said "never run" would be made up.
+#[skuld::test]
+fn a_task_status_with_an_unreadable_journal_is_the_error() {
+    let e = unreadable_last_run();
 
     let report = e.report().to_string();
     assert!(report.contains("no journal"), "{e}");
     assert!(
-        report.contains("run as root or a member of `systemd-journal`"),
+        report.starts_with(
+            "could not read the last run of `x` from the system journal (run as root or a member of \
+             `systemd-journal`): "
+        ),
         "{report}"
     );
 }
