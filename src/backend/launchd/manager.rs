@@ -778,11 +778,12 @@ impl Printed {
 }
 
 /// How [`Launchctl::load_job`] left the job loaded.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum LoadOutcome {
     /// By a `bootstrap` it sent, or by another program's that came first and made launchd refuse it.
     Loaded,
-    AlreadyLoaded,
+    /// The job was loaded at the read that looked, which showed this.
+    AlreadyLoaded(PrintedJob),
 }
 
 /// What [`Launchctl::wait_print`] waits for.
@@ -1219,7 +1220,8 @@ impl Launchctl {
     /// a task do first. A job being torn down (after a `stop` that timed out, or another program's
     /// `launchctl bootout`) answers for the label and would pass for a loaded job, so `bootstrap` would
     /// be skipped and the job gone once it exits: it is waited out, then loaded. That wait is part of
-    /// sending the request, so it is under no budget. A read that fails, of either, is made once more.
+    /// sending the request, so it is under no budget. A read that fails, of either, is made once more. What the read
+    /// showed of a job that is loaded is handed back, for the caller to decide from.
     ///
     /// Draws a kept call's files (the read and the wait share them), the `bootstrap`, and, where that is
     /// refused, one more kept call's.
@@ -1244,7 +1246,7 @@ impl Launchctl {
             PrintedJob::TearingDown => {
                 wait(Until::Unloaded)?;
             }
-            _ => return Ok(LoadOutcome::AlreadyLoaded),
+            loaded => return Ok(LoadOutcome::AlreadyLoaded(loaded)),
         }
         self.load(id, path, reservation)?;
         Ok(LoadOutcome::Loaded)
@@ -1361,9 +1363,9 @@ const SERVICE_INSTALL_CALLS: usize = SERVICE_INSTALL_REQUESTS + 2 + 1;
 /// `bootstrap`s. A `Create` is shorter: the same two reads, and the two `bootout`s with their waits.
 const TASK_INSTALL_CALLS: usize = 2 + (1 + 1) + 1 + (1 + 1) + 2;
 const INSTALL_CALLS: usize = max(SERVICE_INSTALL_CALLS, TASK_INSTALL_CALLS);
-/// The same `start`: the load's read; a read, and the wait where it does not decide; the reload (the `bootout` and
-/// its wait, the `bootstrap`, one more read); a read and a wait again; the `kickstart`, and the wait after it.
-const SERVICE_START_CALLS: usize = 1 + (1 + 1) + 4 + (1 + 1) + (1 + 1);
+/// The same `start`: the read that finds it loaded, and the wait where that does not decide; the reload (the `bootout`
+/// and its wait, the `bootstrap`, one more read); a read and a wait again; the `kickstart`, and the wait after it.
+const SERVICE_START_CALLS: usize = 1 + 1 + 4 + (1 + 1) + (1 + 1);
 /// The first pass of a task's `run`: the load (a kept read and wait, the `bootstrap`, one more read), the
 /// `debug`, the `kickstart -p`, the `procinfo`, and the `SIGCONT`.
 const RUN_FIRST_PASS_CALLS: usize = 3 + 1 + 1 + 1 + 1;

@@ -84,21 +84,20 @@ fn unconfirmed(id: &Id, doubt: StartDoubt) -> Error {
 impl Start<'_> {
     fn run(&self, reservation: &mut Reservation) -> Result<StartVerdict> {
         let id = self.id.as_str();
-        let mut asked = match self.launchctl.load_job(id, self.path, reservation)? {
-            LoadOutcome::Loaded => LastRequest::Load,
-            LoadOutcome::AlreadyLoaded => LastRequest::Nothing { past: None },
+        let (mut asked, job) = match self.launchctl.load_job(id, self.path, reservation)? {
+            LoadOutcome::Loaded => (LastRequest::Load, self.first_read(reservation)?),
+            LoadOutcome::AlreadyLoaded(job) => {
+                let past = job.past().and_then(|past| past.launches);
+                (LastRequest::Nothing { past }, job)
+            }
         };
-        let job = self.first_read(asked, reservation)?;
-        if let LastRequest::Nothing { past } = &mut asked {
-            *past = job.past().and_then(|past| past.launches);
-        }
         let mut step = self.first_step(job, asked);
         loop {
             step = match step {
                 StartStep::Reload => {
                     self.launchctl.reload(id, self.path, reservation)?;
                     asked = LastRequest::Load;
-                    let job = self.first_read(asked, reservation)?;
+                    let job = self.first_read(reservation)?;
                     self.first_step(job, asked)
                 }
                 StartStep::Kick(evidence) => {
@@ -118,10 +117,10 @@ impl Start<'_> {
         }
     }
 
-    /// The first read after a load, or of a job found loaded. It decides what to send, so it is under no deadline.
-    fn first_read(&self, asked: LastRequest, reservation: &mut Reservation) -> Result<PrintedJob> {
+    /// The first read after a load. It decides what to send, so it is under no deadline.
+    fn first_read(&self, reservation: &mut Reservation) -> Result<PrintedJob> {
         let unbounded = Budget::Unbounded.start();
-        Ok(never_expires(self.read(unbounded, Until::Answered, asked, reservation)?).job())
+        Ok(never_expires(self.read(unbounded, Until::Answered, LastRequest::Load, reservation)?).job())
     }
 
     fn first_step(&self, job: PrintedJob, asked: LastRequest) -> StartStep {

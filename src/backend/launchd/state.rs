@@ -413,10 +413,8 @@ pub(crate) fn request_step(job: PrintedJob, asked: LastRequest, restart: Restart
     let evidence = evidence_after(&job);
     match (asked, job) {
         (LastRequest::Kickstart, _) | (_, PrintedJob::Running | PrintedJob::Launching { .. }) => Done(Requested),
-        (LastRequest::Nothing { .. }, PrintedJob::TearingDown | PrintedJob::Absent | PrintedJob::HeldBack { .. }) => {
-            Reload
-        }
-        (LastRequest::Load, PrintedJob::TearingDown) => Done(Unloaded),
+        (_, PrintedJob::TearingDown) | (LastRequest::Nothing { .. }, PrintedJob::Absent) => Done(Unloaded),
+        (LastRequest::Nothing { .. }, PrintedJob::HeldBack { .. }) => Reload,
         (LastRequest::Load, PrintedJob::HeldBack { .. }) => Done(Requested),
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart != Restart::Never => Done(Requested),
         (_, PrintedJob::NoProcess { .. } | PrintedJob::Absent) => Kick(evidence),

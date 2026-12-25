@@ -863,8 +863,8 @@ fn a_start_that_does_not_wait_decides_from_what_print_shows() {
     let cases = [
         (Running, nothing, any, requested()),
         (Launching { past }, nothing, any, requested()),
-        (TearingDown, nothing, any, Reload),
-        (Absent, nothing, any, Reload),
+        (TearingDown, nothing, any, unloaded()),
+        (Absent, nothing, any, unloaded()),
         (held_back(), nothing, any, Reload),
         (stopped(true), nothing, any, Kick(Evidence::QueuedOrRunning)),
         (stopped(false), nothing, any, Kick(Evidence::Queued)),

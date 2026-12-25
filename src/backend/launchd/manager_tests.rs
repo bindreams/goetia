@@ -911,12 +911,12 @@ pub(super) fn reserved(steps: &[Step]) -> Reservation {
 fn a_reservation_holds_what_its_steps_count() {
     let cases: [(&[Step], (usize, usize)); 7] = [
         (&[Step::Install], (4, 18)),
-        (&[Step::Start], (4, 22)),
+        (&[Step::Start], (4, 20)),
         (&[Step::Stop], (1, 4)),
         (&[Step::Kill], (0, 6)),
         (&[Step::Uninstall], (2, 16)),
-        (&[Step::RequestStartAfterStop], (4, 22)),
-        (&[Step::Stop, Step::Start], (5, 26)),
+        (&[Step::RequestStartAfterStop], (4, 20)),
+        (&[Step::Stop, Step::Start], (5, 24)),
     ];
     for (steps, held) in cases {
         assert_eq!(bounded::test_hook::left(&reserved(steps)), held, "{steps:?}");
@@ -992,7 +992,7 @@ fn drawings() -> [Drawing; 5] {
             restart: Restart::Never,
             plist: marked_plist_restarting,
             calls: |_| fixed(&START_NOT_WAITING),
-            drew: (3, 7),
+            drew: (3, 6),
             run: |mgr, plist, reservation| Backend::request_start_after_stop(mgr, plist, reservation),
         },
         Drawing {
@@ -1301,7 +1301,6 @@ pub(super) const GONE: (&str, Answer) = ("print", NOT_LOADED);
 /// exec, which is waited on until the job has no process; the reload; the same of a launch that another program
 /// asked for; and the `kickstart`, with the wait after it. The reload's `bootstrap` is refused, and the job is loaded.
 const START_LONGEST: [(&str, Answer); SERVICE_START_CALLS] = [
-    ("print", DONE),
     ("print", LAUNCHING),
     ("print", NOT_RUNNING),
     ("bootout", DONE),
@@ -1315,8 +1314,7 @@ const START_LONGEST: [(&str, Answer); SERVICE_START_CALLS] = [
 ];
 
 /// `request_start_after_stop`'s longest path, for a `never` job: one found held back, and loaded again.
-const START_NOT_WAITING: [(&str, Answer); 7] = [
-    ("print", BOXED),
+const START_NOT_WAITING: [(&str, Answer); 6] = [
     ("print", BOXED),
     ("bootout", DONE),
     GONE,
