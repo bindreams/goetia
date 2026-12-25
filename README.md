@@ -1892,12 +1892,24 @@ task](#stopping-and-killing-a-task)):
   `--no-timeout`, and for `uninstall`, the wait has no bound.
 - `daemon install` of a new daemon whose label a loaded job already holds boots
   that job out and waits, without bound, until it is gone.
-- A start (`daemon start`, `restart`, `install --start`) that finds the job
-  still going away waits, without bound, until it is gone, then loads it. This
-  wait counts against `--timeout`.
-- For `restart: always`, a start that does not find the daemon running boots
-  it out, waits without bound until it is gone, and loads it again, except
-  under `--timeout 0`.
+- A start (`daemon start`, `restart`, `install --start`) that at its first look
+  finds the job still going away waits, without bound, until it is gone, then
+  loads it. This wait counts against `--timeout`.
+- A start that finds the job stopped, or held back because launchd could not run
+  its program or find its account at the last try, boots it out, waits without
+  bound until it is gone, and loads it again, so that what launchd records from
+  then on is this start's. If loading it again fails, the error says that the
+  daemon may not be loaded. Under `--timeout 0`, the start does this only for a
+  job that is held back.
+- A `start` of a daemon that is waiting out its `restart-delay` waits for launchd
+  to run it, and exits `4` if `--timeout` ends first. `goetia daemon restart` runs
+  it at once. Use it in place of the waiting `start`, not beside it: a `start` that
+  is still waiting may miss that launch, and wait on or run the daemon once more. If
+  the daemon is stopped while a `start` waits for launchd to run it, the `start`
+  exits `4` and does not start it.
+- If the missing program or account was put in place just before the `start`,
+  launchd may start the daemon by itself at that moment. The `start` then stops
+  that run and starts it again.
 
 These waits normally end within the job's `ExitTimeOut`, after which launchd
 kills it. A wait with no bound can last forever if the job's process never
@@ -2180,8 +2192,18 @@ confirms differs:
   did run, the shim reports running first, so `start` succeeds if it sees that.
   For a `protocol: native` daemon, which speaks to SCM itself, a
   service that stops before it reports running is a failed start.
-- **launchd** sits between the two: the pid `launchctl kickstart -p` reports
-  is launchd's own fork, taken before the user process reaches its `exec`.
+- **launchd** confirms the `exec` too, in its record of the launch
+  (`launchctl print`). A program that is missing or not executable, or an
+  account that does not exist, is a failed start (exit `1`) under every
+  `restart:` policy. A program that runs and then exits at once is a successful
+  start, whatever its exit code or signal, except for exit code 78. launchd
+  leaves 78 when it cannot run the program because the interpreter of a `#!`
+  script or the `cwd` is missing, and a program can exit with 78 too. So a start
+  whose launch ends with 78 is unconfirmed (exit `4`), and the error names the
+  code. A program that stops because a library is missing did start. If launchd
+  gives any other reason in place of a code or a signal, that does not tell
+  whether the program ran: the start is unconfirmed (exit `4`), and the error
+  names the reason.
 
 ### When a start fails
 
@@ -2205,7 +2227,7 @@ last lines of the journal for sample.service since the start:
 | Windows, `protocol: plain`             | The `logs:` file, where `goetia-shim` writes why it could not run the command, and `%ProgramData%\Goetia\logs\<id>.log` if it gained lines too. |
 | Windows, `protocol: plain`, no `logs:` | `%ProgramData%\Goetia\logs\<id>.log`.                                                                                                           |
 | Windows, `protocol: native`            | None: goetia keeps no log of the service, and says so.                                                                                          |
-| launchd                                | None.                                                                                                                                           |
+| launchd                                | None: the program did not run, so it wrote nothing. The error gives launchd's own account.                                                      |
 
 At most 10 lines of each log are shown, and at most 4096 bytes of each line. A
 log that gained nothing, that was emptied or replaced, or that goetia cannot
@@ -2239,6 +2261,12 @@ On Windows, a service whose metadata goetia cannot read is shown with its
 When a unit that a drop-in names in `Requires=` fails, systemd drops the start.
 The daemon may be running all the same, so the error is `systemctl`'s own
 message, with exit code `1` and no log.
+
+On macOS launchd does not try a daemon again when `chmod +x` makes its program
+executable. Start the daemon again after that.
+
+On macOS an unconfirmed start (see [What returning
+means](#what-returning-means)) shows no log.
 
 No log is shown with `--timeout 0`, which does not wait to see the start fail,
 or when [the wait runs out](#when-the-wait-runs-out). On Windows none is shown
@@ -2521,16 +2549,16 @@ Two rules come before the numbers:
    `grep` has distinguished "no match" from "could not read the file" since
    v7 Unix.
 
-| Code         | Name          | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Anchored to                                                                                               |
-| ------------ | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `0`          | success       | The state is as asked, or the question was fully answered.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | —                                                                                                         |
-| `1`          | error         | An operation was attempted and failed, or was refused outright. `kill` of a daemon with no process is this: nothing was killed.                                                                                                                                                                                                                                                                                                                                                                                                                                       | —                                                                                                         |
-| `2`          | usage         | The command line was rejected before anything ran — by clap, or by one of `dispatch`'s refusals (`--json` on a subcommand that does not implement it; a wait flag on an `install` with no `--start`).                                                                                                                                                                                                                                                                                                                                                                 | clap's own default: the same code bash and argparse use for "the parser, not the program, rejected this". |
-| `3`          | drift         | A determinate "installed state differs from the manifest" answer. Only `diff` returns it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Nothing; app-specific.                                                                                    |
-| `4`          | indeterminate | A question goetia could not answer about an id: its state, whether it is occupied at all, or the outcome of a request goetia did not wait out — it stopped waiting, never waited, or lost track of it — or whether a request reached the manager at all, when goetia lost the tool carrying it after it may have started; or whether a start the manager accepted took effect, when its state then read back as not established; or, on launchd, which definition a job loaded during `install` holds, or what took a plist's place after `install` booted out a job. | The LSB init-script convention's "service status unknown".                                                |
-| `5`          | conflict      | An installed artifact was modified outside goetia and `--force` was not given. See below: `--force` is not always the remedy.                                                                                                                                                                                                                                                                                                                                                                                                                                         | Nothing; app-specific — which is why `5` is the code that moved rather than usage errors.                 |
-| `0xC000013A` | interrupted   | Windows only: a person pressed Ctrl+C at a password prompt, and the command stopped. cmd shows it as `-1073741510`.                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `STATUS_CONTROL_C_EXIT`, the exit code of a console process ended by Ctrl+C.                              |
-| `run`        | the run's own | `daemon run` of a task, once the run has ended: the program's exit code, or `128` plus the signal that ended it. A program's `1` and `4` and goetia's own are indistinguishable. When goetia could not run the task, or could not tell how the run ended, it exits `1` or `4` as above. Outside the precedence below.                                                                                                                                                                                                                                                 | The program's own status.                                                                                 |
+| Code         | Name          | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Anchored to                                                                                               |
+| ------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `0`          | success       | The state is as asked, or the question was fully answered.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | —                                                                                                         |
+| `1`          | error         | An operation was attempted and failed, or was refused outright. `kill` of a daemon with no process is this: nothing was killed.                                                                                                                                                                                                                                                                                                                                                                                                                  | —                                                                                                         |
+| `2`          | usage         | The command line was rejected before anything ran — by clap, or by one of `dispatch`'s refusals (`--json` on a subcommand that does not implement it; a wait flag on an `install` with no `--start`).                                                                                                                                                                                                                                                                                                                                            | clap's own default: the same code bash and argparse use for "the parser, not the program, rejected this". |
+| `3`          | drift         | A determinate "installed state differs from the manifest" answer. Only `diff` returns it.                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Nothing; app-specific.                                                                                    |
+| `4`          | indeterminate | A question goetia could not answer about an id: its state, whether it is occupied at all, or the outcome of a request goetia did not wait out — it stopped waiting, never waited, or lost track of it — or whether a request reached the manager at all, when goetia lost the tool carrying it after it may have started; or whether a start took effect, when its state then read back as not established; or, on launchd, which definition a job loaded during `install` holds, or what took a plist's place after `install` booted out a job. | The LSB init-script convention's "service status unknown".                                                |
+| `5`          | conflict      | An installed artifact was modified outside goetia and `--force` was not given. See below: `--force` is not always the remedy.                                                                                                                                                                                                                                                                                                                                                                                                                    | Nothing; app-specific — which is why `5` is the code that moved rather than usage errors.                 |
+| `0xC000013A` | interrupted   | Windows only: a person pressed Ctrl+C at a password prompt, and the command stopped. cmd shows it as `-1073741510`.                                                                                                                                                                                                                                                                                                                                                                                                                              | `STATUS_CONTROL_C_EXIT`, the exit code of a console process ended by Ctrl+C.                              |
+| `run`        | the run's own | `daemon run` of a task, once the run has ended: the program's exit code, or `128` plus the signal that ended it. A program's `1` and `4` and goetia's own are indistinguishable. When goetia could not run the task, or could not tell how the run ended, it exits `1` or `4` as above. Outside the precedence below.                                                                                                                                                                                                                            | The program's own status.                                                                                 |
 
 `2` and `4` are the two that must not be renumbered for tidiness: both are
 tied to a convention outside goetia.

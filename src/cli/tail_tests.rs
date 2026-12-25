@@ -71,6 +71,7 @@ fn a_log_emptied_during_the_start_is_said_to_be() {
 #[skuld::test]
 fn a_place_with_no_log_and_one_that_cannot_be_read_are_one_line_each() {
     let no_log = Excerpt::NoLog(NoLog::NativeService { id: "x".to_string() });
+    let no_program = Excerpt::NoLog(NoLog::BeforeProgram);
     let unread = Excerpt::Unread {
         place: LogPlace::File(path()),
         error: Box::new(Error::RawOs {
@@ -78,8 +79,9 @@ fn a_place_with_no_log_and_one_that_cannot_be_read_are_one_line_each() {
         }),
     };
     assert_eq!(
-        printed(Styling::Plain, vec![no_log, unread]),
-        "goetia keeps no log of `x`\n/var/log/x.log could not be read: denied\n"
+        printed(Styling::Plain, vec![no_log, no_program, unread]),
+        "goetia keeps no log of `x`\nlaunchd keeps no output of a launch whose program did not run\n\
+         /var/log/x.log could not be read: denied\n"
     );
 }
 

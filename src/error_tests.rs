@@ -5,8 +5,8 @@ use std::time::Duration;
 use std::error::Error as _;
 
 use super::{
-    BoxError, Error, FolderRole, KillProgress, LogRefusal, Occupant, OwnFolderKind, PromptAbsence, PutBackFound,
-    RunReading, SharedError, StartAccount, VersionReading,
+    BoxError, Error, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant, OwnFolderKind, PromptAbsence,
+    PutBackFound, RunReading, SharedError, StartAccount, StartDoubt, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::manager::LogTail;
@@ -58,7 +58,10 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             path: PathBuf::new(),
             found: Occupant::File,
         },
-        Error::StartUnconfirmed { id: id() },
+        Error::StartUnconfirmed {
+            id: id(),
+            doubt: StartDoubt::NoState,
+        },
         Error::StopUnconfirmed {
             id: id(),
             shown: String::new(),
@@ -175,7 +178,9 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
         },
         Error::NotStarted {
             id: id(),
-            account: StartAccount::NoProcess { keep_alive: false },
+            account: StartAccount::Launch(LaunchEnd::CannotExecute {
+                path: PathBuf::from("/opt/x"),
+            }),
         },
         Error::LoadedJob {
             id: id(),
@@ -976,26 +981,29 @@ fn report_of_an_ambiguous_install() {
 }
 
 #[skuld::test]
-fn report_of_a_start_that_left_no_process() {
-    assert_eq!(
-        Error::NotStarted {
+fn report_of_a_launch_that_never_ran_its_program() {
+    let cases = [
+        (
+            LaunchEnd::CannotExecute {
+                path: PathBuf::from("/opt/x"),
+            },
+            "launchd cannot run /opt/x: it is missing or not executable",
+        ),
+        (
+            LaunchEnd::NoAccount {
+                name: "frp".to_string(),
+            },
+            "the account `frp` does not exist",
+        ),
+    ];
+    for (end, said) in cases {
+        let failed = Error::NotStarted {
             id: id(),
-            account: StartAccount::NoProcess { keep_alive: false },
-        }
-        .report()
-        .to_string(),
-        "`x` did not start: the manager accepted the start, but no process is running"
-    );
-    assert_eq!(
-        Error::NotStarted {
-            id: id(),
-            account: StartAccount::NoProcess { keep_alive: true },
-        }
-        .report()
-        .to_string(),
-        "`x` did not start: the manager accepted the start, but no process is running, and `restart: always` means \
-         it should have one"
-    );
+            account: StartAccount::Launch(end),
+        };
+        assert_eq!(failed.report().to_string(), format!("`x` did not start: {said}"));
+        assert!(!failed.is_indeterminate());
+    }
 }
 
 /// systemd may be trying again by now, or have left a process behind: goetia adds no claim to the manager's words.
@@ -1048,8 +1056,57 @@ fn a_log_tail_changes_nothing_of_the_failure_it_is_added_to() {
 #[skuld::test]
 fn report_of_a_start_whose_state_is_not_established() {
     assert_eq!(
-        Error::StartUnconfirmed { id: id() }.report().to_string(),
-        "`x` may not have started: the manager accepted the start, but its state is not established"
+        Error::StartUnconfirmed {
+            id: id(),
+            doubt: StartDoubt::NoState
+        }
+        .report()
+        .to_string(),
+        "`x` may not have started: its state is not established"
+    );
+    assert_eq!(
+        Error::StartUnconfirmed {
+            id: id(),
+            doubt: StartDoubt::Unloaded
+        }
+        .report()
+        .to_string(),
+        "`x` may not have started: it was unloaded from launchd during the start, by a `goetia daemon stop` for example"
+    );
+    for (doubt, said) in [
+        (
+            StartDoubt::OtherEnd("OS_REASON_CODESIGNING".to_string()),
+            "launchd says its launch ended with `OS_REASON_CODESIGNING`, which does not tell whether the program ran",
+        ),
+        (
+            StartDoubt::HeldBack,
+            "launchd holds it back, for a reason goetia does not know",
+        ),
+    ] {
+        let open = Error::StartUnconfirmed { id: id(), doubt };
+        assert_eq!(open.report().to_string(), format!("`x` may not have started: {said}"));
+        assert!(open.is_indeterminate());
+    }
+    let cannot_tell = Error::StartUnconfirmed {
+        id: id(),
+        doubt: StartDoubt::ExitCode78,
+    };
+    let unreadable = Error::StartUnconfirmed {
+        id: id(),
+        doubt: StartDoubt::Unreadable(Box::new(Error::RawOs {
+            os: std::io::Error::from_raw_os_error(2),
+        })),
+    };
+    let report = unreadable.report().to_string();
+    assert!(
+        report.starts_with("`x` may not have started: its state cannot be read: "),
+        "{report}"
+    );
+    assert!(unreadable.is_indeterminate());
+    assert_eq!(
+        cannot_tell.report().to_string(),
+        "`x` may not have started: its launch ended with exit code 78, which launchd also leaves when it cannot run \
+         the program (a missing interpreter or `cwd`)"
     );
 }
 

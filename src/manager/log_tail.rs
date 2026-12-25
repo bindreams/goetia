@@ -48,6 +48,8 @@ pub enum LogPlace {
 pub enum NoLog {
     /// The Windows service `id` is `protocol: native`: goetia is not between it and SCM.
     NativeService { id: String },
+    /// launchd did not run the daemon's program, so there is no output to show.
+    BeforeProgram,
 }
 
 /// A line of a log, without its line end.
