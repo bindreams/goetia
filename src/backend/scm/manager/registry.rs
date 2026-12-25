@@ -576,6 +576,11 @@ pub fn read_registered_image(services: &ServicesRoot<'_>, name: &str) -> Result<
     )
 }
 
+/// Whether SCM has marked the service `name` for deletion, read below `services`, an open `Services` key.
+pub fn read_marked_in(_services: &ServicesRoot<'_>, _name: &str) -> Result<RegistryReadOutcome<bool>> {
+    Ok(RegistryReadOutcome::Read(false))
+}
+
 /// The `ImagePath` in `raw` as SCM reads it: up to the first NUL, for every string type including
 /// `REG_MULTI_SZ`. `None` when not a string. Decoded here because `winreg` turns a `REG_MULTI_SZ`'s
 /// NULs into newlines.

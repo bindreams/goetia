@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
+use goetia::error::{Error, RecordHolder};
 use goetia::manager::conformance;
 use goetia::manager::{Budget, Installed, RunInFlight, ServiceManager as _, State};
 use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, Protocol, Restart, ServiceFields, ServiceSpec, User};
@@ -25,6 +26,7 @@ use crate::support::registry::{
     create_parameters_key, parameters_key, service_key, try_parameters_key, try_service_key,
 };
 use crate::support::{self, ConnectBack, Group, ScratchKey, ServiceGuard, scm_group};
+use crate::tasks::task_as;
 
 /// Held by every test that denies an elevated reader something under
 /// `HKLM\SYSTEM\CurrentControlSet\Services` (the `Parameters` key or a service object), by every
@@ -452,6 +454,72 @@ fn uninstall_then_immediate_reinstall_succeeds(#[fixture(scm_group)] _group: &Gr
 
     let outcome = mgr.install(&spec, false).expect("immediate reinstall");
     assert!(matches!(outcome, Outcome::Create), "{outcome:?}");
+}
+
+/// A handle in another program keeps the record of an uninstalled service, and until it closes SCM answers every read of
+/// it as for an installed one. An install of the id, as the same service or as a task, still has everything to make.
+#[skuld::test]
+fn an_uninstalled_service_that_a_handle_keeps_is_not_installed_for_an_install(#[fixture(scm_group)] _group: &Group) {
+    let mgr = Scm::new();
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let spec = install_native(&mgr, &id);
+    let kept = WinServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .expect("connect to SCM")
+        .open_service(&id, ServiceAccess::QUERY_STATUS)
+        .expect("open the service as another program would");
+    mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
+    kept.query_status().expect("the handle keeps the record");
+
+    let service = mgr.preview_install(&spec).expect("preview the service");
+    let task = mgr
+        .preview_install(&task_as(&spec.common().id, User::Root, None))
+        .expect("preview a task of the id");
+    drop(kept);
+    let installed = mgr.install(&spec, false).expect("install once the handle is closed");
+
+    assert!(matches!(service, Outcome::Create), "{service:?}");
+    assert!(matches!(task, Outcome::Create), "{task:?}");
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+    let again = mgr.preview_install(&spec).expect("preview what is installed now");
+    assert!(matches!(again, Outcome::UpToDate), "{again:?}");
+}
+
+/// A service another program deleted while it runs keeps running, so there is no installing over it until it stops.
+#[skuld::test]
+fn an_install_over_a_running_service_marked_for_deletion_is_refused_until_it_stops(
+    #[fixture(scm_group)] _group: &Group,
+) {
+    let mgr = Scm::new();
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let (started, stopped) = (ConnectBack::listen(), ConnectBack::listen());
+    let spec = reporting(&id, Restart::Never, &started, &stopped);
+    mgr.install(&spec, false).expect("install");
+    mgr.start(&spec.common().id, Budget::DEFAULT).expect("start");
+    started.accept("the fixture to report SERVICE_RUNNING");
+    support::cmd::run("sc.exe", &["delete", &id]).expect_ok();
+
+    let answers = [
+        ("install", mgr.install(&spec, false)),
+        ("install --force", mgr.install(&spec, true)),
+        ("diff", mgr.preview_install(&spec)),
+    ];
+
+    for (verb, answer) in answers {
+        assert!(
+            matches!(
+                &answer,
+                Err(Error::MarkedForDeletion { id: refused, kept_by: RecordHolder::Service }) if *refused == id
+            ),
+            "{verb}: {answer:?}"
+        );
+    }
+    // What the error says to do.
+    mgr.stop(&spec.common().id, Some(Budget::DEFAULT)).expect("stop");
+    stopped.accept("the fixture to handle SERVICE_CONTROL_STOP");
+    let installed = mgr.install(&spec, false).expect("re-run install");
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
 }
 
 // Step 4: uninstall reports a service that will not stop, leaves it disabled, and is re-runnable ======================

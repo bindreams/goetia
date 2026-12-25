@@ -114,6 +114,10 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             id: id(),
             old: crate::spec::DaemonKind::Task,
         },
+        Error::MarkedForDeletion {
+            id: id(),
+            kept_by: crate::error::RecordHolder::Handle,
+        },
         Error::AccountChangeRunning { id: id() },
         Error::AccountChangeHeld {
             id: id(),
@@ -2080,6 +2084,23 @@ fn error_messages_and_exit_class() {
             },
             "`nightly` is running as a task, and changing it to a service removes it first: run `goetia daemon stop \
              nightly`, then re-run install",
+            false,
+        ),
+        (
+            Error::MarkedForDeletion {
+                id: id(),
+                kept_by: crate::error::RecordHolder::Service,
+            },
+            "`nightly` is being deleted and goes once it stops: run `goetia daemon stop nightly`, then re-run install",
+            false,
+        ),
+        (
+            Error::MarkedForDeletion {
+                id: id(),
+                kept_by: crate::error::RecordHolder::Handle,
+            },
+            "`nightly` was deleted, but Windows keeps it until every program closes it, and one still had it open \
+             after 10s: close the Services console or any tool that watches services, then re-run install",
             false,
         ),
         (

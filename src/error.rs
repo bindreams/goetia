@@ -696,6 +696,12 @@ pub enum Error {
     #[error("{}", retype_running(id, *old))]
     RetypeRunning { id: String, old: crate::spec::DaemonKind },
 
+    /// `install` of an id whose Windows service was deleted, and whose record Windows still keeps: `kept_by` is what
+    /// keeps it. A service that has not stopped is refused at once; for a handle, `install` waited first. Determinate:
+    /// goetia registered no service, and the old one goes when what keeps it ends.
+    #[error("{}", marked_for_deletion(id, *kept_by))]
+    MarkedForDeletion { id: String, kept_by: RecordHolder },
+
     /// An install that changes the account a task runs as registers the task again (an update would
     /// leave it unreadable by the new account), which removes the old registration first, and so it
     /// refuses while a run of the task is alive (whether or not its records are held too). Determinate: the old
@@ -1066,6 +1072,7 @@ impl Error {
             | Error::AlreadyRunning { .. }
             | Error::StillRunning { .. }
             | Error::RetypeRunning { .. }
+            | Error::MarkedForDeletion { .. }
             | Error::AccountChangeRunning { .. }
             | Error::AccountChangeHeld { .. }
             | Error::RunRecordsHeld { .. }
@@ -1329,6 +1336,7 @@ impl Error {
             | Error::AlreadyRunning { .. }
             | Error::StillRunning { .. }
             | Error::RetypeRunning { .. }
+            | Error::MarkedForDeletion { .. }
             | Error::AccountChangeRunning { .. }
             | Error::AccountChangeHeld { .. }
             | Error::RunRecordsHeld { .. }
@@ -1999,6 +2007,30 @@ fn retype_running(id: &str, old: crate::spec::DaemonKind) -> String {
         "`{id}` is running as a {old}, and changing it to a {new} removes it first: run `goetia daemon stop {id}`, \
          then re-run install"
     )
+}
+
+/// What keeps the record of a deleted Windows service: see [`Error::MarkedForDeletion`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordHolder {
+    /// The service itself, which has not stopped.
+    Service,
+    /// A handle to the stopped service, open in some program for as long as `install` waited
+    /// ([`Budget::DEFAULT_WAIT`](crate::manager::Budget::DEFAULT_WAIT)).
+    Handle,
+}
+
+/// The message of [`Error::MarkedForDeletion`].
+fn marked_for_deletion(id: &str, kept_by: RecordHolder) -> String {
+    match kept_by {
+        RecordHolder::Service => format!(
+            "`{id}` is being deleted and goes once it stops: run `goetia daemon stop {id}`, then re-run install"
+        ),
+        RecordHolder::Handle => format!(
+            "`{id}` was deleted, but Windows keeps it until every program closes it, and one still had it open after \
+             {}: close the Services console or any tool that watches services, then re-run install",
+            humantime::format_duration(crate::manager::Budget::DEFAULT_WAIT)
+        ),
+    }
 }
 
 /// The message of [`Error::TaskContradiction`].

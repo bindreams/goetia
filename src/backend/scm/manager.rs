@@ -95,6 +95,7 @@
 //! Windows rejects a password outright for those accounts.
 
 pub(in crate::backend::scm) mod identity;
+mod marked;
 pub(in crate::backend::scm) mod registry;
 mod service_log;
 pub(crate) mod task;
