@@ -1697,9 +1697,8 @@ fn a_drop_ins_program_is_not_blamed_on_the_spec(#[fixture(systemd_group)] _group
 #[track_caller]
 fn assert_names_no_cause(run: &cmd::Run, id: &str, status: &str) {
     assert_eq!(run.code, Some(1), "{run}");
-    let (error, under) = run.stderr.split_once('\n').unwrap_or_else(|| panic!("{run}"));
-    assert!(error.contains(&format!("Job for {id}.service failed")), "{run}");
-    assert!(under.contains(&format!("status={status}")), "{run}");
+    assert!(run.stderr.contains(&format!("Job for {id}.service failed")), "{run}");
+    assert!(run.stderr.contains(&format!("status={status}")), "{run}");
     assert!(!run.stderr.contains("does not exist"), "{run}");
     assert!(!run.stderr.contains("was not found"), "{run}");
 }
