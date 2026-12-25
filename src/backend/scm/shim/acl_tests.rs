@@ -829,7 +829,7 @@ fn refused_by(chain: &[ObjectSecurity], daemon: Option<&Sid>) -> Unsafe {
 pub(in crate::backend::scm) mod windows {
     use super::system::{
         ObjectId, copy_sid, display_path, identity_of, is_unreadable, kernel_object_dacl, kernel_object_owner, parse,
-        read_chain, resolve_target,
+        read_chain, refuse_unknown, resolve_target,
     };
     use super::*;
     use crate::error::Error;
@@ -1286,7 +1286,15 @@ pub(in crate::backend::scm) mod windows {
         let acl = acl.as_mut_ptr().cast();
 
         // SAFETY: `owner` is a valid SID and `acl` a valid ACL, both live for the call.
-        let unreadable = unsafe { parse(owner.as_ptr() as _, acl, Path::new("f")) }.unwrap_err();
+        let unreadable = unsafe {
+            parse(
+                owner.as_ptr() as _,
+                acl,
+                Path::new("f"),
+                &mut refuse_unknown(Path::new("f")),
+            )
+        }
+        .unwrap_err();
 
         assert!(is_unreadable(&unreadable), "{unreadable:?}");
         assert!(!is_unreadable(&Error::os_at(
@@ -1304,7 +1312,15 @@ pub(in crate::backend::scm) mod windows {
         let mut acl = acl_with_entry(4, &owner);
         let acl = acl.as_mut_ptr().cast();
         // SAFETY: `owner` is a valid SID and `acl` a valid ACL, both live for the call.
-        let unreadable = unsafe { parse(owner.as_ptr() as _, acl, Path::new("f")) }.unwrap_err();
+        let unreadable = unsafe {
+            parse(
+                owner.as_ptr() as _,
+                acl,
+                Path::new("f"),
+                &mut refuse_unknown(Path::new("f")),
+            )
+        }
+        .unwrap_err();
         assert!(is_unreadable(&unreadable), "{unreadable:?}");
 
         let both = Error::Both {
@@ -1322,7 +1338,15 @@ pub(in crate::backend::scm) mod windows {
         let acl = acl.as_mut_ptr().cast();
 
         // SAFETY: as above.
-        let (found, dacl) = unsafe { parse(owner.as_ptr() as _, acl, Path::new("f")) }.unwrap();
+        let (found, dacl) = unsafe {
+            parse(
+                owner.as_ptr() as _,
+                acl,
+                Path::new("f"),
+                &mut refuse_unknown(Path::new("f")),
+            )
+        }
+        .unwrap();
 
         assert_eq!(found, owner);
         assert_eq!(dacl.unwrap().len(), 1);
@@ -1338,7 +1362,15 @@ pub(in crate::backend::scm) mod windows {
             let acl = acl.as_mut_ptr().cast();
 
             // SAFETY: as above.
-            let (_, dacl) = unsafe { parse(owner.as_ptr() as _, acl, Path::new("f")) }.unwrap();
+            let (_, dacl) = unsafe {
+                parse(
+                    owner.as_ptr() as _,
+                    acl,
+                    Path::new("f"),
+                    &mut refuse_unknown(Path::new("f")),
+                )
+            }
+            .unwrap();
 
             let ace = dacl.unwrap().remove(0);
             assert_eq!((ace.allow, ace.conditional), (allow, conditional), "type {ace_type}");
@@ -1370,7 +1402,15 @@ pub(in crate::backend::scm) mod windows {
 
         // SAFETY: `junk` is as long as its header counts (no sub-authorities) and live for the call;
         // a null DACL is allowed.
-        let unreadable = unsafe { parse(junk.as_ptr() as _, std::ptr::null_mut(), Path::new("f")) }.unwrap_err();
+        let unreadable = unsafe {
+            parse(
+                junk.as_ptr() as _,
+                std::ptr::null_mut(),
+                Path::new("f"),
+                &mut refuse_unknown(Path::new("f")),
+            )
+        }
+        .unwrap_err();
 
         assert!(is_unreadable(&unreadable), "{unreadable:?}");
     }

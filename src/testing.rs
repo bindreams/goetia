@@ -92,6 +92,7 @@ pub fn sid_for_account_name(account_name: &str) -> Result<Vec<u8>> {
 pub fn printed_statements(text: &str) -> Vec<&str> {
     text.lines()
         .filter_map(|line| line.strip_prefix(crate::message::INDENT))
+        .filter(|line| !line.starts_with(crate::error::LISTED_ITEM))
         .collect()
 }
 

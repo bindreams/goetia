@@ -1794,9 +1794,80 @@ reads Task Scheduler, not these), and a later run prunes the older records.
 the shim folder's permissions and `Goetia\logs` for SYSTEM and Administrators
 alone, and judges each with the shim folder's permission check. An `install` of a
 task also makes `Goetia\runs` with the shim folder's permissions; the permission
-check does not judge it, and it is held only to how `install` makes it. One of
-these that is there and is not as `install` makes it is refused, never repaired:
-delete it by hand and run `install` again.
+check does not judge it, and it is held only to how `install` makes it.
+
+### Refusal of goetia's own folders on Windows
+
+`install` refuses `%ProgramData%\Goetia`, `Goetia\logs` or `Goetia\runs` when it is there with
+another owner or other permissions than `install` gives it, and leaves that folder as it
+is (it may already have made a missing `Goetia\logs`). A
+`Goetia` made by goetia 0.4.0 or earlier is refused this way, because it inherits the
+permissions of `%ProgramData%`, which let every user add to it. The error names the
+folder, lists what differs (or says that goetia may not read the permissions), and ends
+with a command to paste into an elevated Command Prompt or PowerShell:
+
+```
+[ERROR] Failed to install `frpc`: refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gives the folder. What differs:
+    - inheritance is on: the folder takes permissions from the folder it is in; goetia turns that off
+    - should not be there: CREATOR OWNER allowed: full control (everything in it, not the folder itself)
+    - should not be there: BUILTIN\Users allowed: read and execute (this folder and everything in it)
+    - should not be there: BUILTIN\Users allowed: create files, create folders, write extended attributes, write attributes (this folder and the folders in it)
+    - missing: Everyone allowed: read and execute (this folder and everything in it)
+```
+
+The command gives the folder goetia's owner and permissions only where it is a `Goetia` as
+0.4.0 left it, with `logs` and `runs` as goetia makes them. Any other folder it moves aside. A
+`Goetia` made by goetia 0.3 or older is moved aside, because its `logs` lets every user add
+files.
+
+goetia does not notice one kind of planted folder. Every user may add folders to `%ProgramData%`. If another program left
+one there that Administrators own and every user may change, a user without administrator rights can rename it to `Goetia`
+while goetia has no such folder. `install` then either uses it or prints the command that gives it goetia's permissions,
+and that user may still be able to change what is in it. On a machine that other people use, look before the first
+`install`, and again after you have moved or deleted `Goetia`: if `%ProgramData%\Goetia` is there and goetia did not make
+it, rename it.
+
+#### The command gives the folder goetia's owner and permissions
+
+1. Make sure the folder has not been tampered with: it is a folder and not a link, and
+   it holds nothing you do not expect. An account that could change the folder may have
+   put something in it.
+2. Run the command. It makes Administrators the owner and replaces all of the folder's
+   permissions. The logs and run records in the folder stay.
+3. Look at the folder again, as in step 1: until the command was done, other accounts may
+   still have been able to change it.
+4. Run `install` again. It checks each folder in turn, so it may refuse the next one.
+
+goetia sees only the owner and permissions the folder has now. If another account made it and
+you have since changed its owner or permissions by hand, do not run the command: stop every
+daemon that goetia installed, rename the folder yourself, and run `goetia daemon install` for
+every daemon.
+
+#### The command moves the folder aside
+
+Windows checks access when a program opens something, not later, and the owner of a file can
+always change its permissions, so new permissions on the folder do not take back what another
+account already has there. `install` makes a new folder instead.
+
+1. Stop every daemon that goetia installed: Windows does not rename a folder while something
+   in it is open.
+2. Run the command. It renames the folder to `Goetia.old-<date>-<time>` (`logs` and `runs` in
+   the same way), in the folder it was in. Where Administrators have no rights on the folder,
+   the command first makes you its owner and gives Administrators full control. If the command
+   says that access is denied or that the folder is in use, a program still has something in it
+   open. End it, or restart the computer, stop the daemons again and run the command again.
+3. Run `goetia daemon install` for every daemon.
+
+The old logs and run records are in the renamed folder, which goetia never reads or deletes.
+Other accounts may still be able to read or change them: 0.3's logs are readable by every user.
+Make sure they have not been tampered with before you rely on them, and delete the folder when
+you no longer need it.
+
+A link or a file in the place of one of these folders is refused without a command,
+whatever its owner and permissions: delete the link or file itself, not what a link leads
+to, and `install` makes the folder. Then run `install` for every daemon again: the folder for a
+task's run records, and the access of a daemon's account to its default log, come only from the
+install of that daemon.
 
 ### Shipping the shim from a library
 
@@ -2155,13 +2226,6 @@ A directory on a volume that keeps no permissions (FAT) never passes. A director
 under `C:\` or `%ProgramData%` does not pass either: it inherits rights for other users. Changes made after
 `install` are not judged, except that the shim refuses a link at the log's name each time it opens the log. To
 use goetia's own log instead, remove `logs:`.
-
-A `%ProgramData%\Goetia` made by an earlier goetia inherits what
-`%ProgramData%` gives, so every user can add to it, and goetia refuses it, as it
-does a `Goetia\logs` that every user can read. To upgrade, stop the services and
-tasks an earlier goetia installed, delete `%ProgramData%\Goetia` (keep any log
-you want from `logs` first), and run `goetia daemon install` for each daemon
-again.
 
 `sc query` shows the difference between your command failing and the shim
 failing:
@@ -3067,7 +3131,7 @@ A test that only reads the host's service manager is ignored with its group, and
 A consented group also needs elevation (root, or an Administrator shell) and fails without it. On a
 machine you care about, in any shell, set the group switches to `0` and run everything else (drop
 `GOETIA_TEST_DEBUG_PRIVILEGE=0` where the token holds `SeDebugPrivilege`, and `GOETIA_TEST_ROOT_DIRS=0` where the
-process is elevated; see below):
+process is elevated; from an elevated shell on Windows, `GOETIA_TEST_OWN_FOLDERS=0` may be needed too; see below):
 
 ```sh
 GOETIA_TEST_SCM=0 GOETIA_TEST_SYSTEMD=0 GOETIA_TEST_LAUNCHD=0 GOETIA_TEST_DEBUG_PRIVILEGE=0 GOETIA_TEST_ROOT_DIRS=0 cargo nextest run
@@ -3083,6 +3147,10 @@ and give files to other uids), and on Windows the tests of the statements `insta
 folder need an elevated token (they make folders Administrators own). They change nothing outside their own
 temporary directory, so they too have a switch and no consent: `GOETIA_TEST_ROOT_DIRS` unset or `1` runs them, and
 they **fail** when the process is not elevated; `0` ignores them.
+
+On Windows, some tests take a folder they make for one that an account without administrator rights owns. For some
+elevated accounts Windows makes Administrators the owner of every new folder, and there these tests **fail**.
+`GOETIA_TEST_OWN_FOLDERS=0` ignores them. A shell that is not elevated always runs them.
 
 ## License
 

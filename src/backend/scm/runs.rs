@@ -40,8 +40,8 @@
 //! masks of `Descriptor::for_runs`. The account can make the directory a mount point, so the directory is
 //! reached only through [`Dir`] (see the note of its module); [`Runs::remove_all`] alone takes a link, and
 //! deletes it. Every file in the directory is made, opened and deleted relative to that handle, never by
-//! path. The permissions are written on every `ensure`, to the directory alone and never to what is in it,
-//! so a reinstall that changes the account can still write and prune what the old account wrote.
+//! path. The owner and the permissions are written on every `ensure`, to the directory alone and never to what
+//! is in it, so a reinstall that changes the account can still write and prune what the old account wrote.
 //!
 //! The folders above it are goetia's to make ([`Runs::ensure_roots`]): a standard user can create
 //! `%ProgramData%\Goetia` first, so one that exists must be one goetia could trust, and `runs` must
@@ -66,7 +66,9 @@ use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
 use self::files::DeleteOutcome;
 use super::dir::{Dir, ParentDir, SHARE_ALL};
-use super::folder::{FolderOutcome, FolderOwnership, Making, ensure_as_made, goetia_folder, goetia_folders, ownership};
+use super::folder::{
+    FolderOutcome, FolderOwnership, Making, OwnFolder, ensure_as_made, goetia_folder, goetia_folders, ownership,
+};
 use super::shim::acl::{Descriptor, FolderCheck, Judged};
 use super::sid::{Sid, distinct};
 use crate::error::{Error, Hint, OwnFolderKind, Result, advised, force_install};
@@ -392,7 +394,7 @@ pub(crate) enum PauseKind {
 impl Runs {
     /// The records of task `id` under `program_data`: `<program_data>\Goetia\runs\<id>`.
     pub(crate) fn of(program_data: &std::path::Path, id: &Id) -> Runs {
-        let runs = goetia_folder(program_data).join("runs");
+        let runs = OwnFolder::Runs.path(program_data);
         Runs {
             id: id.to_string(),
             dir: runs.join(id.to_string()),
@@ -408,8 +410,9 @@ impl Runs {
     ///   by `folders`: one that is missing is made; one that is there is held to how it is made first, and refused
     ///   when it is not as made ([`Error::FolderNotAsMade`]), then must pass over its whole chain or it is refused
     ///   ([`Error::FolderUnsafe`]); one that appears after it was found missing is refused too.
-    /// - `runs` that is missing is made with [`Descriptor::for_folder`], in `Goetia` as `folders` judged it. One that
-    ///   is there must be as that is (owner, protection and entries), or it is refused ([`Error::FolderNotAsMade`]).
+    /// - `runs` that is missing is made with [`Descriptor::for_folder`], in `Goetia` and never through a link there
+    ///   ([`Error::OwnFolderLink`]). One that is there must be as that is (owner, protection and entries), or it is
+    ///   refused ([`Error::FolderNotAsMade`]).
     ///
     /// Call it before [`Runs::ensure`] on every write of a task, since a reinstall may find them gone.
     pub(crate) fn ensure_roots(&self, folders: &FolderCheck) -> Result<()> {
@@ -454,7 +457,7 @@ impl Runs {
         if goetia_folders(self.program_data(), &judge, making)? == FolderOutcome::Absent {
             return Ok(FolderOutcome::Absent);
         }
-        ensure_as_made(&self.root, &Descriptor::for_folder()?, making, &judge)
+        ensure_as_made(self.program_data(), OwnFolder::Runs, making, &judge)
     }
 
     pub(crate) fn program_data(&self) -> &Path {
@@ -463,9 +466,10 @@ impl Runs {
     }
 
     /// Makes the directory, in `runs`, which [`Runs::ensure_roots`] saw to, with permissions that name
-    /// `principals`, the accounts the task runs as; or, when it is there, sets its permissions to name them
-    /// ([`Descriptor::set_dacl_of`]: the directory alone, never what is in it). Call it on every write of
-    /// the task, so that a reinstall that changes the account can still write.
+    /// `principals`, the accounts the task runs as; or, when it is there, gives it the owner and permissions a new one
+    /// has ([`Descriptor::apply_to`]: the directory alone, never what is in it). A directory in a `Goetia` another
+    /// account made first can be that account's, which as its owner could change the permissions back. Call it on every
+    /// write of the task, so that a reinstall that changes the account can still write.
     ///
     /// A directory that is there and is a link (the account can make one: see the module's note) is
     /// [`Error::RecordsDirLink`] and nothing is written to what it points to; the uninstall removes it
@@ -481,8 +485,8 @@ impl Runs {
         match made {
             Err(Error::AlreadyExists { .. }) => Dir::open_for_dacl(&self.dir).and_then(|dir| {
                 permissions
-                    .set_dacl_of(dir.file())
-                    .map_err(|e| Error::os_at("set the permissions of", &self.dir, e))
+                    .apply_to(dir.file())
+                    .map_err(|e| Error::os_at("set the owner and permissions of", &self.dir, e))
             }),
             made => made,
         }?;

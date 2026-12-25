@@ -200,6 +200,20 @@ fn the_listing_names_entries_and_tells_directories() {
     assert_eq!(listed, [("file.json".to_owned(), false), ("sub".to_owned(), true)]);
 }
 
+/// A path of a drive or a share is made verbatim, as Windows would read it; one that is, or names a device, is kept.
+#[skuld::test]
+fn a_path_is_made_verbatim_as_windows_reads_it() {
+    for (path, wanted) in [
+        (r"C:\p\Goetia", r"\\?\C:\p\Goetia"),
+        (r"C:\p\.\x\..\Goetia", r"\\?\C:\p\Goetia"),
+        (r"\\server\share\Goetia", r"\\?\UNC\server\share\Goetia"),
+        (r"\\?\C:\p\Goetia", r"\\?\C:\p\Goetia"),
+        (r"\\.\pipe\", r"\\.\pipe\"),
+    ] {
+        assert_eq!(verbatim(Path::new(path)).unwrap().as_os_str(), wanted, "{path}");
+    }
+}
+
 /// Windows answers a failed query of a handle's type with the type it gives a handle it does not know. An event has no
 /// file type to ask for, so the query fails.
 #[skuld::test]

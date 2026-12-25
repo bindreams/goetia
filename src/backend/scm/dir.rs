@@ -7,8 +7,8 @@
 //! takes to make it a mount point to any folder (measured on windows-2022 and windows-2025); no permission
 //! closes that, since an account that writes records needs the right (`Descriptor::for_runs`). What the
 //! elevated side does to the directory is therefore done through one handle, opened without following a
-//! link and refused when it shows one ([`Dir::open`]); a removal alone takes a link and deletes it
-//! ([`Dir::open_even_if_link`]).
+//! link and refused when it shows one ([`Dir::open`]), or through one opened from that handle ([`open_again`]); a
+//! removal alone takes a link and deletes it ([`Dir::open_even_if_link`]).
 //!
 //! Measured: a handle held while the account makes the directory a mount point stays on the directory
 //! itself. Its listing is empty and every open relative to it, a create too, fails with
@@ -28,13 +28,13 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
-    RtlDosPathNameToNtPathName_U_WithStatus,
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT,
+    FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile, RtlDosPathNameToNtPathName_U_WithStatus,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_NO_MORE_FILES, HANDLE, NO_ERROR, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
@@ -105,11 +105,11 @@ impl Dir {
         Self::open_with(path, ACCESS)?.not_a_link()
     }
 
-    /// [`Dir::open`] of a task's records directory, for a handle that will also write its permissions. A link is
-    /// [`Error::RecordsDirLink`].
+    /// Opens a task's records directory for [`Descriptor::apply_to`] and nothing else: the handle can read and change
+    /// its permissions and tell a link, not list it or open what is in it. A link is [`Error::RecordsDirLink`].
     pub(super) fn open_for_dacl(path: &Path) -> crate::error::Result<Dir> {
-        let dir =
-            Self::open_with(path, ACCESS | WRITE_DAC | READ_CONTROL).map_err(|e| Error::os_at("open", path, e))?;
+        let access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
+        let dir = Self::open_with(path, access).map_err(|e| Error::os_at("open", path, e))?;
         if dir.link {
             return Err(dir.link_refusal());
         }
@@ -206,7 +206,7 @@ impl Dir {
         &self.path
     }
 
-    /// The handle, for the one call that takes it: the write of the directory's permissions, which needs a
+    /// The handle, for the one call that takes it: the write of the directory's owner and permissions, which needs a
     /// directory opened by [`Dir::open_for_dacl`].
     pub(super) fn file(&self) -> &File {
         &self.file
@@ -387,6 +387,15 @@ impl ParentDir {
         })
     }
 
+    /// Opens the file or folder `name` in this directory, relative to its handle, as [`open_to_read_permissions`] opens a
+    /// path. The error is Windows', also where this directory became a link while held.
+    pub(in crate::backend::scm) fn open_to_read_permissions(&self, name: &OsStr) -> io::Result<File> {
+        let (access, options) = TO_READ_PERMISSIONS;
+        self.dir
+            .open_in(name, access, SHARE_ALL, FILE_OPEN, options, None)
+            .map_err(io_error)
+    }
+
     /// Creates the folder `name` in this directory, relative to its handle, with `descriptor`'s owner and permissions
     /// from the start. Its errors are [`ParentDir::create_error`]'s.
     pub(in crate::backend::scm) fn create(&self, name: &OsStr, descriptor: &Descriptor) -> crate::error::Result<()> {
@@ -450,10 +459,56 @@ fn require_file_system(file: &File, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Opens the directory `path`, following links, for `access` alone, shared for everything. `NtCreateFile` and not
-/// `CreateFileW`, which adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to what is asked, so that a directory that
-/// grants neither opens. A file is `NotADirectory`, in Windows' words.
+/// Opens the directory `path`, following links, for `access` alone, shared for everything. A file is `NotADirectory`,
+/// in Windows' words.
 fn open_directory(path: &Path, access: u32) -> io::Result<File> {
+    open_for_alone(path, access, FILE_DIRECTORY_FILE)
+}
+
+/// The access and the `NtCreateFile` options of an open that reads an object's owner, permissions and type.
+///
+/// The right to read the type (`FILE_READ_ATTRIBUTES`) refuses nothing that could be told without it: Windows grants it
+/// to whoever may list the folder the object is in, which reading the type by name takes too. With backup intent, a
+/// caller that has the backup privilege enabled reads them whatever they are.
+const TO_READ_PERMISSIONS: (u32, u32) = (
+    READ_CONTROL | FILE_READ_ATTRIBUTES,
+    FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
+);
+
+/// Opens the file or folder `path` to read its owner, its permissions and its type and nothing else of it, shared for
+/// everything ([`TO_READ_PERMISSIONS`]). A link is opened as itself, not followed.
+pub(in crate::backend::scm) fn open_to_read_permissions(path: &Path) -> io::Result<File> {
+    let (access, options) = TO_READ_PERMISSIONS;
+    open_for_alone(&verbatim(path)?, access, options)
+}
+
+/// Opens the folder `path` for `SYNCHRONIZE` alone, shared for everything, not following a link: denied where this
+/// account may not rename the folder although it may delete it from the folder it is in, which gives a rename every other
+/// right it asks for. Backup intent is not asked for, as the rename goes by the permissions.
+pub(in crate::backend::scm) fn open_to_synchronize(path: &Path) -> io::Result<File> {
+    open_for_alone(&verbatim(path)?, SYNCHRONIZE, FILE_OPEN_REPARSE_POINT)
+}
+
+/// `path` as a verbatim one (`\\?\C:\..`), which is not held to `MAX_PATH`. A device's path (`\\.\..`) is kept.
+fn verbatim(path: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let Some(Component::Prefix(prefix)) = absolute.components().next() else {
+        return Ok(absolute);
+    };
+    let (start, rest) = match prefix.kind() {
+        Prefix::Disk(_) => (r"\\?\", absolute.as_os_str().encode_wide().collect::<Vec<u16>>()),
+        // `\\server\share\..`, from its second backslash.
+        Prefix::UNC(..) => (r"\\?\UNC", absolute.as_os_str().encode_wide().skip(1).collect()),
+        _ => return Ok(absolute),
+    };
+    let units: Vec<u16> = start.encode_utf16().chain(rest).collect();
+    Ok(PathBuf::from(OsString::from_wide(&units)))
+}
+
+/// Opens `path` for `access` alone with the `NtCreateFile` options `options`, shared for everything. `NtCreateFile` and
+/// not `CreateFileW`, which adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to what is asked, so that what does not grant
+/// them opens.
+fn open_for_alone(path: &Path, access: u32, options: u32) -> io::Result<File> {
     let wide = wide_null(path)?;
     let mut name = NtPath(UNICODE_STRING {
         Length: 0,
@@ -466,13 +521,25 @@ fn open_directory(path: &Path, access: u32) -> io::Result<File> {
     if status < 0 {
         return Err(io_error(status));
     }
+    nt_create(null_mut(), &name.0, access, SHARE_ALL, FILE_OPEN, options, None).map_err(io_error)
+}
+
+/// Opens the file or folder that `file` is open on again, for `access` alone, shared for everything: the same object,
+/// wherever its path leads by now. `NtCreateFile` and not `ReOpenFile`, which is access denied for a folder (measured).
+pub(in crate::backend::scm) fn open_again(file: &File, access: u32) -> io::Result<File> {
+    // An empty name, relative to a handle, is what the handle is open on.
+    let name = UNICODE_STRING {
+        Length: 0,
+        MaximumLength: 0,
+        Buffer: null_mut(),
+    };
     nt_create(
-        null_mut(),
-        &name.0,
+        file.as_raw_handle() as HANDLE,
+        &name,
         access,
         SHARE_ALL,
         FILE_OPEN,
-        FILE_DIRECTORY_FILE,
+        FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
         None,
     )
     .map_err(io_error)
@@ -488,7 +555,7 @@ impl Drop for NtPath {
     }
 }
 
-/// `NtCreateFile` of `name`, relative to the directory `root` or, when it is null, a full NT path. See
+/// `NtCreateFile` of `name`, relative to what `root` is open on or, when it is null, a full NT path. See
 /// [`Dir::open_in`] for the rest; nothing is added to `options`.
 fn nt_create(
     root: HANDLE,

@@ -20,6 +20,14 @@ pub(crate) fn units_bytes(units: &[u16]) -> Vec<u8> {
     units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
 }
 
+/// Whether a folder this process makes belongs to an account goetia does not trust.
+#[cfg(windows)]
+pub(crate) fn own_folders_are_untrusted() -> Result<bool, String> {
+    let made = tempfile::tempdir().map_err(|e| format!("make a folder: {e}"))?;
+    let read = super::shim::acl::read_path(made.path()).map_err(|e| e.to_string())?;
+    Ok(!super::shim::acl::is_trusted(&read.owner))
+}
+
 /// The hash in the file name of a shim host, as a provider places one: SHA-256 of `b"abc"`.
 pub(crate) const SHIM_HEX: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -136,9 +144,11 @@ pub(crate) fn set_dacl(
 }
 
 /// A file or folder whose DACL is the protected one in `sddl` until this is dropped, when one that gives its owner
-/// (this account, or Administrators when elevated) full control is set, so that the test's directory can be removed.
+/// and Administrators full control is set, so that the test's directory can be removed: this account owns it, or is
+/// elevated.
 /// The handle that does both is opened, not following a link, before the DACL is narrowed, so the restore needs
-/// nothing the narrowed DACL grants.
+/// nothing the narrowed DACL grants. The DACL binds this process, whatever shell started it
+/// ([`disable_backup_privileges`](crate::elevation::test_support::disable_backup_privileges)).
 #[cfg(windows)]
 pub(crate) struct NarrowedDacl(std::fs::File);
 
@@ -150,6 +160,7 @@ impl NarrowedDacl {
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL, WRITE_DAC,
         };
 
+        crate::elevation::test_support::disable_backup_privileges().unwrap();
         let file = std::fs::OpenOptions::new()
             .access_mode(WRITE_DAC | READ_CONTROL)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -171,7 +182,7 @@ impl Drop for NarrowedDacl {
         use crate::testing::cleanup;
 
         cleanup::warn_left_behind(cleanup::retrying(|| {
-            match Descriptor::from_sddl("D:P(A;OICI;FA;;;OW)").map(|full| full.set_dacl_of(&self.0)) {
+            match Descriptor::from_sddl("D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;BA)").map(|full| full.set_dacl_of(&self.0)) {
                 Ok(Ok(())) => None,
                 failed => Some(format!("restore the permissions of a test file or folder: {failed:?}")),
             }
@@ -247,7 +258,7 @@ fn set_entries(path: &std::path::Path, entries: &[(&str, &str)]) {
         .collect();
     let descriptor = crate::backend::scm::shim::acl::Descriptor::from_sddl(&format!("D:P{sddl}")).unwrap();
     let (file, made) = descriptor
-        .open_always_for_dacl(path, false)
+        .open_always_for_dacl(path)
         .unwrap_or_else(|e| panic!("open {} to set {sddl}: {e}", path.display()));
     assert!(!made, "{} was not there", path.display());
     descriptor.set_dacl_of(&file).unwrap();
@@ -625,6 +636,24 @@ impl Drop for DirWatch {
         }
     }
 }
+
+/// What an install may find where it keeps an object of goetia's, a file or a folder: the owner, and the protected DACL
+/// when it is not what the object inherits. An open for `WRITE_OWNER` is refused in the last two, where Administrators
+/// may still change the permissions: as the owner, or by the entry.
+#[cfg(windows)]
+pub(crate) const ADOPTED: [(&str, &str, Option<&str>); 3] = [
+    ("LocalService owns it", "S-1-5-19", None),
+    (
+        "Administrators own it, with Modify only",
+        "S-1-5-32-544",
+        Some("D:P(A;;0x1301bf;;;BA)"),
+    ),
+    (
+        "LocalService owns it, and Administrators may change the permissions and not the owner",
+        "S-1-5-19",
+        Some("D:P(A;;0x1701bf;;;BA)"),
+    ),
+];
 
 /// Makes the account `sid` (SDDL text) the owner of the existing file `path`, as `icacls /setowner` does, which
 /// takes the privilege an administrator needs for it. The test is elevated.

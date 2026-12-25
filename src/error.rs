@@ -353,10 +353,15 @@ pub enum Error {
     },
 
     /// A folder goetia makes for itself exists and is not as goetia makes it (its owner, whether its
-    /// permissions are inherited, and its entries). It is refused, never repaired: goetia cannot tell
-    /// who made it or what is in it. No OS call failed.
-    #[error("refusing {}: its owner or permissions are not those goetia gives the folder", path.display())]
-    FolderNotAsMade { path: PathBuf },
+    /// permissions are inherited, and its entries), or goetia may not read whether it is, or a link or a file is in
+    /// its place. It is refused, never repaired: goetia cannot tell who made it or what is in it. Nor can it see who has
+    /// the folder open, which is why it may ask to move the folder aside ([`OwnFolderRemedy::MoveAside`]).
+    #[error("{}", Written(self))]
+    FolderNotAsMade {
+        path: PathBuf,
+        /// Boxed, so that the error stays small: see `clippy::result_large_err`.
+        found: Box<OwnFolderFound>,
+    },
 
     /// The folder goetia was to make a folder in is not the one the permission check judged, at `judged`: it, or a
     /// link on the way to it, changed after the check. Nothing was made. No OS call failed.
@@ -1246,12 +1251,10 @@ impl Error {
                 how_to_be_asked(*absence)
             ))],
             Error::FolderUnsafe { path, role, .. } => role.hints(path),
-            Error::FolderNotAsMade { .. } => vec![Hint::new(
-                "Delete the folder and run the command again. It holds the records of finished runs and the daemons' \
-                 default logs: keep any you want first",
-            )],
+            Error::FolderNotAsMade { found, .. } => found.hints(),
             Error::FolderNotAsJudged { .. } => vec![Hint::new("Install again to check it as it is now")],
             Error::OwnFolderLink { kind, .. } => vec![Hint::new(match kind {
+                OwnFolderKind::Goetia => "Delete the link, run the command again and install every daemon again",
                 OwnFolderKind::Runs => "Delete the link and install every task again",
                 OwnFolderKind::JustMade => "Delete the link and run the command again",
             })],
@@ -1545,6 +1548,7 @@ impl Error {
             Error::Diagnosed { finding, code, refusal } => Some(diagnosed_message(finding, *code, refusal)),
             Error::AccountLookup { what } => Some(what.pieces()),
             Error::RawOs { os } => Some(raw_os_message(os)),
+            Error::FolderNotAsMade { path, found } => Some(folder_not_as_made_message(path, found)),
             Error::NotEnqueued { request, diagnostic } => Some(not_enqueued_message(request, diagnostic.as_deref())),
             Error::EnvFile { path, line, message } => Some(path_message(path).text(format!(":{line}: {message}"))),
             Error::Interpolate { path, message } => {
@@ -1596,7 +1600,6 @@ impl Error {
             | Error::TaskContradiction { .. }
             | Error::ServiceLogonFailed { .. }
             | Error::FolderUnsafe { .. }
-            | Error::FolderNotAsMade { .. }
             | Error::FolderNotAsJudged { .. }
             | Error::OwnFolderLink { .. }
             | Error::RecordsDirLink { .. }
@@ -1880,6 +1883,105 @@ pub struct MissingLogFolder {
     pub statements: Vec<String>,
 }
 
+/// What [`Error::FolderNotAsMade`] found where a folder of goetia's own is to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnFolderFound {
+    /// A link, or something that is no folder, whatever its owner and permissions: no command mends it.
+    NotAFolder,
+    /// A folder whose owner or permissions are not those goetia gives it.
+    Folder {
+        /// What differs, a line each.
+        differences: Vec<String>,
+        remedy: OwnFolderRemedy,
+    },
+    /// A folder whose owner and permissions goetia may not read (access denied). It is always moved aside: goetia
+    /// cannot tell who has a hold on it.
+    Unreadable {
+        /// The command that renames the folder.
+        command: String,
+    },
+}
+
+impl OwnFolderFound {
+    /// What to do about the folder. Its command comes last.
+    fn hints(&self) -> Vec<Hint<'_>> {
+        /// What the command that moves a folder aside comes after.
+        fn move_aside(command: &String) -> [Hint<'_>; 2] {
+            [
+                Hint::new(
+                    "The logs and run records are kept in the moved folder. Other accounts may still be able to read or \
+                     change them, so make sure they have not been tampered with before you rely on them, and delete the \
+                     folder when you no longer need it",
+                ),
+                Hint::with_commands(
+                    "First stop every daemon that goetia installed, as Windows does not rename a folder while something \
+                     in it is open. Then run the command below in an elevated Command Prompt or PowerShell, and then \
+                     `goetia daemon install` for every daemon:",
+                    std::slice::from_ref(command),
+                ),
+            ]
+        }
+
+        match self {
+            OwnFolderFound::NotAFolder => vec![
+                Hint::new(
+                    "Delete the link or file itself, not what a link leads to, and run the command again: goetia makes \
+                     the folder",
+                ),
+                Hint::new("Then install every daemon again: only its own install makes what goetia keeps for it there"),
+            ],
+            OwnFolderFound::Folder {
+                remedy: OwnFolderRemedy::TakeOver { command },
+                ..
+            } => vec![
+                Hint::new(
+                    "An older goetia may have made the folder this way, or somebody changed it. First make sure the \
+                     folder has not been tampered with: that it is still a folder and not a link, and that nothing is in \
+                     it that you do not expect",
+                ),
+                Hint::with_commands(
+                    "Then run this command in an elevated Command Prompt or PowerShell. Until it is done, other accounts \
+                     may still be able to change the folder, so look again after it, and only then run the goetia \
+                     command again. The command gives the folder goetia's owner and permissions, and keeps the logs and \
+                     records in it:",
+                    std::slice::from_ref(command),
+                ),
+            ],
+            OwnFolderFound::Folder {
+                remedy: OwnFolderRemedy::MoveAside { command },
+                ..
+            } => std::iter::once(Hint::new(
+                "An older goetia may have made the folder this way, or somebody changed it. Another account may have put \
+                 something in the folder, or in the `logs` or `runs` in it, or have it open, and new permissions would \
+                 not take that back. So move the folder aside, and goetia makes a new one",
+            ))
+            .chain(move_aside(command))
+            .collect(),
+            OwnFolderFound::Unreadable { command } => [
+                Hint::new(
+                    "If you did not run goetia as an administrator, do that first: a folder goetia made lets every \
+                     administrator read them",
+                ),
+                Hint::new("Otherwise move the folder aside, and goetia makes a new one"),
+            ]
+            .into_iter()
+            .chain(move_aside(command))
+            .collect(),
+        }
+    }
+}
+
+/// What a refused folder of goetia's own takes, by whether another account may have a hold on it: something of its own in
+/// it, or it open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnFolderRemedy {
+    /// None is taken to: the folder is like a `Goetia` that goetia 0.4.0 left, and the command gives it goetia's owner
+    /// and permissions.
+    TakeOver { command: String },
+    /// One may, as in any other folder: the command renames the folder, and goetia makes a new one.
+    MoveAside { command: String },
+}
+
 /// What an object that [`Error::FolderUnsafe`] refuses is for, which decides what to do. Its `Display` is what the
 /// account could do, after "so it could".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1898,6 +2000,9 @@ pub enum FolderRole {
 /// Which folder goetia made [`Error::OwnFolderLink`] found to be a link, which decides what to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnFolderKind {
+    /// `Goetia`, which holds every task's records directory and the default logs: the command makes the folder again,
+    /// and each daemon is without its own until it is installed again.
+    Goetia,
     /// `runs`, which holds every task's records directory: deleting the link leaves each task without one until it is
     /// installed again.
     Runs,
@@ -2330,6 +2435,22 @@ pub(crate) fn statement_lines(statements: &[String]) -> Pieces<'_> {
     statements.iter().fold(Pieces::new(), |lines, statement| {
         lines.line_break().quoted(statement.as_str())
     })
+}
+
+/// How [`Error::FolderNotAsMade`] starts each difference it lists, which is not how a command starts.
+pub(crate) const LISTED_ITEM: &str = "- ";
+
+/// [`Error::FolderNotAsMade`]'s message.
+fn folder_not_as_made_message<'a>(path: &Path, found: &'a OwnFolderFound) -> Pieces<'a> {
+    let refusal = |why: &str| Pieces::new().text(format!("refusing {}: {why}", path.display()));
+    match found {
+        OwnFolderFound::NotAFolder => refusal("it is a link or not a folder"),
+        OwnFolderFound::Folder { differences, .. } => differences.iter().fold(
+            refusal("its owner or permissions are not those goetia gives the folder. What differs:"),
+            |lines, difference| lines.line_break().text(LISTED_ITEM).text(difference.as_str()),
+        ),
+        OwnFolderFound::Unreadable { .. } => refusal("goetia may not read its owner and permissions (access denied)"),
+    }
 }
 
 /// [`Error::StaleJobBootedOut`]'s message.
