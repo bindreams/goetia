@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
-use goetia::error::{Error, RecordHolder};
+use goetia::error::Error;
 use goetia::manager::{Budget, RunInFlight, ServiceManager as _, State};
 use goetia::shim::{
     CheckPermissions, EmbeddedStockShim, FolderCheck, HostCommand, ShimProvider, StandaloneShim, SweepFailure,
@@ -1113,6 +1113,22 @@ fn lock_is_exclusive(#[fixture(scm_group)] _group: &Group) {
     assert_ne!(unsafe { ReleaseMutex(lock.as_raw_handle()) }, 0);
 }
 
+/// What a `goetia` that has to wait for the install lock writes first.
+const WAITS_FOR_THE_LOCK: &str = r"waiting for the install lock `Global\goetia-shim` to be released";
+
+/// A directory with a manifest of `id` as a `protocol: native` service.
+fn native_service_manifest(id: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a manifest directory");
+    std::fs::write(
+        dir.path().join("goetia.yaml"),
+        format!(
+            "id: {id}\ncommand: ['C:\\Windows\\System32\\cmd.exe', '/c', 'exit 0']\nuser: system\nprotocol: native\n"
+        ),
+    )
+    .expect("write goetia.yaml");
+    dir
+}
+
 /// A `goetia` child whose stderr the test reads as it is written.
 struct ReadGoetia {
     child: Child,
@@ -1172,7 +1188,7 @@ fn a_goetia_waiting_for_the_install_lock_says_so_on_stderr(#[fixture(scm_group)]
     probing_the_lock_during_an_install(|_lock| {
         child
             .insert(ReadGoetia::spawn(&["daemon", "uninstall", &support::random_test_id()]))
-            .read_up_to(r"waiting for the install lock `Global\goetia-shim` to be released");
+            .read_up_to(WAITS_FOR_THE_LOCK);
     });
 
     // The install has let go, so the child has the lock and ends.
@@ -1187,43 +1203,47 @@ fn a_goetia_waiting_for_the_install_lock_says_so_on_stderr(#[fixture(scm_group)]
 // An install over a deleted service ===================================================================================
 
 /// A service can be deleted at the id while an install waits for the lock, after the install's first look. An install
-/// that changes a task into a service waits for that one too before it removes the task, here until its limit, as a
-/// handle keeps the service.
+/// that turns a task into a service waits for that one too, and then reads the id again: a task switched off meanwhile
+/// is a conflict, and stays.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
-fn a_task_stays_when_a_service_is_deleted_at_its_id_during_the_install_that_replaces_it(
-    #[fixture(scm_group)] _group: &Group,
-) {
+fn a_task_changed_while_an_install_waits_for_a_deleted_service_is_read_again(#[fixture(scm_group)] _group: &Group) {
     let logs = LogDir::new();
-    let id = support::random_test_id();
-    let _guard = ShimGuard::new(&id);
-    let service = simple_spec(&id, fixture_command("report", &["1"]), &logs);
+    let (id, holder) = (support::random_test_id(), support::random_test_id());
+    // The holder's guard takes the install lock to uninstall, so it has to drop after the waiting install has ended.
+    let _guards = (ShimGuard::new(&id), ShimGuard::new(&holder));
     let task = task_spec(
-        &service.common().id,
+        &goetia::spec::Id::try_from(id.as_str()).expect("a test id is an Id"),
         vec![support::current_exe_str()],
         Some("30 3 * * *"),
         User::Root,
         None,
     );
-    let mgr = manager();
-    mgr.install(&task, false).expect("install the task");
+    manager().install(&task, false).expect("install the task");
+    let dir = native_service_manifest(&id);
+    let manifest = dir.path().to_str().expect("a UTF-8 path");
+    let holder = simple_spec(&holder, fixture_command("report", &["1"]), &logs);
 
-    let (kept, refused) = install_held_in_provide(&service, || {
+    let ((mut child, kept), held) = install_held_in_provide(&holder, || {
+        let mut child = ReadGoetia::spawn(&["daemon", "install", "-f", manifest]);
+        child.read_up_to(WAITS_FOR_THE_LOCK);
         seed_foreign(&id);
         let kept = support::opened_elsewhere(&id);
         support::cmd::run("sc.exe", &["delete", &id]).expect_ok();
-        kept
+        (child, kept)
     });
+    held.unwrap_or_else(|e| panic!("the install that held the lock: {}", e.report()));
+    child.read_up_to(&format!(
+        "waiting for Windows to finish removing the old service `{id}`"
+    ));
+    let name = format!(r"\Goetia\{id}");
+    support::cmd::run("schtasks.exe", &["/change", "/tn", &name, "/disable"]).expect_ok();
+    drop(kept);
+    let (code, after) = child.end();
 
-    kept.query_status().expect("the handle keeps the record");
-    let task_now = mgr.preview_install(&task);
-    assert!(
-        matches!(
-            &refused,
-            Err(Error::MarkedForDeletion { id: refused, kept_by: RecordHolder::Handle }) if *refused == id
-        ),
-        "{refused:?}; the task would now be {task_now:?}"
-    );
-    assert!(matches!(task_now, Ok(Outcome::UpToDate)), "the task: {task_now:?}");
+    assert_eq!(code, Some(5), "a conflict; it said after the notice: {after:?}");
+    support::cmd::run("schtasks.exe", &["/query", "/tn", &name]).expect_ok();
+    let service = support::cmd::run("sc.exe", &["query", &id]);
+    assert_eq!(service.code, Some(1060), "no service: {service}");
 }
 
 /// `goetia daemon install` right after `goetia daemon uninstall`, while another program has the old service open: it
@@ -1233,14 +1253,7 @@ fn a_task_stays_when_a_service_is_deleted_at_its_id_during_the_install_that_repl
 fn an_install_says_that_it_waits_for_a_deleted_service_and_then_installs(#[fixture(scm_group)] _group: &Group) {
     let id = support::random_test_id();
     let _guard = ServiceGuard::new(&id);
-    let dir = tempfile::tempdir().expect("a manifest directory");
-    std::fs::write(
-        dir.path().join("goetia.yaml"),
-        format!(
-            "id: {id}\ncommand: ['C:\\Windows\\System32\\cmd.exe', '/c', 'exit 0']\nuser: system\nprotocol: native\n"
-        ),
-    )
-    .expect("write goetia.yaml");
+    let dir = native_service_manifest(&id);
     let manifest = dir.path().to_str().expect("a UTF-8 path");
     let install = ["daemon", "install", "-f", manifest];
     let goetia = |args: &[&str]| support::cmd::run(env!("CARGO_BIN_EXE_goetia"), args).expect_ok();
