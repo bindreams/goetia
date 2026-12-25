@@ -349,6 +349,8 @@ pub(crate) enum StartVerdict {
     ExitCode78,
     /// Neither is known, from what `print` shows.
     NoState,
+    /// Neither is known: the job, which was loaded when the start looked, is not loaded any more or is going away.
+    Unloaded,
 }
 
 /// How a launch ends that could not run the program, for a missing interpreter or `cwd` among others: `xpcproxy`
@@ -365,13 +367,17 @@ const CANNOT_RUN: Exit = Exit::Code(78);
 /// | the new end [`CANNOT_RUN`] | exit code 78 | exit code 78 |
 /// | newly held back for its program or account | not started, with that reason | the same |
 /// | newly held back, unexplained | no state | no state |
-/// | going away, absent, or held back before | reload | no state; held back: as above |
+/// | going away, or absent | unloaded | unloaded |
+/// | held back before | reload | as above |
 /// | no process, and `print` says it is stopped | reload | `never`: kick once. Otherwise read again |
 /// | no process otherwise | read again | the same |
 /// | a process before its exec | read again | read again |
 ///
 /// - **New** is of a launch that ended after the start's first read, or after its load, which sets `runs` to 0: `runs`
-///   dates an end ([`Past`]), and `print` shows one until the next launch has ended.
+///   dates an end ([`Past`]), and `print` shows one until the next launch has ended. A count that another command's
+///   load has set back dates nothing.
+/// - **Unloaded.** The job was loaded when the start looked, so one that is gone was unloaded since, and the start does
+///   not undo that.
 /// - **A job that is not stopped is left alone.** launchd holds a start of it, so a `bootout` could end the daemon that
 ///   launchd has just launched. A state goetia does not know is taken for that too.
 /// - **A stopped job is loaded again**, which launchd's own launch cannot meet: it plans none.
@@ -379,7 +385,7 @@ const CANNOT_RUN: Exit = Exit::Code(78);
 ///   is made at most once.
 pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, ReadAgain, Reload};
-    use StartVerdict::{ExitCode78, NoState, NotStarted, Started};
+    use StartVerdict::{ExitCode78, NoState, NotStarted, Started, Unloaded};
     let evidence = evidence_after(&job);
     let past = job.past();
     let is_since = past.is_some_and(|past| past.is_since(asked));
@@ -392,11 +398,8 @@ pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) 
         (_, PrintedJob::Running) => Done(Started),
         (LastRequest::Nothing { .. }, PrintedJob::HeldBack { .. }) if !is_since => Reload,
         (_, PrintedJob::HeldBack { by, .. }) => Done(by.launch_end().map_or(NoState, NotStarted)),
-        (
-            LastRequest::Nothing { .. },
-            PrintedJob::TearingDown | PrintedJob::Absent | PrintedJob::NoProcess { stopped: true, .. },
-        ) => Reload,
-        (_, PrintedJob::TearingDown | PrintedJob::Absent) => Done(NoState),
+        (_, PrintedJob::TearingDown | PrintedJob::Absent) => Done(Unloaded),
+        (LastRequest::Nothing { .. }, PrintedJob::NoProcess { stopped: true, .. }) => Reload,
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart == Restart::Never => Kick(evidence),
         (_, PrintedJob::Launching { .. } | PrintedJob::NoProcess { .. }) => ReadAgain,
     }
@@ -406,14 +409,14 @@ pub(crate) fn start_step(job: PrintedJob, asked: LastRequest, restart: Restart) 
 /// the one a load makes, and it loads a job again only where a `kickstart` could start nothing.
 pub(crate) fn request_step(job: PrintedJob, asked: LastRequest, restart: Restart) -> StartStep {
     use StartStep::{Done, Kick, Reload};
-    use StartVerdict::{NoState, Requested};
+    use StartVerdict::{Requested, Unloaded};
     let evidence = evidence_after(&job);
     match (asked, job) {
         (LastRequest::Kickstart, _) | (_, PrintedJob::Running | PrintedJob::Launching { .. }) => Done(Requested),
         (LastRequest::Nothing { .. }, PrintedJob::TearingDown | PrintedJob::Absent | PrintedJob::HeldBack { .. }) => {
             Reload
         }
-        (LastRequest::Load, PrintedJob::TearingDown) => Done(NoState),
+        (LastRequest::Load, PrintedJob::TearingDown) => Done(Unloaded),
         (LastRequest::Load, PrintedJob::HeldBack { .. }) => Done(Requested),
         (LastRequest::Load, PrintedJob::NoProcess { .. }) if restart != Restart::Never => Done(Requested),
         (_, PrintedJob::NoProcess { .. } | PrintedJob::Absent) => Kick(evidence),

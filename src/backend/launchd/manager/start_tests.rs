@@ -166,6 +166,16 @@ fn unconfirmed_78(e: &Error) -> bool {
     )
 }
 
+fn unloaded(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::StartUnconfirmed {
+            doubt: StartDoubt::Unloaded,
+            ..
+        }
+    )
+}
+
 fn timed_out(e: &Error) -> bool {
     matches!(e, Error::WaitTimeout { awaited: "running", .. })
 }
@@ -220,8 +230,6 @@ fn a_service_that_runs_already_is_asked_nothing() {
 #[skuld::test]
 fn a_job_found_stopped_or_held_back_is_loaded_again() {
     for found in [
-        SIGTERMED,
-        NOT_LOADED,
         BOXED,
         BOXED_FOR_ACCOUNT,
         BOXED_UNEXPLAINED,
@@ -348,7 +356,7 @@ fn a_launch_found_before_its_exec_is_waited_for() {
 #[skuld::test]
 fn a_job_that_launchd_did_not_launch_after_all_is_loaded_again() {
     for restart in RESTARTS {
-        for shown in [EXITED_3, BOXED, SIGTERMED, NOT_LOADED] {
+        for shown in [EXITED_3, BOXED] {
             let started = start(
                 restart,
                 Budget::Unbounded,
@@ -365,6 +373,25 @@ fn a_job_that_launchd_did_not_launch_after_all_is_loaded_again() {
     }
 }
 
+/// A job that was loaded when the start looked, and is gone or going at its first read or at a later one, was unloaded
+/// by another command, a `goetia daemon stop` for example. The start sends nothing, so that stop stands.
+#[skuld::test]
+fn a_job_unloaded_while_the_start_looks_or_waits_stays_unloaded() {
+    for restart in RESTARTS {
+        for budget in [Budget::Unbounded, SPENT] {
+            for shown in [SIGTERMED, NOT_LOADED] {
+                for (what, reads) in [
+                    ("at the first read", shows([shown])),
+                    ("in the wait", shows([SCHEDULED_AFTER_3, shown])),
+                ] {
+                    let result = start(restart, budget, calls([finds_it_loaded(), reads]));
+                    assert_ends(result, &format!("{restart:?}, {budget:?}, {shown:?} {what}"), unloaded);
+                }
+            }
+        }
+    }
+}
+
 // A job this start loaded =============================================================================================
 
 /// Each row, for the launch of a job that launchd did not have and of one that was loaded again.
@@ -373,8 +400,8 @@ fn a_launch_since_the_load_decides_the_start() {
     type Expected = Option<fn(&Error) -> bool>;
     let cases: [(Answer, Expected); 11] = [
         (RUNNING, None),
-        (SIGTERMED, Some(unconfirmed)),
-        (NOT_LOADED, Some(unconfirmed)),
+        (SIGTERMED, Some(unloaded)),
+        (NOT_LOADED, Some(unloaded)),
         (BOXED, Some(no_program)),
         (BOXED_FOR_ACCOUNT, Some(no_account)),
         (BOXED_UNEXPLAINED, Some(unconfirmed)),

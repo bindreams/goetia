@@ -156,9 +156,9 @@ pub enum Error {
     #[error("{}", Written(self))]
     WithLogTail { log: LogTail, failed: Box<Error> },
 
-    /// The manager accepted a start, but what it reported afterwards, before the deadline,
-    /// establishes neither that the program ran nor that it did not, for the reason in `doubt`. Indeterminate, unlike
-    /// [`NotStarted`](Error::NotStarted).
+    /// What the manager reported during a start, before the deadline, establishes neither that the program ran nor that
+    /// it did not, for the reason in `doubt`. On launchd the start may have sent no request, where it waited for a
+    /// launch that launchd held already. Indeterminate, unlike [`NotStarted`](Error::NotStarted).
     #[error("{}", Written(self))]
     StartUnconfirmed { id: String, doubt: StartDoubt },
 
@@ -1713,6 +1713,9 @@ pub enum StartDoubt {
     Unreadable(Box<Error>),
     /// What the manager shows is no state that says so.
     NoState,
+    /// The daemon was unloaded from launchd during the start, by a `goetia daemon stop` for example. The start did not
+    /// load it again.
+    Unloaded,
 }
 
 /// [`Error::StartUnconfirmed`]'s message.
@@ -1727,6 +1730,9 @@ fn start_unconfirmed_message<'a>(id: &str, doubt: &'a StartDoubt) -> Pieces<'a> 
             .text("the manager accepted the start, but its state cannot be read: ")
             .cause(&**read_failed),
         StartDoubt::NoState => message.text("the manager accepted the start, but its state is not established"),
+        StartDoubt::Unloaded => {
+            message.text("it was unloaded from launchd during the start, by a `goetia daemon stop` for example")
+        }
     }
 }
 

@@ -1064,6 +1064,15 @@ fn report_of_a_start_whose_state_is_not_established() {
         .to_string(),
         "`x` may not have started: the manager accepted the start, but its state is not established"
     );
+    assert_eq!(
+        Error::StartUnconfirmed {
+            id: id(),
+            doubt: StartDoubt::Unloaded
+        }
+        .report()
+        .to_string(),
+        "`x` may not have started: it was unloaded from launchd during the start, by a `goetia daemon stop` for example"
+    );
     let cannot_tell = Error::StartUnconfirmed {
         id: id(),
         doubt: StartDoubt::ExitCode78,

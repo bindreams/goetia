@@ -6,7 +6,8 @@
 //! cannot run its program is over within milliseconds, before anything could be registered for it.
 //!
 //! - **What is sent.** A job that is stopped or held back is loaded again. Where launchd already holds a start, as it
-//!   does through a restart delay, nothing is sent: that launch is the one waited for.
+//!   does through a restart delay, nothing is sent: that launch is the one waited for. A job that is unloaded meanwhile,
+//!   by a `goetia daemon stop` for example, is not loaded again: the start ends and says so.
 //! - **What launchd could not run.** A program or an account that is missing puts the job in launchd's penalty box:
 //!   `print` says so and names it, and that is the reason given.
 //! - **A start under `--no-timeout` ends** only because `print` says how a launch ended (`last exit code`,
@@ -59,6 +60,7 @@ impl Launchd {
             StartVerdict::Started | StartVerdict::Requested => Ok(()),
             StartVerdict::ExitCode78 => Err(unconfirmed(&id, StartDoubt::ExitCode78)),
             StartVerdict::NoState => Err(unconfirmed(&id, StartDoubt::NoState)),
+            StartVerdict::Unloaded => Err(unconfirmed(&id, StartDoubt::Unloaded)),
             StartVerdict::NotStarted(end) => {
                 let failed = Error::NotStarted {
                     id: id.to_string(),

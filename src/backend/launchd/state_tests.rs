@@ -697,6 +697,10 @@ fn no_state() -> StartStep {
     StartStep::Done(StartVerdict::NoState)
 }
 
+fn unloaded() -> StartStep {
+    StartStep::Done(StartVerdict::Unloaded)
+}
+
 /// The steps a start that waits can take, row by row: what `print` shows, the step while it is of launches before the
 /// start, and the step once it is of a launch since, whether this start loaded the job or launchd launched it itself.
 #[skuld::test]
@@ -707,21 +711,17 @@ fn a_start_that_waits_decides_from_what_print_shows() {
     let not_started = |end| Done(StartVerdict::NotStarted(end));
     let cannot_run = || Done(StartVerdict::ExitCode78);
 
-    let states = [
-        (Running, started(), started()),
-        (TearingDown, Reload, no_state()),
-        (Absent, Reload, no_state()),
-    ];
-    for (job, nothing_asked, loaded) in states {
+    let states = [(Running, started()), (TearingDown, unloaded()), (Absent, unloaded())];
+    for (job, expected) in states {
         for restart in RESTARTS {
-            for (asked, expected) in [
-                (LastRequest::Nothing { past: Some(1) }, &nothing_asked),
-                (LastRequest::Nothing { past: None }, &nothing_asked),
-                (LastRequest::Load, &loaded),
-                (LastRequest::Kickstart, &loaded),
+            for asked in [
+                LastRequest::Nothing { past: Some(1) },
+                LastRequest::Nothing { past: None },
+                LastRequest::Load,
+                LastRequest::Kickstart,
             ] {
                 let step = start_step(job.clone(), asked, restart);
-                assert_eq!(&step, expected, "{job:?} after {asked:?}, {restart:?}");
+                assert_eq!(step, expected, "{job:?} after {asked:?}, {restart:?}");
             }
         }
     }
@@ -870,7 +870,7 @@ fn a_start_that_does_not_wait_decides_from_what_print_shows() {
         (stopped(false), nothing, any, Kick(Evidence::Queued)),
         (Running, LastRequest::Load, any, requested()),
         (Launching { past }, LastRequest::Load, any, requested()),
-        (TearingDown, LastRequest::Load, any, no_state()),
+        (TearingDown, LastRequest::Load, any, unloaded()),
         (Absent, LastRequest::Load, any, Kick(Evidence::QueuedOrRunning)),
         (held_back(), LastRequest::Load, any, requested()),
         (stopped(true), LastRequest::Load, itself, requested()),
