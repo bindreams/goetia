@@ -196,20 +196,14 @@ pub(crate) fn make(program_data: &Path, id: &Id, step: Step, run: Run, kept: &[S
 /// Makes the default log of `id` under `program_data` empty, or, as `naming` says, sets the owner and the
 /// permissions of the one there, to those of [`Descriptor::for_default_log`]: for the accounts the daemon's shim
 /// runs as, or may run as until a change lands. The permissions are computed from the accounts and
-/// never read back from the file. The file is opened once, without following a link, and its owner and
-/// permissions are set on that handle (a file this open made has them already); a link is refused and nothing is
-/// set on it. What is in the file is kept. The folder is
-/// [`make_goetia_folders`](super::folder::make_goetia_folders)'s, made before: where it is not there this
-/// is an error.
+/// never read back from the file. The file is opened by its path once, without following a link
+/// ([`Descriptor::apply_to`] works from that handle); a link is refused and nothing is set on it. What is in the file
+/// is kept. The folder is [`make_goetia_folders`](super::folder::make_goetia_folders)'s, made before: where it is not
+/// there this is an error.
 pub(crate) fn ensure(program_data: &Path, id: &Id, naming: &Naming) -> Result<EnsureOutcome> {
     let path = path_in(&logs_folder(program_data), id.as_str());
     let made_for = Descriptor::for_default_log(&distinct(&naming.made))?;
-    // Only an elevated token may assign Administrators as the owner, as the open that makes the file does;
-    // an unelevated one, which no install is, sets the permissions alone.
-    let owner = cosca::elevation::is_elevated();
-    let (file, made) = made_for
-        .open_always_for_dacl(&path, owner)
-        .map_err(|e| make_error(&path, e))?;
+    let (file, made) = made_for.open_always_for_dacl(&path).map_err(|e| make_error(&path, e))?;
     if is_link(&file).map_err(|e| Error::os_at("read the type of", &path, e))? {
         return Err(Error::os("use the default log", link_error(&path)));
     }
@@ -220,12 +214,9 @@ pub(crate) fn ensure(program_data: &Path, id: &Id, naming: &Naming) -> Result<En
         return Ok(EnsureOutcome::Kept);
     };
     let permissions = Descriptor::for_default_log(&distinct(accounts))?;
-    let set = if owner {
-        permissions.set_owner_and_dacl_of(&file)
-    } else {
-        permissions.set_dacl_of(&file)
-    };
-    set.map_err(|e| Error::os_at("set the permissions of", &path, e))?;
+    permissions
+        .apply_to(&file)
+        .map_err(|e| Error::os_at("set the owner and permissions of", &path, e))?;
     Ok(EnsureOutcome::Set)
 }
 

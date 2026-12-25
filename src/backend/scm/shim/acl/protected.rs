@@ -32,7 +32,7 @@ fn sorted(aces: &[Ace]) -> Vec<&Ace> {
 }
 
 #[cfg(windows)]
-pub(crate) use system::{DEFAULT_LOG_ACCESS, Descriptor, missing_components};
+pub(crate) use system::{DEFAULT_LOG_ACCESS, Descriptor, appeared, missing_components};
 
 #[cfg(windows)]
 mod system {
@@ -46,7 +46,8 @@ mod system {
         ERROR_ALREADY_EXISTS, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{
         ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
@@ -59,10 +60,13 @@ mod system {
         SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
     };
 
-    use super::super::{Judged, ObjectKind, ObjectSecurity, system::describe};
-    use crate::backend::scm::dir::ParentDir;
+    use super::super::{
+        Judged, ObjectKind, ObjectSecurity,
+        system::{describe, refuse_unknown},
+    };
+    use crate::backend::scm::dir::{ParentDir, open_again};
     use crate::backend::scm::sid::{Sid, try_sid_display};
-    use crate::backend::scm::wide::wide_null;
+    use crate::backend::scm::wide::{units_until_nul, wide_null};
     use crate::error::{Error, OwnFolderKind, Result};
 
     /// Administrators own it; SYSTEM (`SY`) and Administrators (`BA`) have full control (`FA`),
@@ -158,13 +162,12 @@ mod system {
             Self::from_sddl(&sddl)
         }
 
-        /// Opens the file `path` for `READ_CONTROL`, `WRITE_DAC`, attribute reads and, with `owner`, `WRITE_OWNER`,
-        /// without following a link at it, making it empty with this descriptor when it is not there
-        /// (`OPEN_ALWAYS`); the flag says it was made, and so has the descriptor's owner and permissions already.
-        /// What is there is not changed: [`Descriptor::set_dacl_of`] on the handle sets its permissions, and with
-        /// `owner`, [`Descriptor::set_owner_and_dacl_of`] its owner too. The file is shared for everything,
-        /// so a shim that holds it open does not stop this.
-        pub(crate) fn open_always_for_dacl(&self, path: &Path, owner: bool) -> io::Result<(File, bool)> {
+        /// Opens the file `path` for `READ_CONTROL`, `WRITE_DAC` and attribute reads, without following a link at
+        /// it, making it empty with this descriptor when it is not there (`OPEN_ALWAYS`); the flag says it was made,
+        /// and so has the descriptor's owner and permissions already. What is there is not changed:
+        /// [`Descriptor::apply_to`] on the handle does that. The file is shared for everything, so a shim that holds
+        /// it open does not stop this.
+        pub(crate) fn open_always_for_dacl(&self, path: &Path) -> io::Result<(File, bool)> {
             let wide = wide_null(path)?;
             let attributes = self.attributes();
             // SAFETY: `wide` is NUL-terminated and `attributes` points at `self.raw`, which is live for the
@@ -172,7 +175,7 @@ mod system {
             let handle = unsafe {
                 CreateFileW(
                     wide.as_ptr(),
-                    READ_CONTROL | WRITE_DAC | if owner { WRITE_OWNER } else { 0 } | FILE_READ_ATTRIBUTES,
+                    READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                     &attributes,
                     OPEN_ALWAYS,
@@ -229,7 +232,39 @@ mod system {
             }
             // SAFETY: `owner` and `dacl` point into `self.raw`, which is live for the call; the DACL
             // is null only when the descriptor has none, which `describe` reports as a NULL DACL.
-            unsafe { describe(self.raw, owner, dacl, PathBuf::new(), ObjectKind::File) }
+            unsafe {
+                let refuse = &mut refuse_unknown(Path::new(""));
+                describe(self.raw, owner, dacl, PathBuf::new(), ObjectKind::File, refuse)
+            }
+        }
+
+        /// This descriptor's DACL as SDDL (`D:P(..)..`), in which an account is a SID or an abbreviation of one, never
+        /// a name.
+        pub(crate) fn dacl_sddl(&self) -> Result<String> {
+            let mut text: *mut u16 = std::ptr::null_mut();
+            // SAFETY: `self.raw` is live until `drop`; `text` is a valid out-pointer, and the length is not asked for.
+            let ok = unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    self.raw,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(Error::os(
+                    "write the permissions of a descriptor as SDDL",
+                    io::Error::last_os_error(),
+                ));
+            }
+            // SAFETY: on success `text` is a NUL-terminated string that is live until freed below, which is once,
+            // after the last read.
+            Ok(unsafe {
+                let sddl = String::from_utf16_lossy(units_until_nul(text));
+                LocalFree(text.cast());
+                sddl
+            })
         }
 
         /// Creates `path`, which must not exist, for writing, with this descriptor. The file is
@@ -307,12 +342,21 @@ mod system {
             self.set_of(file, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION)
         }
 
-        /// [`Descriptor::set_dacl_of`], and the owner this descriptor names. `file` must have been opened with
-        /// `WRITE_DAC` and `WRITE_OWNER`; the token must be able to assign the owner (an elevated administrator's can
-        /// assign Administrators).
-        pub(crate) fn set_owner_and_dacl_of(&self, file: &File) -> io::Result<()> {
+        /// Gives the existing file or folder `file` is open on this descriptor's owner and protected DACL, and
+        /// changes nothing in the folder. `file` is opened as for [`Descriptor::set_dacl_of`]. Only an elevated token
+        /// may assign Administrators as the owner; an unelevated one, which no install is, sets the DACL alone.
+        ///
+        /// It takes two steps, because an open for `WRITE_OWNER` is refused where Administrators may only change the
+        /// permissions. The DACL is set first, which must give the caller that right, and the object is then opened
+        /// again from `file`. The second step sets the DACL too, so what the old owner changed in between does not
+        /// stay.
+        pub(crate) fn apply_to(&self, file: &File) -> io::Result<()> {
+            self.set_dacl_of(file)?;
+            if !cosca::elevation::is_elevated() {
+                return Ok(());
+            }
             self.set_of(
-                file,
+                &open_again(file, WRITE_DAC | WRITE_OWNER)?,
                 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             )
         }
@@ -365,7 +409,7 @@ mod system {
     /// ([`Error::AlreadyExists`]) was made by someone else since, and goetia cannot tell a hostile one from
     /// another's (a non-administrator can add folders under `C:\` and `%ProgramData%`, and could leave a link): it
     /// is refused. Any other error is itself.
-    pub(super) fn appeared(error: Error) -> Error {
+    pub(crate) fn appeared(error: Error) -> Error {
         let Error::AlreadyExists { path } = &error else {
             return error;
         };

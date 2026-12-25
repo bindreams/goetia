@@ -6,8 +6,8 @@ use std::error::Error as _;
 
 use super::{
     AccountFault, AccountKey, BoxError, Error, Finding, FolderRole, KillProgress, LaunchEnd, LogRefusal, Occupant,
-    OwnFolderKind, PromptAbsence, PutBackFound, RefusalCode, RunReading, SharedError, StartAccount, StartDoubt,
-    VersionReading,
+    OwnFolderFound, OwnFolderKind, OwnFolderRemedy, PromptAbsence, PutBackFound, RefusalCode, RunReading, SharedError,
+    StartAccount, StartDoubt, VersionReading,
 };
 use crate::backend::scm::shim::acl::{CHANGE_PERMISSIONS_OF, OWN};
 use crate::manager::{Exit, LogTail};
@@ -233,7 +233,10 @@ fn indeterminate_errors_are_exactly_the_in_doubt_ones() {
             right: OWN,
             role: Box::new(FolderRole::Shim),
         },
-        Error::FolderNotAsMade { path: PathBuf::new() },
+        Error::FolderNotAsMade {
+            path: PathBuf::new(),
+            found: Box::new(OwnFolderFound::NotAFolder),
+        },
         Error::FolderNotAsJudged {
             path: PathBuf::new(),
             judged: PathBuf::new(),
@@ -1526,16 +1529,87 @@ fn report_of_an_unsafe_daemon_log_gives_the_route_to_a_path_that_passes() {
     );
 }
 
+fn folder_not_as_made(remedy: OwnFolderRemedy) -> Error {
+    Error::FolderNotAsMade {
+        path: PathBuf::from("/p"),
+        found: Box::new(OwnFolderFound::Folder {
+            differences: vec!["owner: a; goetia sets b".to_string(), "missing: c".to_string()],
+            remedy,
+        }),
+    }
+}
+
 #[skuld::test]
-fn report_of_a_folder_that_is_not_as_made_names_the_path_and_the_way_out() {
+fn report_of_a_folder_that_is_not_as_made_lists_what_differs_and_ends_with_the_command() {
+    let e = folder_not_as_made(OwnFolderRemedy::TakeOver {
+        command: "mend /p".to_string(),
+    });
+    assert_eq!(
+        e.report().to_string(),
+        "refusing /p: its owner or permissions are not those goetia gives the folder. What differs:\n    - owner: a; \
+         goetia sets b\n    - missing: c\nAn older goetia may have made the folder this way, or somebody changed it. \
+         First make sure the folder has not been tampered with: that it is still a folder and not a link, and that \
+         nothing is in it that you do not expect. Then run this command in an elevated Command Prompt or PowerShell. \
+         Until it is done, other accounts may still be able to change the folder, so look again after it, and only \
+         then run the goetia command again. The command gives the folder goetia's owner and permissions, and keeps the \
+         logs and records in it:\n    mend /p"
+    );
+    assert!(std::error::Error::source(&e).is_none());
+}
+
+#[skuld::test]
+fn report_of_a_folder_to_be_moved_aside_says_why_and_ends_with_the_command() {
+    let e = folder_not_as_made(OwnFolderRemedy::MoveAside {
+        command: "move /p".to_string(),
+    });
+    assert_eq!(
+        e.report().to_string(),
+        "refusing /p: its owner or permissions are not those goetia gives the folder. What differs:\n    - owner: a; \
+         goetia sets b\n    - missing: c\nAn older goetia may have made the folder this way, or somebody changed it. \
+         Another account may have put something in the folder, or in the `logs` or `runs` in it, or have it open, and \
+         new permissions would not take that back. So move the folder aside, and goetia makes a new one. \
+         The logs and run records are kept in the moved folder. Other accounts \
+         may still be able to read or change them, so make sure they have not been tampered with before you rely on \
+         them, and delete the folder when you no longer need it. First stop every daemon that goetia installed, as \
+         Windows does not rename a folder while something in it is open. Then run the command below in an elevated \
+         Command Prompt or PowerShell, and then `goetia daemon install` for every daemon:\n    move /p"
+    );
+}
+
+/// It does not say that the permissions are wrong: an account that is no administrator may not read those of a folder
+/// that is as goetia makes it. Nor that an older goetia may have left it so: none did.
+#[skuld::test]
+fn report_of_a_folder_whose_permissions_may_not_be_read_says_so_and_ends_with_the_command() {
     let e = Error::FolderNotAsMade {
         path: PathBuf::from("/p"),
+        found: Box::new(OwnFolderFound::Unreadable {
+            command: "move /p".to_string(),
+        }),
     };
-    let text = e.report().to_string();
     assert_eq!(
-        text,
-        "refusing /p: its owner or permissions are not those goetia gives the folder. Delete the folder and run the \
-         command again. It holds the records of finished runs and the daemons' default logs: keep any you want first"
+        e.report().to_string(),
+        "refusing /p: goetia may not read its owner and permissions (access denied). If you did not run goetia as an \
+         administrator, do that first: a folder goetia made lets every administrator read them. Otherwise move the \
+         folder aside, and goetia makes a new one. The logs and run records are kept in the moved folder. Other accounts \
+         may still be able to read or change them, so make sure they have not been tampered with before you rely on \
+         them, and delete the folder when you no longer need it. First stop every daemon that goetia installed, as \
+         Windows does not rename a folder while something in it is open. Then run the command below in an elevated \
+         Command Prompt or PowerShell, and then `goetia daemon install` for every daemon:\n    move /p"
+    );
+}
+
+/// The command's own install makes what goetia keeps for that daemon alone.
+#[skuld::test]
+fn report_of_a_link_in_the_place_of_goetias_folder_names_the_path_and_the_way_out() {
+    let e = Error::FolderNotAsMade {
+        path: PathBuf::from("/p"),
+        found: Box::new(OwnFolderFound::NotAFolder),
+    };
+    assert_eq!(
+        e.report().to_string(),
+        "refusing /p: it is a link or not a folder. Delete the link or file itself, not what a link leads to, and run \
+         the command again: goetia makes the folder. Then install every daemon again: only its own install makes what \
+         goetia keeps for it there"
     );
 }
 
@@ -1562,6 +1636,20 @@ fn report_of_a_link_at_a_folder_goetia_just_made_names_it_and_the_way_out() {
         e.report().to_string(),
         "refusing to make a folder in C:\\p\\shims: it is a link, which goetia did not make. Delete the link and \
          run the command again"
+    );
+}
+
+/// The command's own install makes the folder again, and what goetia keeps in it for that daemon alone.
+#[skuld::test]
+fn report_of_a_link_at_goetia_says_to_run_the_command_again_and_reinstall_every_daemon() {
+    let e = Error::OwnFolderLink {
+        path: PathBuf::from(r"C:\p\Goetia"),
+        kind: OwnFolderKind::Goetia,
+    };
+    assert_eq!(
+        e.report().to_string(),
+        "refusing to make a folder in C:\\p\\Goetia: it is a link, which goetia did not make. Delete the link, run the \
+         command again and install every daemon again"
     );
 }
 
