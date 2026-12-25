@@ -1820,11 +1820,12 @@ The command gives the folder goetia's owner and permissions only where it is a `
 `Goetia` made by goetia 0.3 or older is moved aside, because its `logs` lets every user add
 files.
 
-One planted folder passes this check. Every user may add folders to `%ProgramData%`. If another program left one there
-that Administrators own and every user may change, a user without administrator rights can rename it to `Goetia` and give
-it goetia's permissions while goetia has no folder of its own yet. `install` then uses it, and that user may still be
-able to change what is in it. Before the first `install` on a machine that other people use, make sure that
-`%ProgramData%\Goetia` is not there. If it is and goetia did not make it, rename it.
+goetia does not notice one kind of planted folder. Every user may add folders to `%ProgramData%`. If another program left
+one there that Administrators own and every user may change, a user without administrator rights can rename it to `Goetia`
+while goetia has no such folder. `install` then either uses it or prints the command that gives it goetia's permissions,
+and that user may still be able to change what is in it. On a machine that other people use, look before the first
+`install`, and again after you have moved or deleted `Goetia`: if `%ProgramData%\Goetia` is there and goetia did not make
+it, rename it.
 
 #### The command gives the folder goetia's owner and permissions
 

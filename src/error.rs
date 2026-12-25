@@ -1975,8 +1975,8 @@ impl OwnFolderFound {
 /// it, or it open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnFolderRemedy {
-    /// None can: the folder is a `Goetia` as goetia 0.4.0 left it, and the command gives it goetia's owner and
-    /// permissions.
+    /// None is taken to: the folder is like a `Goetia` that goetia 0.4.0 left, and the command gives it goetia's owner
+    /// and permissions.
     TakeOver { command: String },
     /// One may, as in any other folder: the command renames the folder, and goetia makes a new one.
     MoveAside { command: String },
