@@ -81,7 +81,7 @@ use crate::backend::launchd::refuse::{
 };
 use crate::backend::launchd::state::{Evidence, Launch, Then, exit_of, launch_of, launch_unknown};
 use crate::backend::{OutputSource, RunHandle};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, StartDoubt};
 use crate::manager::{Budget, Exit, Step, flow, output};
 use crate::spec::Id;
 
@@ -425,7 +425,10 @@ fn kernel<T>(pid: u32, read: impl FnOnce(u32) -> io::Result<Option<T>>) -> Resul
 fn unestablished(id: &Id, why: String) -> Error {
     Error::Step {
         what: why,
-        source: Box::new(Error::StartUnconfirmed { id: id.to_string() }),
+        source: Box::new(Error::StartUnconfirmed {
+            id: id.to_string(),
+            doubt: StartDoubt::NoState,
+        }),
     }
 }
 

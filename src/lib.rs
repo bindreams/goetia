@@ -22,7 +22,7 @@ pub mod testing;
 #[cfg(test)]
 mod version_tests;
 
-pub use error::{Error, KillProgress, Reason, Result, RunReading, StartAccount};
+pub use error::{Error, KillProgress, LaunchEnd, Reason, Result, RunReading, StartAccount, StartDoubt};
 
 /// The running crate version, as declared in `Cargo.toml`.
 pub fn version() -> &'static str {
