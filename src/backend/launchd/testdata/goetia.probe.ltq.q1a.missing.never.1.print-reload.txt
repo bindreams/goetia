@@ -1,0 +1,36 @@
+system/goetia.probe.ltq.q1a.missing.never.1 = {
+	active count = 0
+	path = /Library/LaunchDaemons/goetia.probe.ltq.q1a.missing.never.1.plist
+	type = LaunchDaemon
+	state = not running
+
+	program = /private/tmp/ltq/goetia.probe.ltq.q1a.missing.never.1/program
+	arguments = {
+		/private/tmp/ltq/goetia.probe.ltq.q1a.missing.never.1/program
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => goetia.probe.ltq.q1a.missing.never.1
+	}
+
+	domain = system
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 0
+	last exit code = (never exited)
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = inferred program | system service | tle system
+}

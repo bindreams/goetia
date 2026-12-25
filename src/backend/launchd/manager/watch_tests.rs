@@ -84,10 +84,17 @@ impl Held {
 
     /// A child whose program is named `xpcproxy`, as the process of a launch is until it execs: a copy of
     /// `/bin/bash` in `dir`, which must outlive it, running `script`. Not `/bin/sh`, which on macOS is a
-    /// stub that execs the selected shell, so the process would stop being `xpcproxy` at once.
+    /// stub that execs the selected shell, so the process would stop being `xpcproxy` at once. The copy is
+    /// signed again: macOS kills one that has the signature of the system's.
     pub(in crate::backend::launchd::manager) fn at_xpcproxy(dir: &Path, script: &str) -> Held {
         let copy = dir.join("xpcproxy");
         std::fs::copy("/bin/bash", &copy).expect("copy /bin/bash");
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&copy)
+            .output()
+            .expect("run codesign");
+        assert!(signed.status.success(), "sign the copy: {signed:?}");
         Held::spawned(Command::new(&copy).args(["-c", &format!("echo up; {script}")]))
     }
 

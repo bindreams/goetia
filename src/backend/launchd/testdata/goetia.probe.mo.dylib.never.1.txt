@@ -1,0 +1,53 @@
+system/goetia.probe.mo.dylib.never.1 = {
+	active count = 0
+	path = /Library/LaunchDaemons/goetia.probe.mo.dylib.never.1.plist
+	type = LaunchDaemon
+	state = not running
+
+	program = /private/tmp/mo/goetia.probe.mo.dylib.never.1/program
+	arguments = {
+		/private/tmp/mo/goetia.probe.mo.dylib.never.1/program
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => goetia.probe.mo.dylib.never.1
+	}
+
+	domain = system
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 1
+	successive crashes = 1
+	last exit reason = OS_REASON_DYLD
+
+	resource coalition = {
+		ID = 1030
+		type = resource
+		state = active
+		active count = 1
+		name = goetia.probe.mo.dylib.never.1
+	}
+
+	jetsam coalition = {
+		ID = 1031
+		type = jetsam
+		state = active
+		active count = 1
+		name = goetia.probe.mo.dylib.never.1
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = inferred program | system service | tle system
+}

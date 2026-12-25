@@ -7,7 +7,7 @@
 
 use super::kill::JobKill;
 use super::task::TaskPrint;
-use super::{Launchd, Plist, Until, never_expires};
+use super::{FailedRead, Launchd, Plist, Until, never_expires};
 use crate::backend::bounded::{Reservation, Role};
 use crate::backend::kill::{KillOutcome, kill_failed, kill_service};
 use crate::backend::launchd::state::Evidence;
@@ -98,6 +98,7 @@ impl Launchd {
             Budget::Unbounded.start(),
             &kept,
             Until::ProcessOrNotScheduled,
+            FailedRead::Ends,
         )?);
         Ok(())
     }

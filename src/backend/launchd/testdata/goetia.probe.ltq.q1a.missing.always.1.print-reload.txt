@@ -1,0 +1,63 @@
+system/goetia.probe.ltq.q1a.missing.always.1 = {
+	active count = 1
+	path = /Library/LaunchDaemons/goetia.probe.ltq.q1a.missing.always.1.plist
+	type = LaunchDaemon
+	state = xpcproxy
+
+	program = /private/tmp/ltq/goetia.probe.ltq.q1a.missing.always.1/program
+	arguments = {
+		/private/tmp/ltq/goetia.probe.ltq.q1a.missing.always.1/program
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => goetia.probe.ltq.q1a.missing.always.1
+	}
+
+	domain = system
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 1
+	pid = 4545
+	immediate reason = speculative
+	forks = 0
+	execs = 0
+	initialized = 0
+	trampolined = 0
+	started suspended = 0
+	proxy started suspended = 0
+	checked allocations = 0 (queried = 0)
+	checked allocations reason = no host
+	checked allocations flags = 0x0
+	last exit code = (never exited)
+
+	resource coalition = {
+		ID = 1528
+		type = resource
+		state = active
+		active count = 1
+		name = goetia.probe.ltq.q1a.missing.always.1
+	}
+
+	jetsam coalition = {
+		ID = 1529
+		type = jetsam
+		state = active
+		active count = 1
+		name = goetia.probe.ltq.q1a.missing.always.1
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = keepalive | runatload | inferred program | system service | tle system
+}
