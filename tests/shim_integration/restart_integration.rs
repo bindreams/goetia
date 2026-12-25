@@ -321,7 +321,9 @@ fn a_daemon_that_cannot_be_spawned_fails_start_under_every_policy(#[fixture(scm_
         let err = mgr
             .start(&spec.common().id, Budget::DEFAULT)
             .expect_err("a daemon that cannot be spawned must fail the start");
-        assert!(err.report().to_string().contains("failed start"), "{restart:?}: {err}");
+        let said = err.report().to_string();
+        let cause = format!("`{id}` did not start: {} does not exist.", missing[0]);
+        assert!(said.starts_with(&cause), "{restart:?}: {said}");
 
         let status = scm_status(&id);
         assert_eq!(status.current_state, ServiceState::Stopped, "{restart:?}: {status:?}");
