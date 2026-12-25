@@ -28,7 +28,7 @@ use crate::support::{self, Group, scm_group};
 #[skuld::label]
 pub(crate) const SCM_DENIAL: skuld::Label;
 
-fn seed_foreign(id: &str) {
+pub(crate) fn seed_foreign(id: &str) {
     support::cmd::run(
         "sc.exe",
         &[

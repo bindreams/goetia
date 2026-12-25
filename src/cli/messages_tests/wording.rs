@@ -7,7 +7,8 @@ use super::printed;
 use crate::cli::messages::{About, Verb};
 use crate::error::error_tests::os;
 use crate::error::{
-    Error, FolderRole, LogRefusal, MissingLogFolder, Occupant, OwnFolderKind, PromptAbsence, PutBackFound, RunReading,
+    Error, FolderRole, LogRefusal, MissingLogFolder, Occupant, OwnFolderKind, PromptAbsence, PutBackFound,
+    RecordHolder, RunReading,
 };
 use crate::manager::Budget;
 use crate::manager::budget::{process_timed_out, timed_out};
@@ -476,6 +477,23 @@ fn what_a_run_in_the_way_prevents() {
             },
             "`x` is running as a service, and changing it to a task removes it first.\n\
              Hint: Run `goetia daemon stop x`, then install again.",
+        ),
+        (
+            Error::MarkedForDeletion {
+                id: id(),
+                kept_by: RecordHolder::Service,
+            },
+            "`x` is being deleted and goes once it stops.\n\
+             Hint: Run `goetia daemon stop x`, then install again.",
+        ),
+        (
+            Error::MarkedForDeletion {
+                id: id(),
+                kept_by: RecordHolder::Handle,
+            },
+            "The deleted Windows service `x` was still held open by a program after 10s; nothing was installed or \
+             removed.\n\
+             Hint: Close the Services console or any other tool that watches services, then install again.",
         ),
         (
             Error::AccountChangeRunning { id: id() },

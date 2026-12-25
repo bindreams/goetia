@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
+use goetia::error::{Error, RecordHolder};
 use goetia::manager::conformance;
 use goetia::manager::{Budget, Installed, RunInFlight, ServiceManager as _, State};
+use goetia::shim::CheckPermissions;
 use goetia::spec::{AccountId, DaemonFields, DaemonSpec, Id, Protocol, Restart, ServiceFields, ServiceSpec, User};
-use goetia::testing::{EVENT_SOURCE_KEY, EVENT_TYPES_SUPPORTED, service_fields, shown_sid};
+use goetia::testing::{EVENT_SOURCE_KEY, EVENT_TYPES_SUPPORTED, FakeProvider, command, service_fields, shown_sid};
 use windows_service::service::ServiceAccess;
 use windows_service::service_manager::{ServiceManager as WinServiceManager, ServiceManagerAccess};
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
@@ -25,6 +27,7 @@ use crate::support::registry::{
     create_parameters_key, parameters_key, service_key, try_parameters_key, try_service_key,
 };
 use crate::support::{self, ConnectBack, Group, ScratchKey, ServiceGuard, scm_group};
+use crate::tasks::{assert_places_nothing, service_as, task_as};
 
 /// Held by every test that denies an elevated reader something under
 /// `HKLM\SYSTEM\CurrentControlSet\Services` (the `Parameters` key or a service object), by every
@@ -66,7 +69,7 @@ fn install_native(mgr: &Scm, id: &str) -> DaemonSpec {
     spec
 }
 
-fn seed_foreign(id: &str) {
+pub(crate) fn seed_foreign(id: &str) {
     support::cmd::run(
         "sc.exe",
         &[
@@ -444,14 +447,148 @@ fn uninstall_then_immediate_reinstall_succeeds(#[fixture(scm_group)] _group: &Gr
     started.accept("the fixture to report SERVICE_RUNNING");
 
     // Uninstalling a *running* service is the real test of
-    // delete-after-stop: `delete` must not run until a confirmed stop, or the registry key survives
-    // and the immediate reinstall below meets `ERROR_SERVICE_MARKED_FOR_DELETE`.
+    // delete-after-stop: `delete` must not run until a confirmed stop, or the service survives
+    // and the immediate reinstall below is refused (`Error::MarkedForDeletion`).
     mgr.uninstall(&spec.common().id, RunInFlight::Stop)
         .expect("uninstall a running service");
     stopped.accept("the fixture to handle SERVICE_CONTROL_STOP as part of uninstall");
 
     let outcome = mgr.install(&spec, false).expect("immediate reinstall");
     assert!(matches!(outcome, Outcome::Create), "{outcome:?}");
+}
+
+/// A handle in another program keeps the record of an uninstalled service, and until it closes SCM answers every read of
+/// it as for an installed one. An install of the id, as the same service or as a task, still has everything to make.
+#[skuld::test]
+fn an_uninstalled_service_that_a_handle_keeps_is_not_installed_for_an_install(#[fixture(scm_group)] _group: &Group) {
+    // A task's preview asks for the shim host.
+    let mgr = support::stock_shim_manager();
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let spec = install_native(&mgr, &id);
+    let kept = support::opened_elsewhere(&id);
+    mgr.uninstall(&spec.common().id, RunInFlight::Stop).expect("uninstall");
+    kept.query_status().expect("the handle keeps the record");
+
+    let service = mgr.preview_install(&spec).expect("preview the service");
+    let task = mgr
+        .preview_install(&task_as(&spec.common().id, User::Root, None))
+        .expect("preview a task of the id");
+    drop(kept);
+    let installed = mgr.install(&spec, false).expect("install once the handle is closed");
+
+    assert!(matches!(service, Outcome::Create), "{service:?}");
+    assert!(matches!(task, Outcome::Create), "{task:?}");
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+    let again = mgr.preview_install(&spec).expect("preview what is installed now");
+    assert!(matches!(again, Outcome::UpToDate), "{again:?}");
+}
+
+/// Asserts that `answer`, what `verb` of `id` gave, refuses goetia's own service that was deleted while it runs.
+#[track_caller]
+fn assert_kept_by_the_service(verb: &str, answer: &Result<Outcome, Error>, id: &str) {
+    assert!(
+        matches!(
+            answer,
+            Err(Error::MarkedForDeletion { id: refused, kept_by: RecordHolder::Service }) if refused == id
+        ),
+        "{verb}: {answer:?}"
+    );
+}
+
+/// A service another program deleted while it runs keeps running, so there is no installing over it until it stops.
+#[skuld::test]
+fn an_install_over_a_running_service_marked_for_deletion_is_refused_until_it_stops(
+    #[fixture(scm_group)] _group: &Group,
+) {
+    let mgr = Scm::new();
+    let id = support::random_test_id();
+    let _guard = ServiceGuard::new(&id);
+    let (started, stopped) = (ConnectBack::listen(), ConnectBack::listen());
+    let spec = reporting(&id, Restart::Never, &started, &stopped);
+    mgr.install(&spec, false).expect("install");
+    mgr.start(&spec.common().id, Budget::DEFAULT).expect("start");
+    started.accept("the fixture to report SERVICE_RUNNING");
+    support::cmd::run("sc.exe", &["delete", &id]).expect_ok();
+
+    let answers = [
+        ("install", mgr.install(&spec, false)),
+        ("install --force", mgr.install(&spec, true)),
+        ("diff", mgr.preview_install(&spec)),
+    ];
+
+    for (verb, answer) in answers {
+        assert_kept_by_the_service(verb, &answer, &id);
+    }
+    // One that runs the shim host is refused before it places the host.
+    let shim = command(env!("CARGO_BIN_EXE_goetia-shim"));
+    let (provider, calls) = FakeProvider::new(shim.clone(), shim);
+    let hosted = Scm::with_shim(provider, CheckPermissions::Disable)
+        .install(&service_as(&spec.common().id, Protocol::Plain), false);
+    assert_kept_by_the_service("install of a plain service", &hosted, &id);
+    assert_places_nothing(&calls.lock().unwrap());
+    // The marker alone makes it goetia's, so metadata that does not decode changes nothing.
+    let parameters = parameters_key(&id, KEY_READ | KEY_WRITE);
+    let metadata: String = parameters.get_value("Spec").expect("read Spec");
+    parameters
+        .set_value("Spec", &"not valid base64".to_string())
+        .expect("overwrite Spec");
+    let undecodable = [
+        ("install", mgr.install(&spec, false)),
+        ("install --force", mgr.install(&spec, true)),
+        ("diff", mgr.preview_install(&spec)),
+    ];
+    parameters.set_value("Spec", &metadata).expect("put Spec back");
+    for (verb, answer) in undecodable {
+        assert_kept_by_the_service(&format!("{verb} over undecodable metadata"), &answer, &id);
+    }
+    // An id that differs in case finds the same service, which is another daemon's to that id.
+    let upper = reporting(&id.to_uppercase(), Restart::Never, &started, &stopped);
+    let other = mgr.preview_install(&upper).expect("preview the id in upper case");
+    assert!(matches!(other, Outcome::RefuseOtherDaemon { .. }), "{other:?}");
+    // With no marker it is not goetia's, and `goetia daemon stop` would refuse it.
+    let marker: String = parameters.get_value("Marker").expect("read Marker");
+    parameters.delete_value("Marker").expect("delete Marker");
+    let foreign = [
+        ("install", mgr.install(&spec, false)),
+        ("install --force", mgr.install(&spec, true)),
+        ("diff", mgr.preview_install(&spec)),
+    ];
+    parameters.set_value("Marker", &marker).expect("put Marker back");
+    for (verb, answer) in foreign {
+        assert!(
+            matches!(&answer, Ok(Outcome::RefuseForeign { .. })),
+            "{verb} of a service with no marker: {answer:?}"
+        );
+    }
+    // What the error says to do.
+    mgr.stop(&spec.common().id, Some(Budget::DEFAULT)).expect("stop");
+    stopped.accept("the fixture to handle SERVICE_CONTROL_STOP");
+    let installed = mgr.install(&spec, false).expect("re-run install");
+    assert!(matches!(installed, Outcome::Create), "{installed:?}");
+}
+
+/// A service whose own key denies the reader is not known to be marked, and is classified as any other. One of goetia's
+/// is known as its own, and cannot be compared: the denied key also holds its `Environment`.
+#[skuld::test(labels = [SCM_DENIAL], serial)]
+fn an_install_reads_a_service_whose_own_key_denies_the_reader(#[fixture(scm_group)] _group: &Group) {
+    let mgr = Scm::new();
+    let (ours, foreign) = (support::random_test_id(), support::random_test_id());
+    let _guards = [ServiceGuard::new(&ours), ServiceGuard::new(&foreign)];
+    let spec = install_native(&mgr, &ours);
+    seed_foreign(&foreign);
+    let _denied = [Denied::service_key(&ours), Denied::service_key(&foreign)];
+    let blocked = try_service_key(&foreign, KEY_READ).expect_err("the deny ACE applies");
+    assert_eq!(blocked.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32), "{blocked:?}");
+
+    let of_foreign = mgr.preview_install(&conformance_mk(&foreign));
+    let of_ours = mgr.preview_install(&spec);
+
+    assert!(
+        matches!(&of_foreign, Ok(Outcome::RefuseForeign { .. })),
+        "{of_foreign:?}"
+    );
+    assert!(matches!(&of_ours, Ok(Outcome::RefuseUnusable { .. })), "{of_ours:?}");
 }
 
 // Step 4: uninstall reports a service that will not stop, leaves it disabled, and is re-runnable ======================
