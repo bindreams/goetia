@@ -928,10 +928,12 @@ fn judge_outcome(answer: Result<(), AskError>) -> Ask {
 }
 
 /// Whether the error of an ask that was not sent is one that a later ask can be without, though cosca's outcome does
-/// not say so. It is read from whether the `Unsupported` has a source, which means the opposite for the two asks.
+/// not say so. Of an `Unsupported` it is read from whether that has a source, which means the opposite for the two asks.
 fn asking_again_can_help(ask: AskWith, e: &cosca::error::Error) -> bool {
-    use cosca::error::Error::Unsupported;
+    use cosca::error::Error::{TimedOut, Unsupported};
     match ask {
+        // The ask's bound had passed before cosca started its proxy. The loop ends there if it was the `timeout`.
+        AskWith::Console(_) if matches!(e, TimedOut { .. }) => true,
         // The source is the failed read of whether the daemon has finished starting. A 32-bit daemon right after its
         // start answers it, a 64-bit one in the middle of its exit can, and a 32-bit program with no console always does.
         AskWith::Console(_) => matches!(e, Unsupported { source: Some(_), .. }),
