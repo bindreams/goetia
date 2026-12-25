@@ -8,9 +8,10 @@
 //!   written (see `refuse`). A `Create` over a loaded job of the same label boots that job out
 //!   first.
 //! - `start` `launchctl bootstrap`s the plist from wherever it is. A start that waits loads a job again that it finds
-//!   stopped or held back, and waits for the launch of one that launchd is about to launch by itself.
-//!   It `launchctl kickstart`s a `restart: never` daemon, which has no `KeepAlive`/`RunAtLoad` to launch it at the load. Under a budget that waits, `launchctl print` then says how the launch went (see `start`),
-//!   and the kickstart asks for the pid (`-p`). A `-p` of a job with respawn history blocks on launchd's respawn
+//!   stopped or held back, and waits for the launch of one that launchd is about to launch by itself. It
+//!   `launchctl kickstart`s a `restart: never` daemon, which has no `KeepAlive`/`RunAtLoad` to launch it at the load.
+//!   Under a budget that waits, `launchctl print` then says how the launch went (see `start`), and the kickstart asks
+//!   for the pid (`-p`). A `-p` of a job with respawn history blocks on launchd's respawn
 //!   throttle: `ThrottleInterval`, which goetia writes from `spec.restart_delay` when `restart` is not `never`, and
 //!   about 10s by default. A reload drops it. A start that waits kicks only a job it has just loaded, so its `-p` does
 //!   not meet the throttle: only the plain `kickstart` of `--timeout 0` does. A wait that outlasts the budget is a

@@ -7,7 +7,6 @@
 //!
 //! - **What is sent.** A job that is stopped or held back is loaded again. Where launchd already holds a start, as it
 //!   does through a restart delay, nothing is sent: that launch is the one waited for.
-//!
 //! - **What launchd could not run.** A program or an account that is missing puts the job in launchd's penalty box:
 //!   `print` says so and names it, and that is the reason given.
 //! - **A start under `--no-timeout` ends** only because `print` says how a launch ended (`last exit code`,
