@@ -460,7 +460,8 @@ fn uninstall_then_immediate_reinstall_succeeds(#[fixture(scm_group)] _group: &Gr
 /// it as for an installed one. An install of the id, as the same service or as a task, still has everything to make.
 #[skuld::test]
 fn an_uninstalled_service_that_a_handle_keeps_is_not_installed_for_an_install(#[fixture(scm_group)] _group: &Group) {
-    let mgr = Scm::new();
+    // A task's preview asks for the shim host.
+    let mgr = support::stock_shim_manager();
     let id = support::random_test_id();
     let _guard = ServiceGuard::new(&id);
     let spec = install_native(&mgr, &id);
