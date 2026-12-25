@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::super::manager_tests::{
     Answer, BOXED, DONE, GONE, LAUNCHING, NOT_LOADED, NOT_RUNNING, REFUSED, RUNNING, SIGTERMED, SPAWN_SCHEDULED,
-    UNREADABLE, answer, launchd_over, marked_plist_restarting, never_installed, reserved,
+    UNREADABLE, answer, cut_print, launchd_over, marked_plist_restarting, never_installed, reserved,
 };
 use super::*;
 use crate::backend::Backend as _;
@@ -678,7 +678,48 @@ fn two_reads_in_a_row_that_fail_end_the_start() {
     }
 }
 
+/// The box, which says why the program did not run, comes after the end in a body.
+#[skuld::test]
+fn a_print_that_is_not_whole_decides_nothing() {
+    for restart in RESTARTS {
+        for cut in [RUNNING, EXITED_0, CANNOT_RUN] {
+            let read_again = calls([
+                loads(),
+                launches(restart),
+                shows([LAUNCHING]),
+                vec![cut_print(cut.1)],
+                shows([BOXED]),
+            ]);
+            let result = start(restart, Budget::DEFAULT, read_again);
+            assert_ends(result, &format!("{restart:?}, cut after {cut:?}"), no_program);
+        }
+    }
+}
+
 // The deadline ========================================================================================================
+
+/// Under the start's deadline, a slow `print` after the load would end the start with its request unsent.
+#[skuld::test]
+fn the_reads_that_say_what_to_send_are_under_no_deadline() {
+    for restart in RESTARTS {
+        for (found, what) in [
+            (loads(), "loaded"),
+            (calls([shows([EXITED_3]), reloads()]), "loaded again"),
+        ] {
+            let sends = found.len() + 1;
+            let fake = Fake::new(calls([found, launches(restart), shows([RUNNING])]));
+            let started = launchd_over(fake.clone()).start(
+                marked_plist_restarting(&never_installed(), restart),
+                SPENT,
+                &mut reserved(&[Step::Start]),
+            );
+            assert!(started.is_ok(), "{restart:?}, {what}: {started:?}");
+            fake.assert_spent(what);
+            let bounded: Vec<bool> = fake.waits()[..sends].iter().map(|wait| wait.bounded).collect();
+            assert_eq!(bounded, vec![false; sends], "{restart:?}, {what}");
+        }
+    }
+}
 
 /// Of the `kickstart`'s own wait: `manager_tests`' `a_kickstart_that_outlasts_*`.
 #[skuld::test]
