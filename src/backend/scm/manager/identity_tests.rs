@@ -23,7 +23,7 @@ fn numeric_uid_is_rejected_with_a_hint_naming_the_alternative() {
     let err = resolve(&User::Id(AccountId::Uid(1000))).expect_err("Windows has no UID account mapping");
     assert_eq!(
         err.report().to_string(),
-        "`user.id: 1000` is a numeric uid, which names no Windows account. Use `user.name`, or `user.id` with a SID."
+        "`user.id: 1000` is a numeric uid, which names no Windows account. Use `user.name`, or `user.id` with a SID"
     );
 }
 

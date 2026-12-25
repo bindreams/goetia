@@ -2129,11 +2129,10 @@ The shim reports the service as stopping (`STOP_PENDING`) from the moment the
 command's end or a `stop` is decided until it reports stopped, so the service
 never reads `running` while its job is being terminated. In that window
 `goetia daemon status` and `list` show `unknown`, the state they show for any
-transitional one. A `start` fails and says the service is stopping, that SCM may
-start it again itself under its restart policy, and to run the `start` again
-once the service has stopped; it does not queue a start behind the stop. A
-`stop` waits for the stopping to finish and then exits `0`, unless the shim
-recorded the incomplete stop below. A `stop` of a
+transitional one. A `start` fails and says the service is still stopping, and
+to run the command again once it has stopped; it does not queue a start behind the
+stop. SCM may start the service again itself under its restart policy. A `stop` waits for the stopping to finish and then exits `0`,
+unless the shim recorded the incomplete stop below. A `stop` of a
 running service that does not accept one fails and names `goetia daemon kill`;
 it does not wait. A `stop` (or the stop of a `restart`) that arrives while SCM is
 starting the service, as in a restart after a failure, fails and says the STOP
@@ -2640,10 +2639,10 @@ nothing else — so a drop-in under another search root (`/usr/lib`,
 `/etc/systemd/system.control`, where `systemctl set-property` writes) survives
 the overwrite, and the run after it reports the identical conflict. Both
 `install` and `diff` say which case a conflict is: the hint on stderr is either
-"`install --force` overwrites it", or the paths to remove by hand followed by
-`systemctl daemon-reload`. The exit code is `5` for both — it is a conflict
+"`goetia daemon install --force` overwrites it", or the paths to remove by hand
+followed by `systemctl daemon-reload`. The exit code is `5` for both — it is a conflict
 either way, and only the remedy differs — so a script that branches on `5`
-alone and forces unconditionally can loop. Read the message.
+alone and forces unconditionally can loop. Read the hint.
 
 ### What a consumer can rely on
 
@@ -2917,7 +2916,7 @@ and launchd it is facts only, and any remedy belongs to the per-id
 `errors[].message`. SCM appends one: a named entry carries the same remedy
 `status <that-id>` gives for the same failed read — one denied read gets one
 sentence, whichever verb asked — and an aggregate, having no single errno to
-go on, says to run the command as Administrator if it did not run so.
+go on, says to run the command as Administrator if it was not.
 
 A standing non-empty `undetermined` is not unique to Windows. An unelevated
 `goetia daemon list` on Linux carries one named entry per unit it cannot open,

@@ -23,7 +23,7 @@ pub enum Reason {
         after: String,
     },
     /// `reason`, and what to do about it.
-    Advised { reason: Box<Reason>, hint: String },
+    Advised { reason: Box<Reason>, hint: Hint<'static> },
 }
 
 impl Reason {
@@ -53,7 +53,7 @@ impl Reason {
     }
 
     /// This reason, with `hint` after it: what to do about it.
-    pub fn with_hint(self, hint: impl Into<String>) -> Self {
+    pub fn with_hint(self, hint: impl Into<Hint<'static>>) -> Self {
         Reason::Advised {
             reason: Box::new(self),
             hint: hint.into(),
@@ -104,7 +104,7 @@ impl Reason {
                 .write_to(out),
             Reason::Advised { reason, hint } => {
                 reason.write_to(out)?;
-                write_hints(out, &[Hint::new(hint)])
+                write_hints(out, std::slice::from_ref(hint))
             }
         }
     }

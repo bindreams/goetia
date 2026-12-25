@@ -20,7 +20,7 @@ use super::ExitCode;
 use super::messages::Verb;
 use super::support::{WordedVerbCall, run_worded_verb};
 use super::wait::{self, WaitArgs};
-use crate::error::{Error, EscapedStream, Result, status_hint};
+use crate::error::{Error, EscapedStream, Hint, Result, status_hint};
 use crate::manager::budget::{self, Deadline, budget_for};
 use crate::manager::{Budget, ServiceManager, Step};
 use crate::spec::Id;
@@ -209,7 +209,7 @@ fn abandoned_before_start(id: &Id, e: Error, given: Option<Budget>) -> Error {
             terminate_failed,
             note: format!("{note}. The {}", left("is")),
             hints: vec![
-                budget::process_exit_hint(pid, Verb::Restart.subcommand()),
+                budget::process_exit_hint(id.as_str(), pid, Verb::Restart.subcommand()),
                 start_hint(id),
             ],
         },
@@ -221,8 +221,8 @@ fn abandoned_before_start(id: &Id, e: Error, given: Option<Budget>) -> Error {
     })
 }
 
-fn start_hint(id: &Id) -> String {
-    format!("Run `goetia daemon start {id}` to start it")
+fn start_hint(id: &Id) -> Hint<'static> {
+    Hint::new(format!("Run `goetia daemon start {id}` to start it"))
 }
 
 /// The start leg's [`Leg::Spent`]: the stop *succeeded* (confirmed, under a

@@ -370,8 +370,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
         ),
         (
             unconfirmed("prometheus", StartDoubt::Unloaded),
-            "`prometheus` may not have started: it was unloaded from launchd during the start, by a `goetia daemon \
-             stop` for example.",
+            "`prometheus` may not have started: it was unloaded from launchd during the start, by a `goetia daemon stop prometheus` for example.",
             ExitCode::Indeterminate,
         ),
         (
@@ -410,7 +409,7 @@ fn launchd_starts() -> Vec<(Error, &'static str, ExitCode)> {
             "`prometheus` did not start: launchd cannot run /opt/a\\u{a}b: it is missing, not executable, or not a \
              program this Mac can run.\n    \
              Launchd keeps no output of a launch whose program did not run\n\
-             Hint: After a `chmod +x`, run `goetia daemon start prometheus` again: launchd does not try again by itself.",
+             Hint: Check that the file is there, is executable and is built for this Mac, then run `goetia daemon start prometheus` again: launchd does not try again by itself.",
             ExitCode::Error,
         ),
         // The account has the daemon's name.
@@ -473,6 +472,9 @@ fn an_error_about_no_daemon_is_its_own_text() {
     );
 }
 
+#[cfg(unix)]
+#[path = "messages_tests/commands.rs"]
+mod commands;
 #[path = "messages_tests/wording.rs"]
 mod wording;
 
@@ -553,7 +555,7 @@ fn a_remedy_is_a_hint_and_report_keeps_it_inline() {
     let undetermined = || Error::Undetermined {
         id: "x".to_string(),
         reason: Box::new(os("read", "/p", "denied")),
-        recovery: "Run the command as root".to_string(),
+        recovery: "Run the command as root".into(),
     };
     let text = "cannot tell whether `x` is installed: failed to read /p: denied";
     assert_eq!(
@@ -628,7 +630,7 @@ fn an_error_that_names_the_daemon_reads_as_a_statement() {
         "[ERROR] Could not read which program the service `frpc` runs, from SCM or from its registry key: its \
          registry key: failed to open the key: denied; then: SCM: failed to query the service: denied\n\
          Hint: An administrator must make each named service's registry key readable, or let SCM query it \
-         (`SERVICE_QUERY_CONFIG`)\n"
+         (`SERVICE_QUERY_CONFIG`).\n"
     );
 }
 

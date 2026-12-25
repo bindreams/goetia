@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use super::embedded::shim_name;
 use crate::backend::scm::parameters::RegistryReadOutcome;
-use crate::error::{Error, Result};
+use crate::error::{Error, Hint, Result};
 
 /// The files of `files` that are shim files (see [`shim_name`]) and that none of `referenced`
 /// names, in the order given. Paths are compared without regard to case, and are expected
@@ -234,7 +234,7 @@ impl ProviderFolder {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct LeftBehind {
     pub(crate) text: String,
-    pub(crate) hint: Option<String>,
+    pub(crate) hint: Option<Hint<'static>>,
 }
 
 /// What an uninstall says when it deleted the service `id` but could not clean up: which shim files
@@ -255,7 +255,7 @@ pub(crate) fn left_behind(
 ) -> LeftBehind {
     let provider_folder = provider.path();
     let in_providers = |folder: &Path| provider_folder.is_some_and(|provider| same_path(provider, folder));
-    let retry = |what: &str| format!("Run `goetia daemon uninstall {id}` again to retry {what}");
+    let retry = |what: &str| Hint::new(format!("Run `goetia daemon uninstall {id}` again to retry {what}"));
     let elsewhere = "the next install or uninstall of a manager whose provider uses that folder removes";
     let list = |paths: &[&Path]| {
         paths

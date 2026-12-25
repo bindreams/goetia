@@ -330,7 +330,8 @@ fn a_parameters_read_that_did_not_complete_is_undetermined() {
                 "Run the command as Administrator"
             } else {
                 "Resolve that failure and run the command again"
-            },
+            }
+            .into(),
             "{rendered}"
         );
     }

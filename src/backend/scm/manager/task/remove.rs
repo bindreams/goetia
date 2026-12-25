@@ -29,7 +29,7 @@ use crate::backend::scm::manager::{Scm, Uninstalled, shim_exe};
 use crate::backend::scm::runs::{MarkerCheck, PauseKind, RemoveUnheldOutcome, Runs};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::task_xml::TaskXml;
-use crate::error::{Error, RECORD_HOLDERS, Result};
+use crate::error::{Error, Hint, RECORD_HOLDERS, Result};
 use crate::manager::{Budget, RunInFlight};
 use crate::message::{Label, Message, notice};
 use crate::spec::Id;
@@ -79,7 +79,7 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
     };
     Error::Step {
         what,
-        hints: vec![format!("Run `{command}` again")],
+        hints: vec![Hint::new(format!("Run `{command}` again"))],
         source: Box::new(cause),
     }
 }
@@ -133,7 +133,7 @@ fn left_notice(id: &Id, left: &Path, kind: PauseKind) -> Message {
             format!("{command} them"),
         ),
     };
-    Message::said(Label::Warning, text).hint(&hint)
+    Message::said(Label::Warning, text).hint(hint)
 }
 
 /// The run records of a task that is removed, or of an id that is not installed. Under [`RunInFlight::Stop`] they

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
 
+use super::task::ForeignTimer;
 use super::verbs::{self, Quiet};
 use super::{
     Artifact, Dirs, Launchd, PersistOutcome, Plist, Role, State, ensure_dir, move_no_clobber, never_expires,
@@ -28,7 +29,7 @@ use crate::backend::launchd::refuse;
 use crate::backend::launchd::task::{Action, Old, OnDisk, disable_plan, enable_plan, uninstall_plan, update_plan};
 use crate::backend::{Backend as _, WriteOutcome};
 use crate::decide::Outcome;
-use crate::error::{Error, Result, RunReading};
+use crate::error::{Error, Hint, Result, RunReading};
 use crate::manager::{Budget, RunInFlight};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
@@ -393,7 +394,7 @@ fn timer_taken(id: &Id, path: &Path) -> Result<WriteOutcome> {
         Err(e) => Err(e),
         Ok(text) if generate::extract(&text).transpose().is_some() => Err(refuse::changed_during_install(id, path)),
         Ok(_) => Ok(WriteOutcome::Refused(Outcome::RefuseForeign {
-            recovery: super::task::foreign_timer_recovery(&[path.to_path_buf()]),
+            recovery: ForeignTimer::at(&[path.to_path_buf()]).into(),
         })),
     }
 }
@@ -485,7 +486,7 @@ impl Executor<'_> {
                             what: format!(
                                 "the changed plists of `{id}` were not installed, and the installed ones are unchanged"
                             ),
-                            hints: vec!["Install again".to_string()],
+                            hints: vec!["Install again".into()],
                             source: Box::new(Error::os(
                                 format!("read whether the job of `{id}` is idle"),
                                 std::io::Error::other(shown),
@@ -639,17 +640,14 @@ impl Executor<'_> {
     /// `enable` is what loads.
     fn timer_stranded(&self, error: Error, files_written: bool) -> Error {
         let (id, label) = (self.id, timer_label(self.id.as_str()));
-        let again = || "Run the command again".to_string();
+        let again = || Hint::new("Run the command again");
         let (failed, hint) = match self.verb {
             Verb::Install if files_written => (
                 "this install failed before loading it again. The plists are already replaced, so another install would \
                  find nothing to change",
                 load_by_enabling(id),
             ),
-            Verb::Install => (
-                "this install failed before loading it again",
-                "Install again".to_string(),
-            ),
+            Verb::Install => ("this install failed before loading it again", "Install again".into()),
             Verb::Uninstall => ("this uninstall failed before its plist was removed", again()),
             Verb::Disable => (
                 "this disable failed before the plists were moved to staging, so the task is disarmed but not fully \
@@ -667,9 +665,9 @@ impl Executor<'_> {
     }
 }
 
-/// The hint where the files are as they are to be and launchd holds not all of them.
-fn load_by_enabling(id: &Id) -> String {
-    format!("Run `goetia daemon enable {id}`")
+/// The hint when the files are right but launchd has not loaded all of them.
+fn load_by_enabling(id: &Id) -> Hint<'static> {
+    Hint::new(format!("Run `goetia daemon enable {id}`"))
 }
 
 /// Whether `rest` writes no file: every `Create` and `Replace` of the job's plist and the timer's is behind

@@ -276,7 +276,7 @@ impl Store {
             recovery:
                 "Run the command with enough privilege to read the artifact. If it is unreadable at any privilege \
                        level, repair or remove it out of band"
-                    .to_string(),
+                    .into(),
         }
     }
 }

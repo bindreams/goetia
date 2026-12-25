@@ -151,7 +151,7 @@ fn an_undetermined_error_is_not_reported_as_unusable() {
             "/run/systemd/system/frpc.service.d",
             std::io::Error::other("Permission denied"),
         )),
-        recovery: "re-run as root".to_string(),
+        recovery: "re-run as root".into(),
     };
 
     let report = status_error("frpc", e);

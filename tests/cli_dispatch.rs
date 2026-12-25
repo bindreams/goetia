@@ -272,7 +272,7 @@ fn injected_indeterminacy(id: &Id) -> goetia::Error {
             path: None,
             source: std::io::Error::other("injected test failure").into(),
         }),
-        recovery: "re-run with enough privilege to read the artifact".to_string(),
+        recovery: "re-run with enough privilege to read the artifact".into(),
     }
 }
 
@@ -286,7 +286,7 @@ fn unclearable_conflict(recovery: &str) -> goetia::decide::Outcome {
         artifact_diff: "- desired\n+ on disk\n".to_string(),
         unclearable_recovery: Some(goetia::decide::Recovery {
             note: Some("systemd applies configuration goetia did not write".to_string()),
-            hint: recovery.to_string(),
+            hint: recovery.to_string().into(),
         }),
     }
 }
@@ -589,7 +589,7 @@ fn install_offers_force_only_for_a_conflict_force_can_resolve() {
     assert_eq!(
         err,
         "[ERROR] `frpc` was changed outside goetia, so the install changed nothing.\n\
-         Hint: `install --force` overwrites it.\n"
+         Hint: `goetia daemon install --force` overwrites it.\n"
     );
 
     let recovery = "Remove /usr/lib/systemd/system/frpc.service.d by hand, then run the command again";
@@ -655,7 +655,7 @@ fn diff_offers_force_only_for_a_conflict_force_can_resolve() {
     assert_eq!(
         err,
         "[ERROR] `frpc` was changed outside goetia, so an install would refuse.\n\
-         Hint: `install --force` overwrites it.\n"
+         Hint: `goetia daemon install --force` overwrites it.\n"
     );
 
     let recovery = "Remove /etc/systemd/system.control/frpc.service.d by hand, then run the command again";
@@ -1740,7 +1740,7 @@ fn other_daemon_fixture(dir: &Path) -> (Fake, PathBuf) {
 }
 
 const OTHER_DAEMON_REFUSAL: &str = "the service manager finds the installed daemon `frpc` at this id, and installing \
-     would replace it. Give this daemon a different id, or uninstall `frpc` first.";
+     would replace it. Give this daemon a different id, or uninstall `frpc` first";
 /// What stderr says of it, after ``[ERROR] `FRPC` was refused: ``.
 const OTHER_DAEMON_REFUSED: &str = "the service manager finds the installed daemon `frpc` at this id, and installing \
                                     would replace it.\n\
@@ -3076,7 +3076,7 @@ fn json_on_an_unsupported_subcommand_is_refused_as_json() {
     assert_eq!(errors(&doc)[0]["id"], serde_json::Value::Null);
     assert_eq!(
         errors(&doc)[0]["message"],
-        "`daemon install` does not support `--json`. Use `daemon list` or `daemon status`, or drop `--json`"
+        "`daemon install` does not support `--json`. Use `goetia daemon list` or `goetia daemon status`, or drop `--json`"
     );
     assert!(err.is_empty(), "stderr:\n{err}");
 }
@@ -4222,7 +4222,7 @@ fn a_start_in_doubt_exits_4_through_every_verb_that_starts() {
             "{args:?}: {err}"
         );
         assert!(err.contains(disclosed), "{args:?}: {err}");
-        for claim in ["the start failed", "refused", "not established"] {
+        for claim in ["the start failed", "refused", "whether it still runs is not known"] {
             assert!(!err.contains(claim), "{args:?}: {err}");
         }
     }

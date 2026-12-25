@@ -388,7 +388,8 @@ pub(crate) fn unsupported(subcommand: &str) -> Report {
             None,
             Kind::Unsupported,
             format!(
-                "`daemon {subcommand}` does not support `--json`. Use `daemon list` or `daemon status`, or drop `--json`"
+                "`daemon {subcommand}` does not support `--json`. Use `goetia daemon list` or `goetia daemon status`, or \
+                 drop `--json`"
             ),
         )],
         undetermined: Vec::new(),

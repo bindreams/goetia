@@ -56,7 +56,7 @@ fn block(excerpt: &Excerpt) -> (String, &[Line]) {
     }
 }
 
-/// The header of `lines`, with `named` for the place in the middle of a sentence and `leading` at the start of one.
+/// The header of `lines`. `named` is the log's name mid-sentence, `leading` the same name starting a sentence.
 fn gained(named: &str, leading: &str, lines: &[Line]) -> String {
     if lines.is_empty() {
         format!("{leading} gained no lines during the start")

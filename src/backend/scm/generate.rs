@@ -301,7 +301,7 @@ fn build(
                     .to_string(),
                 hints: vec![
                     "To keep `always` on systemd and launchd, set `backend-specific: scm: { restart: on-failure }`"
-                        .to_string(),
+                        .into(),
                 ],
                 source: None,
             });

@@ -89,7 +89,7 @@ impl Message {
             hints: Vec::new(),
             ends_a_line: false,
         };
-        hints.iter().fold(message, Message::with_hint)
+        hints.into_iter().fold(message, Message::hint)
     }
 
     /// [`new`](Message::new) of a message made of `pieces`.
@@ -120,16 +120,15 @@ impl Message {
         self.block.push('\n');
     }
 
-    /// Adds a hint: a sentence of goetia's, on a line of its own after everything else.
-    #[cfg_attr(not(any(feature = "cli", target_os = "linux", windows)), allow(dead_code))]
-    pub(crate) fn hint(self, text: &str) -> Message {
-        self.with_hint(&Hint::new(text))
-    }
-
-    /// [`hint`](Message::hint), and the commands of `hint` under it.
-    fn with_hint(mut self, hint: &Hint) -> Message {
-        let mut lines = sentence(&escape(&hint.text), Voice::Goetia, Voice::Goetia);
-        for command in hint.commands.iter() {
+    /// Adds a hint: a sentence of goetia's, on a line of its own after everything else, and its commands under it.
+    pub(crate) fn hint<'a>(mut self, hint: impl Into<Hint<'a>>) -> Message {
+        let hint = hint.into();
+        let mut lines = sentence(&escape(hint.text()), Voice::Goetia, Voice::Quoted);
+        // The text is held without its period, so a bracket or a quote at its end does not stand for one.
+        if !lines.ends_with(['.', '!', '?', ':']) {
+            lines.push('.');
+        }
+        for command in hint.commands() {
             lines.push('\n');
             lines.push_str(INDENT);
             lines.push_str(&escape(command));

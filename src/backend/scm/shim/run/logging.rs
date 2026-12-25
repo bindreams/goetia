@@ -34,7 +34,7 @@ use super::os::{Channels, LogKind, Real, Severity};
 use super::service::TABLE_NAME;
 use crate::backend::scm::default_log;
 use crate::backend::scm::folder::{logs_folder, program_data};
-use crate::error::{Advice, Chain, Result, escape};
+use crate::error::{Result, escape, log_line};
 
 /// The shim's failure log: composes the two channels for one service run. One shim serves one
 /// service, so one daemon log path.
@@ -95,10 +95,7 @@ impl Log {
                 };
                 log.failure(
                     TABLE_NAME,
-                    &format!(
-                        "no log file: the machine's %ProgramData% could not be located: {}",
-                        e.report()
-                    ),
+                    &log_line("no log file: the machine's %ProgramData% could not be located: ", e, ""),
                 );
                 log
             }
@@ -126,7 +123,7 @@ impl Log {
                 Severity::Error,
                 &failure_line(
                     id,
-                    &format!("hold the default log {}: {}{}", path.display(), Chain(&e), Advice(&e)),
+                    &log_line(format!("hold the default log {}: ", path.display()), &e, ""),
                 ),
             );
         }
@@ -237,11 +234,10 @@ fn failure_line(id: &str, message: &str) -> String {
 
 /// An open of the log file `path` that failed with `e`, and what `consequence` says it costs.
 fn log_open_failed(path: &Path, e: &std::io::Error, consequence: &str) -> String {
-    format!(
-        "open log file {}: {} ({consequence}){}",
-        path.display(),
-        Chain(e),
-        Advice(e)
+    log_line(
+        format!("open log file {}: ", path.display()),
+        e,
+        format!(" ({consequence})"),
     )
 }
 

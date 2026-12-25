@@ -39,7 +39,7 @@ use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::sid::{Sid, distinct, sid_from_parts, try_sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token};
 use crate::backend::{EnableOutcome, Identity, InstalledService, WriteOutcome};
-use crate::error::{AccountFault, Error, Result, advised};
+use crate::error::{AccountFault, Error, Hint, Result, advised};
 use crate::manager::{RunInFlight, State};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
 
@@ -478,11 +478,13 @@ fn registered_for_another_account(id: &Id, registered: &str) -> std::io::Error {
 /// What to do about an account change that failed after deleting the old task.
 /// `enable_after`: the old task was armed and the new definition has a schedule, so say to `enable` it (an install
 /// creates it disarmed).
-fn recreate(id: &Id, enable_after: bool) -> String {
+fn recreate(id: &Id, enable_after: bool) -> Hint<'static> {
     if enable_after {
-        format!("Install again, then run `goetia daemon enable {id}`: the old task was armed")
+        Hint::new(format!(
+            "Install again, then run `goetia daemon enable {id}`: the old task was armed"
+        ))
     } else {
-        "Install again".to_string()
+        Hint::new("Install again")
     }
 }
 

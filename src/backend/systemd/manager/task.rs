@@ -50,7 +50,7 @@ use crate::backend::systemd::generate::{self, Units};
 use crate::backend::{Decoded, InstalledService, WriteOutcome};
 use crate::blob::Blob;
 use crate::decide::Outcome;
-use crate::error::{Error, Result, status_hint};
+use crate::error::{Error, Hint, Result, status_hint};
 use crate::manager::flow::NOTHING_TO_ARM;
 use crate::manager::{Budget, DaemonStatus, RunInFlight, State, Status, TaskStatus};
 use crate::spec::{DaemonKind, DaemonSpec, Id};
@@ -349,7 +349,10 @@ fn left_disabled(id: &str, cause: Option<Error>, arming: Error) -> Error {
             "the timer of `{id}` could not be armed again after this update disarmed it, or tried to, so the task may \
              not be armed"
         ),
-        hints: vec![status_hint(id), format!("Run `goetia daemon enable {id}` to arm it")],
+        hints: vec![
+            status_hint(id),
+            Hint::new(format!("Run `goetia daemon enable {id}` to arm it")),
+        ],
         source: Box::new(source),
     }
 }
@@ -551,7 +554,7 @@ impl Systemd {
                 }
                 Clearing::ResetFailed => {
                     return self.systemctl.reset_failed(id, kind, held).map_err(|e| {
-                        let remedy = format!("Run `systemctl reset-failed {unit}` to clear it");
+                        let remedy = Hint::new(format!("Run `systemctl reset-failed {unit}` to clear it"));
                         left_listed(done, &unit, "listed as failed", remedy, e)
                     });
                 }
@@ -606,7 +609,7 @@ fn done_of(id: &str, call: Call, whole: bool) -> String {
 /// The error for a unit the clearing could not unlist, after `done`: `listed` is how systemd lists it (`listed as
 /// failed`), and `remedy` the hint that clears it by hand. Running the call again would remove nothing, so the remedy is
 /// the commands. A request in doubt may have cleared the unit, and stays in doubt.
-fn left_listed(done: &str, unit: &str, listed: &str, remedy: String, source: Error) -> Error {
+fn left_listed(done: &str, unit: &str, listed: &str, remedy: Hint<'static>, source: Error) -> Error {
     match source {
         e @ Error::RequestInDoubt { .. } => {
             e.in_doubt_context(format!("{done}, but `{unit}` may still be {listed}"), vec![remedy])
@@ -652,7 +655,7 @@ fn unreloaded(done: &str, id: &str, gone: &[UnitKind], source: Error) -> Error {
         .into_iter()
         .filter(|kind| gone.contains(kind))
         .map(|kind| clearing_by_hand(&unit_name(id, kind), kind));
-    let hints = ["Run `systemctl daemon-reload` first".to_string()]
+    let hints = [Hint::new("Run `systemctl daemon-reload` first")]
         .into_iter()
         .chain(clearing)
         .collect();
@@ -670,15 +673,15 @@ fn unreloaded(done: &str, id: &str, gone: &[UnitKind], source: Error) -> Error {
 
 /// What clears a removed `kind` unit by hand, by what systemd lists of it: a failed one, and for a service a restart
 /// left waiting with no file (rule 8 of the plan).
-fn clearing_by_hand(unit: &str, kind: UnitKind) -> String {
+fn clearing_by_hand(unit: &str, kind: UnitKind) -> Hint<'static> {
     let failed =
         format!("If `systemctl list-units --all {unit}` lists it as failed, run `systemctl reset-failed {unit}`");
-    match kind {
+    Hint::new(match kind {
         UnitKind::Service => {
             format!("{failed}. If as activating `auto-restart` or `auto-restart-queued`, run `systemctl stop {unit}`")
         }
         UnitKind::Timer => failed,
-    }
+    })
 }
 
 /// `first` and `then`, both settled: the first failure when one failed, and both when both did.
@@ -822,7 +825,7 @@ fn last_run_unread(id: &str, elevated: bool, source: Error) -> Error {
         hints: if elevated {
             Vec::new()
         } else {
-            vec!["Run the command as root or as a member of `systemd-journal`".to_string()]
+            vec!["Run the command as root or as a member of `systemd-journal`".into()]
         },
         source: Box::new(source),
     }

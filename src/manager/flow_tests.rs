@@ -468,7 +468,7 @@ fn a_write_that_loses_to_an_ours_entry_follows_that_entry() {
 fn external_configuration_is_carried_into_the_outcome() {
     let recovery = decide::Recovery {
         note: None,
-        hint: "Remove /etc/drop-in by hand".to_string(),
+        hint: "Remove /etc/drop-in by hand".into(),
     };
 
     let hand_edited = Fake::new();
@@ -842,7 +842,7 @@ fn status_and_gate_carry_a_backend_foreign_recovery() {
     fake.seed_residual_artifact("leftover");
     let advised = decide::Recovery {
         note: Some("something is left".to_string()),
-        hint: "Remove the leftover by hand".to_string(),
+        hint: "Remove the leftover by hand".into(),
     };
     fake.seed_residual_recovery("advised", advised.clone());
 
@@ -1895,7 +1895,7 @@ fn a_stop_of_a_definition_that_will_not_decode_names_no_budget_reports_what_was_
         e.report().to_string(),
         format!(
             "nothing was sent: how long to wait comes from the daemon's `stop-action`, which could not be read from \
-             its installed definition: {kept_failure}. Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself."
+             its installed definition: {kept_failure}. Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself"
         )
     );
     assert!(!e.is_indeterminate());
@@ -1931,7 +1931,7 @@ fn a_stop_budget_refusal_carries_the_failure_the_snapshot_kept() {
     }
     assert_eq!(
         crate::error::error_tests::hints(&e),
-        ["Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself."]
+        ["Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself"]
     );
 }
 

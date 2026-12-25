@@ -28,10 +28,10 @@ pub(crate) use escape::is_escaped;
 pub(crate) use finding::written;
 pub use finding::{AccountFault, AccountKey, Finding, RefusalCode};
 pub use reason::Reason;
-#[cfg_attr(not(windows), allow(unused_imports))]
-pub(crate) use report::Advice;
 #[cfg(any(unix, windows))]
 pub(crate) use report::find;
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use report::log_line;
 #[cfg(windows)]
 pub(crate) use report::os_error_in;
 pub(crate) use report::{Chain, Line, Pieces, Sink, Voice};
@@ -96,8 +96,7 @@ pub enum Error {
     #[error("{what}")]
     Step {
         what: String,
-        /// Its [`hints`](Error::hints).
-        hints: Vec<String>,
+        hints: Vec<Hint<'static>>,
         #[source]
         source: Box<Error>,
     },
@@ -188,8 +187,7 @@ pub enum Error {
     StopUnconfirmed {
         id: String,
         shown: String,
-        /// Its [`hints`](Error::hints).
-        hints: Vec<String>,
+        hints: Vec<Hint<'static>>,
     },
 
     /// A `kill` of the service's process `pid` came to no established end: a wait failed, and `progress` is
@@ -338,7 +336,7 @@ pub enum Error {
         path: PathBuf,
         why: String,
         /// What to do about it, each a hint of its own.
-        hints: Vec<String>,
+        hints: Vec<Hint<'static>>,
     },
 
     /// A folder goetia keeps what runs as `LocalSystem` or what it reads back in (the shim's folder, a
@@ -520,8 +518,7 @@ pub enum Error {
     Invalid {
         daemon: String,
         message: String,
-        /// Its [`hints`](Error::hints).
-        hints: Vec<String>,
+        hints: Vec<Hint<'static>>,
         #[source]
         source: Option<SharedError>,
     },
@@ -565,10 +562,9 @@ pub enum Error {
     /// Something exists at `id`, but it carries no Goetia marker at all,
     /// unlike [`NotInstalled`](Error::NotInstalled), where nothing is there.
     /// Every [`ServiceManager`] verb other than `install` refuses a foreign id
-    /// with this, never `NotInstalled`, which would send the user looking for
-    /// a missing service instead of to `recovery`, whose note its message ends in and
-    /// whose hint is its [`hint`](Error::hints) (the wording of `decide::Outcome::RefuseForeign`'s,
-    /// via [`crate::decide::foreign_recovery`]).
+    /// with this, never `NotInstalled`, which would send the user looking for a missing
+    /// service instead of to `recovery`: its note ends the message and its hint is in [`hints`](Error::hints). The
+    /// wording is [`crate::decide::foreign_recovery`]'s.
     ///
     /// [`ServiceManager`]: crate::manager::ServiceManager
     #[error("`{id}` exists but is not managed by goetia{}", note_after(Some(recovery)))]
@@ -595,7 +591,7 @@ pub enum Error {
         id: String,
         #[source]
         reason: Box<Error>,
-        recovery: String,
+        recovery: Hint<'static>,
     },
 
     /// A wait for `id` to reach `awaited` ran out of budget. Produced only
@@ -621,8 +617,7 @@ pub enum Error {
         waited: std::time::Duration,
         /// What is known of the request, as sentences without the last period.
         note: String,
-        /// Its [`hints`](Error::hints).
-        hints: Vec<String>,
+        hints: Vec<Hint<'static>>,
     },
 
     /// A `stop` of `id` ran out of budget waiting on the service's process, not on SCM's answer.
@@ -647,8 +642,7 @@ pub enum Error {
         terminate_failed: Option<Arc<std::io::Error>>,
         /// What follows from it, as sentences without the last period.
         note: String,
-        /// Its [`hints`](Error::hints).
-        hints: Vec<String>,
+        hints: Vec<Hint<'static>>,
     },
 
     /// `kill` found no process of `id`'s to end: the service is stopped, or between runs. Nothing
@@ -754,7 +748,7 @@ pub enum Error {
         id: String,
         reason: String,
         /// What to do about it, each a hint of its own.
-        hints: Vec<String>,
+        hints: Vec<Hint<'static>>,
         #[source]
         source: Option<Box<Error>>,
     },
@@ -813,8 +807,7 @@ pub enum Error {
         request: String,
         reached: bool,
         note: Option<String>,
-        /// Its [`hints`](Error::hints).
-        hints: Vec<String>,
+        hints: Vec<Hint<'static>>,
         #[source]
         source: BoxError,
     },
@@ -1155,7 +1148,7 @@ impl Error {
     /// [`Undetermined`](Error::Undetermined); any other error comes back as it is. The wrappers
     /// stay around the read. Only the launchd and SCM `list` scans take an `Undetermined` apart.
     #[cfg(any(target_os = "macos", windows, test))]
-    pub(crate) fn into_undetermined(self) -> std::result::Result<(Box<Error>, String), Error> {
+    pub(crate) fn into_undetermined(self) -> std::result::Result<(Box<Error>, Hint<'static>), Error> {
         let Error::Undetermined { recovery, .. } = self.cause() else {
             return Err(self);
         };
@@ -1184,8 +1177,8 @@ impl Error {
     /// Exhaustive on purpose, like [`is_indeterminate`](Error::is_indeterminate).
     pub fn hints(&self) -> Vec<Hint<'_>> {
         match self {
-            Error::Undetermined { recovery, .. } => vec![Hint::new(recovery)],
-            Error::Foreign { recovery, .. } => vec![Hint::new(&recovery.hint)],
+            Error::Undetermined { recovery, .. } => vec![recovery.clone()],
+            Error::Foreign { recovery, .. } => vec![recovery.hint.clone()],
             Error::StopUnconfirmed { hints, .. }
             | Error::WaitTimeout { hints, .. }
             | Error::ProcessWaitTimeout { hints, .. }
@@ -1193,7 +1186,7 @@ impl Error {
             | Error::Step { hints, .. }
             | Error::DirectoryRefused { hints, .. }
             | Error::RunUnrecorded { hints, .. }
-            | Error::Invalid { hints, .. } => hints.iter().map(Hint::new).collect(),
+            | Error::Invalid { hints, .. } => hints.clone(),
             Error::ConcurrentChange { .. } | Error::TaskContradiction { .. } => {
                 vec![Hint::new("Run the command again")]
             }
@@ -1206,7 +1199,8 @@ impl Error {
                 id,
                 account: StartAccount::Launch(LaunchEnd::CannotExecute { .. }),
             } => vec![Hint::new(format!(
-                "After a `chmod +x`, run `goetia daemon start {id}` again: launchd does not try again by itself"
+                "Check that the file is there, is executable and is built for this Mac, then run `goetia daemon start {id}` \
+                 again: launchd does not try again by itself"
             ))],
             Error::LoadedJob { id, kind } => vec![Hint::new(match kind {
                 crate::spec::DaemonKind::Service => {
@@ -1250,15 +1244,14 @@ impl Error {
                 "If the lock is someone else's, end the processes that have it open",
             )],
             Error::LogFolderMissing(missing) => vec![
-                Hint {
-                    text: format!(
+                Hint::with_commands(
+                    format!(
                         "Make it so that only administrators and {} can change it. Run these lines in an elevated \
                          Windows PowerShell, then install again:",
                         missing.account
-                    )
-                    .into(),
-                    commands: (&missing.statements).into(),
-                },
+                    ),
+                    &missing.statements,
+                ),
                 Hint::new(OWN_LOG),
             ],
             Error::AlreadyRunning { id } => {
@@ -1273,7 +1266,7 @@ impl Error {
             Error::StandinBlocked { .. } => {
                 vec![Hint::new("Remove the file, or uninstall without `--no-stop`")]
             }
-            Error::Unestablished { id, .. } => vec![Hint::new(status_hint(id))],
+            Error::Unestablished { id, .. } => vec![status_hint(id)],
             Error::LoadedJobInDoubt { id, restore_failed } | Error::LoadedStateInDoubt { id, restore_failed, .. } => {
                 vec![Hint::new(if restore_failed.is_some() {
                     format!(
@@ -1292,15 +1285,15 @@ impl Error {
                  (`SERVICE_QUERY_CONFIG`)",
             )],
             Error::StopActionUnreadable { .. } => vec![Hint::new(
-                "Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself.",
+                "Pass `--timeout <duration>` or `--no-timeout` to name the wait yourself",
             )],
             Error::KeptAlive { .. } => vec![Hint::new(
                 "Uninstall it without `--no-stop`, from a process outside the job",
             )],
-            Error::PromptFailed { .. } => vec![Hint::new("Set GOETIA_SERVICE_PASSWORD and run the command again.")],
+            Error::PromptFailed { .. } => vec![Hint::new("Set GOETIA_SERVICE_PASSWORD and run the command again")],
             Error::TaskPasswordRejected { .. } => vec![Hint::new(
                 "The account rejected the password. If the password came from GOETIA_SERVICE_PASSWORD, set the \
-                 variable to the account's password. Run the command again to retry this task.",
+                 variable to the account's password. Run the command again to retry this task",
             )],
             Error::ServiceLogonFailed { source, .. } if has_no_account(&**source) => vec![Hint::new(
                 "If the account was deleted, create it, then uninstall the daemon and install it again. Or give the \
@@ -1310,11 +1303,11 @@ impl Error {
                 "The account could not log on: the password may be wrong, or the account may lack the right to log \
                  on as a service or be disabled, locked out or expired. A service keeps the password it was installed \
                  with: if that is wrong, uninstall the daemon and install it again with the right one, correcting \
-                 GOETIA_SERVICE_PASSWORD first if the password came from it.",
+                 GOETIA_SERVICE_PASSWORD first if the password came from it",
             )],
             Error::AccountLookup {
                 what: AccountFault::UidOnWindows { .. },
-            } => vec![Hint::new("Use `user.name`, or `user.id` with a SID.")],
+            } => vec![Hint::new("Use `user.name`, or `user.id` with a SID")],
             Error::StartUnconfirmed { id, doubt } => match doubt {
                 StartDoubt::HeldBack => vec![Hint::new(format!(
                     "Run `launchctl print system/{id}` to see what launchd says of it"
@@ -1676,7 +1669,7 @@ impl Error {
     /// already has, and `more` after its hints: what the caller that holds it knows of the request, and what to do. Any
     /// other error is returned as it is.
     #[cfg(any(feature = "cli", target_os = "linux", test))]
-    pub(crate) fn in_doubt_context(self, context: String, more: Vec<String>) -> Self {
+    pub(crate) fn in_doubt_context(self, context: String, more: Vec<Hint<'static>>) -> Self {
         match self {
             Error::RequestInDoubt {
                 request,
@@ -1756,20 +1749,45 @@ impl Error {
     }
 }
 
-/// One thing to do about an [`Error`], and the commands it names, if it says to run some. `Display` writes the text as
-/// held, which may lack a capital or a period, and each command on a line of its own, indented.
+/// One thing to do about an [`Error`], and the commands it names, if it says to run some: sentences without the last
+/// one's period, which is added where the hint is printed as a line of its own or followed by another. `Display` writes
+/// the text as held, and each command on a line of its own, indented.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hint<'a> {
-    pub(crate) text: Cow<'a, str>,
-    pub(crate) commands: Cow<'a, [String]>,
+    text: Cow<'a, str>,
+    commands: Cow<'a, [String]>,
 }
 
 impl<'a> Hint<'a> {
-    pub(crate) fn new(text: impl Into<Cow<'a, str>>) -> Self {
+    /// The hint that says `text`, whose closing period is dropped.
+    pub fn new(text: impl Into<Cow<'a, str>>) -> Self {
+        let mut text = text.into();
+        if text.ends_with('.') {
+            match &mut text {
+                Cow::Borrowed(text) => *text = &text[..text.len() - 1],
+                Cow::Owned(text) => drop(text.pop()),
+            }
+        }
         Hint {
-            text: text.into(),
+            text,
             commands: Cow::Borrowed(&[]),
         }
+    }
+
+    /// The hint that says `text`, which ends with a colon, and then `commands`.
+    fn with_commands(text: impl Into<Cow<'a, str>>, commands: &'a [String]) -> Self {
+        Hint {
+            commands: commands.into(),
+            ..Hint::new(text)
+        }
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn commands(&self) -> &[String] {
+        &self.commands
     }
 
     /// The hint with nothing borrowed.
@@ -1781,6 +1799,18 @@ impl<'a> Hint<'a> {
     }
 }
 
+impl<'a> From<&'a str> for Hint<'a> {
+    fn from(text: &'a str) -> Self {
+        Hint::new(text)
+    }
+}
+
+impl From<String> for Hint<'_> {
+    fn from(text: String) -> Self {
+        Hint::new(text)
+    }
+}
+
 impl fmt::Display for Hint<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.text)?;
@@ -1789,8 +1819,8 @@ impl fmt::Display for Hint<'_> {
 }
 
 /// How to see what became of `id`.
-pub(crate) fn status_hint(id: &str) -> String {
-    format!("Run `goetia daemon status {id}` to see its state")
+pub(crate) fn status_hint(id: &str) -> Hint<'static> {
+    Hint::new(format!("Run `goetia daemon status {id}` to see its state"))
 }
 
 fn stop_then_install(id: &str) -> String {
@@ -1875,7 +1905,7 @@ impl FolderRole {
                         "Name a `logs:` path in a folder of its own that does not exist yet (install prints the \
                          commands that make it), in folders that account cannot change"
                     }
-                    LogRefusal::Volume => "Put `logs:` on a volume that keeps permissions (NTFS)",
+                    LogRefusal::Volume => "Put `logs:` on an NTFS volume, which keeps permissions",
                 }),
                 Hint::new(OWN_LOG),
             ],
@@ -2058,9 +2088,9 @@ fn start_unconfirmed_message<'a>(id: &str, doubt: &'a StartDoubt) -> Pieces<'a> 
         )),
         StartDoubt::HeldBack => message.text("launchd holds it back, for a reason goetia does not know"),
         StartDoubt::NoState => message.text("its state is not established"),
-        StartDoubt::Unloaded => {
-            message.text("it was unloaded from launchd during the start, by a `goetia daemon stop` for example")
-        }
+        StartDoubt::Unloaded => message.text(format!(
+            "it was unloaded from launchd during the start, by a `goetia daemon stop {id}` for example"
+        )),
     }
 }
 

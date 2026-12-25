@@ -3814,7 +3814,7 @@ fn arming_is_refused_while_the_marker_stands(armed: bool) {
     assert!(
         text.ends_with(
             "`nightly`: an install or uninstall of it is under way or did not finish. If nothing is doing that now, \
-             install again with `--force`, or run `goetia daemon uninstall nightly`"
+             run `goetia daemon install --force` or `goetia daemon uninstall nightly`"
         ),
         "{text}"
     );

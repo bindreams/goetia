@@ -32,7 +32,11 @@ fn told(e: &io::Error) -> String {
     text
 }
 
-const IS_PAUSED: &str = "the service is paused. `sc.exe continue <id>` resumes it";
+fn id() -> Id {
+    Id::try_from("frpc".to_string()).unwrap()
+}
+
+const IS_PAUSED: &str = "the service is paused. `sc.exe continue frpc` resumes it";
 const IS_STOPPING: &str = "the service is still stopping. Run the command again once it has stopped";
 const INCOMPLETE_STOP: &str = "the service stopped, but its daemon may still be running: goetia-shim could not end all of \
                                its processes (SCM recorded (0, 1003))";
@@ -564,7 +568,7 @@ fn shim_failed() -> RecordedExit {
 fn stop_via_notify_sends_the_stop_then_arms_stopped_and_gates_on_stopped() {
     let mut fake = FakeScm::new([Some(Observed::Stopped)]);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(fake.log, vec!["control_stop", "arm_stopped", "wait", "got_stopped"]);
@@ -576,7 +580,7 @@ fn stop_re_arms_after_a_non_terminal_callback() {
     // STOPPED; the non-terminal callback must trigger a re-arm.
     let mut fake = FakeScm::new([Some(Observed::Pending), Some(Observed::Stopped)]);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -601,7 +605,7 @@ fn stop_waits_out_a_stop_already_under_way() {
         .stop_replies([StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL)])
         .queried(QueriedState::StopPending, false);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -625,7 +629,10 @@ fn stop_over_a_stop_under_way_still_expires_on_the_deadline() {
     let mut fake = FakeScm::new([None])
         .stop_replies([StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL)])
         .queried(QueriedState::StopPending, false);
-    assert_eq!(stop_via_notify(&mut fake, spent(), false).unwrap(), Waited::Expired);
+    assert_eq!(
+        stop_via_notify(&mut fake, &id(), spent(), false).unwrap(),
+        Waited::Expired
+    );
 }
 
 /// An `end` that nothing may call: the process is not held, or SCM has not confirmed `STOPPED`.
@@ -667,6 +674,7 @@ fn stop_and_await_exit_terminates_then_waits_for_the_held_process_after_stopped(
 
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         deadline,
         &mut HoldOutcome::Held(7u32),
         false,
@@ -698,6 +706,7 @@ fn stop_and_await_exit_names_the_process_that_outlasts_the_deadline() {
 
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         spent(),
         &mut HoldOutcome::Held(7u32),
         false,
@@ -717,7 +726,7 @@ fn stop_and_await_exit_names_the_process_that_outlasts_the_deadline() {
 fn stop_and_await_exit_does_not_end_the_process_when_stopped_was_not_confirmed() {
     let mut fake = FakeScm::new([None]);
 
-    let outcome = stop_and_await_exit(&mut fake, spent(), &mut HoldOutcome::Held(7u32), false, no_end);
+    let outcome = stop_and_await_exit(&mut fake, &id(), spent(), &mut HoldOutcome::Held(7u32), false, no_end);
 
     assert!(matches!(outcome.unwrap(), StopAndAwaitExitOutcome::ServiceExpired));
 }
@@ -728,6 +737,7 @@ fn stop_and_await_exit_without_a_held_process_is_the_stop() {
 
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         unbounded(),
         &mut HoldOutcome::<u32>::NoProcess,
         false,
@@ -744,7 +754,7 @@ fn stop_and_await_exit_is_the_stop_alone_for_a_refused_process_and_leaves_its_re
     let mut fake = FakeScm::new([Some(Observed::Stopped)]);
     let mut held = HoldOutcome::<u32>::Refused(io::Error::other("access denied"));
 
-    let outcome = stop_and_await_exit(&mut fake, unbounded(), &mut held, false, no_end);
+    let outcome = stop_and_await_exit(&mut fake, &id(), unbounded(), &mut held, false, no_end);
 
     assert!(matches!(outcome.unwrap(), StopAndAwaitExitOutcome::Stopped));
     let HoldOutcome::Refused(reason) = held else {
@@ -756,6 +766,7 @@ fn stop_and_await_exit_is_the_stop_alone_for_a_refused_process_and_leaves_its_re
     let mut held = HoldOutcome::Held(7u32);
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         unbounded(),
         &mut held,
         false,
@@ -771,6 +782,7 @@ fn stop_and_await_exit_reports_a_failed_wait_for_the_process() {
 
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         unbounded(),
         &mut HoldOutcome::Held(7u32),
         false,
@@ -884,6 +896,7 @@ fn stop_and_await_exit_reports_a_failed_wait_after_a_failed_terminate_with_both(
 
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         unbounded(),
         &mut HoldOutcome::Held(7u32),
         false,
@@ -932,6 +945,7 @@ fn stop_and_await_exit_ends_the_process_as_end_process_does_after_a_failed_termi
     let mut fake = FakeScm::new([Some(Observed::Stopped)]);
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         unbounded(),
         &mut HoldOutcome::Held(7u32),
         false,
@@ -942,6 +956,7 @@ fn stop_and_await_exit_ends_the_process_as_end_process_does_after_a_failed_termi
     let mut fake = FakeScm::new([Some(Observed::Stopped)]);
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         spent(),
         &mut HoldOutcome::Held(7u32),
         false,
@@ -970,6 +985,7 @@ fn stop_and_await_exit_after_an_expired_hold_sends_the_stop_and_is_unconfirmed()
 
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         spent(),
         &mut HoldOutcome::<u32>::Expired { pid: 9 },
         false,
@@ -1012,6 +1028,7 @@ fn stop_and_await_exit_after_an_expired_hold_is_unconfirmed_whichever_way_the_st
     ] {
         let outcome = stop_and_await_exit(
             &mut fake,
+            &id(),
             spent(),
             &mut HoldOutcome::<u32>::Expired { pid: 9 },
             false,
@@ -1036,6 +1053,7 @@ fn stop_and_await_exit_after_an_expired_hold_reports_a_refused_stop() {
 
     let outcome = stop_and_await_exit(
         &mut fake,
+        &id(),
         spent(),
         &mut HoldOutcome::<u32>::Expired { pid: 9 },
         false,
@@ -1050,7 +1068,7 @@ fn a_stop_request_over_a_stop_under_way_is_accepted() {
     let mut fake = FakeScm::new([])
         .stop_replies([StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL)])
         .queried(QueriedState::StopPending, false);
-    request_stop(&mut fake).unwrap();
+    request_stop(&mut fake, &id()).unwrap();
     assert_eq!(fake.log, vec!["control_stop", "query_status"]);
 }
 /// What a refused STOP is told, by the state the status read after the refusal reports.
@@ -1113,10 +1131,10 @@ fn a_refused_stop_is_decided_by_the_status_read_after_it() {
         let mut waiting = script();
         let mut immediate = script();
         let results = [
-            stop_via_notify(&mut waiting, unbounded(), false).map(|waited| {
+            stop_via_notify(&mut waiting, &id(), unbounded(), false).map(|waited| {
                 assert_eq!(waited, Waited::Confirmed, "{cell}");
             }),
-            request_stop(&mut immediate),
+            request_stop(&mut immediate, &id()),
         ];
         if expected == UnderWay {
             for result in results {
@@ -1140,7 +1158,7 @@ fn assert_told(expected: Refusal, err: &std::io::Error, code: i32, cell: &str) {
     match expected {
         Refusal::DoesNotAccept(state) => assert_eq!(
             text,
-            format!("the service is {state} and does not accept STOP. `goetia daemon kill` ends its process"),
+            format!("the service is {state} and does not accept STOP. `goetia daemon kill frpc` ends its process"),
             "{cell}"
         ),
         Refusal::NotDelivered => assert_eq!(
@@ -1169,7 +1187,7 @@ fn a_stop_refused_in_start_pending_is_sent_again_once_running() {
     };
     let mut waiting = script();
     assert_eq!(
-        stop_via_notify(&mut waiting, unbounded(), false).unwrap(),
+        stop_via_notify(&mut waiting, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -1184,7 +1202,7 @@ fn a_stop_refused_in_start_pending_is_sent_again_once_running() {
         ]
     );
     let mut immediate = script();
-    request_stop(&mut immediate).unwrap();
+    request_stop(&mut immediate, &id()).unwrap();
     assert_eq!(immediate.log, vec!["control_stop", "query_status", "control_stop"]);
 }
 
@@ -1203,7 +1221,7 @@ fn a_stop_refused_after_a_delivered_stop_waits_for_it() {
     };
     let mut waiting = script();
     assert_eq!(
-        stop_via_notify(&mut waiting, unbounded(), false).unwrap(),
+        stop_via_notify(&mut waiting, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -1219,7 +1237,7 @@ fn a_stop_refused_after_a_delivered_stop_waits_for_it() {
         ]
     );
     let mut immediate = script();
-    request_stop(&mut immediate).unwrap();
+    request_stop(&mut immediate, &id()).unwrap();
     assert_eq!(immediate.stop_count(), 2);
 }
 
@@ -1257,10 +1275,10 @@ fn a_resent_stop_that_is_refused_is_decided_by_a_fresh_status_read() {
         let mut waiting = script();
         let mut immediate = script();
         let results = [
-            stop_via_notify(&mut waiting, unbounded(), false).map(|waited| {
+            stop_via_notify(&mut waiting, &id(), unbounded(), false).map(|waited| {
                 assert_eq!(waited, Waited::Confirmed, "{cell}");
             }),
-            request_stop(&mut immediate),
+            request_stop(&mut immediate, &id()),
         ];
         assert_eq!(waiting.stop_count(), 2, "{cell}: no third STOP: {:?}", waiting.log);
         assert_eq!(immediate.stop_count(), 2, "{cell}: no third STOP: {:?}", immediate.log);
@@ -1282,7 +1300,7 @@ fn a_resent_stop_refused_with_another_code_is_the_os_error() {
         .stop_replies([StopReply::Os(ERROR_SERVICE_CANNOT_ACCEPT_CTRL), StopReply::Os(5)])
         .queried(QueriedState::Running, true);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false)
+        stop_via_notify(&mut fake, &id(), unbounded(), false)
             .unwrap_err()
             .raw_os_error(),
         Some(5)
@@ -1297,12 +1315,12 @@ fn a_stop_refused_with_another_code_is_the_os_error() {
     let mut waiting = script();
     let mut immediate = script();
     assert_eq!(
-        stop_via_notify(&mut waiting, unbounded(), false)
+        stop_via_notify(&mut waiting, &id(), unbounded(), false)
             .unwrap_err()
             .raw_os_error(),
         Some(5)
     );
-    assert_eq!(request_stop(&mut immediate).unwrap_err().raw_os_error(), Some(5));
+    assert_eq!(request_stop(&mut immediate, &id()).unwrap_err().raw_os_error(), Some(5));
     assert_eq!(
         waiting.log,
         vec!["control_stop"],
@@ -1321,10 +1339,10 @@ fn a_stop_whose_service_restarted_before_the_re_arm_says_so_instead_of_waiting()
         (QueriedState::StartPending, "is starting again"),
     ] {
         let mut fake = FakeScm::new([Some(Observed::Pending)]).drifting_after(1, state);
-        let err = told(&stop_via_notify(&mut fake, unbounded(), false).unwrap_err());
+        let err = told(&stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap_err());
         assert_eq!(
             err,
-            format!("the service {said} after it began to stop. Run `stop` again")
+            format!("the service {said} after it began to stop. Run `goetia daemon stop frpc` again")
         );
         assert_eq!(fake.stop_count(), 1, "{state:?}: no second STOP is sent");
         assert_eq!(
@@ -1367,7 +1385,7 @@ fn a_wait_after_a_seen_stop_pending_waits_out_stop_pending_and_confirms_stopped(
 fn a_stop_whose_service_stopped_before_the_re_arm_is_confirmed_by_the_read() {
     let mut fake = FakeScm::new([Some(Observed::Pending)]).drifting_after(1, QueriedState::Stopped);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -1397,7 +1415,7 @@ fn a_stop_is_not_confirmed_by_a_stopped_the_service_left_before_the_stop() {
         .starting_in(QueriedState::Stopped)
         .shifting_at("control_stop", QueriedState::Running);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(fake.state, Some(QueriedState::Stopped), "confirmed on a stale STOPPED");
@@ -1410,7 +1428,7 @@ fn a_stop_is_not_confirmed_by_a_stopped_the_service_left_before_the_stop() {
 fn a_stop_whose_service_stopped_before_the_arm_is_confirmed_by_the_read() {
     let mut fake = FakeScm::new([]).drifting_after(0, QueriedState::Stopped);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(fake.log, vec!["control_stop", "arm_stopped"]);
@@ -1420,7 +1438,10 @@ fn a_stop_whose_service_stopped_before_the_arm_is_confirmed_by_the_read() {
 #[skuld::test]
 fn a_stop_is_issued_even_when_the_arm_after_it_expires() {
     let mut fake = FakeScm::new([]).arming(Waited::Expired);
-    assert_eq!(stop_via_notify(&mut fake, spent(), false).unwrap(), Waited::Expired);
+    assert_eq!(
+        stop_via_notify(&mut fake, &id(), spent(), false).unwrap(),
+        Waited::Expired
+    );
     assert_eq!(fake.log, vec!["control_stop", "arm_stopped"]);
 }
 
@@ -1896,7 +1917,7 @@ fn settle_and_stop_reports_each_kind_of_expiry() {
 fn start_via_notify_starts_then_arms_running_and_gates_on_running() {
     let mut fake = FakeScm::new([Some(Observed::Running)]);
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(fake.log, vec!["start", "arm_settle", "wait", "got_running"]);
@@ -1910,7 +1931,7 @@ fn a_start_is_not_confirmed_by_a_running_the_service_left_before_the_start() {
         .starting_in(QueriedState::Running)
         .shifting_at("start", QueriedState::Stopped);
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
     assert!(
@@ -1926,7 +1947,7 @@ fn a_start_is_not_confirmed_by_a_running_the_service_left_before_the_start() {
 fn a_start_whose_service_is_running_before_the_arm_is_confirmed_by_the_read() {
     let mut fake = FakeScm::new([]).drifting_after(0, QueriedState::Running);
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(fake.log, vec!["start", "arm_settle"]);
@@ -1980,7 +2001,7 @@ fn a_start_whose_service_stopped_before_the_arm_is_judged_by_the_read() {
     ];
     for (name, kind, script, error) in cases {
         let mut fake = script(FakeScm::new([]).drifting_after(0, QueriedState::Stopped));
-        let result = start_via_notify(&mut fake, unbounded(), kind);
+        let result = start_via_notify(&mut fake, &id(), unbounded(), kind);
         match error {
             None => assert_eq!(result.unwrap(), Waited::Confirmed, "{name}"),
             Some(text) => {
@@ -1997,7 +2018,7 @@ fn a_terminal_stopped_after_start_is_still_an_error_not_an_expiry() {
     // start*, not a wait that ran out of budget — the caller's remedy
     // differs, so the two must not collapse into one another.
     let mut fake = FakeScm::new([Some(Observed::Stopped)]);
-    assert!(start_via_notify(&mut fake, unbounded(), ShimKind::Shim).is_err());
+    assert!(start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).is_err());
 }
 
 #[skuld::test]
@@ -2007,7 +2028,7 @@ fn a_daemon_that_exited_right_after_launch_is_a_started_service() {
     for reported in [Reported::from_daemon_code(7), Reported::Clean] {
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
         assert_eq!(
-            start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+            start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
             Waited::Confirmed,
             "{reported:?}"
         );
@@ -2025,7 +2046,7 @@ fn an_incomplete_stop_record_is_a_failed_start() {
             fake = fake.already_running(queried);
         }
 
-        let err = start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap_err();
+        let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap_err();
 
         assert_eq!(told(&err), INCOMPLETE_STOP, "{joined:?}");
     }
@@ -2041,7 +2062,7 @@ fn a_refusal_record_is_a_failed_start_with_no_daemon() {
             fake = fake.already_running(queried);
         }
 
-        let err = start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap_err();
+        let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap_err();
 
         assert_eq!(
             told(&err),
@@ -2057,7 +2078,7 @@ fn a_daemon_exiting_1003_is_still_a_started_service() {
     let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::from_daemon_code(1003));
 
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
 }
@@ -2071,7 +2092,7 @@ fn a_failed_scm_recovery_start_that_a_start_joined_is_a_failed_start() {
         .already_running(QueriedState::StartPending)
         .stopped_by_scm_with_wait_hint(2000);
 
-    let err = start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap_err();
+    let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap_err();
 
     assert_eq!(told(&err), "goetia-shim never connected to SCM");
 }
@@ -2084,7 +2105,7 @@ fn a_managed_stopped_with_a_wait_hint_that_a_start_joined_does_not_claim_nothing
         .already_running(QueriedState::StartPending)
         .stopped_by_scm_with_wait_hint(2000);
 
-    let err = start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap_err();
+    let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap_err();
 
     assert_eq!(told(&err), "the service stopped with exit code 0");
 }
@@ -2095,7 +2116,7 @@ fn a_stopped_with_a_wait_hint_after_an_accepted_start_is_a_started_service() {
     let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_by_scm_with_wait_hint(2000);
 
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
 }
@@ -2110,7 +2131,7 @@ fn a_daemon_exit_record_with_a_wait_hint_that_a_start_joined_is_a_started_servic
     fake.wait_hint = 2000;
 
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
 }
@@ -2123,7 +2144,7 @@ fn a_clean_daemon_exit_that_a_start_joined_is_still_a_started_service() {
         .stopped_after(Reported::Clean);
 
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
 }
@@ -2132,7 +2153,7 @@ fn a_clean_daemon_exit_that_a_start_joined_is_still_a_started_service() {
 fn a_shim_failure_before_launch_is_a_failed_start() {
     for reported in [Reported::shim_failure(None), Reported::shim_failure(Some(2))] {
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
-        let err = start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap_err();
+        let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap_err();
         assert!(
             err.to_string().starts_with("the service stopped with "),
             "{reported:?} gave an error that does not say so: {err}"
@@ -2153,7 +2174,7 @@ fn a_managed_service_that_stops_before_running_is_a_failed_start_whatever_it_rec
         Reported::shim_failure(Some(2)),
     ] {
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
-        let err = start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap_err();
+        let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap_err();
         assert!(
             err.to_string().starts_with("the service stopped with "),
             "{reported:?} gave an error that does not say so: {err}"
@@ -2208,7 +2229,7 @@ fn a_failed_start_is_its_own_outcome() {
         (ShimKind::Shim, rejected(1075), None),
     ];
     for (kind, mut fake, reason) in rows {
-        let err = start_via_notify(&mut fake, unbounded(), kind).unwrap_err();
+        let err = start_via_notify(&mut fake, &id(), unbounded(), kind).unwrap_err();
 
         let failed = carried_composite::<FailedStart>(&err).map(ToString::to_string);
         assert_eq!(failed.is_some(), reason.is_some(), "{kind:?}, {reason:?}: {err}");
@@ -2243,7 +2264,7 @@ fn the_code_of_a_failed_start_is_the_shims_or_windows() {
         ),
     ];
     for (kind, mut fake, code) in rows {
-        let err = start_via_notify(&mut fake, unbounded(), kind).unwrap_err();
+        let err = start_via_notify(&mut fake, &id(), unbounded(), kind).unwrap_err();
         let failed = carried_composite::<FailedStart>(&err).expect("a failed start");
         assert_eq!(failed.code(kind), code, "{kind:?}: {err}");
     }
@@ -2503,7 +2524,7 @@ fn a_start_that_windows_tried_and_failed_is_not_started() {
 fn a_managed_service_that_reaches_running_is_a_started_service() {
     let mut fake = FakeScm::new([Some(Observed::Running)]);
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap(),
         Waited::Confirmed
     );
 }
@@ -2513,7 +2534,7 @@ fn a_managed_service_that_reaches_running_is_a_started_service() {
 #[skuld::test]
 fn a_start_whose_service_settles_paused_fails_naming_the_state() {
     let mut fake = FakeScm::new([Some(Observed::Paused)]);
-    let err = start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap_err();
+    let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap_err();
     assert_eq!(told(&err), IS_PAUSED);
     assert!(fake.mask.contains(&QueriedState::Paused), "{:?}", fake.mask);
     assert_eq!(
@@ -2525,14 +2546,17 @@ fn a_start_whose_service_settles_paused_fails_naming_the_state() {
 #[skuld::test]
 fn a_failed_start_names_the_recorded_code() {
     let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::shim_failure(Some(2)));
-    let err = start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap_err();
+    let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap_err();
     assert_eq!(told(&err), "the service stopped with exit code 2");
 }
 
 #[skuld::test]
 fn a_stop_wait_whose_deadline_expires_reports_expired() {
     let mut fake = FakeScm::new([Some(Observed::Pending), None]);
-    assert_eq!(stop_via_notify(&mut fake, spent(), false).unwrap(), Waited::Expired);
+    assert_eq!(
+        stop_via_notify(&mut fake, &id(), spent(), false).unwrap(),
+        Waited::Expired
+    );
 }
 
 #[skuld::test]
@@ -2542,7 +2566,7 @@ fn an_expired_deadline_still_issues_the_start_request() {
     // both answers.
     let mut fake = FakeScm::new([None]);
     assert_eq!(
-        start_via_notify(&mut fake, spent(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), spent(), ShimKind::Shim).unwrap(),
         Waited::Expired
     );
     assert_eq!(fake.log, vec!["start", "arm_settle", "wait", "got_nothing"]);
@@ -2561,7 +2585,10 @@ fn an_hour_out() -> Deadline {
 fn a_pending_stop_callback_rearms_under_the_same_deadline() {
     let deadline = an_hour_out();
     let mut fake = FakeScm::new([Some(Observed::Pending), Some(Observed::Stopped)]);
-    assert_eq!(stop_via_notify(&mut fake, deadline, false).unwrap(), Waited::Confirmed);
+    assert_eq!(
+        stop_via_notify(&mut fake, &id(), deadline, false).unwrap(),
+        Waited::Confirmed
+    );
     assert_eq!(fake.arm_count(), 2);
     assert_eq!(fake.arm_deadlines, vec![deadline; 2]);
     assert_eq!(fake.deadlines, vec![deadline; 2]);
@@ -2573,7 +2600,7 @@ fn a_start_arms_and_waits_under_the_callers_deadline() {
     let deadline = an_hour_out();
     let mut fake = FakeScm::new([Some(Observed::Running)]);
     assert_eq!(
-        start_via_notify(&mut fake, deadline, ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), deadline, ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(fake.arm_deadlines, vec![deadline]);
@@ -2741,7 +2768,7 @@ fn an_arm_that_keeps_lagging_returns_expired_instead_of_looping() {
     // still went out.
     let mut fake = FakeScm::new([]).arming(Waited::Expired);
     assert_eq!(
-        start_via_notify(&mut fake, spent(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), spent(), ShimKind::Shim).unwrap(),
         Waited::Expired
     );
     assert_eq!(fake.log, vec!["start", "arm_settle"]);
@@ -2755,20 +2782,20 @@ fn a_start_the_scm_rejects_is_reported_as_a_failed_start() {
     // this doesn't duplicate.
     // ERROR_SERVICE_DISABLED.
     let mut rejecting = FakeScm::new([]).rejecting_start(1058);
-    assert!(start_via_notify(&mut rejecting, unbounded(), ShimKind::Shim).is_err());
+    assert!(start_via_notify(&mut rejecting, &id(), unbounded(), ShimKind::Shim).is_err());
 }
 
 #[skuld::test]
 fn request_start_arms_nothing_and_waits_for_nothing() {
     let mut fake = FakeScm::new([]);
-    request_start(&mut fake).unwrap();
+    request_start(&mut fake, &id()).unwrap();
     assert_eq!(fake.log, vec!["start"]);
 }
 
 #[skuld::test]
 fn request_stop_arms_nothing_and_waits_for_nothing() {
     let mut fake = FakeScm::new([]);
-    request_stop(&mut fake).unwrap();
+    request_stop(&mut fake, &id()).unwrap();
     assert_eq!(fake.log, vec!["control_stop"]);
 }
 
@@ -2787,7 +2814,7 @@ fn a_stop_wait_is_confirmed_by_the_status_of_an_arm_refused_on_a_marked_service(
         .drifting_after(0, QueriedState::Stopped)
         .refusing_arms_in(STOPPED_ONLY);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(fake.log, vec!["control_stop", "arm_stopped"]);
@@ -2797,7 +2824,7 @@ fn a_stop_wait_is_confirmed_by_the_status_of_an_arm_refused_on_a_marked_service(
         .drifting_after(1, QueriedState::Stopped)
         .refusing_arms_in(STOPPED_ONLY);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -2855,10 +2882,13 @@ fn an_arm_refused_on_a_marked_service_that_is_not_where_the_wait_wants_it_is_an_
         .stop_replies([StopReply::Os(INVALID_SERVICE_CONTROL)])
         .refusing_arms_in(RUNNING_ONLY);
     let errors = [
-        ("running", stop_via_notify(&mut stop, unbounded(), false).unwrap_err()),
+        (
+            "running",
+            stop_via_notify(&mut stop, &id(), unbounded(), false).unwrap_err(),
+        ),
         (
             "stopped",
-            start_via_notify(&mut start, unbounded(), ShimKind::Shim).unwrap_err(),
+            start_via_notify(&mut start, &id(), unbounded(), ShimKind::Shim).unwrap_err(),
         ),
         ("running", settle_and_stop(&mut settle, unbounded()).unwrap_err()),
     ];
@@ -2899,7 +2929,7 @@ fn a_failed_delivery_is_re_armed_by_every_wait_and_the_arms_read_decides() {
 
         let mut start = FakeScm::new([Some(Observed::Failed(code)), Some(Observed::Running)]);
         assert_eq!(
-            start_via_notify(&mut start, unbounded(), ShimKind::Shim).unwrap(),
+            start_via_notify(&mut start, &id(), unbounded(), ShimKind::Shim).unwrap(),
             Waited::Confirmed,
             "{code}"
         );
@@ -2919,7 +2949,7 @@ fn a_failed_delivery_is_re_armed_by_every_wait_and_the_arms_read_decides() {
 
         let mut stop = FakeScm::new([Some(Observed::Failed(code)), Some(Observed::Stopped)]);
         assert_eq!(
-            stop_via_notify(&mut stop, unbounded(), false).unwrap(),
+            stop_via_notify(&mut stop, &id(), unbounded(), false).unwrap(),
             Waited::Confirmed,
             "{code}"
         );
@@ -2949,7 +2979,7 @@ fn a_stop_whose_first_notification_failed_keeps_waiting_when_the_re_arm_reads_ru
     ])
     .drifting_after(1, QueriedState::Running);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -2991,7 +3021,7 @@ fn a_start_wait_is_confirmed_by_the_running_status_of_an_arm_refused_on_a_marked
         .drifting_after(0, QueriedState::Running)
         .refusing_arms_in(RUNNING_ONLY);
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(fake.log, vec!["start", "arm_settle"]);
@@ -3011,7 +3041,7 @@ fn the_error_for_a_marked_service_names_the_state_read() {
 fn a_stop_wait_reads_a_service_gone_at_an_arm_as_stopped() {
     let mut fake = FakeScm::new([Some(Observed::Pending)]).gone_at_arm(2);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), false).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), false).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -3035,7 +3065,7 @@ fn a_stop_wait_reads_a_service_gone_at_an_arm_as_stopped() {
 fn a_start_wait_reads_a_service_gone_at_an_arm_as_an_error() {
     let mut fake = FakeScm::new([]).gone_at_arm(1);
     assert_eq!(
-        told(&start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap_err()),
+        told(&start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap_err()),
         "the service was deleted while goetia waited, so it cannot reach the state waited for"
     );
 }
@@ -3221,11 +3251,11 @@ fn no_other_queried_state_recovers_an_already_running_start() {
 #[skuld::test]
 fn a_plain_start_over_a_running_service_is_a_start() {
     let mut fake = FakeScm::new([]).already_running(QueriedState::Running);
-    request_start(&mut fake).unwrap();
+    request_start(&mut fake, &id()).unwrap();
 
     let mut fake = FakeScm::new([Some(Observed::Running)]).already_running(QueriedState::Running);
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap(),
         Waited::Confirmed
     );
 }
@@ -3238,7 +3268,7 @@ fn a_start_the_scm_answers_already_running_is_confirmed_whatever_the_deadline() 
     for deadline in [spent(), unbounded()] {
         let mut fake = FakeScm::new([]).already_running(QueriedState::Running);
         assert_eq!(
-            start_via_notify(&mut fake, deadline, ShimKind::Shim).unwrap(),
+            start_via_notify(&mut fake, &id(), deadline, ShimKind::Shim).unwrap(),
             Waited::Confirmed
         );
         assert_eq!(fake.log, vec!["start"], "nothing left to wait for");
@@ -3252,7 +3282,7 @@ fn a_start_the_scm_answers_start_pending_still_expires_on_a_spent_deadline() {
         .already_running(QueriedState::StartPending)
         .arming(Waited::Expired);
     assert_eq!(
-        start_via_notify(&mut fake, spent(), ShimKind::Shim).unwrap(),
+        start_via_notify(&mut fake, &id(), spent(), ShimKind::Shim).unwrap(),
         Waited::Expired
     );
 }
@@ -3260,7 +3290,7 @@ fn a_start_the_scm_answers_start_pending_still_expires_on_a_spent_deadline() {
 #[skuld::test]
 fn a_plain_start_over_a_stopping_service_is_refused() {
     let mut fake = FakeScm::new([]).already_running(QueriedState::StopPending);
-    assert!(request_start(&mut fake).is_err());
+    assert!(request_start(&mut fake, &id()).is_err());
 }
 
 /// Whatever the budget, a `start` over a stopping service is never a success, and the error says
@@ -3268,9 +3298,9 @@ fn a_plain_start_over_a_stopping_service_is_refused() {
 #[skuld::test]
 fn a_start_over_a_stopping_service_says_it_is_stopping() {
     let mut fake = FakeScm::new([]).already_running(QueriedState::StopPending);
-    let waiting = start_via_notify(&mut fake, unbounded(), ShimKind::Shim).unwrap_err();
+    let waiting = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::Shim).unwrap_err();
     assert_eq!(fake.log, vec!["start"], "nothing is waited for");
-    let immediate = request_start(&mut FakeScm::new([]).already_running(QueriedState::StopPending)).unwrap_err();
+    let immediate = request_start(&mut FakeScm::new([]).already_running(QueriedState::StopPending), &id()).unwrap_err();
     for err in [waiting, immediate] {
         assert_eq!(told(&err), IS_STOPPING);
     }
@@ -3287,7 +3317,7 @@ fn a_start_is_not_failed_by_a_paused_the_service_left_before_it_was_delivered() 
         .shifting_at("arm", QueriedState::ContinuePending)
         .shifting_at("wait", QueriedState::Running);
     assert_eq!(
-        start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap(),
+        start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -3306,7 +3336,7 @@ fn a_delivered_paused_whose_read_is_pending_keeps_the_start_waiting() {
         .shifting_at("start", QueriedState::Paused)
         .shifting_at("arm", QueriedState::ContinuePending);
     assert_eq!(
-        start_via_notify(&mut fake, deadline, ShimKind::NotShim).unwrap(),
+        start_via_notify(&mut fake, &id(), deadline, ShimKind::NotShim).unwrap(),
         Waited::Confirmed
     );
     assert_eq!(
@@ -3335,7 +3365,7 @@ fn a_delivered_paused_whose_read_is_stopped_is_judged_by_kind() {
         .shifting_at("arm", QueriedState::ContinuePending)
         .shifting_at("wait", QueriedState::Stopped)
         .stopped_after(Reported::from_daemon_code(7));
-    let err = start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap_err();
+    let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap_err();
     assert_eq!(told(&err), "the service stopped with service-specific exit code 7");
     assert_eq!(
         fake.log,
@@ -3351,7 +3381,7 @@ fn a_start_over_a_resuming_or_pausing_service_waits_for_what_it_settles_in() {
     for queried in [QueriedState::ContinuePending, QueriedState::PausePending] {
         let mut fake = FakeScm::new([Some(Observed::Running)]).already_running(queried);
         assert_eq!(
-            start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap(),
+            start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap(),
             Waited::Confirmed,
             "{queried:?}"
         );
@@ -3362,10 +3392,10 @@ fn a_start_over_a_resuming_or_pausing_service_waits_for_what_it_settles_in() {
         );
 
         let mut fake = FakeScm::new([Some(Observed::Paused)]).already_running(queried);
-        let err = start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap_err();
+        let err = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap_err();
         assert_eq!(told(&err), IS_PAUSED, "{queried:?}");
 
-        request_start(&mut FakeScm::new([]).already_running(queried)).unwrap();
+        request_start(&mut FakeScm::new([]).already_running(queried), &id()).unwrap();
     }
 }
 
@@ -3375,19 +3405,20 @@ fn a_start_over_a_resuming_or_pausing_service_waits_for_what_it_settles_in() {
 fn a_start_over_a_paused_service_says_it_is_paused() {
     let notified = start_via_notify(
         &mut FakeScm::new([Some(Observed::Paused)]),
+        &id(),
         unbounded(),
         ShimKind::NotShim,
     )
     .unwrap_err();
     // Paused when the arm reads the status, before any wait.
     let mut fake = FakeScm::new([]).drifting_after(0, QueriedState::Paused);
-    let at_arm = start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap_err();
+    let at_arm = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap_err();
     assert_eq!(fake.log, vec!["start", "arm_settle"]);
     // 1056 over a paused service: nothing is waited for.
     let mut fake = FakeScm::new([]).already_running(QueriedState::Paused);
-    let waiting = start_via_notify(&mut fake, unbounded(), ShimKind::NotShim).unwrap_err();
+    let waiting = start_via_notify(&mut fake, &id(), unbounded(), ShimKind::NotShim).unwrap_err();
     assert_eq!(fake.log, vec!["start"]);
-    let immediate = request_start(&mut FakeScm::new([]).already_running(QueriedState::Paused)).unwrap_err();
+    let immediate = request_start(&mut FakeScm::new([]).already_running(QueriedState::Paused), &id()).unwrap_err();
     for err in [notified, at_arm, waiting, immediate] {
         assert_eq!(told(&err), IS_PAUSED);
     }
@@ -3625,7 +3656,7 @@ fn is_judged(ended: io::Result<Waited>) -> bool {
 fn a_shims_stop_with_the_incomplete_stop_record_fails_however_it_was_confirmed() {
     for Confirming { name, stop, settle } in confirmations() {
         if let Some(script) = stop {
-            let ended = stop_via_notify(&mut incomplete(script()), unbounded(), true);
+            let ended = stop_via_notify(&mut incomplete(script()), &id(), unbounded(), true);
             assert!(is_judged(ended), "stop_via_notify over {name}");
         }
         if let Some(script) = settle {
@@ -3645,7 +3676,7 @@ fn a_shims_stop_with_the_incomplete_stop_record_fails_however_it_was_confirmed()
 fn a_stop_of_a_service_that_is_not_a_shims_is_not_judged_by_the_shims_record() {
     for Confirming { name, stop, settle } in confirmations() {
         if let Some(script) = stop {
-            let ended = stop_via_notify(&mut incomplete(script()), unbounded(), false);
+            let ended = stop_via_notify(&mut incomplete(script()), &id(), unbounded(), false);
             assert!(!is_judged(ended), "stop_via_notify over {name}");
         }
         if let Some(script) = settle {
@@ -3671,7 +3702,7 @@ fn a_shims_stop_with_any_other_record_does_not_fail() {
     ] {
         let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(reported);
         assert_eq!(
-            stop_via_notify(&mut fake, unbounded(), true).unwrap(),
+            stop_via_notify(&mut fake, &id(), unbounded(), true).unwrap(),
             Waited::Confirmed,
             "{reported:?}"
         );
@@ -3683,7 +3714,7 @@ fn a_shims_stop_with_any_other_record_does_not_fail() {
 fn a_shims_service_found_gone_is_a_stop() {
     let mut fake = FakeScm::new([Some(Observed::Pending)]).gone_at_arm(2);
     assert_eq!(
-        stop_via_notify(&mut fake, unbounded(), true).unwrap(),
+        stop_via_notify(&mut fake, &id(), unbounded(), true).unwrap(),
         Waited::Confirmed
     );
 }
@@ -3693,8 +3724,15 @@ fn a_shims_service_found_gone_is_a_stop() {
 fn stop_and_await_exit_fails_over_a_shims_incomplete_stop_record() {
     let mut fake = incomplete(FakeScm::new([Some(Observed::Stopped)]));
 
-    let err =
-        stop_and_await_exit(&mut fake, unbounded(), &mut HoldOutcome::<u32>::NoProcess, true, no_end).unwrap_err();
+    let err = stop_and_await_exit(
+        &mut fake,
+        &id(),
+        unbounded(),
+        &mut HoldOutcome::<u32>::NoProcess,
+        true,
+        no_end,
+    )
+    .unwrap_err();
 
     assert!(carried_composite::<IncompleteStop>(&err).is_some(), "{err}");
 }
@@ -3708,6 +3746,7 @@ fn stop_and_await_exit_ends_the_held_process_of_an_incomplete_stop_before_failin
 
     let err = stop_and_await_exit(
         &mut fake,
+        &id(),
         unbounded(),
         &mut HoldOutcome::Held(7u32),
         true,
@@ -3734,6 +3773,7 @@ fn stop_and_await_exit_ends_the_held_process_of_an_incomplete_stop_before_failin
 fn an_incomplete_stop_says_when_the_held_process_was_not_ended() {
     let plain = stop_and_await_exit(
         &mut incomplete(FakeScm::new([Some(Observed::Stopped)])),
+        &id(),
         unbounded(),
         &mut HoldOutcome::<u32>::NoProcess,
         true,
@@ -3745,6 +3785,7 @@ fn an_incomplete_stop_says_when_the_held_process_was_not_ended() {
         let mut fake = incomplete(FakeScm::new([Some(Observed::Stopped)]));
         let err = stop_and_await_exit(
             &mut fake,
+            &id(),
             spent(),
             &mut HoldOutcome::Held(7u32),
             true,
@@ -3803,6 +3844,7 @@ fn an_incomplete_stops_held_process_is_told_in_words_and_its_errors_are_searched
         let mut fake = incomplete(FakeScm::new([Some(Observed::Stopped)]));
         stop_and_await_exit(
             &mut fake,
+            &id(),
             spent(),
             &mut HoldOutcome::Held(7u32),
             true,
@@ -3902,6 +3944,7 @@ fn an_incomplete_stop_with_no_process_held_is_returned_as_it_is() {
         let mut held = held;
         let waited = stop_via_notify(
             &mut incomplete(FakeScm::new([Some(Observed::Stopped)])),
+            &id(),
             unbounded(),
             true,
         );
@@ -4649,9 +4692,16 @@ fn a_stop_and_a_start_say_the_same_of_an_incomplete_stop() {
     use crate::spec::Id;
 
     let mut fake = incomplete(FakeScm::new([Some(Observed::Stopped)]));
-    let stop = stop_and_await_exit(&mut fake, unbounded(), &mut HoldOutcome::<u32>::NoProcess, true, no_end)
-        .unwrap_err()
-        .to_string();
+    let stop = stop_and_await_exit(
+        &mut fake,
+        &id(),
+        unbounded(),
+        &mut HoldOutcome::<u32>::NoProcess,
+        true,
+        no_end,
+    )
+    .unwrap_err()
+    .to_string();
 
     let answer = shim_answer(Ok(&blob_of(Protocol::Plain)), || None);
     let mut fake = FakeScm::new([Some(Observed::Stopped)]).stopped_after(Reported::incomplete_stop());

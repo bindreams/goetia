@@ -47,7 +47,7 @@ pub(crate) fn carry(kind: io::ErrorKind, composite: impl Composite) -> io::Error
 #[derive(Debug)]
 struct Advised {
     text: String,
-    hint: String,
+    hint: Hint<'static>,
 }
 
 impl Composite for Advised {
@@ -56,7 +56,7 @@ impl Composite for Advised {
     }
 
     fn hints(&self) -> Vec<Hint<'_>> {
-        vec![Hint::new(&self.hint)]
+        vec![self.hint.clone()]
     }
 }
 
@@ -69,7 +69,7 @@ impl fmt::Display for Advised {
 impl std::error::Error for Advised {}
 
 /// `text` as an [`io::Error`] of `kind`, whose [`report`](super::Error::report) has `hint` after it.
-pub(crate) fn advised(kind: io::ErrorKind, text: impl Into<String>, hint: impl Into<String>) -> io::Error {
+pub(crate) fn advised(kind: io::ErrorKind, text: impl Into<String>, hint: impl Into<Hint<'static>>) -> io::Error {
     carry(
         kind,
         Advised {

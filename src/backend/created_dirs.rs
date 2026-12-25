@@ -75,7 +75,7 @@ use walk::{End, RootsRead, Step, Walk, open_beneath, walk};
 
 use super::account::describe_uid;
 use super::{Settle, Standing};
-use crate::error::{AccountFault, Error, Pieces, Result};
+use crate::error::{AccountFault, Error, Hint, Pieces, Result};
 use crate::message::{Label, Message, notice};
 
 // The platform's rename that replaces nothing, with the arguments of `renameat2`.
@@ -221,12 +221,11 @@ fn fd_of<'a>(made: &'a [Made], parent: &'a Parent) -> Option<BorrowedFd<'a>> {
     }
 }
 
-/// The refusal of `path` for `why`, with what to do about it where there is something.
 fn refused(path: &Path, why: impl Into<String>, hint: Option<&str>) -> Error {
     Error::DirectoryRefused {
         path: path.to_path_buf(),
         why: why.into(),
-        hints: hint.map(str::to_string).into_iter().collect(),
+        hints: hint.map(|hint| Hint::new(hint.to_owned())).into_iter().collect(),
     }
 }
 
@@ -563,9 +562,16 @@ impl CreatedDirs {
     fn taken_why(&self, dir: &OwnedFd, name: &OsStr) -> (String, &'static str) {
         const APPEARED: &str = "it appeared while the install ran, and is left as it is";
         const REMOVE_IT: &str = "Remove it, then run the install again";
-        let Ok(taken) = fstatat(dir.as_fd(), name, AtFlags::AT_SYMLINK_NOFOLLOW) else {
-            // It is gone again, or cannot be read: what it was is not known.
-            return (APPEARED.to_string(), "Run the install again");
+        const AGAIN: &str = "Run the install again";
+        let taken = match fstatat(dir.as_fd(), name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Ok(taken) => taken,
+            Err(Errno::ENOENT) => {
+                return (
+                    "it appeared while the install ran, and is gone again".to_string(),
+                    AGAIN,
+                );
+            }
+            Err(e) => return (format!("{APPEARED}. What it is could not be read ({e})"), AGAIN),
         };
         let ours = self
             .made

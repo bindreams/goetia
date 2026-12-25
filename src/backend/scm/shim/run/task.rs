@@ -66,7 +66,7 @@ use crate::backend::scm::manager::task::clock::file_time_of;
 use crate::backend::scm::manager::task::{Com, TaskApi};
 use crate::backend::scm::runs::{Pin, RunOutcome, RunRecord, Runs, stopping_name};
 use crate::backend::scm::task_xml::{TaskXml, Token, ending, extract_from_data};
-use crate::error::{Advice, Chain, Error};
+use crate::error::{Error, log_line};
 use crate::spec::{DaemonSpec, Id};
 
 /// What a task ends with when a stop ended it: `STATUS_CONTROL_C_EXIT`, which a console program
@@ -98,7 +98,7 @@ pub(super) fn run(id: &str, token: Option<Token>) -> ! {
     let supervisor = Supervisor::new(real, Arc::clone(&log), PROGRESS_PERIOD);
     // Before anything is read: from here on a stop is held by the bus until the run reaches it.
     if let Err(e) = register_close_handler(&supervisor.bus) {
-        log.failure(id, &format!("register the console control handler: {}", Chain(&e)));
+        log.failure(id, &log_line("register the console control handler: ", &e, ""));
         exit::end_process(Reported::shim_failure(e.raw_os_error()).process_exit_code());
     }
     let code = run_in(
@@ -161,7 +161,7 @@ pub(super) fn run_in(
         Ok(task) => task,
         Err(e) => {
             return end(SpecStop {
-                message: format!("`{id}` is not a goetia id: {}", e.report()),
+                message: log_line(format!("`{id}` is not a goetia id: "), &e, ""),
                 reported: Reported::Refused,
             });
         }
@@ -170,10 +170,11 @@ pub(super) fn run_in(
         Ok(program_data) => program_data,
         Err(e) => {
             return end(SpecStop {
-                message: format!(
-                    "no program was started: the run records cannot be held, since the machine's %ProgramData% \
-                     could not be located: {}",
-                    e.report()
+                message: log_line(
+                    "no program was started: the run records cannot be held, since the machine's %ProgramData% could \
+                     not be located: ",
+                    e,
+                    "",
                 ),
                 reported: Reported::shim_failure(e.raw_os_error()),
             });
@@ -184,11 +185,10 @@ pub(super) fn run_in(
         Ok(pin) => pin,
         Err(e) => {
             return end(SpecStop {
-                message: format!(
-                    "hold the run records {}: {}: no program was started{}",
-                    runs.dir().display(),
-                    Chain(&e),
-                    Advice(&e)
+                message: log_line(
+                    format!("hold the run records {}: ", runs.dir().display()),
+                    &e,
+                    ": no program was started",
                 ),
                 reported: Reported::shim_failure(e.raw_os_error()),
             });
@@ -220,10 +220,13 @@ pub(super) fn run_in(
         }
         Err(e) => {
             return end(SpecStop {
-                message: format!(
-                    "look for the removal's marker of the run records {}: {}: no program was started",
-                    runs.dir().display(),
-                    Chain(&e)
+                message: log_line(
+                    format!(
+                        "look for the removal's marker of the run records {}: ",
+                        runs.dir().display()
+                    ),
+                    &e,
+                    ": no program was started",
                 ),
                 reported: Reported::shim_failure(e.raw_os_error()),
             });
@@ -255,11 +258,14 @@ pub(super) fn run_in(
             {
                 log.failure(
                     id,
-                    &format!(
-                        "write the provisional file {} in the run records {}: {}",
-                        stopping_name(&instance).to_string_lossy(),
-                        runs.dir().display(),
-                        Chain(&e)
+                    &log_line(
+                        format!(
+                            "write the provisional file {} in the run records {}: ",
+                            stopping_name(&instance).to_string_lossy(),
+                            runs.dir().display()
+                        ),
+                        &e,
+                        "",
                     ),
                 );
             }
@@ -295,7 +301,7 @@ fn record_run(
                     log.warning(id, &format!("prune the run records: {problem}"));
                 }
             }
-            Err(e) => log.failure(id, &format!("write the run record: {}", Chain(&e))),
+            Err(e) => log.failure(id, &log_line("write the run record: ", &e, "")),
         }
     }
 }
@@ -320,7 +326,7 @@ fn own_spec(task: &Id, id: &str, token: Option<Token>, api: &dyn TaskApi) -> Res
                     .to_string(),
             ));
         }
-        Err(e) => return Err(refused(format!("decode the task's Data: {}", e.report()))),
+        Err(e) => return Err(refused(log_line("decode the task's Data: ", &e, ""))),
     };
     started_under(&path, id, token, &registered.xml)?;
     Ok((spec, path))
@@ -336,10 +342,10 @@ fn registration(path: &TaskPath, api: &dyn TaskApi) -> Result<Registered, SpecSt
             reported: Reported::shim_failure(None),
         }),
         Err(e) => Err(SpecStop {
-            message: format!(
-                "read the task {}: {}: no program was started",
-                path.as_str(),
-                e.report()
+            message: log_line(
+                format!("read the task {}: ", path.as_str()),
+                &e,
+                ": no program was started",
             ),
             reported: read_failed(&e),
         }),
@@ -368,13 +374,13 @@ fn started_under(path: &TaskPath, id: &str, token: Option<Token>, xml: &str) -> 
         ))),
         (Ok(None), _) => Err(not_started_under(format!(
             "the task {}'s registration carries no goetia ending for this task, so it is not the one this shim was \
-             started under: no program was started. Run `goetia daemon install {id}` to register it again",
+             started under: no program was started. Run `goetia daemon install --force` with the manifest of `{id}` to register it again",
             path.as_str()
         ))),
-        (Err(e), _) => Err(not_started_under(format!(
-            "read the registration of the task {}: {}: no program was started",
-            path.as_str(),
-            e.report()
+        (Err(e), _) => Err(not_started_under(log_line(
+            format!("read the registration of the task {}: ", path.as_str()),
+            &e,
+            ": no program was started",
         ))),
     }
 }
@@ -434,7 +440,7 @@ fn own_instance(
                     Err(stop) => stop.message,
                 };
                 return OwnInstanceOutcome::Ended(SpecStop {
-                    message: format!("list the task's instances: {}: {why}", e.report()),
+                    message: log_line("list the task's instances: ", &e, format!(": {why}")),
                     reported: read_failed(&e),
                 });
             }
@@ -443,7 +449,7 @@ fn own_instance(
             let own = match read() {
                 Ok(own) => own,
                 Err(e) => {
-                    log.failure(id, &format!("list the task's instances: {}", e.report()));
+                    log.failure(id, &log_line("list the task's instances: ", &e, ""));
                     None
                 }
             };
@@ -481,10 +487,10 @@ fn write_marker(supervisor: &Supervisor, id: &str, logs: &Path, instance: &Insta
     if let Err(e) = file.write_all(line.as_bytes()) {
         log.failure(
             id,
-            &format!(
-                "write the run's marker to {}: {}; a reader cannot find this run's output in it",
-                path.display(),
-                Chain(&e)
+            &log_line(
+                format!("write the run's marker to {}: ", path.display()),
+                &e,
+                "; a reader cannot find this run's output in it",
             ),
         );
     }

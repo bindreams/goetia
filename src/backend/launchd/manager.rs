@@ -223,7 +223,7 @@ fn undetermined(id: &str, op: &str, path: &Path, source: io::Error) -> Error {
     Error::Undetermined {
         id: id.to_string(),
         reason: Box::new(Error::os_at(op, path, source)),
-        recovery: recovery.to_string(),
+        recovery: recovery.into(),
     }
 }
 
@@ -1919,12 +1919,9 @@ fn scan_in(dirs: Dirs) -> Scan<Plist> {
                 name: id,
                 reason: Reason::said(reason),
             }),
-            Ok(Assembled::ForeignTimer { recovery }) => reported.push(Installed::OursUnusable {
+            Ok(Assembled::ForeignTimer(timer)) => reported.push(Installed::OursUnusable {
                 name: id,
-                reason: match recovery.note {
-                    Some(note) => Reason::said(note).with_hint(recovery.hint),
-                    None => Reason::said(recovery.hint),
-                },
+                reason: Reason::said(timer.note).with_hint(timer.hint),
             }),
         }
     }

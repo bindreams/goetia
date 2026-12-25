@@ -1701,10 +1701,10 @@ fn a_reload_that_fails_arms_the_timer_again_and_is_the_failure(#[fixture(systemd
 }
 
 /// The hints of a task that may not be armed.
-fn look_and_arm(id: &str) -> [String; 2] {
+fn look_and_arm(id: &str) -> [Hint<'static>; 2] {
     [
-        format!("Run `goetia daemon status {id}` to see its state"),
-        format!("Run `goetia daemon enable {id}` to arm it"),
+        Hint::new(format!("Run `goetia daemon status {id}` to see its state")),
+        Hint::new(format!("Run `goetia daemon enable {id}` to arm it")),
     ]
 }
 
@@ -1734,7 +1734,7 @@ fn a_failure_after_the_disarming_whose_arming_fails_too_names_the_recovery_and_t
 
     let report = failed.report().to_string();
     assert!(report.contains("may not be armed"), "{report}");
-    assert_eq!(failed.hints(), look_and_arm(&id).map(Hint::new));
+    assert_eq!(failed.hints(), look_and_arm(&id));
     assert!(report.contains("reload refused"), "{report}");
     assert!(report.contains("enable refused"), "{report}");
 }
@@ -1780,7 +1780,7 @@ fn a_race_whose_arming_fails_names_the_recovery(#[fixture(systemd_group)] _group
 
     let report = failed.report().to_string();
     assert!(report.contains("may not be armed"), "{report}");
-    assert_eq!(failed.hints(), look_and_arm(&id).map(Hint::new));
+    assert_eq!(failed.hints(), look_and_arm(&id));
     assert!(report.contains("enable refused"), "{report}");
 }
 
@@ -1841,7 +1841,7 @@ fn a_disarming_whose_arming_fails_too_names_the_recovery_and_both_causes(#[fixtu
 
     let report = failed.report().to_string();
     assert!(report.contains("may not be armed"), "{report}");
-    assert_eq!(failed.hints(), look_and_arm(&id).map(Hint::new));
+    assert_eq!(failed.hints(), look_and_arm(&id));
     assert!(report.contains("disable refused"), "{report}");
     assert!(report.contains("enable refused"), "{report}");
 }
@@ -1954,7 +1954,10 @@ fn a_service_retyped_to_a_task_beside_a_foreign_timer_is_refused_with_nothing_ch
             .note
             .as_ref()
             .is_some_and(|note| note.contains(&unit_path(&id, UnitKind::Timer).display().to_string()))
-            && recovery.hint.contains(&format!("systemctl disable --now {id}.timer")),
+            && recovery
+                .hint
+                .text()
+                .contains(&format!("systemctl disable --now {id}.timer")),
         "the recovery must name the timer, which is what is in the way: {recovery:?}"
     );
     assert_eq!(text_of(&id, UnitKind::Service), Some(job), "the job is unchanged");

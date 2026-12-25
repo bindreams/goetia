@@ -669,7 +669,7 @@ fn assert_unreached(e: &Error, pid: u32) {
     ] {
         assert!(shown.contains(&said), "{said:?} is not in {shown}");
     }
-    assert_eq!(hints, &[format!("Run `goetia daemon stop {ID}` again")]);
+    assert_eq!(hints, &[Hint::new(format!("Run `goetia daemon stop {ID}` again"))]);
     assert!(e.is_indeterminate(), "{e:?}");
 }
 

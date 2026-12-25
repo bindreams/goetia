@@ -38,7 +38,7 @@ fn a_warnings_hints_are_under_it() {
     let warnings = [Warning {
         id: None,
         message: "a message".to_string(),
-        hints: vec!["write `a`".to_string(), "or `b\n`".to_string()],
+        hints: vec!["write `a`".into(), "or `b\n`".into()],
     }];
     let mut out: Vec<u8> = Vec::new();
     print_warnings(&warnings, &mut EscapedStream::new(&mut out, Styling::Plain));

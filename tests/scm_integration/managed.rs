@@ -577,7 +577,7 @@ fn interrupted_install_is_recoverable(#[fixture(scm_group)] _group: &Group) {
             .install(&spec, force)
             .unwrap_or_else(|e| panic!("install over the orphan must not error (force={force}): {e}"));
         match outcome {
-            Outcome::RefuseForeign { recovery } => assert!(!recovery.hint.is_empty()),
+            Outcome::RefuseForeign { recovery } => assert!(!recovery.hint.to_string().is_empty()),
             other => panic!("expected RefuseForeign (force={force}), got {other:?}"),
         }
     }
@@ -1860,7 +1860,10 @@ fn install_refuses_an_always_blob_as_unusable(#[fixture(scm_group)] _group: &Gro
     };
     let reason = reason.to_string();
     assert!(reason.contains("restart: always"), "{reason}");
-    let recovery = recovery.as_deref().expect("a refused blob carries a recovery");
+    let recovery = recovery
+        .as_ref()
+        .expect("a refused blob carries a recovery")
+        .to_string();
     assert!(
         recovery.contains(&format!("goetia daemon uninstall {id}")),
         "{recovery}"
@@ -1939,7 +1942,7 @@ fn status_of_a_service_whose_parameters_deny_reading_is_undetermined(#[fixture(s
     };
     assert_eq!(reported, &id);
     assert!(
-        recovery.contains("Run the command as Administrator"),
+        recovery.to_string().contains("Run the command as Administrator"),
         "a denial is the one cause elevation fixes: {recovery}"
     );
 }
@@ -2242,7 +2245,7 @@ fn status_of_a_service_whose_object_denies_querying_is_undetermined(#[fixture(sc
     };
     assert_eq!(reported, &id);
     assert!(
-        recovery.contains("Run the command as Administrator"),
+        recovery.to_string().contains("Run the command as Administrator"),
         "a denial is the one cause elevation fixes: {recovery}"
     );
 }

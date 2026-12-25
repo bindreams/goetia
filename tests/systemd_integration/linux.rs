@@ -2261,7 +2261,7 @@ fn a_control_dropin_is_drift(#[fixture(systemd_group)] _group: &Group) {
             .is_some_and(|note| note.contains(&dir.display().to_string())),
         "the operator needs the path to remove: {recovery:?}"
     );
-    assert!(recovery.hint.contains("daemon-reload"), "{recovery:?}");
+    assert!(recovery.hint.to_string().contains("daemon-reload"), "{recovery:?}");
 }
 
 /// The occupancy half of the same omission: with the fragment gone, `residue` found nothing under
@@ -2429,6 +2429,7 @@ fn refused_directory(err: &goetia::Error, id: &str) -> String {
         panic!("expected a refused directory, got {err:?}");
     };
     assert!(!unit_path(id).exists(), "a refused install writes no unit");
+    let hints: Vec<String> = hints.iter().map(ToString::to_string).collect();
     format!("{why}. {}", hints.join(". "))
 }
 

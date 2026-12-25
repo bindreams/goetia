@@ -128,7 +128,7 @@ fn a_launch_that_ended_before_it_could_be_followed_is_unrecorded_with_the_proces
     let reason = |status: &str| {
         format!(
             "its launch ended before goetia could follow it{status}: its program may have failed to start or \
-             exited at once, or a `goetia daemon stop` or `kill` ended it"
+             exited at once, or a `goetia daemon stop frpc` or `kill` ended it"
         )
     };
     for (gone, status) in [

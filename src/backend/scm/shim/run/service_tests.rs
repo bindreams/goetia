@@ -1684,7 +1684,7 @@ fn undetermined(source: Error) -> Error {
     Error::Undetermined {
         id: ID.to_string(),
         reason: Box::new(source),
-        recovery: "resolve that failure and re-run".to_string(),
+        recovery: "resolve that failure and re-run".into(),
     }
 }
 
