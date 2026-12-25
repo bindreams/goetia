@@ -41,6 +41,13 @@ const CANNOT_RUN: Answer = (
     "\tstate = not running\n\truns = 1\n\tlast exit code = 78: EX_CONFIG\n",
     "",
 );
+/// The recorded body of a job that exited 78, with an end that a macOS runner has not recorded.
+fn ended_with(line: &str) -> Entry {
+    let body = include_str!("../testdata/goetia.probe.lt.exit78.never.l0.early.1.print-after.txt");
+    let recorded = "last exit code = 78: EX_CONFIG";
+    assert!(body.contains(recorded));
+    reply(&["print"], exited(0, &body.replacen(recorded, line, 1), ""))
+}
 /// A job that launchd is about to launch for the first time, and one it is about to launch again after a launch that
 /// exited 3.
 const SCHEDULED: Answer = (
@@ -141,11 +148,11 @@ fn no_account(e: &Error) -> bool {
         if name == "mm19nouser1")
 }
 
-fn unconfirmed(e: &Error) -> bool {
+fn held_back(e: &Error) -> bool {
     matches!(
         e,
         Error::StartUnconfirmed {
-            doubt: StartDoubt::NoState,
+            doubt: StartDoubt::HeldBack,
             ..
         }
     )
@@ -297,12 +304,7 @@ fn a_job_that_launchd_is_about_to_launch_is_sent_nothing() {
         ),
         ("no program", SCHEDULED, BOXED, Some(no_program)),
         ("no account", SCHEDULED, BOXED_FOR_ACCOUNT, Some(no_account)),
-        (
-            "held back, unexplained",
-            SCHEDULED,
-            BOXED_UNEXPLAINED,
-            Some(unconfirmed),
-        ),
+        ("held back, unexplained", SCHEDULED, BOXED_UNEXPLAINED, Some(held_back)),
     ];
     for (what, found, shown, expected) in cases {
         for restart in RESTARTS {
@@ -411,7 +413,7 @@ fn a_launch_since_the_load_decides_the_start() {
         (NOT_LOADED, Some(unloaded)),
         (BOXED, Some(no_program)),
         (BOXED_FOR_ACCOUNT, Some(no_account)),
-        (BOXED_UNEXPLAINED, Some(unconfirmed)),
+        (BOXED_UNEXPLAINED, Some(held_back)),
         (EXITED_0, None),
         (KILLED, None),
         (LAUNCHING_AFTER_3, None),
@@ -433,6 +435,32 @@ fn a_launch_since_the_load_decides_the_start() {
                     Some(expected) => assert_ends(result, &what, expected),
                 }
             }
+        }
+    }
+}
+
+/// launchd says neither a code nor a signal of a launch that the system ended, for a missing library or a bad signature
+/// among others. No later read would show more, so it decides, under `--no-timeout` too.
+#[skuld::test]
+fn a_launch_that_ended_with_no_code_or_signal_decides_the_start() {
+    for restart in RESTARTS {
+        let ended = |line| {
+            let launched = calls([loads(), launches(restart), vec![ended_with(line)]]);
+            start(restart, Budget::Unbounded, launched)
+        };
+        let started = ended("last exit reason = OS_REASON_DYLD");
+        assert!(started.is_ok(), "{restart:?}: {started:?}");
+        for (line, said) in [
+            ("last exit reason = OS_REASON_EXEC", "OS_REASON_EXEC"),
+            ("last exit reason = OS_REASON_CODESIGNING", "OS_REASON_CODESIGNING"),
+            ("last exit code = (abandoned)", "(abandoned)"),
+            ("last exit code = (failed reap)", "(failed reap)"),
+        ] {
+            assert_ends(
+                ended(line),
+                &format!("{restart:?}, {line}"),
+                |e| matches!(e, Error::StartUnconfirmed { doubt: StartDoubt::OtherEnd(words), .. } if words == said),
+            );
         }
     }
 }
@@ -619,10 +647,7 @@ fn a_refused_bootout_is_the_starts_failure_alone() {
 fn two_reads_in_a_row_that_fail_end_the_start() {
     for budget in [Budget::Unbounded, Budget::DEFAULT] {
         for restart in RESTARTS {
-            for (what, found) in [
-                ("the first of all", vec![]),
-                ("found going away", shows([SIGTERMED])),
-            ] {
+            for (what, found) in [("the first of all", vec![]), ("found going away", shows([SIGTERMED]))] {
                 let calls = calls([found, shows([UNREADABLE, UNREADABLE])]);
                 assert_ends(start(restart, budget, calls), &format!("{restart:?}, {what}"), read_of);
             }

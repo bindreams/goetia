@@ -63,7 +63,8 @@ impl Launchd {
         match start.run(reservation)? {
             StartVerdict::Started | StartVerdict::Requested => Ok(()),
             StartVerdict::ExitCode78 => Err(unconfirmed(&id, StartDoubt::ExitCode78)),
-            StartVerdict::NoState => Err(unconfirmed(&id, StartDoubt::NoState)),
+            StartVerdict::OtherEnd(words) => Err(unconfirmed(&id, StartDoubt::OtherEnd(words))),
+            StartVerdict::HeldBack => Err(unconfirmed(&id, StartDoubt::HeldBack)),
             StartVerdict::Unloaded => Err(unconfirmed(&id, StartDoubt::Unloaded)),
             StartVerdict::NotStarted(end) => {
                 let failed = Error::NotStarted {
