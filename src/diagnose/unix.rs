@@ -7,11 +7,9 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
+use self::kernel::HEAD_BYTES;
 use super::{Cwd, Seen, look};
 use crate::error::Finding;
-
-/// How much of a file the kernel reads to tell what it is.
-const HEAD_BYTES: u64 = 256;
 
 /// What is wrong with the program, which is the first of `programs`: Unix takes a path for one file alone.
 /// An interpreter's path can be relative to `cwd`.
@@ -63,17 +61,54 @@ fn head(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// The interpreter the `#!` line of a file that begins with `head` names. It ends at the first space or tab, or with the
-/// line, whose carriage return, if it has one, is part of the name. `None` for one that `head` cuts off.
+/// line, whose carriage return, if it has one, is part of the name. `None` for one that the kernel does not take from
+/// `head`.
 fn interpreter_of(head: &[u8]) -> Option<PathBuf> {
-    let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
-    let line = head.strip_prefix(b"#!")?;
-    let name = &line[line.iter().position(|byte| !blank(byte))?..];
-    let end = match name.iter().position(|byte| blank(byte) || matches!(byte, b'\n' | 0)) {
-        Some(end) => end,
-        None if (head.len() as u64) < HEAD_BYTES => name.len(),
-        None => return None,
-    };
-    (end > 0).then(|| PathBuf::from(OsStr::from_bytes(&name[..end])))
+    let line = kernel::line(head.strip_prefix(b"#!")?, (head.len() as u64) < HEAD_BYTES)?;
+    let name = &line[line.iter().position(|byte| !is_blank(byte))?..];
+    let end = name.iter().position(ends_a_word);
+    let name = &name[..end.unwrap_or(name.len())];
+    (!name.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(name)))
+}
+
+fn is_blank(byte: &u8) -> bool {
+    matches!(byte, b' ' | b'\t')
+}
+
+fn ends_a_word(byte: &u8) -> bool {
+    is_blank(byte) || *byte == 0
+}
+
+/// `exec_shell_imgact` in XNU's `bsd/kern/kern_exec.c`.
+#[cfg(target_os = "macos")]
+mod kernel {
+    /// How much of a file the kernel reads to tell what it is.
+    pub(super) const HEAD_BYTES: u64 = 512;
+
+    /// The line that `text`, what follows `#!`, begins with: to a line feed or a `#`. The kernel does not run a script
+    /// with neither, also where that is the `whole` rest of the file.
+    pub(super) fn line(text: &[u8], _whole: bool) -> Option<&[u8]> {
+        let end = text.iter().position(|byte| matches!(byte, b'\n' | b'#'))?;
+        Some(&text[..end])
+    }
+}
+
+/// `load_script` in Linux's `fs/binfmt_script.c`.
+#[cfg(not(target_os = "macos"))]
+mod kernel {
+    /// How much of a file the kernel reads to tell what it is.
+    pub(super) const HEAD_BYTES: u64 = 256;
+
+    /// The line that `text`, what follows `#!`, begins with: to a line feed, or to the end of the file if this is the
+    /// `whole` rest of it. Of a line that is cut off, the words that are not.
+    pub(super) fn line(text: &[u8], whole: bool) -> Option<&[u8]> {
+        let end = match text.iter().position(|byte| *byte == b'\n') {
+            Some(end) => end,
+            None if whole => text.len(),
+            None => text.iter().rposition(super::ends_a_word)?,
+        };
+        Some(&text[..end])
+    }
 }
 
 #[cfg(test)]

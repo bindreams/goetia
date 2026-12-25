@@ -45,6 +45,33 @@ fn a_program_is_read_as_the_kernel_reads_it(#[fixture(temp_dir)] dir: &Path) {
     }
 }
 
+/// `text` as a program, and the interpreter that is found wrong in it: its name, and whether it is missing.
+type Case = (String, Option<(String, bool)>);
+
+#[track_caller]
+fn assert_read(dir: &Path, cases: impl IntoIterator<Item = Case>) {
+    for (text, expected) in cases {
+        let program = file(dir, "program", &text, 0o755);
+        let finding = expected.map(|(interpreter, missing)| {
+            let (program, interpreter) = (program.clone(), PathBuf::from(interpreter));
+            if missing {
+                Finding::InterpreterMissing { program, interpreter }
+            } else {
+                Finding::InterpreterNotExecutable { program, interpreter }
+            }
+        });
+        assert_eq!(read(&program, Some(dir)), finding, "{text:?}");
+    }
+}
+
+fn missing(line: String, named: String) -> Case {
+    (line, Some((named, true)))
+}
+
+fn fine(line: String) -> Case {
+    (line, None)
+}
+
 /// The interpreter is what stands between `#!` and the first space, tab or line's end, and is relative to the
 /// directory the program starts in.
 #[skuld::test]
@@ -53,17 +80,14 @@ fn an_interpreter_is_read_as_the_kernel_reads_it(#[fixture(temp_dir)] dir: &Path
     file(dir, "not-executable", "", 0o644);
     fs::create_dir(dir.join("directory")).unwrap();
     let here = dir.display();
-    let long = format!("/{}", "a/".repeat(200));
+    let long = format!("/{}", "a/".repeat(300));
 
-    let missing = |line: String, named: String| (line, Some((named, true)));
     let refused = |line: String, named: String| (line, Some((named, false)));
-    let fine = |line: String| (line, None);
     let cases = [
         missing(format!("#!{here}/gone\n"), format!("{here}/gone")),
         missing(format!("#! \t{here}/gone\n"), format!("{here}/gone")),
         missing(format!("#!{here}/gone -x y\n"), format!("{here}/gone")),
         missing(format!("#!{here}/gone\t-x\n"), format!("{here}/gone")),
-        missing(format!("#!{here}/gone"), format!("{here}/gone")),
         // A script with Windows line ends: the file `runs` exists, and `runs\r` does not.
         missing(format!("#!{here}/runs\r\n"), format!("{here}/runs\r")),
         missing("#!gone\n".to_string(), "gone".to_string()),
@@ -77,18 +101,46 @@ fn an_interpreter_is_read_as_the_kernel_reads_it(#[fixture(temp_dir)] dir: &Path
         // Cut off where the kernel stops reading: this is not the whole path.
         fine(format!("#!{long}\n")),
     ];
-    for (text, expected) in cases {
-        let program = file(dir, "program", &text, 0o755);
-        let finding = expected.map(|(interpreter, missing)| {
-            let (program, interpreter) = (program.clone(), PathBuf::from(interpreter));
-            if missing {
-                Finding::InterpreterMissing { program, interpreter }
-            } else {
-                Finding::InterpreterNotExecutable { program, interpreter }
-            }
-        });
-        assert_eq!(read(&program, Some(dir)), finding, "{text:?}");
-    }
+    assert_read(dir, cases);
+}
+
+/// XNU reads 512 bytes, ends the line at a `#` too, and refuses a line whose end it does not see.
+#[cfg(target_os = "macos")]
+#[skuld::test]
+fn a_script_is_read_as_xnu_reads_it(#[fixture(temp_dir)] dir: &Path) {
+    file(dir, "runs", "", 0o755);
+    let here = dir.display();
+    let gone = format!("{here}/gone");
+    let long = format!("/{}", "a/".repeat(200));
+    let line_of = |bytes: usize| format!("{:x<bytes$}\n", format!("#!{gone} "));
+    let cases = [
+        missing(format!("#!{long}\n"), long),
+        missing(format!("#!{gone}#x\n"), gone.clone()),
+        missing(format!("#!{gone} #x\n"), gone.clone()),
+        missing(format!("#!{gone}#"), gone.clone()),
+        missing(line_of(511), gone.clone()),
+        fine(line_of(512)),
+        fine(format!("#!{here}/runs#x\n")),
+        fine(format!("#!#{gone}\n")),
+        fine(format!("#!{gone}")),
+    ];
+    assert_read(dir, cases);
+}
+
+/// Linux reads 256 bytes, takes a `#` as part of the name, and needs no line's end after a name it sees the end of.
+#[cfg(target_os = "linux")]
+#[skuld::test]
+fn a_script_is_read_as_linux_reads_it(#[fixture(temp_dir)] dir: &Path) {
+    file(dir, "runs", "", 0o755);
+    let here = dir.display();
+    let gone = format!("{here}/gone");
+    let cases = [
+        missing(format!("#!{gone}"), gone.clone()),
+        missing(format!("#!{here}/runs#x\n"), format!("{here}/runs#x")),
+        missing(format!("#!{gone} {}\n", "x".repeat(300)), gone.clone()),
+        fine(format!("#!/{}\n", "a/".repeat(130))),
+    ];
+    assert_read(dir, cases);
 }
 
 /// With no `cwd` a daemon starts in the root directory.
