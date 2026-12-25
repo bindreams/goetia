@@ -593,6 +593,22 @@ backend-specific:
     assert_eq!(env(BackendKind::Systemd), ["KEPT=base", "PATH=block", "Path=base"]);
 }
 
+#[cfg(windows)]
+#[skuld::test]
+fn windows_says_which_env_names_are_one() {
+    for (a, b, same) in [
+        ("Path", "PATH", true),
+        ("Ä", "ä", true),
+        ("ᾳ", "ᾼ", true),
+        ("Path", "Paths", false),
+        ("ſ", "S", false),
+        ("ς", "Σ", false),
+        ("ß", "ẞ", false),
+    ] {
+        assert_eq!(super::same_env_name(a, b), same, "{a} {b}");
+    }
+}
+
 #[skuld::test]
 fn merge_unions_env_with_the_override_winning() {
     let yaml = "

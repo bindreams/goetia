@@ -35,7 +35,7 @@ use serde::{Deserialize, Deserializer};
 
 use super::BackendKind;
 use super::field::Field;
-use super::raw::{EnvVisitor, RawSpec, windows_env_name};
+use super::raw::{EnvVisitor, RawSpec};
 use super::stop_action::{RawStopAction, deserialize_stop_action};
 use super::user::{RawUser, deserialize_user};
 
@@ -191,8 +191,7 @@ impl RawSpec {
         if let Some(ovr_env) = &ovr.env {
             if backend == BackendKind::Scm {
                 // Windows holds one variable for names that differ only in case.
-                let replaced: BTreeSet<String> = ovr_env.keys().map(|name| windows_env_name(name)).collect();
-                env.retain(|name, _| !replaced.contains(&windows_env_name(name)));
+                env.retain(|name, _| !ovr_env.keys().any(|written| same_env_name(name, written)));
             }
             env.extend(ovr_env.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
@@ -241,6 +240,26 @@ impl RawSpec {
             backend_specific: BackendOverrides::new(),
         }
     }
+}
+
+/// Whether Windows holds one variable for the names `a` and `b`. Asked of Windows, whose case table is not Unicode's:
+/// it keeps `ſ` and `S` apart, and `ς` and `Σ`.
+#[cfg(windows)]
+fn same_env_name(a: &str, b: &str) -> bool {
+    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+
+    let [a, b] = [a, b].map(|name| name.encode_utf16().collect::<Vec<u16>>());
+    let length = |name: &[u16]| i32::try_from(name.len()).expect("an env name is shorter than 2^31 units");
+    // SAFETY: each pointer is to as many units as its length says, and both live across the call.
+    let result = unsafe { CompareStringOrdinal(a.as_ptr(), length(&a), b.as_ptr(), length(&b), 1) };
+    result == CSTR_EQUAL
+}
+
+/// Off Windows the merge for `Scm` is only checked for errors, never installed, so no table is held for the letters
+/// whose case the two judge differently.
+#[cfg(not(windows))]
+fn same_env_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// `RawSpec::backend_specific`, like `raw.rs`'s `EnvVisitor`: a plain

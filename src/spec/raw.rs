@@ -140,7 +140,7 @@ impl<'de> Visitor<'de> for EnvVisitor {
         let mut seen: BTreeMap<String, String> = BTreeMap::new();
 
         while let Some(key) = map.next_key::<String>()? {
-            let folded = windows_env_name(&key);
+            let folded = key.to_lowercase();
             if let Some(first) = seen.get(&folded) {
                 return Err(if *first == key {
                     de::Error::custom(format!("duplicate env key `{key}`"))
@@ -158,21 +158,6 @@ impl<'de> Visitor<'de> for EnvVisitor {
 
         Ok(env)
     }
-}
-
-/// `name` as Windows compares environment variable names: two are one variable there iff this is equal. Each character
-/// is mapped to upper case by itself, and one whose upper case is several characters (`ß`) is left alone, as Windows
-/// leaves it; `str::to_lowercase` would join `ß` and `ẞ`, and part a final `ς` from `σ`.
-pub(super) fn windows_env_name(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            let mut upper = c.to_uppercase();
-            match (upper.next(), upper.next()) {
-                (Some(one), None) => one,
-                _ => c,
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
