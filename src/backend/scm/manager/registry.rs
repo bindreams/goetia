@@ -162,10 +162,14 @@ fn failure(op: &str, path: &str, source: std::io::Error) -> Failure {
 /// Foreign. A concurrent uninstall can leave this window open; goetia does not guard against it
 /// (owner, 2026-11-03).
 pub fn read_parameters(name: &str) -> Result<RegistryReadOutcome<Parameters>> {
-    let services = RegKey::predef(HKEY_LOCAL_MACHINE)
+    read_parameters_in(&ServicesRoot::new(&open_services(name)?), name)
+}
+
+/// The `Services` key, opened to read what says whether the service `name` is installed and goetia's.
+fn open_services(name: &str) -> Result<RegKey> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(SERVICES_KEY, KEY_READ)
-        .map_err(|e| registry_undetermined(name, "open", SERVICES_KEY, e))?;
-    read_parameters_in(&ServicesRoot::new(&services), name)
+        .map_err(|e| registry_undetermined(name, "open", SERVICES_KEY, e))
 }
 
 /// [`read_parameters`] below a `Services` key that is already open, as a scan holds one.
@@ -551,17 +555,8 @@ pub fn read_registered_image(services: &ServicesRoot<'_>, name: &str) -> Result<
         || {
             let key = counted::open_child(services.0, &service, KEY_READ, LinkHandling::Followed)
                 .map_err(|e| Stop::at_open(failure("open", &path, e), None))?;
-            match key.get_value::<u32, _>(DELETE_FLAG_VALUE) {
-                Ok(0) => {}
-                Ok(_) => return Ok(None),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(Stop::mid_read(failure(
-                        &format!("read {DELETE_FLAG_VALUE} under"),
-                        &path,
-                        e,
-                    )));
-                }
+            if marked(&key, &path).map_err(Stop::mid_read)? {
+                return Ok(None);
             }
             match key.get_raw_value(IMAGE_PATH_VALUE) {
                 Ok(raw) => Ok(image_text(&raw)),
@@ -576,9 +571,35 @@ pub fn read_registered_image(services: &ServicesRoot<'_>, name: &str) -> Result<
     )
 }
 
-/// Whether SCM has marked the service `name` for deletion, read below `services`, an open `Services` key.
-pub fn read_marked_in(_services: &ServicesRoot<'_>, _name: &str) -> Result<RegistryReadOutcome<bool>> {
-    Ok(RegistryReadOutcome::Read(false))
+/// Whether SCM has marked the service `name` for deletion. Its record then outlives the delete until the service has
+/// stopped and its last handle has closed, and answers SCM's reads as an installed service's does, so this value is
+/// how a read tells the two apart. [`registry_undetermined`] when it cannot be read.
+pub fn read_marked(name: &str) -> Result<RegistryReadOutcome<bool>> {
+    read_marked_in(&ServicesRoot::new(&open_services(name)?), name)
+}
+
+/// [`read_marked`] below a `Services` key that is already open. A service key that is a registry link is read through
+/// it, as SCM reads it.
+fn read_marked_in(services: &ServicesRoot<'_>, name: &str) -> Result<RegistryReadOutcome<bool>> {
+    let path = service_key_path(name);
+    read_settled(
+        || service_stands_in(services, name),
+        |f| registry_undetermined(name, &f.op, &f.path, f.source),
+        || {
+            let key = counted::open_child(services.0, &Name::new(name), KEY_READ, LinkHandling::Followed)
+                .map_err(|e| Stop::at_open(failure("open", &path, e), None))?;
+            marked(&key, &path).map_err(Stop::mid_read)
+        },
+    )
+}
+
+/// The mark in `key`, the open key of the service at `path`.
+fn marked(key: &RegKey, path: &str) -> std::result::Result<bool, Failure> {
+    match key.get_value::<u32, _>(DELETE_FLAG_VALUE) {
+        Ok(flag) => Ok(flag != 0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(failure(&format!("read {DELETE_FLAG_VALUE} under"), path, e)),
+    }
 }
 
 /// The `ImagePath` in `raw` as SCM reads it: up to the first NUL, for every string type including

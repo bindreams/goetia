@@ -1972,6 +1972,15 @@ for ends the wait, and any other is an error that says SCM refused to watch the
 service because it is marked for deletion. A service deleted while a `stop` or
 `uninstall` waits counts as stopped.
 
+Windows removes a deleted service some milliseconds after `uninstall` returns, or
+later if another program, such as the Services console, has it open. An `install`
+of the same id says on stderr that it is waiting for that, and creates the
+service once the old one is gone. If the old one is still there after 10 s,
+`install` fails and nothing is installed: close the program that has the service
+open and run `install` again. An `install` over a service that was deleted while
+it runs and has not stopped is refused at once: run `goetia daemon stop <id>`
+first.
+
 After upgrading goetia, run `goetia daemon install` again for every daemon
 installed by an older version. `protocol: plain` services registered before this
 shim existed have no recovery actions until then, so the new shim runs them but

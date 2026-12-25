@@ -120,7 +120,8 @@ pub(crate) trait Backend {
 
     /// What is at `spec`'s id, as an install of `spec` must judge it: [`Self::read`] unless a store
     /// that cannot be read matters less to this install than to a verb. SCM holds an id in two
-    /// stores, and a machine whose Task Scheduler is unusable still installs a new service. Called
+    /// stores, and a machine whose Task Scheduler is unusable still installs a new service; and SCM
+    /// still answers for a deleted service that is about to go, which an install replaces. Called
     /// only by [`flow::install`] and [`flow::preview`], beside [`Self::render_for_install`], whose
     /// install-only pattern it follows.
     fn read_for_install(&self, spec: &DaemonSpec) -> Result<ReadOutcome<Self::Snapshot>> {
