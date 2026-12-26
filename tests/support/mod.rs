@@ -24,6 +24,9 @@ pub mod kill;
 pub mod list_json;
 #[cfg(windows)]
 pub mod local_user;
+// Runs `CARGO_BIN_EXE_goetia`, which only a build with the `cli` feature has.
+#[cfg(all(windows, feature = "cli"))]
+pub mod read_goetia;
 #[cfg(windows)]
 pub mod registry;
 #[cfg(windows)]
