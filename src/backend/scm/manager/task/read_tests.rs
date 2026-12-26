@@ -6,6 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::*;
 use crate::backend::scm::instance::InstanceId;
+use crate::backend::scm::manager::service_undetermined;
 use crate::backend::scm::manager::task::api::{Instance, Registered, TaskInfo};
 use crate::backend::scm::manager::task::fake::{Call, Fake};
 use crate::backend::scm::parameters::Parameters;
@@ -861,22 +862,23 @@ fn scan_lists_a_dead_service_with_no_task_as_the_service() {
 
 /// `status` of the id fails the same way: neither the service nor the task is known to be what is installed.
 #[skuld::test]
-fn scan_reports_an_id_whose_mark_or_task_cannot_be_read_as_undetermined() {
-    let unreadable = || {
-        Err(Error::Undetermined {
-            id: "nightly".to_owned(),
-            reason: Box::new(Error::os("read DeleteFlag", io::Error::other("corrupt"))),
-            recovery: "Resolve that failure and run the command again".into(),
-        })
+fn scan_reports_an_id_whose_service_or_task_cannot_be_read_as_undetermined() {
+    let refused = || {
+        let denied = io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32);
+        Err(service_undetermined(
+            "nightly",
+            "open service `nightly`",
+            windows_service::Error::Winapi(denied),
+        ))
     };
-    let mark = Fake::new();
-    mark.on_names(Ok(vec!["nightly".to_owned()]));
+    let service = Fake::new();
+    service.on_names(Ok(vec!["nightly".to_owned()]));
     let task = Fake::new();
     task.on_names(Ok(vec!["nightly".to_owned()]))
         .on_get(Err(Error::os("read the task", io::Error::other("denied"))));
 
     let scans = [
-        ("the mark", scan_beside(false, &mark, unreadable)),
+        ("the service", scan_beside(false, &service, refused)),
         ("the task", scan_beside(false, &task, || Ok(Record::Dead(())))),
     ];
 
@@ -891,7 +893,7 @@ fn scan_reports_an_id_whose_mark_or_task_cannot_be_read_as_undetermined() {
             scan.reported
         );
     }
-    mark.finish();
+    service.finish();
     task.finish();
 }
 

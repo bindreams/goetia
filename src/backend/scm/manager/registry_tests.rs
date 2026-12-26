@@ -478,7 +478,7 @@ fn a_registered_image_is_read_below_the_root_it_is_given(#[fixture(scm_group)] _
 }
 
 /// Writes keys under `HKLM\SOFTWARE`, a scratch key standing for `Services`. The mark is SCM's `DeleteFlag`: a
-/// service without one, or whose flag is 0, is not marked. A key that is a registry link is read through, as SCM reads it.
+/// service without one, or whose flag is 0 or no number, is not marked. A key that is a registry link is read through, as SCM reads it.
 #[skuld::test]
 fn a_service_is_marked_by_its_delete_flag(#[fixture(scm_group)] _group: &Group) {
     // The target first, so that it is removed last.
@@ -507,16 +507,10 @@ fn a_service_is_marked_by_its_delete_flag(#[fixture(scm_group)] _group: &Group) 
 
     assert_eq!(read("installed"), Some(false));
     assert_eq!(read("zero"), Some(false));
+    assert_eq!(read("not-a-number"), Some(false));
     assert_eq!(read("marked"), Some(true));
     assert_eq!(read("linked"), Some(true));
     assert_eq!(read("no-such-service"), None);
-    let unreadable = read_marked_in(&services, "not-a-number")
-        .err()
-        .expect("no mark can be read");
-    assert!(
-        matches!(&unreadable, Error::Undetermined { id, .. } if id == "not-a-number"),
-        "{unreadable:?}"
-    );
 }
 
 /// Writes keys under `HKLM\SOFTWARE`. SCM follows a registry link at `Services\<name>`, and so the

@@ -4,6 +4,7 @@
 //! lock, so it needs elevation like the rest of this binary (`scm_group`), and shares the labels the
 //! lock's own tests poll by. A task's program is this binary, in one of the sentinel modes.
 
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use goetia::backend::scm::manager::Scm;
@@ -16,6 +17,7 @@ use goetia::testing::{FakeProvider, command, remove_task, service_fields};
 use winreg::enums::KEY_READ;
 
 use crate::common::conformance_mk;
+use crate::leave::marker_of;
 use crate::managed::{EventSourceChanged, UNIT_DIR_EXCLUSIVE, seed_foreign};
 use crate::support::registry::service_key;
 use crate::support::sentinel::{PRINT_AND_EXIT, RUN_UNTIL_KILLED};
@@ -507,6 +509,39 @@ fn uninstall_removes_the_task_that_replaced_a_service_a_handle_keeps(#[fixture(s
         assert!(!records_of(id).exists(), "its records went with it: {in_flight:?}");
         replacement.assert_service_kept();
     }
+}
+
+/// What `uninstall --no-stop` of the task left is removed by the next `uninstall`, which finds only the old service.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn uninstall_removes_the_records_a_task_left_at_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
+    let replacement = Replacement::new(vec![support::current_exe_str()]);
+    let (mgr, id) = (&replacement.mgr, replacement.id());
+    let _marker = support::cleanup::FileGuard::new(marker_of(id));
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(records_of(id).join("held"))
+        .expect("hold a file in the records");
+    mgr.uninstall(id, RunInFlight::Leave)
+        .unwrap_or_else(|e| panic!("uninstall --no-stop: {}", e.report()));
+    assert!(!task_exists(id), "precondition: the task is gone");
+    assert!(
+        records_of(id).is_dir() && marker_of(id).exists(),
+        "precondition: the held records and the marker are left"
+    );
+    replacement.assert_service_kept();
+    drop(held);
+
+    mgr.uninstall(id, RunInFlight::Stop)
+        .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
+
+    assert!(
+        !records_of(id).exists(),
+        "`uninstall` succeeded and left the task's records"
+    );
+    assert!(!marker_of(id).exists(), "the removal's marker is left");
+    replacement.assert_service_kept();
 }
 
 // Running =============================================================================================================
