@@ -576,35 +576,6 @@ impl Scm {
         })
     }
 
-    /// Upstream of the marker, so a service that will not open leaves `id` undetermined: neither
-    /// absent nor goetia's.
-    fn service_read(&self, id: &Id) -> Result<ReadOutcome<ScmSnapshot>> {
-        match open_to_classify(id.as_str())? {
-            Some(service) => classify_service(id, service),
-            None => Ok(ReadOutcome::Absent),
-        }
-    }
-
-    /// [`Self::service_read`] for an install, to which a dead service is not installed, whoever's it was
-    /// ([`marked::look`]). One of goetia's that is marked for deletion and has not stopped is
-    /// [`Error::MarkedForDeletion`]; a stranger's, or another daemon's, is returned as read.
-    fn service_read_for_install(&self, id: &Id) -> Result<ReadOutcome<ScmSnapshot>> {
-        let (service, marked) = match marked::look(id.as_str())? {
-            Record::Absent | Record::Dead => return Ok(ReadOutcome::Absent),
-            Record::Standing { service, marked } => (service, marked),
-        };
-        let read = classify_service(id, service)?;
-        match &read {
-            ReadOutcome::Marked(snapshot) if marked && snapshot.other_daemon().is_none() => {
-                Err(Error::MarkedForDeletion {
-                    id: id.to_string(),
-                    kept_by: RecordHolder::Service,
-                })
-            }
-            _ => Ok(read),
-        }
-    }
-
     /// SCM has no drop-in mechanism: everything goetia writes lives under the service's own key.
     fn service_installed(&self, snapshot: &ScmSnapshot) -> Result<InstalledDefinition<ScmRegistration>> {
         let id = snapshot.id();
@@ -932,7 +903,12 @@ impl Backend for Scm {
     }
 
     fn read(&self, id: &Id) -> Result<ReadOutcome<WindowsSnapshot>> {
-        which(self.service_read(id)?, || self.task_read(id), Purpose::Verb)
+        which(
+            marked::look(id.as_str())?,
+            |service, _| classify_service(id, service),
+            || self.task_read(id),
+            Purpose::Verb,
+        )
     }
 
     /// A service's install reads what is at its id with Task Scheduler's failure to be read set
@@ -940,8 +916,13 @@ impl Backend for Scm {
     /// that is marked for deletion and stopped is not there.
     fn read_for_install(&self, spec: &DaemonSpec) -> Result<ReadOutcome<WindowsSnapshot>> {
         let id = &spec.common().id;
+        let record = match marked::look(id.as_str())? {
+            Record::Dead(_) => Record::Absent,
+            record => record,
+        };
         which(
-            self.service_read_for_install(id)?,
+            record,
+            |service, marked| classify_service_for_install(id, service, marked),
             || self.task_read(id),
             purpose_of(spec),
         )
@@ -1052,7 +1033,7 @@ impl Backend for Scm {
     }
 
     fn scan(&self) -> Scan<WindowsSnapshot> {
-        combined(self.service_scan(), &*self.tasks)
+        combined(self.service_scan(), &*self.tasks, marked::look)
     }
 
     fn uninstall(&self, snapshot: WindowsSnapshot, in_flight: RunInFlight, _reservation: &mut ()) -> Result<()> {
@@ -1190,7 +1171,8 @@ fn confirm_provided(rendered: HostCommand, provided: HostCommand) -> Result<Host
     })
 }
 
-/// The service `id`, opened to be classified, or `None` when SCM has none.
+/// The service `id`, opened to be classified, or `None` when SCM has none. Upstream of the marker, so a service that
+/// will not open leaves `id` undetermined: neither absent nor goetia's.
 fn open_to_classify(id: &str) -> Result<Option<Service>> {
     let scm = open_scm_to_classify(id)?;
     match scm.open_service(id, ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG) {
@@ -1204,6 +1186,20 @@ fn open_to_classify(id: &str) -> Result<Option<Service>> {
 fn classify_service(id: &Id, service: Service) -> Result<ReadOutcome<ScmSnapshot>> {
     let parameters = held_service(id.as_str(), registry::read_parameters(id.as_str())?)?;
     Ok(read_marker(parameters, Some(service)).named(id, ScmSnapshot::new))
+}
+
+/// [`classify_service`] for an install, of a service that is not dead ([`Record::Dead`]). One of goetia's that is
+/// `marked` for deletion and has not stopped is [`Error::MarkedForDeletion`]; a stranger's, or another daemon's, is
+/// returned as read.
+fn classify_service_for_install(id: &Id, service: Service, marked: bool) -> Result<ReadOutcome<ScmSnapshot>> {
+    let read = classify_service(id, service)?;
+    match &read {
+        ReadOutcome::Marked(snapshot) if marked && snapshot.other_daemon().is_none() => Err(Error::MarkedForDeletion {
+            id: id.to_string(),
+            kept_by: RecordHolder::Service,
+        }),
+        _ => Ok(read),
+    }
 }
 
 /// A registry read of a service SCM has open: SCM says the service exists, so a registry that finds

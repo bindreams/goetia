@@ -15,6 +15,7 @@ use super::{TaskApi, TaskPath};
 use crate::backend::scm::generate::{self, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
 use crate::backend::scm::manager::identity::{AccountMatch, Written, compared, known_account, unmapped};
+use crate::backend::scm::manager::marked::Record;
 use crate::backend::scm::manager::{Scm, ScmSnapshot, WindowsSnapshot, identity, open_refused, written_user};
 use crate::backend::scm::sid::{Sid, sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token, account_of, extract_from_data};
@@ -379,7 +380,11 @@ pub(super) fn scan_tasks(tasks: &dyn TaskApi, held: impl Fn(&str) -> bool) -> Sc
 /// once, as the SCM's entry, whatever that is: the task is not even read, as [`which`] reads the id.
 ///
 /// [`which`]: super::which
-pub(in crate::backend::scm) fn combined(services: Scan<ScmSnapshot>, tasks: &dyn TaskApi) -> Scan<WindowsSnapshot> {
+pub(in crate::backend::scm) fn combined<S>(
+    services: Scan<ScmSnapshot>,
+    tasks: &dyn TaskApi,
+    _look: impl Fn(&str) -> Result<Record<S>>,
+) -> Scan<WindowsSnapshot> {
     let mut entries: Vec<_> = services
         .entries
         .into_iter()

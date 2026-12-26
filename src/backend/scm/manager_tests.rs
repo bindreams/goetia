@@ -2341,7 +2341,7 @@ fn a_write_that_asked_a_person_writes_nothing(#[fixture(scm_group)] _group: &Gro
         assert_eq!(*prompt.asked.lock().unwrap(), [name.as_str()], "{case}");
         assert!(scope.is_none(), "{case}: the install lock is not taken");
         assert_eq!(fake.calls(), [], "{case}");
-        assert!(matches!(mgr.service_read(&id).unwrap(), ReadOutcome::Absent), "{case}");
+        assert!(matches!(marked::look(id.as_str()).unwrap(), Record::Absent), "{case}");
     }
 }
 

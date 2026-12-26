@@ -1,5 +1,7 @@
 //! Pure: nothing here asks SCM.
 
+use std::rc::Rc;
+
 use super::*;
 use crate::message::Styling;
 
@@ -35,7 +37,7 @@ fn a_marked_service_is_dead_once_it_is_stopped() {
         let record = Record::of(7, true, |_| Ok(state));
 
         match state {
-            ServiceState::Stopped => assert!(matches!(record, Ok(Record::Dead)), "{record:?}"),
+            ServiceState::Stopped => assert!(matches!(record, Ok(Record::Dead(7))), "{record:?}"),
             _ => assert!(
                 matches!(
                     record,
@@ -103,7 +105,7 @@ fn an_id_with_no_service_or_one_that_is_not_marked_is_free_to_go_on_with_and_wri
 
 #[skuld::test]
 fn an_install_that_writes_nothing_does_not_wait_for_a_dead_service() {
-    let (gate, said) = gated(vec![Ok(Record::Dead)], Some(Ok(false)), vec![]);
+    let (gate, said) = gated(vec![Ok(Record::Dead(()))], Some(Ok(false)), vec![]);
 
     assert_eq!((gate.expect("nothing failed"), said), (Some(false), 0));
 }
@@ -113,7 +115,7 @@ fn an_install_that_writes_nothing_does_not_wait_for_a_dead_service() {
 fn an_install_that_writes_waits_until_no_dead_service_is_found() {
     for last in [Ok(Record::Absent), standing(false)] {
         let what = format!("{last:?}");
-        let looks = vec![Ok(Record::Dead), Ok(Record::Dead), Ok(Record::Dead), last];
+        let looks = vec![Ok(Record::Dead(())), Ok(Record::Dead(())), Ok(Record::Dead(())), last];
 
         let (gate, said) = gated(looks, Some(Ok(true)), vec![true, true]);
 
@@ -124,7 +126,7 @@ fn an_install_that_writes_waits_until_no_dead_service_is_found() {
 /// The record went while `writes` read.
 #[skuld::test]
 fn a_dead_service_that_is_gone_once_writes_has_answered_is_not_waited_for() {
-    let (gate, said) = gated(vec![Ok(Record::Dead), Ok(Record::Absent)], Some(Ok(true)), vec![]);
+    let (gate, said) = gated(vec![Ok(Record::Dead(())), Ok(Record::Absent)], Some(Ok(true)), vec![]);
 
     assert_eq!((gate.expect("nothing failed"), said), (Some(true), 0));
 }
@@ -132,7 +134,7 @@ fn a_dead_service_that_is_gone_once_writes_has_answered_is_not_waited_for() {
 /// Goetia's own service that is marked for deletion and runs fails the read `writes` makes.
 #[skuld::test]
 fn a_failed_writes_is_the_error_and_nothing_is_waited_for() {
-    for look in [Ok(Record::Dead), standing(true)] {
+    for look in [Ok(Record::Dead(())), standing(true)] {
         let what = format!("{look:?}");
 
         let (gate, said) = gated(vec![look], Some(Err(Error::blob("refused"))), vec![]);
@@ -152,7 +154,7 @@ fn a_marked_service_that_runs_is_not_waited_for_by_an_install_that_writes_nothin
 
 #[skuld::test]
 fn a_marked_service_that_stops_before_writes_reads_it_is_waited_for() {
-    let looks = vec![standing(true), Ok(Record::Dead), Ok(Record::Absent)];
+    let looks = vec![standing(true), Ok(Record::Dead(())), Ok(Record::Absent)];
 
     let (gate, said) = gated(looks, Some(Ok(true)), vec![true]);
 
@@ -162,35 +164,62 @@ fn a_marked_service_that_stops_before_writes_reads_it_is_waited_for() {
 /// A handle the gate kept would keep the record it waits for.
 #[skuld::test]
 fn a_marked_service_is_closed_before_writes_is_asked() {
-    let service = std::rc::Rc::new(());
-    let mut looks = vec![
-        Record::Absent,
-        Record::Standing {
-            service: std::rc::Rc::clone(&service),
-            marked: true,
-        },
-    ];
-    let mut open = None;
+    type Marked = fn(Rc<()>) -> Record<Rc<()>>;
+    let marked: [Marked; 2] = [|service| Record::Standing { service, marked: true }, Record::Dead];
+    for record in marked {
+        let service = Rc::new(());
+        let mut looks = vec![Record::Absent, record(Rc::clone(&service))];
+        let mut open = None;
+
+        gate_over(
+            "x",
+            || Ok(looks.pop().expect("a stated look")),
+            || {
+                open = Some(Rc::strong_count(&service) > 1);
+                Ok(true)
+            },
+            || panic!("it waited"),
+            || panic!("it waited"),
+        )
+        .map(drop)
+        .expect("nothing failed");
+
+        assert_eq!(open, Some(false), "{:?}", record(service));
+    }
+}
+
+/// As above: the handle of one look would keep the record from the next.
+#[skuld::test]
+fn a_dead_service_is_closed_while_it_is_waited_for() {
+    let service = Rc::new(());
+    let mut looks = 0;
+    let mut open = Vec::new();
 
     gate_over(
         "x",
-        || Ok(looks.pop().expect("a stated look")),
         || {
-            open = Some(std::rc::Rc::strong_count(&service) > 1);
-            Ok(true)
+            looks += 1;
+            Ok(match looks {
+                1..=3 => Record::Dead(Rc::clone(&service)),
+                _ => Record::Absent,
+            })
         },
-        || panic!("it waited"),
-        || panic!("it waited"),
+        || Ok(true),
+        || {},
+        || {
+            open.push(Rc::strong_count(&service) > 1);
+            true
+        },
     )
     .map(drop)
     .expect("nothing failed");
 
-    assert_eq!(open, Some(false));
+    assert_eq!(open, [false, false]);
 }
 
 #[skuld::test]
 fn a_dead_service_that_stays_until_the_limit_is_an_error() {
-    let looks = vec![Ok(Record::Dead), Ok(Record::Dead), Ok(Record::Dead)];
+    let looks = vec![Ok(Record::Dead(())), Ok(Record::Dead(())), Ok(Record::Dead(()))];
 
     let (gate, said) = gated(looks, Some(Ok(true)), vec![true, false]);
 
@@ -210,7 +239,7 @@ fn a_look_that_fails_ends_the_wait() {
 
     let (first, _) = gated(vec![failed()], None, vec![]);
     let (later, _) = gated(
-        vec![Ok(Record::Dead), Ok(Record::Dead), failed()],
+        vec![Ok(Record::Dead(())), Ok(Record::Dead(())), failed()],
         Some(Ok(true)),
         vec![true],
     );

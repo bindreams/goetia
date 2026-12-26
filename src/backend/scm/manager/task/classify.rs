@@ -7,6 +7,7 @@
 
 use super::read::TaskSnapshot;
 use crate::backend::ReadOutcome;
+use crate::backend::scm::manager::marked::Record;
 use crate::backend::scm::manager::{ScmSnapshot, WindowsSnapshot};
 use crate::error::Result;
 
@@ -22,8 +23,8 @@ pub(in crate::backend::scm) enum Purpose {
     ServiceInstall,
 }
 
-/// What is at the id the SCM answered `service` for, asking the task store (`task`) only if the SCM
-/// holds nothing there.
+/// What is at the id the SCM holds `record` at, asking the task store (`task`) only if the SCM
+/// holds nothing there. `classify` says whose a service is, given whether it is marked for deletion.
 ///
 /// | SCM                | Task Scheduler       | result                                      |
 /// |--------------------|----------------------|---------------------------------------------|
@@ -31,18 +32,20 @@ pub(in crate::backend::scm) enum Purpose {
 /// | absent             | marked or foreign    | what Task Scheduler says                    |
 /// | absent             | absent               | absent                                      |
 /// | absent             | read failed          | the failure, or absent for a service install |
-pub(in crate::backend::scm) fn which(
-    service: ReadOutcome<ScmSnapshot>,
+pub(in crate::backend::scm) fn which<S>(
+    record: Record<S>,
+    classify: impl FnOnce(S, bool) -> Result<ReadOutcome<ScmSnapshot>>,
     task: impl FnOnce() -> Result<ReadOutcome<TaskSnapshot>>,
     purpose: Purpose,
 ) -> Result<ReadOutcome<WindowsSnapshot>> {
-    match service {
-        ReadOutcome::Absent => match task() {
+    match record {
+        Record::Absent => match task() {
             Ok(read) => Ok(read.map(WindowsSnapshot::Task)),
             Err(_) if purpose == Purpose::ServiceInstall => Ok(ReadOutcome::Absent),
             Err(e) => Err(e),
         },
-        read => Ok(read.map(WindowsSnapshot::Service)),
+        Record::Dead(service) => Ok(classify(service, true)?.map(WindowsSnapshot::Service)),
+        Record::Standing { service, marked } => Ok(classify(service, marked)?.map(WindowsSnapshot::Service)),
     }
 }
 

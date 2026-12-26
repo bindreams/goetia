@@ -759,26 +759,49 @@ fn service() -> ScmSnapshot {
     )
 }
 
-/// An id both stores hold reads as the service (`which`), so `list` shows it once, as that, and the
-/// task is not even read.
-#[skuld::test]
-fn scan_lists_an_id_held_in_both_stores_once_as_the_service() {
-    let fake = Fake::new();
-    fake.on_names(Ok(vec!["Nightly".to_owned(), "weekly".to_owned()]))
-        .on_get(Ok(Some(registered_task(&task_spec_named("weekly"), false))));
+/// The scan of the service `nightly` that SCM holds, of goetia's unless `foreign`, and of `fake`'s tasks, with `look` as
+/// what a look at that service finds.
+fn scan_beside(foreign: bool, fake: &Fake, look: impl Fn() -> Result<Record<()>>) -> Scan<WindowsSnapshot> {
+    let read = if foreign {
+        ReadOutcome::Foreign { recovery: None }
+    } else {
+        ReadOutcome::Marked(service())
+    };
     let services = Scan {
-        entries: vec![service_entry("nightly", ReadOutcome::Marked(service()))],
+        entries: vec![service_entry("nightly", read)],
         reported: Vec::new(),
     };
+    combined(services, fake, |name| {
+        assert!(
+            name.eq_ignore_ascii_case("nightly"),
+            "a look at `{name}`, which SCM does not hold"
+        );
+        look()
+    })
+}
 
-    let scan = combined(services, &fake);
+/// An id both stores hold reads as the service (`which`), so `list` shows it once, as that, and the
+/// task is not even read. A service that is marked for deletion and still runs is no different.
+#[skuld::test]
+fn scan_lists_an_id_held_in_both_stores_once_as_the_service() {
+    for marked in [false, true] {
+        let fake = Fake::new();
+        fake.on_names(Ok(vec!["Nightly".to_owned(), "weekly".to_owned()]))
+            .on_get(Ok(Some(registered_task(&task_spec_named("weekly"), false))));
 
-    assert_eq!(named(&scan), [("nightly", "service"), ("weekly", "task")]);
-    assert_eq!(
-        fake.calls(),
-        [Call::Names, Call::Get(r"\Goetia\weekly".to_owned())],
-        "a task the SCM's id covers is not read"
-    );
+        let scan = scan_beside(false, &fake, || Ok(Record::Standing { service: (), marked }));
+
+        assert_eq!(
+            named(&scan),
+            [("nightly", "service"), ("weekly", "task")],
+            "marked for deletion: {marked}"
+        );
+        assert_eq!(
+            fake.calls(),
+            [Call::Names, Call::Get(r"\Goetia\weekly".to_owned())],
+            "a task the SCM's id covers is not read"
+        );
+    }
 }
 
 /// A foreign service is foreign whatever the task store holds at its name (`which`).
@@ -786,15 +809,90 @@ fn scan_lists_an_id_held_in_both_stores_once_as_the_service() {
 fn scan_lists_a_task_at_a_foreign_services_name_as_nothing() {
     let fake = Fake::new();
     fake.on_names(Ok(vec!["nightly".to_owned()]));
-    let services = Scan {
-        entries: vec![service_entry("nightly", ReadOutcome::Foreign { recovery: None })],
-        reported: Vec::new(),
-    };
 
-    let scan = combined(services, &fake);
+    let scan = scan_beside(true, &fake, || {
+        Ok(Record::Standing {
+            service: (),
+            marked: false,
+        })
+    });
 
     assert_eq!(named(&scan), [("nightly", "foreign")]);
     fake.finish();
+}
+
+/// As `which` reads the id, so that `list` and `status` agree. A service that went since it was listed is no other case.
+#[skuld::test]
+fn scan_lists_the_task_that_replaced_a_dead_service_and_not_the_service() {
+    for foreign in [false, true] {
+        for gone in [false, true] {
+            let fake = Fake::new();
+            fake.on_names(Ok(vec!["Nightly".to_owned()]))
+                .on_get(Ok(Some(registered_task(&task_spec(None), false))));
+
+            let scan = scan_beside(foreign, &fake, || {
+                Ok(if gone { Record::Absent } else { Record::Dead(()) })
+            });
+
+            let what = format!("a stranger's service: {foreign}, gone: {gone}");
+            assert_eq!(named(&scan), [("Nightly", "task")], "{what}");
+            assert!(scan.reported.is_empty(), "{what}");
+            fake.finish();
+        }
+    }
+}
+
+/// Only a task's name is looked at: with none, SCM's entry stands and costs no look.
+#[skuld::test]
+fn scan_lists_a_dead_service_with_no_task_as_the_service() {
+    let fake = Fake::new();
+    fake.on_names(Ok(Vec::new()));
+    let scan = scan_beside(false, &fake, || panic!("a look for no task"));
+    assert_eq!(named(&scan), [("nightly", "service")]);
+    fake.finish();
+
+    // The task went between the listing and its read.
+    let fake = Fake::new();
+    fake.on_names(Ok(vec!["nightly".to_owned()])).on_get(Ok(None));
+    let scan = scan_beside(false, &fake, || Ok(Record::Dead(())));
+    assert_eq!(named(&scan), [("nightly", "service")]);
+    fake.finish();
+}
+
+/// `status` of the id fails the same way: neither the service nor the task is known to be what is installed.
+#[skuld::test]
+fn scan_reports_an_id_whose_mark_or_task_cannot_be_read_as_undetermined() {
+    let unreadable = || {
+        Err(Error::Undetermined {
+            id: "nightly".to_owned(),
+            reason: Box::new(Error::os("read DeleteFlag", io::Error::other("corrupt"))),
+            recovery: "Resolve that failure and run the command again".into(),
+        })
+    };
+    let mark = Fake::new();
+    mark.on_names(Ok(vec!["nightly".to_owned()]));
+    let task = Fake::new();
+    task.on_names(Ok(vec!["nightly".to_owned()]))
+        .on_get(Err(Error::os("read the task", io::Error::other("denied"))));
+
+    let scans = [
+        ("the mark", scan_beside(false, &mark, unreadable)),
+        ("the task", scan_beside(false, &task, || Ok(Record::Dead(())))),
+    ];
+
+    for (what, scan) in scans {
+        assert_eq!(named(&scan), [], "{what}");
+        assert!(
+            matches!(
+                scan.reported.as_slice(),
+                [Installed::Undetermined { name: Some(name), .. }] if name == "nightly"
+            ),
+            "{what}: {:?}",
+            scan.reported
+        );
+    }
+    mark.finish();
+    task.finish();
 }
 
 /// The SCM's own report comes first, and Task Scheduler's after it.
@@ -810,7 +908,9 @@ fn scan_keeps_both_stores_reports() {
         )],
     };
 
-    let scan = combined(services, &fake);
+    let scan = combined(services, &fake, |_| -> Result<Record<()>> {
+        panic!("a look for no task")
+    });
 
     assert_eq!(scan.reported.len(), 2);
 }

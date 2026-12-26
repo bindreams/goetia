@@ -18,13 +18,14 @@ use crate::manager::budget::Deadline;
 use crate::message::{Label, Message, notice};
 use crate::spec::Id;
 
-/// What SCM has at an id, to an install.
+/// What SCM has at an id.
 #[derive(Debug)]
-pub(super) enum Record<S> {
+pub(in crate::backend::scm) enum Record<S> {
     /// No service.
     Absent,
-    /// A stopped service that is marked for deletion, whoever's it was. It is closed: a handle would keep the record.
-    Dead,
+    /// A stopped service that is marked for deletion, whoever's it was, open. Whoever waits for the record to go closes it
+    /// first: a handle keeps the record.
+    Dead(S),
     /// Any other service, open; `marked` if it is marked for deletion and has not stopped.
     Standing { service: S, marked: bool },
 }
@@ -33,7 +34,7 @@ impl<S> Record<S> {
     /// The record of `service`, which SCM has open.
     fn of(service: S, marked: bool, state: impl FnOnce(&S) -> Result<ServiceState>) -> Result<Self> {
         if marked && state(&service)? == ServiceState::Stopped {
-            return Ok(Record::Dead);
+            return Ok(Record::Dead(service));
         }
         Ok(Record::Standing { service, marked })
     }
@@ -54,7 +55,7 @@ pub(in crate::backend::scm) fn is_dead(name: &str) -> Result<bool> {
     let Some(service) = open_to_classify(name)? else {
         return Ok(true);
     };
-    Record::of(service, true, |service| state_of(name, service)).map(|record| matches!(record, Record::Dead))
+    Record::of(service, true, |service| state_of(name, service)).map(|record| matches!(record, Record::Dead(_)))
 }
 
 fn state_of(id: &str, service: &Service) -> Result<ServiceState> {
@@ -112,17 +113,17 @@ fn gate_over<S, W: FnOnce() -> Result<bool>>(
     // A `let`, so that the service is closed before `writes` is asked: an open one would keep the record.
     let marked = match look()? {
         Record::Absent => false,
-        Record::Dead => true,
+        Record::Dead(_) => true,
         Record::Standing { marked, .. } => marked,
     };
     if !marked {
         return Ok(Writes::Unasked(writes));
     }
     let answer = writes()?;
-    if answer && matches!(look()?, Record::Dead) {
+    if answer && matches!(look()?, Record::Dead(_)) {
         waiting();
         while again() {
-            if !matches!(look()?, Record::Dead) {
+            if !matches!(look()?, Record::Dead(_)) {
                 return Ok(Writes::Asked(answer));
             }
         }
