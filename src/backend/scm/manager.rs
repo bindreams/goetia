@@ -1044,7 +1044,8 @@ impl Backend for Scm {
                 let dead = matches!(marked::look(id.as_str())?, Record::Dead(_));
                 self.service_uninstall(snapshot, in_flight)?;
                 if dead {
-                    // Only now, as `service_uninstall` may hold the install lock, and this can wait for a run.
+                    // Only now, as `service_uninstall` may hold the install lock, and this can wait for a run. A task
+                    // installed meanwhile is left alone: `uninstall_left_records_with` looks for one under the lock.
                     self.task_uninstall_absent(&id, in_flight)?;
                 }
                 Ok(())

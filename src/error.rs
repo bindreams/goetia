@@ -723,12 +723,13 @@ pub enum Error {
     )]
     RunRecordsHeld { id: String, pin: PathBuf },
 
-    /// An `uninstall` was waiting for the run records a left run holds, and an install cleared the removal's marker
-    /// (`Runs::ensure`), whether or not it finished. The uninstall ended at once and removed nothing of the install's.
-    /// Determinate, like [`Error::RunRecordsHeld`].
+    /// While an `uninstall` ran, an install took the id's run records over. Either the uninstall found a task at the id
+    /// once it had the install lock, or it was waiting for the records a left run holds and an install cleared the
+    /// removal's marker (`Runs::ensure`), whether or not it finished. The uninstall ended at once and removed nothing
+    /// of the install's. Determinate, like [`Error::RunRecordsHeld`].
     #[error(
-        "an install of `{id}` took over its run records while this uninstall waited for them. The uninstall ended \
-         there and left what the install made"
+        "an install of `{id}` took over its run records while this uninstall ran. The uninstall ended there \
+         and left what the install made"
     )]
     RunRecordsTakenOver { id: String },
 

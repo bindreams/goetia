@@ -51,7 +51,7 @@ pub(super) fn look(id: &str) -> Result<Record<Service>> {
 }
 
 /// Whether the service `name`, whose registry key shows it marked for deletion, is a [`Record::Dead`] one or gone. The
-/// mark is not read again: a dead service's key can go while SCM still opens the service.
+/// mark is not read again: it stands for as long as SCM still opens the service (measured).
 pub(in crate::backend::scm) fn is_dead(name: &str) -> Result<bool> {
     let Some(service) = open_to_classify(name)? else {
         return Ok(true);
