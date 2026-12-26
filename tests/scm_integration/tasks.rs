@@ -19,6 +19,7 @@ use winreg::enums::KEY_READ;
 use crate::common::conformance_mk;
 use crate::leave::marker_of;
 use crate::managed::{EventSourceChanged, UNIT_DIR_EXCLUSIVE, seed_foreign};
+use crate::support::read_goetia::ReadGoetia;
 use crate::support::registry::service_key;
 use crate::support::sentinel::{PRINT_AND_EXIT, RUN_UNTIL_KILLED};
 use crate::support::windows_tasks::{EndsTheRunOnPanic, ProcessHandle, task_spec, task_status};
@@ -511,12 +512,9 @@ fn uninstall_removes_the_task_that_replaced_a_service_a_handle_keeps(#[fixture(s
     }
 }
 
-/// What `uninstall --no-stop` of the task left is removed by the next `uninstall`, which finds only the old service.
-#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
-fn uninstall_removes_the_records_a_task_left_at_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
-    let replacement = Replacement::new(vec![support::current_exe_str()]);
-    let (mgr, id) = (&replacement.mgr, replacement.id());
-    let _marker = support::cleanup::FileGuard::new(marker_of(id));
+/// Uninstalls the task `id` with `--no-stop` while a file in its run records is held, which leaves the records and the
+/// removal's marker. The file is returned, still held.
+fn uninstall_leaving_records(mgr: &Scm, id: &Id) -> std::fs::File {
     let held = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -530,8 +528,36 @@ fn uninstall_removes_the_records_a_task_left_at_a_service_a_handle_keeps(#[fixtu
         records_of(id).is_dir() && marker_of(id).exists(),
         "precondition: the held records and the marker are left"
     );
+    held
+}
+
+/// What `uninstall --no-stop` of the task left is removed by the next `uninstall`, which finds only the old service.
+/// One with `--no-stop` waits for nothing: it leaves the records while they are held, and says so.
+///
+/// That one is a child process: one that waited instead would say so too, and then end once the file is released.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn uninstall_removes_the_records_a_task_left_at_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
+    let replacement = Replacement::new(vec![support::current_exe_str()]);
+    let (mgr, id) = (&replacement.mgr, replacement.id());
+    let _marker = support::cleanup::FileGuard::new(marker_of(id));
+    let held = uninstall_leaving_records(mgr, id);
     replacement.assert_service_kept();
+
+    let mut no_stop = ReadGoetia::spawn(&["daemon", "uninstall", "--no-stop", id.as_str()]);
+    let said = no_stop.next_line();
     drop(held);
+    let (code, after) = no_stop.end();
+
+    assert!(
+        said.contains("run records of") && said.contains("were left"),
+        "`uninstall --no-stop` did not leave the held records; it said: {said:?}, then {after:?}"
+    );
+    assert_eq!(code, Some(0), "it said: {said:?}, then {after:?}");
+    assert!(
+        records_of(id).is_dir() && marker_of(id).exists(),
+        "the records it said it left are gone"
+    );
+    replacement.assert_service_kept();
 
     mgr.uninstall(id, RunInFlight::Stop)
         .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
@@ -542,6 +568,28 @@ fn uninstall_removes_the_records_a_task_left_at_a_service_a_handle_keeps(#[fixtu
     );
     assert!(!marker_of(id).exists(), "the removal's marker is left");
     replacement.assert_service_kept();
+}
+
+/// Only a dead service's `uninstall` removes what a task left at the id: a service that stands was installed over it.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn uninstall_of_a_service_leaves_the_records_an_earlier_task_left(#[fixture(scm_group)] _group: &Group) {
+    let mgr = support::stock_shim_manager();
+    let guard = TaskGuard::new();
+    let id = &guard.id;
+    let _marker = support::cleanup::FileGuard::new(marker_of(id));
+    mgr.install(&task_as(id, User::Root, None), false)
+        .expect("install the task");
+    drop(uninstall_leaving_records(&mgr, id));
+    mgr.install(&service_as(id, Protocol::Native), false)
+        .expect("install the service");
+
+    mgr.uninstall(id, RunInFlight::Stop)
+        .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
+
+    assert!(
+        records_of(id).is_dir() && marker_of(id).exists(),
+        "the uninstall of a service removed a task's records"
+    );
 }
 
 // Running =============================================================================================================

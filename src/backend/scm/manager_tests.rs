@@ -428,7 +428,7 @@ fn a_named_entry_does_not_carry_the_aggregate_claim() {
     // denied case's remedy here, since that is the failure `denied` builds.
     assert_eq!(
         reason,
-        r"failed to open HKLM\...\MsSecFlt\Parameters: denied, so whether this service is one of goetia's is unknown. Run the command as Administrator"
+        r"failed to open HKLM\...\MsSecFlt\Parameters: denied, so whether it is one of goetia's is unknown. Run the command as Administrator"
     );
 }
 
@@ -505,8 +505,8 @@ fn an_unreadable_notice_says_what_it_stands_for_and_its_remedy_is_a_hint() {
     let printed = |reason: Reason| Message::new(Label::Warning, |sink| reason.write_to(sink)).compose(Styling::Plain);
     assert_eq!(
         printed(named_unreadable_notice(denied.detail, denied.recovery)),
-        "[WARNING] Failed to open HKLM\\...\\MsSecFlt\\Parameters: denied, so whether this service is one of \
-         goetia's is unknown.\n\
+        "[WARNING] Failed to open HKLM\\...\\MsSecFlt\\Parameters: denied, so whether it is one of goetia's is \
+         unknown.\n\
          Hint: Run the command as Administrator.\n"
     );
     assert_eq!(

@@ -6,7 +6,7 @@ use winreg::enums::RegType;
 use winreg::types::ToRegValue as _;
 
 use crate::testing::groups::{Group, scm_group};
-use crate::testing::raw_registry::{create_link, create_raw_key};
+use crate::testing::raw_registry::{create_link, create_raw_key, set_raw_value};
 use crate::testing::scratch::ScratchKey;
 
 #[skuld::test]
@@ -478,7 +478,8 @@ fn a_registered_image_is_read_below_the_root_it_is_given(#[fixture(scm_group)] _
 }
 
 /// Writes keys under `HKLM\SOFTWARE`, a scratch key standing for `Services`. The mark is SCM's `DeleteFlag`: a
-/// service without one, or whose flag is 0 or no number, is not marked. A key that is a registry link is read through, as SCM reads it.
+/// service without one, or whose flag is 0 or no number, is not marked. A key that is a registry link is read through, as
+/// SCM reads it.
 #[skuld::test]
 fn a_service_is_marked_by_its_delete_flag(#[fixture(scm_group)] _group: &Group) {
     // The target first, so that it is removed last.
@@ -497,6 +498,9 @@ fn a_service_is_marked_by_its_delete_flag(#[fixture(scm_group)] _group: &Group) 
     set_flag("zero", 0u32.to_reg_value());
     set_flag("marked", 1u32.to_reg_value());
     set_flag("not-a-number", "1".to_reg_value());
+    let (unknown, _) = root.create_subkey("unknown-type").expect("create the service key");
+    // One past `REG_QWORD`, the last type `winreg` reads.
+    set_raw_value(&unknown, &utf16(DELETE_FLAG_VALUE), 12, &1u32.to_le_bytes());
     let _link = create_link(&root, "linked", &target.nt_path());
     let services = ServicesRoot::new(&root);
 
@@ -508,6 +512,7 @@ fn a_service_is_marked_by_its_delete_flag(#[fixture(scm_group)] _group: &Group) 
     assert_eq!(read("installed"), Some(false));
     assert_eq!(read("zero"), Some(false));
     assert_eq!(read("not-a-number"), Some(false));
+    assert_eq!(read("unknown-type"), Some(false));
     assert_eq!(read("marked"), Some(true));
     assert_eq!(read("linked"), Some(true));
     assert_eq!(read("no-such-service"), None);

@@ -17,6 +17,7 @@ use crate::error::{AccountKey, Error};
 use crate::manager::{Exit, Installed, State, Status};
 use crate::message::Styling;
 use crate::spec::{AccountId, DaemonSpec, Protocol, User};
+use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::System::TaskScheduler::{TASK_STATE_READY, TASK_STATE_RUNNING};
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
@@ -504,21 +505,41 @@ fn a_task_whose_blob_will_not_decode_is_marked_all_the_same() {
 }
 
 #[skuld::test]
-fn a_missing_task_is_absent_and_a_failed_read_is_the_reads_error() {
+fn a_missing_task_is_absent() {
     let fake = Fake::new();
-    fake.on_get(Ok(None))
-        .on_get(Err(Error::os("read the task", io::Error::other("denied"))));
-    let scm = scm(&fake);
+    fake.on_get(Ok(None));
 
-    assert!(matches!(scm.task_read(&id()).unwrap(), ReadOutcome::Absent));
-    assert!(scm.task_read(&id()).is_err());
-    assert_eq!(
-        fake.calls(),
-        [
-            Call::Get(r"\Goetia\nightly".to_owned()),
-            Call::Get(r"\Goetia\nightly".to_owned())
-        ]
-    );
+    assert!(matches!(scm(&fake).task_read(&id()).unwrap(), ReadOutcome::Absent));
+    assert_eq!(fake.calls(), [Call::Get(r"\Goetia\nightly".to_owned())]);
+}
+
+/// Neither absent nor goetia's: `status` must not claim an id for goetia over a task it could not read.
+#[skuld::test]
+fn a_task_that_cannot_be_read_is_undetermined_with_the_remedy_of_its_failure() {
+    let cases = [
+        (
+            Error::os("read the task", windows::core::Error::from(E_ACCESSDENIED)),
+            "Run the command as Administrator",
+        ),
+        (
+            Error::os("read the task", io::Error::other("the Schedule service stopped")),
+            "Resolve that failure and run the command again",
+        ),
+    ];
+    for (failed, remedy) in cases {
+        let cause = failed.report().to_string();
+        let fake = Fake::new();
+        fake.on_get(Err(failed));
+
+        let read = scm(&fake).task_read(&id()).err();
+
+        let Some(Error::Undetermined { id, reason, recovery }) = read else {
+            panic!("{cause}: {read:?}");
+        };
+        assert_eq!(id, "nightly", "{cause}");
+        assert_eq!(reason.report().to_string(), cause);
+        assert_eq!(recovery, remedy.into(), "{cause}");
+    }
 }
 
 // Status: what runs ===================================================================================================

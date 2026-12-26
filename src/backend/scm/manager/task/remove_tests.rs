@@ -34,8 +34,9 @@ use crate::testing::groups::{Group, scm_group};
 /// What an uninstall that failed after it disabled the task says it left.
 const KEPT_DISABLED: &str = "`nightly` was not deleted. It is disabled, so nothing starts it";
 
-/// What is said of an id with no task whose run records are still there.
-const LEFT_RECORDS: &str = "`nightly` is not installed, and run records left for it could not be removed";
+/// What is said of an id with no task whose run records are still there. A dead service may be at the id, so whether it is
+/// installed is not said.
+const LEFT_RECORDS: &str = "run records left for `nightly` could not be removed";
 
 fn disable_call() -> Call {
     Call::SetEnabled(PATH.to_owned(), false)
@@ -1163,7 +1164,7 @@ fn uninstall_of_an_id_with_no_records_takes_no_lock() {
 }
 
 /// A removal of the records of an id that is gone that fails says what it was removing, with the cause under
-/// it: the id is not installed, so the path alone would not say what the command was doing.
+/// it: the path alone would not say what the command was doing.
 #[skuld::test]
 fn uninstall_of_an_id_that_is_absent_says_what_it_was_removing_when_the_removal_fails() {
     let (_dir, records_dir, runs) = records();
@@ -1434,7 +1435,7 @@ fn a_waiting_uninstall_whose_id_is_taken_over_removes_nothing_of_the_new_install
 
     assert!(
         matches!(failed, Error::RunRecordsTakenOver { .. }),
-        "the install's own records are not an uninstall that is \"not installed\": {failed:?}"
+        "the install's own records are not records left for the id: {failed:?}"
     );
     assert_eq!(
         takings.get(),
