@@ -1,10 +1,11 @@
-//! An `install` over a service that is marked for deletion. SCM keeps the record of a deleted service until the service
-//! stops and its last handle closes, and for some milliseconds after that (measured: up to 22), and meanwhile answers
-//! every read as for an installed one. Such a service that has stopped is about to go, so an install takes the id for
-//! free, and waits for the record to go ([`gate`]). It looks when it begins, before it asks for anything, takes the
-//! install lock or makes anything, and again right before it writes a service, since one can be deleted while it waits
-//! for the lock or a password. A service that another program deletes after the last look is not waited for: the create
-//! then fails with Windows' 1072.
+//! A service that is marked for deletion: what a read finds of one ([`look`]), and how an `install` waits for it
+//! ([`gate`]). SCM keeps the record of a deleted service until the service stops and its last handle closes, and for some
+//! milliseconds after that (measured: up to 22), and meanwhile answers every read as for an installed one. Such a service
+//! that has stopped is about to go. So a task of its id is read in its place ([`which`](super::task::which)), and an
+//! install takes the id for free, and waits for the record to go. The install looks when it begins, before it asks for
+//! anything, takes the install lock or makes anything, and again right before it writes a service, since one can be
+//! deleted while it waits for the lock or a password. A service that another program deletes after the last look is not
+//! waited for: the create then fails with Windows' 1072.
 
 use std::thread;
 use std::time::Duration;

@@ -458,7 +458,7 @@ impl ScmSnapshot {
 }
 
 /// What `read` saw at a marked id, in whichever of the two stores holds it: an id is one namespace
-/// across the SCM and Task Scheduler, and an id goetia marked in both reads as the service (see
+/// across the SCM and Task Scheduler, and an id goetia marked in both reads as the service, unless that is dead (see
 /// [`task::which`]).
 // As `ReadOutcome::Marked`, a whole snapshot per variant, one per daemon per verb; same call.
 #[allow(clippy::large_enum_variant)]
@@ -3160,7 +3160,7 @@ struct Unreadable {
     recovery: Option<Hint<'static>>,
 }
 
-/// Split the failure [`registry::read_parameters`] returned into the parts an entry standing for
+/// Split the failure [`registry::read_parameters`], or [`marked::look`], returned into the parts an entry standing for
 /// that one read can carry, dropping only the variant's `id` — which `cli::support` renders itself,
 /// from the name, before this text.
 ///
@@ -3177,7 +3177,7 @@ fn unreadable_parts(name: String, e: Error) -> Unreadable {
             recovery: Some(recovery),
         },
         Err(e) => {
-            debug_assert!(false, "`read_parameters` fails only as Undetermined, got {e:?}");
+            debug_assert!(false, "the read of a service fails only as Undetermined, got {e:?}");
             Unreadable {
                 name,
                 detail: e,

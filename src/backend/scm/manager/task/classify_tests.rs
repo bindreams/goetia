@@ -112,7 +112,7 @@ fn asked(in_scm: InScm, store: Store, purpose: Purpose) -> (Found, bool) {
 const EVERY_STORE: [Store; 4] = [Store::Marked, Store::Foreign, Store::Absent, Store::Unusable];
 const EVERY_PURPOSE: [Purpose; 2] = [Purpose::Verb, Purpose::ServiceInstall];
 
-// A service that is not dead wins ======================================================================================================
+// A service that is not dead wins =====================================================================================
 
 /// The task store is not even asked: a failing Task Scheduler never slows or breaks a service's verbs. One that is
 /// marked for deletion and still runs is no different.

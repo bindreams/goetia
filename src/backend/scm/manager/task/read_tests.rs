@@ -697,7 +697,7 @@ fn scan_lists_goetia_folder_tasks() {
         .on_get(Ok(Some(registered_task(&spec, false))))
         .on_get(Ok(Some(foreign_task())));
 
-    let scan = scan_tasks(&fake, |_| false);
+    let scan = scan_tasks(&fake, |_| Ok(false));
 
     assert_eq!(named(&scan), [("nightly", "task"), ("other", "foreign")]);
     assert!(scan.reported.is_empty());
@@ -713,7 +713,7 @@ fn scan_reports_an_unfinished_enumeration_beside_what_it_listed() {
         io::Error::other("the Schedule service stopped"),
     )));
 
-    let scan = scan_tasks(&fake, |_| false);
+    let scan = scan_tasks(&fake, |_| Ok(false));
     assert!(scan.entries.is_empty());
     assert!(matches!(
         scan.reported.as_slice(),
@@ -726,7 +726,7 @@ fn scan_reports_an_unfinished_enumeration_beside_what_it_listed() {
         .on_get(Err(Error::os("read the task", io::Error::other("denied"))))
         .on_get(Ok(Some(registered_task(&spec, false))));
 
-    let scan = scan_tasks(&fake, |_| false);
+    let scan = scan_tasks(&fake, |_| Ok(false));
 
     assert_eq!(named(&scan), [("nightly", "task")]);
     assert!(matches!(
@@ -741,7 +741,7 @@ fn scan_does_not_read_a_name_that_is_no_id() {
     let fake = Fake::new();
     fake.on_names(Ok(vec!["not an id!".to_owned()]));
 
-    let scan = scan_tasks(&fake, |_| false);
+    let scan = scan_tasks(&fake, |_| Ok(false));
 
     assert!(scan.entries.is_empty());
     assert_eq!(fake.calls(), [Call::Names]);

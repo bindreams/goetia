@@ -1,9 +1,11 @@
 //! What is at an id when two stores can hold it: the SCM (a service) and Task Scheduler (a task). Pure.
 //!
-//! A service wins. An id goetia marked in both stores reads as the service, and a foreign service
-//! is foreign whatever Task Scheduler holds, so each `uninstall` removes one store's artifact and
-//! running it again finishes (a retype interrupted between its two halves). Task Scheduler is only
-//! asked about an id the SCM does not hold, so an unusable one never reaches a service's verbs.
+//! A service wins, unless it is dead ([`Record::Dead`]). An id goetia marked in both stores reads as the service, and a
+//! foreign service is foreign whatever Task Scheduler holds, so each `uninstall` removes one store's artifact and
+//! running it again finishes (a retype interrupted between its two halves). A dead service is already deleted, so it
+//! gives way to a task: read as the service, an `uninstall` would succeed and leave the task. Task Scheduler is only
+//! asked about an id at which the SCM holds nothing or a dead service, so an unusable one never reaches the verbs of a
+//! service that stands.
 
 use super::read::TaskSnapshot;
 use crate::backend::ReadOutcome;
@@ -23,12 +25,15 @@ pub(in crate::backend::scm) enum Purpose {
     ServiceInstall,
 }
 
-/// What is at the id the SCM holds `record` at, asking the task store (`task`) only if the SCM
-/// holds nothing there. `classify` says whose a service is, given whether it is marked for deletion.
+/// What is at the id the SCM holds `record` at, asking the task store (`task`) only if that is
+/// nothing or a dead service. `classify` says whose a service is, given whether it is marked for deletion.
 ///
 /// | SCM                | Task Scheduler       | result                                      |
 /// |--------------------|----------------------|---------------------------------------------|
 /// | marked, or foreign | not asked            | what the SCM says                           |
+/// | dead               | marked or foreign    | what Task Scheduler says                    |
+/// | dead               | absent               | what the SCM says                           |
+/// | dead               | read failed          | the failure                                 |
 /// | absent             | marked or foreign    | what Task Scheduler says                    |
 /// | absent             | absent               | absent                                      |
 /// | absent             | read failed          | the failure, or absent for a service install |
@@ -44,7 +49,10 @@ pub(in crate::backend::scm) fn which<S>(
             Err(_) if purpose == Purpose::ServiceInstall => Ok(ReadOutcome::Absent),
             Err(e) => Err(e),
         },
-        Record::Dead(service) => Ok(classify(service, true)?.map(WindowsSnapshot::Service)),
+        Record::Dead(service) => match task()? {
+            ReadOutcome::Absent => Ok(classify(service, true)?.map(WindowsSnapshot::Service)),
+            read => Ok(read.map(WindowsSnapshot::Task)),
+        },
         Record::Standing { service, marked } => Ok(classify(service, marked)?.map(WindowsSnapshot::Service)),
     }
 }

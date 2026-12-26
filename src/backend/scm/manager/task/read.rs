@@ -16,7 +16,9 @@ use crate::backend::scm::generate::{self, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
 use crate::backend::scm::manager::identity::{AccountMatch, Written, compared, known_account, unmapped};
 use crate::backend::scm::manager::marked::Record;
-use crate::backend::scm::manager::{Scm, ScmSnapshot, WindowsSnapshot, identity, open_refused, written_user};
+use crate::backend::scm::manager::{
+    Scm, ScmSnapshot, Unreadable, WindowsSnapshot, identity, open_refused, unreadable_parts, written_user,
+};
 use crate::backend::scm::sid::{Sid, sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token, account_of, extract_from_data};
 use crate::backend::{Decoded, Identity, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry, Unnamed};
@@ -337,11 +339,24 @@ pub(super) fn live_runs(
 /// Where a scan of the tasks says it stopped.
 const FOLDER: &str = "Task Scheduler's `\\Goetia` folder";
 
+/// The entry of the id `name`, which a task has and maybe a service: `failed` is the look that was to tell.
+fn undetermined_holder(name: String, failed: Error) -> Installed {
+    let Unreadable { name, detail, recovery } = unreadable_parts(name, failed);
+    let reason = Reason::around("", detail, ", so whether a service or a task has this id is unknown");
+    Installed::Undetermined {
+        name: Some(name),
+        reason: match recovery {
+            Some(recovery) => reason.with_hint(recovery),
+            None => reason,
+        },
+    }
+}
+
 /// What the scan of Task Scheduler's tasks found: each task in `\Goetia` whose name is an id and
-/// that `held` does not say the SCM holds, as `read` would have classified it, and what it could not
-/// read. A task that could not be read leaves its own id undetermined, and an enumeration that
+/// that `held` does not say a service of the SCM's holds, as `read` would have classified it, and what it could not
+/// read, a failed `held` included. A task that could not be read leaves its own id undetermined, and an enumeration that
 /// could not be finished is reported without a name: nothing it did not reach is known.
-pub(super) fn scan_tasks(tasks: &dyn TaskApi, held: impl Fn(&str) -> bool) -> Scan<WindowsSnapshot> {
+pub(super) fn scan_tasks(tasks: &dyn TaskApi, held: impl Fn(&str) -> Result<bool>) -> Scan<WindowsSnapshot> {
     let mut scan = Scan {
         entries: Vec::new(),
         reported: Vec::new(),
@@ -357,8 +372,13 @@ pub(super) fn scan_tasks(tasks: &dyn TaskApi, held: impl Fn(&str) -> bool) -> Sc
         let Some(id) = TaskPath::id(&name) else {
             continue;
         };
-        if held(&name) {
-            continue;
+        match held(&name) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                scan.reported.push(undetermined_holder(name, e));
+                continue;
+            }
         }
         match tasks.get(&TaskPath::of(&id)) {
             // Gone since it was listed: not there to list.
@@ -377,13 +397,15 @@ pub(super) fn scan_tasks(tasks: &dyn TaskApi, held: impl Fn(&str) -> bool) -> Sc
 }
 
 /// The SCM's `services` and Task Scheduler's tasks as one scan. An id both stores hold is listed
-/// once, as the SCM's entry, whatever that is: the task is not even read, as [`which`] reads the id.
+/// once, as [`which`] reads it: as the SCM's entry, whatever that is, with the task not even read, unless `look` finds
+/// that service dead, or gone since. What the task's read comes to is then listed in its place. An id whose `look` fails is
+/// reported in place of both.
 ///
 /// [`which`]: super::which
 pub(in crate::backend::scm) fn combined<S>(
     services: Scan<ScmSnapshot>,
     tasks: &dyn TaskApi,
-    _look: impl Fn(&str) -> Result<Record<S>>,
+    look: impl Fn(&str) -> Result<Record<S>>,
 ) -> Scan<WindowsSnapshot> {
     let mut entries: Vec<_> = services
         .entries
@@ -391,7 +413,18 @@ pub(in crate::backend::scm) fn combined<S>(
         .map(|(name, entry)| (name, entry.map(WindowsSnapshot::Service)))
         .collect();
     let in_scm = |name: &str| entries.iter().any(|(held, _)| held.eq_ignore_ascii_case(name));
-    let found = scan_tasks(tasks, in_scm);
+    let held = |name: &str| Ok(in_scm(name) && matches!(look(name)?, Record::Standing { .. }));
+    let found = scan_tasks(tasks, held);
+    let of_tasks: Vec<&str> = found
+        .entries
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .chain(found.reported.iter().filter_map(|entry| match entry {
+            Installed::Undetermined { name, .. } => name.as_deref(),
+            Installed::Ours { .. } | Installed::OursUnusable { .. } => None,
+        }))
+        .collect();
+    entries.retain(|(name, _)| !of_tasks.iter().any(|task| task.eq_ignore_ascii_case(name)));
     entries.extend(found.entries);
     Scan {
         entries,

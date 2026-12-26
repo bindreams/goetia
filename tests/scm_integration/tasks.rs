@@ -274,8 +274,7 @@ fn assert_kept_by_a_handle(answer: &Result<Outcome, Error>, id: &Id) {
 }
 
 /// The service an install changed into a task can outlast it, in a handle another program holds. Changing the task back
-/// waits for that service before it removes the task. Task Scheduler is asked for the task, since `status` shows the
-/// old service.
+/// waits for that service before it removes the task.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_task_stays_when_the_service_it_was_keeps_it_from_being_one_again(#[fixture(scm_group)] _group: &Group) {
     let mgr = support::stock_shim_manager();
@@ -300,9 +299,9 @@ fn a_task_stays_when_the_service_it_was_keeps_it_from_being_one_again(#[fixture(
     assert!(matches!(mgr.status(id).expect("status"), Status::Service(_)));
 }
 
-/// A deleted service that another program keeps open answers for the id before a task does, so no task is registered
-/// beside it. Whose service it was does not matter. The install is refused before it asks for the password of the
-/// task's account and before it places a shim.
+/// A deleted service that another program keeps open still has the id, so no task is registered beside it. Whose service
+/// it was does not matter. The install is refused before it asks for the password of the task's account and before it
+/// places a shim.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_task_is_not_installed_beside_a_deleted_service_that_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
     assert!(
