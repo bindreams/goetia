@@ -1038,12 +1038,23 @@ impl Backend for Scm {
 
     fn uninstall(&self, snapshot: WindowsSnapshot, in_flight: RunInFlight, _reservation: &mut ()) -> Result<()> {
         match snapshot {
-            WindowsSnapshot::Service(snapshot) => self.service_uninstall(snapshot, in_flight),
+            WindowsSnapshot::Service(snapshot) => {
+                let id = snapshot.id().clone();
+                // Asked before the delete: after it, any service that another program has open is dead.
+                let dead = matches!(marked::look(id.as_str())?, Record::Dead(_));
+                self.service_uninstall(snapshot, in_flight)?;
+                if dead {
+                    // Only now, as `service_uninstall` may hold the install lock, and this can wait for a run.
+                    self.task_uninstall_absent(&id, in_flight)?;
+                }
+                Ok(())
+            }
             WindowsSnapshot::Task(snapshot) => self.task_uninstall(snapshot, in_flight),
         }
     }
 
-    /// The id is in neither store, so what is left of it is a task's run records, which a task's
+    /// The id is in neither store, or was held only by a dead service ([`Record::Dead`]), after whose own uninstall
+    /// [`Self::uninstall`] does the same. What is left of it is a task's run records, which a task's
     /// uninstall that could not remove them leaves (and a `--no-stop` one leaves while its run lives), and
     /// what a service's uninstall leaves to sweep. Under `Leave` the records a run still holds are left and
     /// nothing is waited for; everything else is as it is under `Stop`.

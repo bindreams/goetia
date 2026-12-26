@@ -17,6 +17,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Registry::{REG_MULTI_SZ, RegEnumValueW, RegQueryValueExW};
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, RegType};
+use winreg::types::FromRegValue as _;
 use winreg::{RegKey, RegValue};
 
 use crate::backend::scm::generate::{FIELDS, field_named};
@@ -592,10 +593,11 @@ fn read_marked_in(services: &ServicesRoot<'_>, name: &str) -> Result<RegistryRea
     )
 }
 
-/// The mark in `key`, the open key of the service at `path`.
+/// The mark in `key`, the open key of the service at `path`. SCM writes it as a number, so any other value is not SCM's
+/// and marks nothing.
 fn marked(key: &RegKey, path: &str) -> std::result::Result<bool, Failure> {
-    match key.get_value::<u32, _>(DELETE_FLAG_VALUE) {
-        Ok(flag) => Ok(flag != 0),
+    match key.get_raw_value(DELETE_FLAG_VALUE) {
+        Ok(raw) => Ok(u32::from_reg_value(&raw).is_ok_and(|flag| flag != 0)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(failure(&format!("read {DELETE_FLAG_VALUE} under"), path, e)),
     }

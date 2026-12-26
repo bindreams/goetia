@@ -186,8 +186,8 @@ impl Scm {
         )
     }
 
-    /// What `uninstall` of an id that is absent does for a task: the run records an `uninstall` that
-    /// deleted the task could not remove, and the sweep a service's does.
+    /// What `uninstall` of an id that is absent, or at which only a dead service is, does for a task: the run records an
+    /// `uninstall` that deleted the task could not remove, and the sweep a service's does.
     ///
     /// Whose `Goetia` and `runs` are is read first, from each folder itself ([`Runs::ownership`]): records under one
     /// that is missing or not goetia's (a link a standard user made, say) are no task's of goetia's, and nothing is
