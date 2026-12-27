@@ -1863,3 +1863,58 @@ fn a_failed_sweep_of_a_dead_service_leaves_no_records_of_a_task(#[fixture(scm_gr
     // Two failures would be an `Error::Both`, which is its own cause.
     assert!(matches!(failed.cause(), Error::FolderUnsafe { .. }), "{failed:?}");
 }
+
+/// A dead service's own failure is told at once, whatever holds a task's run records at the id: those are left, with a
+/// notice, and the next `uninstall` removes them.
+///
+/// It is a child process, so that one that waited instead is caught by its first line and does not hang the test. The
+/// `goetia` program sweeps the default folder and checks it, so a grant on that folder is what its sweep refuses.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_failed_sweep_of_a_dead_service_is_told_without_a_wait_for_held_records(#[fixture(scm_group)] _group: &Group) {
+    let (folder, _folder_guard) = default_folder();
+    let logs = LogDir::new();
+    let name = support::random_test_id();
+    let _guard = ShimGuard::new(&name);
+    let spec = simple_spec(&name, fixture_command("report", &["1"]), &logs);
+    let id = &spec.common().id;
+    let _marker = cleanup::FileGuard::new(marker_of(id));
+    let mgr = embedded_manager(None, CheckPermissions::Disable);
+    mgr.install(&spec, false).expect("install the service");
+    let kept = support::opened_elsewhere(id.as_str());
+    let task = task_spec(id, fixture_command("report", &["1"]), None, User::Root, None);
+    mgr.install(&task, false).expect("change it to a task");
+    let held = uninstall_leaving_records(&mgr, id);
+    // The folder is there to be refused: the uninstall of the task may have removed it once it was empty.
+    let stray = stray_shim_in(&folder);
+    let _grant = Doctored::new(&folder);
+
+    let mut child = ReadGoetia::spawn(&["daemon", "uninstall", id.as_str()]);
+    let said = child.next_line();
+    drop(held);
+    let (code, after) = child.end();
+
+    kept.query_status().expect("the handle keeps the service's record");
+    assert!(stray.exists(), "precondition: a refused folder is not swept");
+    assert!(
+        said.contains("run records of") && said.contains("were left"),
+        "`uninstall` did not leave the held records; it said: {said:?}, then {after:?}"
+    );
+    assert!(
+        support::task_records(id.as_str()).is_dir() && marker_of(id).exists(),
+        "the records it said it left are gone"
+    );
+    assert_eq!(code, Some(1), "it said: {said:?}, then {after:?}");
+    let folder = folder.display().to_string();
+    assert!(
+        after.iter().any(|line| line.contains(&folder)),
+        "the sweep's failure is not told; it said: {said:?}, then {after:?}"
+    );
+
+    mgr.uninstall(id, RunInFlight::Stop)
+        .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
+
+    assert!(
+        !support::task_records(id.as_str()).exists() && !marker_of(id).exists(),
+        "`uninstall` succeeded and left the task's records"
+    );
+}
