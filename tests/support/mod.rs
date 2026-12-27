@@ -11,7 +11,6 @@ pub mod cmd;
 pub mod connect_back;
 #[cfg(unix)]
 pub mod cron_oracle;
-// Runs `CARGO_BIN_EXE_goetia`, which only a build with the `cli` feature has.
 #[cfg(feature = "cli")]
 pub mod demonstration;
 // `cli::dispatch`, which only a build with the `cli` feature has.
@@ -24,8 +23,7 @@ pub mod kill;
 pub mod list_json;
 #[cfg(windows)]
 pub mod local_user;
-// Runs `CARGO_BIN_EXE_goetia`, which only a build with the `cli` feature has.
-#[cfg(all(windows, feature = "cli"))]
+#[cfg(windows)]
 pub mod read_goetia;
 #[cfg(windows)]
 pub mod registry;
