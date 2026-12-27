@@ -412,7 +412,7 @@ impl Replacement {
         &self.guard.id
     }
 
-    /// Without the record a test of what hides behind it shows nothing.
+    /// Once SCM drops the service's record, a test passes without showing anything.
     #[track_caller]
     fn assert_service_kept(&self) {
         let deleted = service_key(self.id().as_str(), KEY_READ).get_value::<u32, _>("DeleteFlag");
@@ -515,7 +515,7 @@ fn uninstall_removes_the_task_that_replaced_a_service_a_handle_keeps(#[fixture(s
 /// What `uninstall --no-stop` of the task left is removed by the next `uninstall`, which finds only the old service.
 /// One with `--no-stop` waits for nothing: it leaves the records while they are held, and says so.
 ///
-/// That one is a child process: one that waited instead would say so too, and then end once the file is released.
+/// It is a child process, so that one that waited instead is caught by its first line and does not hang the test.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn uninstall_removes_the_records_a_task_left_at_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
     let replacement = Replacement::new(vec![support::current_exe_str()]);

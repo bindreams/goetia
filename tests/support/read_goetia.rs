@@ -3,7 +3,6 @@
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};
 
-/// A `goetia` child whose stderr the test reads as it is written.
 pub struct ReadGoetia {
     child: Child,
     stderr: Box<dyn Iterator<Item = String>>,

@@ -3072,7 +3072,8 @@ Per platform:
   not change what goetia does for services, installing a new one included: a
   listing then carries one unnamed `undetermined` entry for the task store,
   installing a task fails, and an id with no service, or whose service is
-  deleted but not yet gone, is undetermined, since a task may have it.
+  deleted and has stopped but is not yet gone, is undetermined, since a task
+  may have it.
 
 **Whether a `reason` also carries a remedy is platform-specific.** On systemd
 and launchd it is facts only, and any remedy belongs to the per-id

@@ -22,13 +22,13 @@ use std::path::{Path, PathBuf};
 use super::api::Registered;
 use super::verbs::{Processes, StopPin, System, gone, pin_records};
 use super::{TaskPath, TaskSnapshot};
-use crate::backend::InstalledService;
 use crate::backend::scm::folder::{FolderOwnership, program_data};
 use crate::backend::scm::kill::HoldOutcome;
 use crate::backend::scm::manager::{Scm, SweepLock, Uninstalled, shim_exe, uninstall_command};
 use crate::backend::scm::runs::{MarkerCheck, PauseKind, RemoveUnheldOutcome, Runs};
 use crate::backend::scm::shim::lock::InstallLock;
 use crate::backend::scm::task_xml::TaskXml;
+use crate::backend::{InstalledService, ReadOutcome};
 use crate::error::{Error, Hint, RECORD_HOLDERS, Result};
 use crate::manager::{Budget, RunInFlight};
 use crate::message::{Label, Message, notice};
@@ -46,8 +46,8 @@ enum Left {
     /// There was no task; run records left for it (by a failed install, an uninstall, or a task deleted
     /// outside goetia) are not all removed: some may be gone.
     LeftoverRecords,
-    /// [`Left::LeftoverRecords`], and the sweep of shim files nothing uses, which needs the lock that failed, was
-    /// not tried. Only for a manager with a shim provider: one without has no sweep.
+    /// [`Left::LeftoverRecords`], and shim files that nothing uses may be left: their sweep needs the lock, or the
+    /// read of Task Scheduler, that failed. Only for a manager with a shim provider: one without has no sweep.
     LeftoverRecordsUnswept,
 }
 
@@ -68,9 +68,9 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
         Left::LeftoverRecords => {
             format!("run records left for `{id}` could not be removed")
         }
-        Left::LeftoverRecordsUnswept => format!(
-            "run records left for `{id}` could not be removed. The sweep of shim files nothing uses was not tried"
-        ),
+        Left::LeftoverRecordsUnswept => {
+            format!("run records left for `{id}` could not be removed. Shim files that nothing uses may be left")
+        }
     };
     Error::Step {
         what,
@@ -186,20 +186,20 @@ impl Scm {
     }
 
     /// What `uninstall` of an id that is absent, or at which only a dead service is, does for a task: the run records an
-    /// `uninstall` that deleted the task could not remove, and the sweep a service's does.
+    /// `uninstall` that deleted the task could not remove, and then `sweep`.
     ///
     /// Whose `Goetia` and `runs` are is read first, from each folder itself ([`Runs::ownership`]): records under one
     /// that is missing or not goetia's (a link a standard user made, say) are no task's of goetia's, and nothing is
     /// placed, removed or followed through it. The sweep runs all the same. A failure to read whose they are removes
     /// no records and is kept with the sweep's, its own first, as a failure of the records' removal is.
-    pub(in crate::backend::scm) fn task_uninstall_absent(&self, id: &Id, in_flight: RunInFlight) -> Result<()> {
-        self.uninstall_absent_with(
-            id,
-            &Runs::of(&program_data()?, id),
-            in_flight,
-            InstallLock::acquire,
-            || self.service_uninstall_absent(),
-        )
+    pub(in crate::backend::scm) fn task_uninstall_absent(
+        &self,
+        id: &Id,
+        in_flight: RunInFlight,
+        sweep: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let runs = Runs::of(&program_data()?, id);
+        self.uninstall_absent_with(id, &runs, in_flight, InstallLock::acquire, sweep)
     }
 
     /// [`Self::task_uninstall_absent`] over the record directory `runs` of `id`: whose its folders are is read
@@ -223,18 +223,16 @@ impl Scm {
     /// [`Self::uninstall_absent_with`] under folders that are goetia's, and `lock`, which takes the
     /// install lock for each step of the removal and is not held while it waits for a pin ([`remove_records`]),
     /// so that no install or uninstall waits for a run that lives on. A removal that fails says that records left for
-    /// the id could not be removed; some may be gone by then, unless an install took the id over meanwhile
-    /// ([`Error::RunRecordsTakenOver`], told as it is). It does not say whether the id is installed: SCM may still have
-    /// the dead service.
+    /// the id could not be removed; some may be gone by then. It does not say whether the id is installed: SCM may still
+    /// have the dead service.
     ///
-    /// The caller read the id before it had the lock, so an install of a task may have finished since. The first
-    /// taking looks for a task, under the lock that every install of one holds. If there is one, or Task Scheduler
-    /// cannot be read, that is the call's own error, with no marker placed and nothing removed. From then on the
-    /// marker says whether an install came ([`Runs::remove_all`]).
-    ///
-    /// A `lock` that cannot be taken the first time is the call's own error too; one that fails a later time (the
-    /// marker is placed by then) is a failure of the removal like any other, and its error says the sweep was not tried
-    /// when there is one (a shim provider is configured).
+    /// The caller read the id before it had the lock, so an install of a task may have finished since, and another may
+    /// during each wait. Every taking therefore looks for a task, under the lock that every install of one holds. The
+    /// marker alone does not tell: an install clears it, and a failed `uninstall` of the new task places another. If there
+    /// is a task, the records and the marker are its own: the call ends with [`Error::RunRecordsTakenOver`], told as it
+    /// is, and leaves both. The marker tells of an install that took the records and registered no task
+    /// ([`Runs::remove_all`]). A `lock` that cannot be taken, or a look that fails, ends the call as a failure of the
+    /// removal.
     ///
     /// `sweep` runs whether or not the records were removed, after the lock is released. It is not tried when the lock
     /// or the look failed, as it takes the lock and reads Task Scheduler too, nor when the look found a task, as that
@@ -248,34 +246,31 @@ impl Scm {
         mut lock: impl FnMut() -> Result<L>,
         sweep: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let (takings, failed_taking) = (Cell::new(0), Cell::new(None));
+        let failed_taking = Cell::new(false);
         let removed = if runs.is_present() {
             let lock = || {
-                takings.set(takings.get() + 1);
                 lock()
-                    .and_then(|held| {
-                        if takings.get() == 1 && self.tasks.get(&TaskPath::of(id))?.is_some() {
-                            return Err(Error::RunRecordsTakenOver { id: id.to_string() });
+                    .and_then(|held| match self.task_read(id)? {
+                        ReadOutcome::Absent => Ok(held),
+                        ReadOutcome::Marked(_) | ReadOutcome::Foreign { .. } => {
+                            Err(Error::RunRecordsTakenOver { id: id.to_string() })
                         }
-                        Ok(held)
                     })
-                    .inspect_err(|_| failed_taking.set(Some(takings.get())))
+                    .inspect_err(|_| failed_taking.set(true))
             };
-            remove_records(runs, in_flight, lock, |path, kind| left_records(id, path, kind)).map_err(|e| {
-                // Neither is wrapped: the first changed nothing, and in the second an install has just taken the id, so
-                // the retry the wrapper names would remove what that install made.
-                match failed_taking.get() {
-                    Some(1) => e,
-                    _ if matches!(e, Error::RunRecordsTakenOver { .. }) => e,
-                    // Without a provider there is no sweep to have skipped.
-                    Some(_) if self.shim.is_some() => uninstall_failed(id, Left::LeftoverRecordsUnswept, in_flight, e),
-                    Some(_) | None => uninstall_failed(id, Left::LeftoverRecords, in_flight, e),
+            remove_records(runs, in_flight, lock, |path, kind| left_records(id, path, kind)).map_err(|e| match e {
+                // An install has just taken the id, so the retry the wrapper names would remove what it made.
+                Error::RunRecordsTakenOver { .. } => e,
+                // Without a provider there is no sweep to have skipped.
+                _ if failed_taking.get() && self.shim.is_some() => {
+                    uninstall_failed(id, Left::LeftoverRecordsUnswept, in_flight, e)
                 }
+                _ => uninstall_failed(id, Left::LeftoverRecords, in_flight, e),
             })
         } else {
             Ok(())
         };
-        if failed_taking.get().is_some() {
+        if failed_taking.get() {
             return removed;
         }
         let swept = sweep();
