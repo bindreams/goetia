@@ -41,7 +41,7 @@ use crate::install_helper::INSTALL_AS;
 use crate::simple::seed_foreign;
 use crate::support::cleanup::{self, DirGuard};
 use crate::support::read_goetia::ReadGoetia;
-use crate::support::windows_tasks::task_spec;
+use crate::support::windows_tasks::{marker_of, task_spec, uninstall_leaving_records};
 use crate::support::{
     self, ConnectBack, Group, LocalUserGuard, RecordingPrompt, ServiceGuard, WorldReadableExe, install_lock, scm_group,
 };
@@ -1827,4 +1827,39 @@ fn uninstall_retry_checks_the_folder_as_the_manager_does(#[fixture(scm_group)] _
 
     assert!(matches!(result, Err(Error::FolderUnsafe { .. })), "{result:?}");
     assert!(stray.exists(), "a refused folder is not swept");
+}
+
+/// A dead service's own sweep that fails does not keep what a task left at the id: the run records and the removal's
+/// marker go all the same, and the sweep is not made, and does not fail, a second time.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn a_failed_sweep_of_a_dead_service_leaves_no_records_of_a_task(#[fixture(scm_group)] _group: &Group) {
+    let (_root, folder) = temp_shim_folder();
+    let logs = LogDir::new();
+    let name = support::random_test_id();
+    let _guard = ShimGuard::new(&name);
+    let spec = simple_spec(&name, fixture_command("report", &["1"]), &logs);
+    let id = &spec.common().id;
+    let _marker = cleanup::FileGuard::new(marker_of(id));
+    let mgr = embedded_manager(Some(folder.clone()), CheckPermissions::Disable);
+    mgr.install(&spec, false).expect("install the service");
+    let kept = support::opened_elsewhere(id.as_str());
+    let task = task_spec(id, fixture_command("report", &["1"]), None, User::Root, None);
+    mgr.install(&task, false).expect("change it to a task");
+    drop(uninstall_leaving_records(&mgr, id));
+    // The folder is there to be refused: the uninstall of the task may have removed it once it was empty.
+    let stray = stray_shim_in(&folder);
+    let checking = embedded_manager(Some(folder), CheckPermissions::Enable);
+
+    let result = checking.uninstall(id, RunInFlight::Stop);
+
+    kept.query_status().expect("the handle keeps the service's record");
+    assert!(stray.exists(), "precondition: a refused folder is not swept");
+    assert!(
+        !support::task_records(id.as_str()).exists(),
+        "the task's records are left: {result:?}"
+    );
+    assert!(!marker_of(id).exists(), "the removal's marker is left: {result:?}");
+    let failed = result.expect_err("the sweep was refused");
+    // Two failures would be an `Error::Both`, which is its own cause.
+    assert!(matches!(failed.cause(), Error::FolderUnsafe { .. }), "{failed:?}");
 }
