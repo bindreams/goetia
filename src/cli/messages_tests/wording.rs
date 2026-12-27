@@ -534,8 +534,8 @@ fn what_a_run_in_the_way_prevents() {
         ),
         (
             Error::RunRecordsTakenOver { id: id() },
-            "An install of `x` took over its run records while this uninstall waited for them. The uninstall ended \
-             there and left what the install made.",
+            "An install of `x` took over its run records while this uninstall ran. The uninstall ended there and \
+             left what the install made.",
         ),
         (
             Error::StandinBlocked {

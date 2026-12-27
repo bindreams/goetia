@@ -77,7 +77,7 @@ impl LeftRun {
 }
 
 /// Where the removal's marker of `id` stands, beside the run records.
-fn marker_of(id: &Id) -> PathBuf {
+pub(crate) fn marker_of(id: &Id) -> PathBuf {
     records_of(id).with_file_name(format!("{id}~removing"))
 }
 
