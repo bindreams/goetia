@@ -720,7 +720,7 @@ fn foreign_service(name: &str) -> (String, ScanEntry<ScmSnapshot>) {
     )
 }
 
-/// The failed read of `id`, as [`Scm::read`] gives it.
+/// The failed read of `id`, as `Scm::read` gives it.
 fn refused_read(id: &str) -> Error {
     undetermined(id, Error::os("read the task", io::Error::other("denied")), true)
 }
