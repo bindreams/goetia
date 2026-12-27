@@ -66,11 +66,10 @@ fn uninstall_failed(id: &Id, left: Left, in_flight: RunInFlight, cause: Error) -
             format!("`{id}` is deleted, but its run records could not be removed")
         }
         Left::LeftoverRecords => {
-            format!("`{id}` is not installed, and run records left for it could not be removed")
+            format!("run records left for `{id}` could not be removed")
         }
         Left::LeftoverRecordsUnswept => format!(
-            "`{id}` is not installed, and run records left for it could not be removed. The sweep of shim files \
-             nothing uses was not tried"
+            "run records left for `{id}` could not be removed. The sweep of shim files nothing uses was not tried"
         ),
     };
     Error::Step {
@@ -186,8 +185,8 @@ impl Scm {
         )
     }
 
-    /// What `uninstall` of an id that is absent does for a task: the run records an `uninstall` that
-    /// deleted the task could not remove, and the sweep a service's does.
+    /// What `uninstall` of an id that is absent, or at which only a dead service is, does for a task: the run records an
+    /// `uninstall` that deleted the task could not remove, and the sweep a service's does.
     ///
     /// Whose `Goetia` and `runs` are is read first, from each folder itself ([`Runs::ownership`]): records under one
     /// that is missing or not goetia's (a link a standard user made, say) are no task's of goetia's, and nothing is
@@ -223,15 +222,24 @@ impl Scm {
 
     /// [`Self::uninstall_absent_with`] under folders that are goetia's, and `lock`, which takes the
     /// install lock for each step of the removal and is not held while it waits for a pin ([`remove_records`]),
-    /// so that no install or uninstall waits for a run that lives on. A removal that fails says that the id is not
-    /// installed and that records left for it could not be removed; some may be gone by then, unless an install took
-    /// the id over meanwhile ([`Error::RunRecordsTakenOver`], told as it is). A `lock` that cannot be taken the first
-    /// time is the call's own error; one that fails a later time (the marker is placed by then) is a failure of the
-    /// removal like any other, and its error says the sweep was not tried when there is one (a shim provider is
-    /// configured). Either way the sweep, which takes the same lock, is not tried.
+    /// so that no install or uninstall waits for a run that lives on. A removal that fails says that records left for
+    /// the id could not be removed; some may be gone by then, unless an install took the id over meanwhile
+    /// ([`Error::RunRecordsTakenOver`], told as it is). It does not say whether the id is installed: SCM may still have
+    /// the dead service.
     ///
-    /// `sweep` runs whether or not the records were removed, after the lock is released, unless taking it failed. If
-    /// both fail, both errors are kept, the records' first. It is no stop and runs under either choice.
+    /// The caller read the id before it had the lock, so an install of a task may have finished since. The first
+    /// taking looks for a task, under the lock that every install of one holds. If there is one, or Task Scheduler
+    /// cannot be read, that is the call's own error, with no marker placed and nothing removed. From then on the
+    /// marker says whether an install came ([`Runs::remove_all`]).
+    ///
+    /// A `lock` that cannot be taken the first time is the call's own error too; one that fails a later time (the
+    /// marker is placed by then) is a failure of the removal like any other, and its error says the sweep was not tried
+    /// when there is one (a shim provider is configured).
+    ///
+    /// `sweep` runs whether or not the records were removed, after the lock is released. It is not tried when the lock
+    /// or the look failed, as it takes the lock and reads Task Scheduler too, nor when the look found a task, as that
+    /// task's install has swept. If the removal and the sweep fail, both errors are kept, the records' first. It is no
+    /// stop and runs under either choice.
     pub(super) fn uninstall_left_records_with<L>(
         &self,
         id: &Id,
@@ -240,18 +248,22 @@ impl Scm {
         mut lock: impl FnMut() -> Result<L>,
         sweep: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        // A FIRST taking of the lock that fails changed nothing and is the call's own error. A later one fails after
-        // the marker was placed, and is the removal's failure like any other. The sweep takes the same lock, so after
-        // either it is not tried: its failure would tell the lock's again.
         let (takings, failed_taking) = (Cell::new(0), Cell::new(None));
         let removed = if runs.is_present() {
             let lock = || {
                 takings.set(takings.get() + 1);
-                lock().inspect_err(|_| failed_taking.set(Some(takings.get())))
+                lock()
+                    .and_then(|held| {
+                        if takings.get() == 1 && self.tasks.get(&TaskPath::of(id))?.is_some() {
+                            return Err(Error::RunRecordsTakenOver { id: id.to_string() });
+                        }
+                        Ok(held)
+                    })
+                    .inspect_err(|_| failed_taking.set(Some(takings.get())))
             };
             remove_records(runs, in_flight, lock, |path, kind| left_records(id, path, kind)).map_err(|e| {
-                // Neither says "`id` is not installed": the first changed nothing, and in the second an install has
-                // just taken the id, so the retry the wrapper names would remove what that install made.
+                // Neither is wrapped: the first changed nothing, and in the second an install has just taken the id, so
+                // the retry the wrapper names would remove what that install made.
                 match failed_taking.get() {
                     Some(1) => e,
                     _ if matches!(e, Error::RunRecordsTakenOver { .. }) => e,

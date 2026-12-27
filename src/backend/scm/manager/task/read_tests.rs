@@ -1,6 +1,7 @@
 //! The read side of the task half over the table-driven fake of Task Scheduler: no COM, and no SCM
 //! except for the service entries a test makes up.
 
+use std::cell::RefCell;
 use std::io;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -8,6 +9,7 @@ use super::*;
 use crate::backend::scm::instance::InstanceId;
 use crate::backend::scm::manager::task::api::{Instance, Registered, TaskInfo};
 use crate::backend::scm::manager::task::fake::{Call, Fake};
+use crate::backend::scm::manager::{ScmSnapshot, Unreadable};
 use crate::backend::scm::parameters::Parameters;
 use crate::backend::scm::test_support::{blob_of, registered_task, task_host, task_spec, task_spec_as};
 use crate::blob::Blob;
@@ -16,6 +18,7 @@ use crate::error::{AccountKey, Error};
 use crate::manager::{Exit, Installed, State, Status};
 use crate::message::Styling;
 use crate::spec::{AccountId, DaemonSpec, Protocol, User};
+use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::System::TaskScheduler::{TASK_STATE_READY, TASK_STATE_RUNNING};
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
@@ -503,21 +506,41 @@ fn a_task_whose_blob_will_not_decode_is_marked_all_the_same() {
 }
 
 #[skuld::test]
-fn a_missing_task_is_absent_and_a_failed_read_is_the_reads_error() {
+fn a_missing_task_is_absent() {
     let fake = Fake::new();
-    fake.on_get(Ok(None))
-        .on_get(Err(Error::os("read the task", io::Error::other("denied"))));
-    let scm = scm(&fake);
+    fake.on_get(Ok(None));
 
-    assert!(matches!(scm.task_read(&id()).unwrap(), ReadOutcome::Absent));
-    assert!(scm.task_read(&id()).is_err());
-    assert_eq!(
-        fake.calls(),
-        [
-            Call::Get(r"\Goetia\nightly".to_owned()),
-            Call::Get(r"\Goetia\nightly".to_owned())
-        ]
-    );
+    assert!(matches!(scm(&fake).task_read(&id()).unwrap(), ReadOutcome::Absent));
+    assert_eq!(fake.calls(), [Call::Get(r"\Goetia\nightly".to_owned())]);
+}
+
+/// Neither absent nor goetia's: `status` must not claim an id for goetia over a task it could not read.
+#[skuld::test]
+fn a_task_that_cannot_be_read_is_undetermined_with_the_remedy_of_its_failure() {
+    let cases = [
+        (
+            Error::os("read the task", windows::core::Error::from(E_ACCESSDENIED)),
+            "Run the command as Administrator",
+        ),
+        (
+            Error::os("read the task", io::Error::other("the Schedule service stopped")),
+            "Resolve that failure and run the command again",
+        ),
+    ];
+    for (failed, remedy) in cases {
+        let cause = failed.report().to_string();
+        let fake = Fake::new();
+        fake.on_get(Err(failed));
+
+        let read = scm(&fake).task_read(&id()).err();
+
+        let Some(Error::Undetermined { id, reason, recovery }) = read else {
+            panic!("{cause}: {read:?}");
+        };
+        assert_eq!(id, "nightly", "{cause}");
+        assert_eq!(reason.report().to_string(), cause);
+        assert_eq!(recovery, remedy.into(), "{cause}");
+    }
 }
 
 // Status: what runs ===================================================================================================
@@ -681,140 +704,224 @@ fn named(scan: &Scan<WindowsSnapshot>) -> Vec<(&str, &'static str)> {
         .collect()
 }
 
-fn foreign_task() -> Registered {
-    Registered {
-        xml: "<Task/>".to_owned(),
-        data: String::new(),
-        enabled: Some(true),
+fn service(name: &str) -> (String, ScanEntry<ScmSnapshot>) {
+    let snapshot = ScmSnapshot::new(
+        Id::try_from(name).unwrap(),
+        Ok(blob_of(Protocol::Plain)),
+        (Parameters::default(), None),
+    );
+    (name.to_owned(), ScanEntry::Read(ReadOutcome::Marked(snapshot)))
+}
+
+fn foreign_service(name: &str) -> (String, ScanEntry<ScmSnapshot>) {
+    (
+        name.to_owned(),
+        ScanEntry::Read(ReadOutcome::Foreign { recovery: None }),
+    )
+}
+
+/// The failed read of `id`, as `Scm::read` gives it.
+fn refused_read(id: &str) -> Error {
+    undetermined(id, Error::os("read the task", io::Error::other("denied")), true)
+}
+
+fn unreadable(name: &str) -> Unreadable {
+    unreadable_parts(name.to_owned(), refused_read(name))
+}
+
+/// What a read of an id finds.
+#[derive(Debug, Clone, Copy)]
+enum Answer {
+    Service,
+    Task,
+    Foreign,
+    Absent,
+    Failed,
+}
+
+impl Answer {
+    fn read(self, id: &Id) -> Result<ReadOutcome<WindowsSnapshot>> {
+        Ok(match self {
+            Answer::Service => match service(id.as_str()).1 {
+                ScanEntry::Read(read) => read.map(WindowsSnapshot::Service),
+                ScanEntry::Misnamed { .. } => unreachable!("an id is a name"),
+            },
+            Answer::Task => ReadOutcome::Marked(WindowsSnapshot::Task(snapshot())),
+            Answer::Foreign => ReadOutcome::Foreign { recovery: None },
+            Answer::Absent => ReadOutcome::Absent,
+            Answer::Failed => return Err(refused_read(id.as_str())),
+        })
     }
 }
 
-#[skuld::test]
-fn scan_lists_goetia_folder_tasks() {
-    let spec = task_spec(None);
-    let fake = Fake::new();
-    fake.on_names(Ok(vec!["nightly".to_owned(), "other".to_owned()]))
-        .on_get(Ok(Some(registered_task(&spec, false))))
-        .on_get(Ok(Some(foreign_task())));
-
-    let scan = scan_tasks(&fake, |_| false);
-
-    assert_eq!(named(&scan), [("nightly", "task"), ("other", "foreign")]);
-    assert!(scan.reported.is_empty());
-    fake.finish();
+/// The entries that name an id, with the reason of each, and how many have no name.
+fn reports(scan: &Scan<WindowsSnapshot>) -> (Vec<(&str, String)>, usize) {
+    let mut named = Vec::new();
+    let mut unnamed = 0;
+    for entry in &scan.reported {
+        match entry {
+            Installed::Undetermined {
+                name: Some(name),
+                reason,
+            } => named.push((name.as_str(), reason.to_string())),
+            Installed::Undetermined { name: None, .. } => unnamed += 1,
+            Installed::Ours { .. } | Installed::OursUnusable { .. } => panic!("a scan reports no daemon: {entry:?}"),
+        }
+    }
+    (named, unnamed)
 }
 
+const DENIED: &str =
+    "failed to read the task: denied, so whether it is one of goetia's is unknown. Run the command as Administrator";
+
+/// `list` and `status` agree on such an id because both take the answer of the one read, whatever the registry says.
 #[skuld::test]
-fn scan_reports_an_unfinished_enumeration_beside_what_it_listed() {
-    let spec = task_spec(None);
-    let fake = Fake::new();
-    fake.on_names(Err(Error::os(
-        "list the tasks",
-        io::Error::other("the Schedule service stopped"),
-    )));
+fn an_id_that_is_marked_for_deletion_or_that_a_task_has_is_listed_once_as_a_read_finds_it() {
+    let marked = || vec![id()];
+    let task = || vec!["Nightly".to_owned()];
+    type Row = (&'static str, fn() -> ServiceListing, Vec<Id>, Vec<String>, &'static str);
+    let rows: [Row; 6] = [
+        (
+            "marked, with no task",
+            ServiceListing::default,
+            marked(),
+            vec![],
+            "nightly",
+        ),
+        (
+            "marked, and a task in another case",
+            ServiceListing::default,
+            marked(),
+            task(),
+            "nightly",
+        ),
+        (
+            "a task beside a standing service",
+            || ServiceListing {
+                entries: vec![service("nightly")],
+                ..ServiceListing::default()
+            },
+            vec![],
+            task(),
+            "Nightly",
+        ),
+        (
+            "a task beside a stranger's service",
+            || ServiceListing {
+                entries: vec![foreign_service("nightly")],
+                ..ServiceListing::default()
+            },
+            vec![],
+            task(),
+            "Nightly",
+        ),
+        (
+            "a task beside an unreadable service",
+            || ServiceListing {
+                unreadable: vec![unreadable("nightly")],
+                ..ServiceListing::default()
+            },
+            vec![],
+            task(),
+            "Nightly",
+        ),
+        ("a task alone", ServiceListing::default, vec![], task(), "Nightly"),
+    ];
+    for (row, listing, marked, tasks, asked) in rows {
+        for (answer, listed) in [
+            (Answer::Service, Some("service")),
+            (Answer::Task, Some("task")),
+            (Answer::Foreign, Some("foreign")),
+            (Answer::Absent, Some("absent")),
+            (Answer::Failed, None),
+        ] {
+            let what = format!("{row}, read as {answer:?}");
+            let mut services = listing();
+            services.marked = marked.clone();
+            // Neither marked nor a task's, so it is not asked about.
+            services.entries.push(service("other"));
+            let asks = RefCell::new(Vec::new());
 
-    let scan = scan_tasks(&fake, |_| false);
-    assert!(scan.entries.is_empty());
-    assert!(matches!(
-        scan.reported.as_slice(),
-        [Installed::Undetermined { name: None, .. }]
-    ));
+            let scan = combined(services, Ok(tasks.clone()), |id| {
+                asks.borrow_mut().push(id.to_string());
+                answer.read(id)
+            });
 
-    // A task that could not be read is the one id left undetermined; the others are still listed.
-    let fake = Fake::new();
-    fake.on_names(Ok(vec!["broken".to_owned(), "nightly".to_owned()]))
-        .on_get(Err(Error::os("read the task", io::Error::other("denied"))))
-        .on_get(Ok(Some(registered_task(&spec, false))));
+            assert_eq!(*asks.borrow(), [asked], "{what}: the ids asked about");
+            let expected: Vec<_> = [("other", "service")]
+                .into_iter()
+                .chain(listed.map(|kind| (asked, kind)))
+                .collect();
+            assert_eq!(named(&scan), expected, "{what}");
+            let failed = match listed {
+                Some(_) => vec![],
+                None => vec![(asked, DENIED.to_owned())],
+            };
+            assert_eq!(reports(&scan), (failed, 0), "{what}");
+        }
+    }
+}
 
-    let scan = scan_tasks(&fake, |_| false);
+/// The tasks are then unknown, and the services are not: a marked one is still what a read of it finds.
+#[skuld::test]
+fn a_task_folder_that_cannot_be_listed_is_one_report_beside_the_services() {
+    let services = ServiceListing {
+        entries: vec![service("other")],
+        marked: vec![id()],
+        ..ServiceListing::default()
+    };
+
+    let scan = combined(
+        services,
+        Err(Error::os("list the tasks", io::Error::other("stopped"))),
+        |id| Answer::Failed.read(id),
+    );
+
+    assert_eq!(named(&scan), [("other", "service")]);
+    assert_eq!(reports(&scan), (vec![("nightly", DENIED.to_owned())], 1));
+}
+
+/// Each stands for what one store did not say.
+#[skuld::test]
+fn scan_keeps_both_stores_reports() {
+    let services = ServiceListing {
+        incomplete: Some(Installed::scan_incomplete(
+            "the registry",
+            Error::os("open", io::Error::other("denied")),
+        )),
+        ..ServiceListing::default()
+    };
+
+    let scan = combined(
+        services,
+        Err(Error::os("list the tasks", io::Error::other("stopped"))),
+        |id| panic!("a read of `{id}`, which neither store named"),
+    );
+
+    assert_eq!(reports(&scan), (vec![], 2));
+}
+
+/// One entry stands for all of them, so an id that a read answers for is taken out before they are counted.
+#[skuld::test]
+fn an_unreadable_service_is_named_when_a_task_answers_for_the_only_other() {
+    let services = ServiceListing {
+        unreadable: vec![unreadable("nightly"), unreadable("other")],
+        ..ServiceListing::default()
+    };
+
+    let scan = combined(services, Ok(vec!["nightly".to_owned()]), |id| Answer::Task.read(id));
 
     assert_eq!(named(&scan), [("nightly", "task")]);
-    assert!(matches!(
-        scan.reported.as_slice(),
-        [Installed::Undetermined { name: Some(name), .. }] if name == "broken"
-    ));
+    assert_eq!(reports(&scan), (vec![("other", DENIED.to_owned())], 0));
 }
 
 /// A name that is no id is not goetia's, and nothing reads it.
 #[skuld::test]
-fn scan_does_not_read_a_name_that_is_no_id() {
-    let fake = Fake::new();
-    fake.on_names(Ok(vec!["not an id!".to_owned()]));
+fn scan_does_not_read_a_task_whose_name_is_no_id() {
+    let scan = combined(ServiceListing::default(), Ok(vec!["not an id!".to_owned()]), |id| {
+        panic!("a read of `{id}`")
+    });
 
-    let scan = scan_tasks(&fake, |_| false);
-
-    assert!(scan.entries.is_empty());
-    assert_eq!(fake.calls(), [Call::Names]);
-}
-
-fn service_entry(name: &str, entry: ReadOutcome<ScmSnapshot>) -> (String, ScanEntry<ScmSnapshot>) {
-    (name.to_owned(), ScanEntry::Read(entry))
-}
-
-fn service() -> ScmSnapshot {
-    ScmSnapshot::new(
-        Id::try_from("nightly").unwrap(),
-        Ok(blob_of(Protocol::Plain)),
-        (Parameters::default(), None),
-    )
-}
-
-/// An id both stores hold reads as the service (`which`), so `list` shows it once, as that, and the
-/// task is not even read.
-#[skuld::test]
-fn scan_lists_an_id_held_in_both_stores_once_as_the_service() {
-    let fake = Fake::new();
-    fake.on_names(Ok(vec!["Nightly".to_owned(), "weekly".to_owned()]))
-        .on_get(Ok(Some(registered_task(&task_spec_named("weekly"), false))));
-    let services = Scan {
-        entries: vec![service_entry("nightly", ReadOutcome::Marked(service()))],
-        reported: Vec::new(),
-    };
-
-    let scan = combined(services, &fake);
-
-    assert_eq!(named(&scan), [("nightly", "service"), ("weekly", "task")]);
-    assert_eq!(
-        fake.calls(),
-        [Call::Names, Call::Get(r"\Goetia\weekly".to_owned())],
-        "a task the SCM's id covers is not read"
-    );
-}
-
-/// A foreign service is foreign whatever the task store holds at its name (`which`).
-#[skuld::test]
-fn scan_lists_a_task_at_a_foreign_services_name_as_nothing() {
-    let fake = Fake::new();
-    fake.on_names(Ok(vec!["nightly".to_owned()]));
-    let services = Scan {
-        entries: vec![service_entry("nightly", ReadOutcome::Foreign { recovery: None })],
-        reported: Vec::new(),
-    };
-
-    let scan = combined(services, &fake);
-
-    assert_eq!(named(&scan), [("nightly", "foreign")]);
-    fake.finish();
-}
-
-/// The SCM's own report comes first, and Task Scheduler's after it.
-#[skuld::test]
-fn scan_keeps_both_stores_reports() {
-    let fake = Fake::new();
-    fake.on_names(Err(Error::os("list the tasks", io::Error::other("stopped"))));
-    let services = Scan {
-        entries: Vec::new(),
-        reported: vec![Installed::scan_incomplete(
-            "the registry",
-            Error::os("open", io::Error::other("denied")),
-        )],
-    };
-
-    let scan = combined(services, &fake);
-
-    assert_eq!(scan.reported.len(), 2);
-}
-
-fn task_spec_named(name: &str) -> DaemonSpec {
-    crate::testing::task(name, vec![crate::spec::test_support::program("job")], None)
+    assert_eq!(named(&scan), []);
+    assert_eq!(reports(&scan), (vec![], 0));
 }

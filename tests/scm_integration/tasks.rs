@@ -4,19 +4,22 @@
 //! lock, so it needs elevation like the rest of this binary (`scm_group`), and shares the labels the
 //! lock's own tests poll by. A task's program is this binary, in one of the sentinel modes.
 
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use goetia::backend::scm::manager::Scm;
 use goetia::decide::Outcome;
 use goetia::error::{Error, RecordHolder};
-use goetia::manager::{Budget, Exit, RunInFlight, ServiceManager as _, State, Status, conformance};
+use goetia::manager::{Budget, Exit, Installed, RunInFlight, ServiceManager as _, State, Status, conformance};
 use goetia::shim::CheckPermissions;
 use goetia::spec::{DaemonSpec, Id, Protocol, ServiceFields, ServiceSpec, User};
 use goetia::testing::{FakeProvider, command, remove_task, service_fields};
 use winreg::enums::KEY_READ;
 
 use crate::common::conformance_mk;
+use crate::leave::marker_of;
 use crate::managed::{EventSourceChanged, UNIT_DIR_EXCLUSIVE, seed_foreign};
+use crate::support::read_goetia::ReadGoetia;
 use crate::support::registry::service_key;
 use crate::support::sentinel::{PRINT_AND_EXIT, RUN_UNTIL_KILLED};
 use crate::support::windows_tasks::{EndsTheRunOnPanic, ProcessHandle, task_spec, task_status};
@@ -274,8 +277,7 @@ fn assert_kept_by_a_handle(answer: &Result<Outcome, Error>, id: &Id) {
 }
 
 /// The service an install changed into a task can outlast it, in a handle another program holds. Changing the task back
-/// waits for that service before it removes the task. Task Scheduler is asked for the task, since `status` shows the
-/// old service.
+/// waits for that service before it removes the task.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_task_stays_when_the_service_it_was_keeps_it_from_being_one_again(#[fixture(scm_group)] _group: &Group) {
     let mgr = support::stock_shim_manager();
@@ -300,9 +302,9 @@ fn a_task_stays_when_the_service_it_was_keeps_it_from_being_one_again(#[fixture(
     assert!(matches!(mgr.status(id).expect("status"), Status::Service(_)));
 }
 
-/// A deleted service that another program keeps open answers for the id before a task does, so no task is registered
-/// beside it. Whose service it was does not matter. The install is refused before it asks for the password of the
-/// task's account and before it places a shim.
+/// A deleted service that another program keeps open still has the id, so no task is registered beside it. Whose service
+/// it was does not matter. The install is refused before it asks for the password of the task's account and before it
+/// places a shim.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn a_task_is_not_installed_beside_a_deleted_service_that_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
     assert!(
@@ -378,6 +380,216 @@ fn a_task_install_does_not_wait_for_the_service_that_it_removed(#[fixture(scm_gr
     assert!(matches!(deleted, Ok(1)), "the service was not deleted: {deleted:?}");
     let now = mgr.preview_install(&task).expect("preview the task");
     assert!(matches!(now, Outcome::UpToDate), "the task is not the new one: {now:?}");
+}
+
+/// A task goetia changed a service into, while another program has that service open: SCM keeps the deleted service, and
+/// answers for it as for an installed one, for as long as `kept` is open.
+struct Replacement {
+    // Closed first, so that the guard finds no record to remove.
+    kept: windows_service::service::Service,
+    mgr: Scm,
+    guard: TaskGuard,
+    task: DaemonSpec,
+}
+
+impl Replacement {
+    /// The task runs `command`.
+    fn new(command: Vec<String>) -> Self {
+        let mgr = support::stock_shim_manager();
+        let guard = TaskGuard::new();
+        let id = &guard.id;
+        let task = task_spec(id, command, Some(SCHEDULE), User::Root, None);
+        mgr.install(&service_as(id, Protocol::Native), false)
+            .expect("install the service");
+        let kept = support::opened_elsewhere(id.as_str());
+        mgr.install(&task, false).expect("change it to a task");
+        let replacement = Self { kept, mgr, guard, task };
+        replacement.assert_service_kept();
+        replacement
+    }
+
+    fn id(&self) -> &Id {
+        &self.guard.id
+    }
+
+    /// Without the record a test of what hides behind it shows nothing.
+    #[track_caller]
+    fn assert_service_kept(&self) {
+        let deleted = service_key(self.id().as_str(), KEY_READ).get_value::<u32, _>("DeleteFlag");
+        assert!(matches!(deleted, Ok(1)), "the service was not deleted: {deleted:?}");
+        self.kept.query_status().expect("the handle keeps the record");
+    }
+}
+
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn status_and_list_show_the_task_that_replaced_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
+    let replacement = Replacement::new(vec![support::current_exe_str()]);
+    let id = replacement.id();
+
+    let listed = replacement.mgr.list().expect("list");
+    let status = replacement.mgr.status(id).expect("status");
+
+    let listed: Vec<_> = listed
+        .iter()
+        .filter(|entry| match entry {
+            Installed::Ours { spec, .. } => spec.common().id == *id,
+            Installed::OursUnusable { name, .. } => name.eq_ignore_ascii_case(id.as_str()),
+            Installed::Undetermined { name, .. } => name.as_deref() == Some(id.as_str()),
+        })
+        .collect();
+    assert!(
+        matches!(
+            listed.as_slice(),
+            [Installed::Ours { spec, status: Status::Task(_) }] if *spec == replacement.task
+        ),
+        "{listed:?}"
+    );
+    assert!(matches!(status, Status::Task(_)), "{status:?}");
+    replacement.assert_service_kept();
+}
+
+/// It says so because the task is there and equal: with the task gone, everything is still to be made.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn an_unchanged_task_is_up_to_date_beside_the_service_it_replaced(#[fixture(scm_group)] _group: &Group) {
+    let replacement = Replacement::new(vec![support::current_exe_str()]);
+    let (mgr, id) = (&replacement.mgr, replacement.id());
+
+    let again = mgr.install(&replacement.task, false).expect("install again");
+
+    assert!(matches!(again, Outcome::UpToDate), "{again:?}");
+    assert!(task_exists(id), "the task was removed");
+    support::cmd::run("schtasks.exe", &["/delete", "/tn", &format!(r"\Goetia\{id}"), "/f"]).expect_ok();
+    let without = mgr.preview_install(&replacement.task).expect("preview with no task");
+    assert!(matches!(without, Outcome::Create), "{without:?}");
+    replacement.assert_service_kept();
+}
+
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn enable_and_disable_arm_the_task_that_replaced_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
+    let replacement = Replacement::new(vec![support::current_exe_str()]);
+    let (mgr, id) = (&replacement.mgr, replacement.id());
+
+    mgr.enable(id).unwrap_or_else(|e| panic!("enable: {}", e.report()));
+    assert!(task_status(mgr, id).common.enabled, "after `enable`");
+    mgr.disable(id).unwrap_or_else(|e| panic!("disable: {}", e.report()));
+    assert!(!task_status(mgr, id).common.enabled, "after `disable`");
+    replacement.assert_service_kept();
+}
+
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn start_and_stop_run_the_task_that_replaced_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
+    let listener = ConnectBack::listen();
+    let replacement = Replacement::new(runs_until_ended(&listener));
+    let (mgr, id) = (&replacement.mgr, replacement.id());
+
+    mgr.start(id, Budget::DEFAULT)
+        .unwrap_or_else(|e| panic!("start: {}", e.report()));
+    listener.accept("the task's program to start");
+    assert_eq!(task_status(mgr, id).common.state, State::Running);
+    mgr.stop(id, Some(Budget::DEFAULT))
+        .unwrap_or_else(|e| panic!("stop: {}", e.report()));
+
+    assert_eq!(task_status(mgr, id).common.state, State::Idle);
+    replacement.assert_service_kept();
+}
+
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn uninstall_removes_the_task_that_replaced_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
+    for in_flight in [RunInFlight::Stop, RunInFlight::Leave] {
+        let replacement = Replacement::new(vec![support::current_exe_str()]);
+        let (mgr, id) = (&replacement.mgr, replacement.id());
+        assert!(task_exists(id), "precondition: the task is installed");
+
+        mgr.uninstall(id, in_flight)
+            .unwrap_or_else(|e| panic!("uninstall, {in_flight:?}: {}", e.report()));
+
+        assert!(
+            !task_exists(id),
+            "`uninstall` succeeded and left the task: {in_flight:?}"
+        );
+        assert!(!records_of(id).exists(), "its records went with it: {in_flight:?}");
+        replacement.assert_service_kept();
+    }
+}
+
+/// Uninstalls the task `id` with `--no-stop` while a file in its run records is held, which leaves the records and the
+/// removal's marker. The file is returned, still held.
+fn uninstall_leaving_records(mgr: &Scm, id: &Id) -> std::fs::File {
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(records_of(id).join("held"))
+        .expect("hold a file in the records");
+    mgr.uninstall(id, RunInFlight::Leave)
+        .unwrap_or_else(|e| panic!("uninstall --no-stop: {}", e.report()));
+    assert!(!task_exists(id), "precondition: the task is gone");
+    assert!(
+        records_of(id).is_dir() && marker_of(id).exists(),
+        "precondition: the held records and the marker are left"
+    );
+    held
+}
+
+/// What `uninstall --no-stop` of the task left is removed by the next `uninstall`, which finds only the old service.
+/// One with `--no-stop` waits for nothing: it leaves the records while they are held, and says so.
+///
+/// That one is a child process: one that waited instead would say so too, and then end once the file is released.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn uninstall_removes_the_records_a_task_left_at_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
+    let replacement = Replacement::new(vec![support::current_exe_str()]);
+    let (mgr, id) = (&replacement.mgr, replacement.id());
+    let _marker = support::cleanup::FileGuard::new(marker_of(id));
+    let held = uninstall_leaving_records(mgr, id);
+    replacement.assert_service_kept();
+
+    let mut no_stop = ReadGoetia::spawn(&["daemon", "uninstall", "--no-stop", id.as_str()]);
+    let said = no_stop.next_line();
+    drop(held);
+    let (code, after) = no_stop.end();
+
+    assert!(
+        said.contains("run records of") && said.contains("were left"),
+        "`uninstall --no-stop` did not leave the held records; it said: {said:?}, then {after:?}"
+    );
+    assert_eq!(code, Some(0), "it said: {said:?}, then {after:?}");
+    assert!(
+        records_of(id).is_dir() && marker_of(id).exists(),
+        "the records it said it left are gone"
+    );
+    replacement.assert_service_kept();
+
+    mgr.uninstall(id, RunInFlight::Stop)
+        .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
+
+    assert!(
+        !records_of(id).exists(),
+        "`uninstall` succeeded and left the task's records"
+    );
+    assert!(!marker_of(id).exists(), "the removal's marker is left");
+    replacement.assert_service_kept();
+}
+
+/// Only a dead service's `uninstall` removes what a task left at the id: a service that stands was installed over it.
+#[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
+fn uninstall_of_a_service_leaves_the_records_an_earlier_task_left(#[fixture(scm_group)] _group: &Group) {
+    let mgr = support::stock_shim_manager();
+    let guard = TaskGuard::new();
+    let id = &guard.id;
+    let _marker = support::cleanup::FileGuard::new(marker_of(id));
+    mgr.install(&task_as(id, User::Root, None), false)
+        .expect("install the task");
+    drop(uninstall_leaving_records(&mgr, id));
+    mgr.install(&service_as(id, Protocol::Native), false)
+        .expect("install the service");
+
+    mgr.uninstall(id, RunInFlight::Stop)
+        .unwrap_or_else(|e| panic!("uninstall: {}", e.report()));
+
+    assert!(
+        records_of(id).is_dir() && marker_of(id).exists(),
+        "the uninstall of a service removed a task's records"
+    );
 }
 
 // Running =============================================================================================================

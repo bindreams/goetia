@@ -6,10 +6,9 @@
 //! `%ProgramFiles%\Goetia` for their length: each empties it first and removes it after, and
 //! `UNIT_DIR_EXCLUSIVE` keeps them from running beside each other.
 
-use std::io::{BufRead as _, BufReader};
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
@@ -41,6 +40,7 @@ use crate::common::{
 use crate::install_helper::INSTALL_AS;
 use crate::simple::seed_foreign;
 use crate::support::cleanup::{self, DirGuard};
+use crate::support::read_goetia::ReadGoetia;
 use crate::support::windows_tasks::task_spec;
 use crate::support::{
     self, ConnectBack, Group, LocalUserGuard, RecordingPrompt, ServiceGuard, WorldReadableExe, install_lock, scm_group,
@@ -1127,51 +1127,6 @@ fn native_service_manifest(id: &str) -> tempfile::TempDir {
     )
     .expect("write goetia.yaml");
     dir
-}
-
-/// A `goetia` child whose stderr the test reads as it is written.
-struct ReadGoetia {
-    child: Child,
-    stderr: Box<dyn Iterator<Item = String>>,
-}
-
-impl ReadGoetia {
-    fn spawn(args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_goetia"))
-            .args(args)
-            .env_remove("FORCE_COLOR")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap_or_else(|e| panic!("spawn goetia {args:?}: {e}"));
-        let stderr = child.stderr.take().expect("stderr is piped");
-        Self {
-            child,
-            stderr: Box::new(BufReader::new(stderr).lines().map_while(Result::ok)),
-        }
-    }
-
-    /// The line that ends with `note`, once the child has written it; a child that ends without it fails the test.
-    #[track_caller]
-    fn read_up_to(&mut self, note: &str) -> String {
-        let mut before = Vec::new();
-        for line in self.stderr.by_ref() {
-            if line.ends_with(note) {
-                return line;
-            }
-            before.push(line);
-        }
-        panic!("the child ended without saying {note:?}, so it did not wait; it said: {before:?}");
-    }
-
-    /// The child's exit code, and what it still said. Its stderr is read to the end first, so that nothing it writes
-    /// meets a closed pipe.
-    fn end(mut self) -> (Option<i32>, Vec<String>) {
-        let said = self.stderr.collect();
-        let status = self.child.wait().expect("wait for the child");
-        (status.code(), said)
-    }
 }
 
 /// A `goetia` that has to wait for the lock an install holds says so on stderr before it waits, in colour where
