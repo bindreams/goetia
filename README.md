@@ -3070,8 +3070,8 @@ Per platform:
   an unelevated read of one reports. A Task Scheduler that cannot be read does
   not change what goetia does for services, installing a new one included: a
   listing then carries one unnamed `undetermined` entry for the task store,
-  installing a task fails, and an id with no service is undetermined, since a
-  task may have it.
+  installing a task fails, and an id with no service, or whose service is
+  deleted but not yet gone, is undetermined, since a task may have it.
 
 **Whether a `reason` also carries a remedy is platform-specific.** On systemd
 and launchd it is facts only, and any remedy belongs to the per-id

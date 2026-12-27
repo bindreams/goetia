@@ -15,9 +15,8 @@ use std::os::windows::ffi::OsStrExt as _;
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE,
 };
-use windows_sys::Win32::System::Registry::{REG_MULTI_SZ, RegEnumValueW, RegQueryValueExW};
+use windows_sys::Win32::System::Registry::{REG_DWORD, REG_MULTI_SZ, RegEnumValueW, RegQueryValueExW};
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, RegType};
-use winreg::types::FromRegValue as _;
 use winreg::{RegKey, RegValue};
 
 use crate::backend::scm::generate::{FIELDS, field_named};
@@ -68,7 +67,7 @@ fn parameters_read_request(name: &str) -> (Name, u32) {
 pub struct ServicesRoot<'r>(HANDLE, PhantomData<&'r RegKey>);
 
 impl<'r> ServicesRoot<'r> {
-    fn new(key: &'r RegKey) -> Self {
+    pub(super) fn new(key: &'r RegKey) -> Self {
         Self(key.raw_handle(), PhantomData)
     }
 }
@@ -580,7 +579,7 @@ pub fn read_marked(name: &str) -> Result<RegistryReadOutcome<bool>> {
 
 /// [`read_marked`] below a `Services` key that is already open. A service key that is a registry link is read through
 /// it, as SCM reads it.
-fn read_marked_in(services: &ServicesRoot<'_>, name: &str) -> Result<RegistryReadOutcome<bool>> {
+pub fn read_marked_in(services: &ServicesRoot<'_>, name: &str) -> Result<RegistryReadOutcome<bool>> {
     let path = service_key_path(name);
     read_settled(
         || service_stands_in(services, name),
@@ -593,11 +592,12 @@ fn read_marked_in(services: &ServicesRoot<'_>, name: &str) -> Result<RegistryRea
     )
 }
 
-/// The mark in `key`, the open key of the service at `path`. SCM writes it as a number, so any other value is not SCM's
-/// and marks nothing.
+/// The mark in `key`, the open key of the service at `path`. SCM writes it as a `REG_DWORD`, so any other value is not
+/// SCM's and marks nothing. Queried raw, as `winreg` fails on a type above `REG_QWORD`.
 fn marked(key: &RegKey, path: &str) -> std::result::Result<bool, Failure> {
-    match key.get_raw_value(DELETE_FLAG_VALUE) {
-        Ok(raw) => Ok(u32::from_reg_value(&raw).is_ok_and(|flag| flag != 0)),
+    let mut bytes = Vec::new();
+    match query_raw_value(key, DELETE_FLAG_VALUE, &mut bytes) {
+        Ok(vtype) => Ok(vtype == REG_DWORD && <[u8; 4]>::try_from(bytes).is_ok_and(|flag| flag != [0; 4])),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(failure(&format!("read {DELETE_FLAG_VALUE} under"), path, e)),
     }

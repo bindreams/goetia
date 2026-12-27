@@ -134,7 +134,7 @@ pub(super) use self::cause::Daemon;
 pub(super) use self::cause::Runs;
 use self::identity::{Answer, DaemonAccount};
 use self::marked::Record;
-use self::registry::RegistryReadOutcome;
+use self::registry::{RegistryReadOutcome, ServicesRoot};
 use self::service_log::LogMark;
 use self::task::{Com, Purpose, TaskApi, TaskRun, TaskSnapshot, combined, refuse_held_records_at, task_beside, which};
 use super::exit_status::ERROR_SERVICE_DOES_NOT_EXIST;
@@ -376,9 +376,11 @@ pub(crate) struct ScmSnapshot {
     /// Its `Parameters` values, which hold the only proof of ownership `protocol: native` has.
     parameters: Parameters,
     /// The one object every query of this snapshot asks, so that a service deleted and recreated
-    /// meanwhile cannot answer part of them: the one `read` opened to classify it, or, for what
-    /// `scan` saw (which opens no service), the one [`Self::service`] opens on first use.
+    /// meanwhile cannot answer part of them: the one `read` opened to classify it, or, for one
+    /// `scan` classified from the registry alone, the one [`Self::service`] opens on first use.
     service: OnceLock<Service>,
+    /// Whether the read found the service dead ([`Record::Dead`]), with no task at the id. Set by [`which`].
+    dead: bool,
     /// The service's configuration, queried by whichever of `installed`, `regenerate` and
     /// `live_status` asks first and kept: a verb that needs it twice (`judge` reads what is
     /// installed, then regenerates against it) cannot fail on the second read.
@@ -400,6 +402,7 @@ impl ScmSnapshot {
             blob,
             parameters,
             service,
+            dead: false,
             config: OnceLock::new(),
         }
     }
@@ -484,6 +487,59 @@ impl InstalledService for WindowsSnapshot {
         match self {
             WindowsSnapshot::Service(snapshot) => snapshot.blob(),
             WindowsSnapshot::Task(snapshot) => snapshot.blob(),
+        }
+    }
+}
+
+/// What one pass over the `Services` key says of the host's services. Read directly from the registry rather than
+/// `windows-service`'s enumeration API: `SC_MANAGER_ENUMERATE_SERVICE`/`EnumServicesStatusExW` need no more privilege
+/// than reading this key does, and one pass here avoids an `OpenService` round trip per candidate on a host with
+/// hundreds of unrelated services.
+#[derive(Default)]
+pub(in crate::backend::scm) struct ServiceListing {
+    /// Every service whose `Parameters` were read, by name.
+    entries: Vec<(String, ScanEntry<ScmSnapshot>)>,
+    /// The ids SCM has marked for deletion. The registry does not say whether such a service still runs, and so whether
+    /// it gives way to a task ([`which`]).
+    marked: Vec<Id>,
+    /// The services that could not be read.
+    unreadable: Vec<Unreadable>,
+    /// What the pass did not reach.
+    incomplete: Option<Installed>,
+}
+
+impl ServiceListing {
+    fn read() -> Self {
+        let mut listing = Self::default();
+        listing.incomplete = registry::scan_services(|name, services| listing.add(name, services));
+        listing
+    }
+
+    /// Adds the service `name`, read below `services`. A service that is marked for deletion is not read further: only
+    /// an id is looked at for the mark, since a name that is none has no task and no verb.
+    ///
+    /// A read that fails for one unrelated service (e.g. a driver whose `Parameters` key carries a restrictive ACL) must
+    /// not take `list` down for every other daemon. It leaves us unable to tell whether `name` carries goetia's marker at
+    /// all, so it is neither omitted nor claimed.
+    fn add(&mut self, name: String, services: &ServicesRoot<'_>) {
+        if let Ok(id) = Id::try_from(name.as_str()) {
+            match registry::read_marked_in(services, &name) {
+                Ok(RegistryReadOutcome::Read(true)) => return self.marked.push(id),
+                Ok(RegistryReadOutcome::Read(false)) => {}
+                // Gone since the pass listed it: not there to list.
+                Ok(RegistryReadOutcome::ServiceGone) => return,
+                Err(e) => return self.unreadable.push(unreadable_parts(name, e)),
+            }
+        }
+        match registry::read_parameters_in(services, &name) {
+            // As above. A `Parameters` key not found, marked deleted or gone mid-read reaches this only if the service
+            // key is gone too.
+            Ok(RegistryReadOutcome::ServiceGone) => {}
+            Ok(RegistryReadOutcome::Read(params)) => {
+                let entry = ScanEntry::of(&name, read_marker(params, None), ScmSnapshot::new);
+                self.entries.push((name, entry));
+            }
+            Err(e) => self.unreadable.push(unreadable_parts(name, e)),
         }
     }
 }
@@ -620,41 +676,6 @@ impl Scm {
         let enabled = snapshot.config()?.start_type == ServiceStartType::AutoStart;
         let (state, pid) = query_live(snapshot.service()?, id.as_str())?;
         Ok(Status::Service(DaemonStatus { state, pid, enabled }))
-    }
-
-    /// Read directly from the registry rather than `windows-service`'s enumeration API:
-    /// `SC_MANAGER_ENUMERATE_SERVICE`/`EnumServicesStatusExW` need no more privilege than reading
-    /// this key does, and one pass here avoids an `OpenService` round trip per candidate on a host
-    /// with hundreds of unrelated services.
-    fn service_scan(&self) -> Scan<ScmSnapshot> {
-        let mut entries = Vec::new();
-        let mut unreadable: Vec<Unreadable> = Vec::new();
-        let incomplete = registry::scan_services(|name, services| {
-            // A registry read failure for one unrelated service (e.g. a driver whose `Parameters`
-            // key carries a restrictive ACL) must not take `list` down for every other daemon. It
-            // leaves us unable to tell whether `name` carries goetia's marker at all, so it is
-            // neither omitted nor claimed: collected whole here, reported by
-            // `unreadable_aggregate`, which names the id, the failure and its remedy when it turns
-            // out to be the only one.
-            match registry::read_parameters_in(services, &name) {
-                // Gone since `scan_services` listed it: not there to list. A `Parameters` key not
-                // found, marked deleted or gone mid-read reaches this only if the service key is
-                // gone too.
-                Ok(RegistryReadOutcome::ServiceGone) => {}
-                Ok(RegistryReadOutcome::Read(params)) => {
-                    let entry = ScanEntry::of(&name, read_marker(params, None), ScmSnapshot::new);
-                    entries.push((name, entry));
-                }
-                Err(e) => unreadable.push(unreadable_parts(name, e)),
-            }
-        });
-        // Two aggregates, kept apart: the first stands for services this pass reached and could
-        // not read, the second for services it never reached. Both carry no name, so either alone
-        // forbids concluding any id absent; separately, each count stays honest.
-        Scan {
-            entries,
-            reported: unreadable_aggregate(unreadable).into_iter().chain(incomplete).collect(),
-        }
     }
 
     /// Under [`RunInFlight::Stop`], a service that runs a shim, or that may (see [`plan_uninstall`]), takes the
@@ -1033,19 +1054,16 @@ impl Backend for Scm {
     }
 
     fn scan(&self) -> Scan<WindowsSnapshot> {
-        combined(self.service_scan(), &*self.tasks, marked::look)
+        combined(ServiceListing::read(), self.tasks.names(), |id| self.read(id))
     }
 
     fn uninstall(&self, snapshot: WindowsSnapshot, in_flight: RunInFlight, _reservation: &mut ()) -> Result<()> {
         match snapshot {
             WindowsSnapshot::Service(snapshot) => {
-                let id = snapshot.id().clone();
-                // Asked before the delete: after it, any service that another program has open is dead.
-                let dead = matches!(marked::look(id.as_str())?, Record::Dead(_));
+                let (id, dead) = (snapshot.id().clone(), snapshot.dead);
                 self.service_uninstall(snapshot, in_flight)?;
                 if dead {
-                    // Only now, as `service_uninstall` may hold the install lock, and this can wait for a run. A task
-                    // installed meanwhile is left alone: `uninstall_left_records_with` looks for one under the lock.
+                    // Only now, as `service_uninstall` may hold the install lock, and this can wait for a run.
                     self.task_uninstall_absent(&id, in_flight)?;
                 }
                 Ok(())
@@ -1054,8 +1072,8 @@ impl Backend for Scm {
         }
     }
 
-    /// The id is in neither store, or was held only by a dead service ([`Record::Dead`]), after whose own uninstall
-    /// [`Self::uninstall`] does the same. What is left of it is a task's run records, which a task's
+    /// The id is in neither store, or [`Self::uninstall`] has just deleted a dead service ([`Record::Dead`]) there.
+    /// What is left of it is a task's run records, which a task's
     /// uninstall that could not remove them leaves (and a `--no-stop` one leaves while its run lives), and
     /// what a service's uninstall leaves to sweep. Under `Leave` the records a run still holds are left and
     /// nothing is waited for; everything else is as it is under `Stop`.
@@ -2957,12 +2975,12 @@ fn to_error(context: &str, e: windows_service::Error) -> Error {
 /// `backend::launchd::manager::undetermined`, worded to match them, differing
 /// only where the platform names its own privilege boundary.
 ///
-/// Neither read that reaches it is a file, and the two are not even the same
-/// kind of object: one is the `Services\<id>\Parameters` registry key
-/// ([`registry::read_parameters`]), the other an SCM service object
-/// (`read`'s own open of it). Only the caller knows which, so `reason`
-/// arrives already built, as the `Error::Os` [`to_error`] or `registry`'s `registry_error` makes,
-/// and this decides the class and the remedy.
+/// No read that reaches it is a file, and they are not even the same
+/// kind of object: the service's registry keys ([`registry::read_parameters`],
+/// [`registry::read_marked`]), an SCM service object (`read`'s own open of it), or a
+/// task ([`Scm::task_read`]). Only the caller knows which, so `reason`
+/// arrives already built, as the `Error::Os` [`to_error`], `registry`'s `registry_error` or Task Scheduler's own
+/// call makes, and this decides the class and the remedy.
 ///
 /// [`Error::Undetermined`] over that `Os`, never the `Os` alone: `Os` reaches
 /// `cli::report::status_error`'s catch-all as `Kind::Unusable` (see [`Error::Undetermined`]).
@@ -3159,27 +3177,26 @@ fn unreadable_aggregate(unreadable: Vec<Unreadable>) -> Option<Installed> {
     })
 }
 
-/// One service `list` reached and could not read, kept whole because
+/// One id `list` reached and could not read, kept whole because
 /// [`unreadable_aggregate`] cannot recover any of it afterwards: a count knows
 /// neither the name, nor the cause, nor which remedy that cause earned.
 struct Unreadable {
     name: String,
-    /// [`registry::read_parameters`]'s own error for what failed: the key,
-    /// the operation and the OS error.
+    /// The read's own error for what failed: the object, the operation and the OS error.
     detail: Error,
     /// The remedy [`undetermined`] chose from that failure's errno, or `None`
     /// for one that arrived without a conditioned remedy to carry.
     recovery: Option<Hint<'static>>,
 }
 
-/// Split the failure [`registry::read_parameters`], or [`marked::look`], returned into the parts an entry standing for
-/// that one read can carry, dropping only the variant's `id` — which `cli::support` renders itself,
-/// from the name, before this text.
+/// Split the failure of a read that was to say what is at `name` ([`registry::read_marked`],
+/// [`registry::read_parameters`] or [`Backend::read`]) into the parts an entry standing for that one read can carry,
+/// dropping only the variant's `id` — which `cli::support` renders itself, from the name, before this text.
 ///
 /// The remedy travels for the reason the cause does: at a count of one this entry and
 /// `status <same-id>` report the same single failed read, so answering it twice, differently, would
-/// put two answers on one condition. `read_parameters` builds every failure it has through
-/// `registry_undetermined`, so the first arm is the whole story; the second is for a `Result` type
+/// put two answers on one condition. Each of those reads builds every failure it has through
+/// [`undetermined`], so the first arm is the whole story; the second is for a `Result` type
 /// that does not say so, and has no conditioned remedy to offer rather than a default one.
 fn unreadable_parts(name: String, e: Error) -> Unreadable {
     match e.into_undetermined() {
@@ -3189,7 +3206,7 @@ fn unreadable_parts(name: String, e: Error) -> Unreadable {
             recovery: Some(recovery),
         },
         Err(e) => {
-            debug_assert!(false, "the read of a service fails only as Undetermined, got {e:?}");
+            debug_assert!(false, "the read of an id fails only as Undetermined, got {e:?}");
             Unreadable {
                 name,
                 detail: e,
@@ -3199,17 +3216,17 @@ fn unreadable_parts(name: String, e: Error) -> Unreadable {
     }
 }
 
-/// The text an entry that *names* its one service carries, rendered by `cli::support` after that
+/// The text an entry that *names* its one id carries, rendered by `cli::support` after that
 /// name: ``[WARNING] Cannot tell whether `MsSecFlt` is installed: <this>``.
 ///
-/// `detail` is [`registry::read_parameters`]'s own rendering of what failed, carried through rather
-/// than replaced by a static sentence: it names the key, the operation and the Win32 error, which is
+/// `detail` is the failed read's own rendering of what failed, carried through rather
+/// than replaced by a static sentence: it names the object, the operation and the Win32 error, which is
 /// the only part of this that can distinguish a denied read from a corrupt hive. A count of more
 /// than one has a reason to drop it ([`unreadable_notice`] — hundreds of causes, one entry); a count
 /// of one has none.
 ///
 /// Nothing here is missing from the list, and saying so is the whole difference the name makes —
-/// what is unknown is whether the service goetia just named is one of its own.
+/// what is unknown is whether what goetia just named, a service or a task, is one of its own.
 ///
 /// `recovery` is [`undetermined`]'s own choice, carried rather than re-worded: that function
 /// conditions the remedy on whether the failure was a denial precisely because "elevation is advice
@@ -3218,7 +3235,7 @@ fn unreadable_parts(name: String, e: Error) -> Unreadable {
 /// [`unreadable_notice`]'s hedge is reasoning about a *count* — hundreds of causes, one entry — and
 /// does not reach a count of one.
 fn named_unreadable_notice(detail: Error, recovery: Option<Hint<'static>>) -> Reason {
-    let reason = Reason::around("", detail, ", so whether this service is one of goetia's is unknown");
+    let reason = Reason::around("", detail, ", so whether it is one of goetia's is unknown");
     match recovery {
         Some(recovery) => reason.with_hint(recovery),
         None => reason,

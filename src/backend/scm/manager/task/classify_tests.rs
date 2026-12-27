@@ -197,6 +197,35 @@ fn a_dead_service_that_gives_way_is_not_classified() {
     );
 }
 
+/// `uninstall` removes what a task left at the id by this.
+#[skuld::test]
+fn only_a_dead_service_with_no_task_is_read_as_dead() {
+    let ours = [
+        InScm::Dead { ours: true },
+        InScm::Standing {
+            ours: true,
+            marked: true,
+        },
+        InScm::Standing {
+            ours: true,
+            marked: false,
+        },
+    ];
+    for in_scm in ours {
+        let read = which(
+            in_scm.record(),
+            |_, _| Ok(ReadOutcome::Marked(service())),
+            || Store::Absent.read(),
+            Purpose::Verb,
+        );
+
+        let Ok(ReadOutcome::Marked(WindowsSnapshot::Service(snapshot))) = read else {
+            panic!("{in_scm:?}: not the service: {:?}", read.err());
+        };
+        assert_eq!(snapshot.dead, matches!(in_scm, InScm::Dead { .. }), "{in_scm:?}");
+    }
+}
+
 // No service: the task store decides ==================================================================================
 
 #[skuld::test]

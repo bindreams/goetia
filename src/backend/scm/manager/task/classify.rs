@@ -50,7 +50,8 @@ pub(in crate::backend::scm) fn which<S>(
             Err(e) => Err(e),
         },
         Record::Dead(service) => match task()? {
-            ReadOutcome::Absent => Ok(classify(service, true)?.map(WindowsSnapshot::Service)),
+            ReadOutcome::Absent => Ok(classify(service, true)?
+                .map(|snapshot| WindowsSnapshot::Service(ScmSnapshot { dead: true, ..snapshot }))),
             read => Ok(read.map(WindowsSnapshot::Task)),
         },
         Record::Standing { service, marked } => Ok(classify(service, marked)?.map(WindowsSnapshot::Service)),

@@ -16,6 +16,7 @@ use crate::message::{Label, Message, Styling};
 use crate::shim::{CheckPermissions, HostCommand, SweepFailure};
 use crate::spec::{AccountId, DaemonFields, DaemonSpec, Restart, ServiceFields, ServiceSpec, User};
 use crate::testing::groups::{Group, scm_group};
+use crate::testing::scratch::ScratchKey;
 use crate::testing::{FakeProvider, command};
 use crate::testing::{base_fields, service_fields};
 use windows_sys::Win32::System::Registry::REG_DWORD;
@@ -287,6 +288,29 @@ fn denied(name: &str) -> Unreadable {
         name.to_string(),
         undetermined(name, registry_failure(name, "denied"), true),
     )
+}
+
+/// Writes keys under `HKLM\SOFTWARE`, a scratch key standing for `Services`. A marked service's `Parameters` say nothing
+/// of what is at the id; a name that is no id has no task or verb to answer for it.
+#[skuld::test]
+fn a_listing_puts_a_marked_id_aside_and_reads_every_other_service(#[fixture(scm_group)] _group: &Group) {
+    let scratch = ScratchKey::new(&format!("listing-{}-root", std::process::id()));
+    let root = scratch.create();
+    for (name, flag) in [("installed", 0u32), ("marked", 1), ("not an id", 1)] {
+        let (key, _) = root.create_subkey(name).expect("create the service key");
+        key.set_value("DeleteFlag", &flag).expect("write DeleteFlag");
+    }
+    let services = ServicesRoot::new(&root);
+    let mut listing = ServiceListing::default();
+
+    for name in ["installed", "marked", "not an id", "no-such-service"] {
+        listing.add(name.to_owned(), &services);
+    }
+
+    assert_eq!(listing.marked, [Id::try_from("marked").unwrap()]);
+    let read: Vec<_> = listing.entries.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(read, ["installed", "not an id"]);
+    assert!(listing.unreadable.is_empty());
 }
 
 /// The count is data, not a diagnostic: it reaches the caller as an entry, whose null name is what

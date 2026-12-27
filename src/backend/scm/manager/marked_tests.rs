@@ -188,7 +188,7 @@ fn a_marked_service_is_closed_before_writes_is_asked() {
     }
 }
 
-/// As above: the handle of one look would keep the record from the next.
+/// A handle kept from one look would keep the record that the next looks for.
 #[skuld::test]
 fn a_dead_service_is_closed_while_it_is_waited_for() {
     let service = Rc::new(());
