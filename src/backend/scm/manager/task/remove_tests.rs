@@ -840,11 +840,11 @@ fn a_pin_taken_before_the_marker_is_held_across_the_delete() {
 
 // The id that is gone -------------------------------------------------------------------------------------------------
 
-/// Task Scheduler with no task at the id, asked once: an uninstall of an absent id looks as it first takes the install
-/// lock.
+/// Task Scheduler with no task at the id, however often it is asked: an uninstall of an absent id looks each time it
+/// takes the install lock.
 fn no_task() -> Fake {
     let fake = Fake::new();
-    fake.on_get(Ok(None));
+    fake.on_every_get(None);
     fake
 }
 
@@ -855,28 +855,29 @@ fn no_task() -> Fake {
 fn uninstall_of_an_id_that_is_absent_removes_the_records_under_the_install_lock() {
     let (_dir, records_dir, runs) = records();
     let fake = no_task();
-    let locked = Cell::new(false);
+    let takings = Cell::new(0);
 
     scm(&fake)
         .uninstall_left_records_with(
             &id(),
             &runs,
             RunInFlight::Stop,
+            RunInFlight::Stop,
             || {
                 assert!(records_dir.exists(), "the lock is taken before the records go");
-                locked.set(true);
+                takings.set(takings.get() + 1);
                 Ok(())
             },
             || Ok(()),
         )
         .unwrap();
 
-    assert!(locked.get());
     assert!(!records_dir.exists());
+    assert!(takings.get() > 0, "the lock was not taken");
     assert_eq!(
         fake.calls(),
-        [Call::Get(PATH.to_owned())],
-        "one look for a task; a manager with no provider has nothing to sweep"
+        vec![Call::Get(PATH.to_owned()); takings.get()],
+        "one look for a task each time the lock is taken; a manager with no provider has nothing to sweep"
     );
 }
 
@@ -893,18 +894,23 @@ fn an_uninstall_that_finds_a_task_once_it_has_the_lock_leaves_the_records() {
     }
     let spec = task_spec(Some("30 3 * * *"));
 
-    for in_flight in [RunInFlight::Stop, RunInFlight::Leave] {
+    for (in_flight, flag) in [(RunInFlight::Stop, ""), (RunInFlight::Leave, "--no-stop ")] {
         let answers = [
             (
                 Ok(Some(registered_task(&spec, true))),
-                Error::RunRecordsTakenOver { id: id().to_string() }.to_string(),
+                Error::RunRecordsTakenOver { id: id().to_string() }.report().to_string(),
+                false,
             ),
             (
                 Err(Error::os("read the task", io::Error::other("refused"))),
-                Error::os("read the task", io::Error::other("refused")).to_string(),
+                format!(
+                    "{LEFT_RECORDS}: cannot tell whether `nightly` is installed: failed to read the task: refused. Run \
+                     `goetia daemon uninstall {flag}nightly` again. Resolve that failure and run the command again"
+                ),
+                true,
             ),
         ];
-        for (answer, expected) in answers {
+        for (answer, expected, indeterminate) in answers {
             let (dir, records_dir, runs) = records();
             shim_writes(&Runs::of(dir.path(), &id()), &record(1, RunOutcome::Exited(0)));
             let held = Arc::new(AtomicBool::new(false));
@@ -920,6 +926,7 @@ fn an_uninstall_that_finds_a_task_once_it_has_the_lock_leaves_the_records() {
                 &id(),
                 &runs,
                 in_flight,
+                in_flight,
                 || {
                     held.store(true, Ordering::SeqCst);
                     Ok(Taken(held.clone()))
@@ -930,8 +937,10 @@ fn an_uninstall_that_finds_a_task_once_it_has_the_lock_leaves_the_records() {
                 },
             );
 
-            let said = result.as_ref().map_err(ToString::to_string);
-            assert_eq!(said, Err(expected), "{in_flight:?}: the error, as it is");
+            let said = result
+                .as_ref()
+                .map_err(|e| (e.report().to_string(), e.is_indeterminate()));
+            assert_eq!(said, Err((expected, indeterminate)), "{in_flight:?}");
             assert!(
                 records_dir.join(format!("{}.json", instance_id(1).hex())).exists(),
                 "{in_flight:?}: the records stay"
@@ -971,6 +980,7 @@ fn an_absent_id_uninstall_acts_through_no_goetia_folder_that_is_a_link() {
             &id(),
             &Runs::of(dir.path(), &id()),
             RunInFlight::Stop,
+            RunInFlight::Stop,
             || -> Result<()> { Ok(()) },
             || {
                 swept.set(true);
@@ -1007,6 +1017,7 @@ fn an_absent_id_uninstall_acts_through_no_runs_folder_that_is_a_link(#[fixture(s
             &id(),
             &Runs::of(dir.path(), &id()),
             RunInFlight::Stop,
+            RunInFlight::Stop,
             || -> Result<()> { Ok(()) },
             || Ok(()),
         )
@@ -1033,7 +1044,14 @@ fn an_absent_id_uninstall_removes_the_records_under_goetias_own_folders(#[fixtur
     shim_writes(&runs, &record(1, RunOutcome::Exited(0)));
 
     scm(&no_task())
-        .uninstall_absent_with(&id(), &runs, RunInFlight::Stop, || -> Result<()> { Ok(()) }, || Ok(()))
+        .uninstall_absent_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            RunInFlight::Stop,
+            || -> Result<()> { Ok(()) },
+            || Ok(()),
+        )
         .unwrap();
 
     assert!(!runs.dir().exists() && !runs.is_closed().unwrap(), "nothing is left");
@@ -1053,6 +1071,7 @@ fn an_absent_id_uninstall_sweeps_even_when_whose_the_folders_are_cannot_be_read(
             &id(),
             &runs,
             RunInFlight::Stop,
+            RunInFlight::Stop,
             || -> Result<()> { panic!("no records were found to guard") },
             || {
                 swept.set(true);
@@ -1069,6 +1088,7 @@ fn an_absent_id_uninstall_sweeps_even_when_whose_the_folders_are_cannot_be_read(
         .uninstall_absent_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             RunInFlight::Stop,
             || -> Result<()> { panic!("no records were found to guard") },
             || {
@@ -1105,6 +1125,7 @@ fn the_sweep_of_an_absent_id_runs_after_the_install_lock_is_released() {
             &id(),
             &runs,
             RunInFlight::Stop,
+            RunInFlight::Stop,
             || Ok(Lock(&released)),
             || {
                 assert!(released.get(), "the lock was still held when the sweep began");
@@ -1133,6 +1154,7 @@ fn uninstall_of_an_id_that_is_absent_clears_a_marker_left_beside_no_records() {
             &id(),
             &runs,
             RunInFlight::Stop,
+            RunInFlight::Stop,
             || {
                 locked.set(true);
                 Ok(())
@@ -1157,6 +1179,7 @@ fn uninstall_of_an_id_with_no_records_takes_no_lock() {
             &id(),
             &runs,
             RunInFlight::Stop,
+            RunInFlight::Stop,
             || -> Result<()> { panic!("there is nothing to guard") },
             || Ok(()),
         )
@@ -1171,7 +1194,14 @@ fn uninstall_of_an_id_that_is_absent_says_what_it_was_removing_when_the_removal_
     let _held = crate::backend::scm::test_support::directory_held_open(&records_dir.join("stuck"));
 
     let failed = scm(&no_task())
-        .uninstall_left_records_with(&id(), &runs, RunInFlight::Stop, || -> Result<()> { Ok(()) }, || Ok(()))
+        .uninstall_left_records_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            RunInFlight::Stop,
+            || -> Result<()> { Ok(()) },
+            || Ok(()),
+        )
         .unwrap_err();
 
     assert_eq!(failed.to_string(), LEFT_RECORDS);
@@ -1195,6 +1225,7 @@ fn uninstall_of_an_id_that_is_absent_sweeps_even_when_the_records_cannot_be_remo
             &id(),
             &runs,
             RunInFlight::Stop,
+            RunInFlight::Stop,
             || -> Result<()> { Ok(()) },
             || {
                 swept.set(true);
@@ -1211,6 +1242,7 @@ fn uninstall_of_an_id_that_is_absent_sweeps_even_when_the_records_cannot_be_remo
         .uninstall_left_records_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             RunInFlight::Stop,
             || -> Result<()> { Ok(()) },
             || {
@@ -1309,9 +1341,9 @@ fn leaving_an_absent_id_does_not_wait_for_a_held_pin_and_removes_the_records_onc
         swept.set(swept.get() + 1);
         Ok(())
     };
-    let scm = scm(no_task().on_get(Ok(None)));
+    let scm = scm(&no_task());
 
-    scm.uninstall_left_records_with(&id(), &runs, RunInFlight::Leave, || Ok(()), sweep)
+    scm.uninstall_left_records_with(&id(), &runs, RunInFlight::Leave, RunInFlight::Leave, || Ok(()), sweep)
         .unwrap();
 
     assert_eq!(swept.get(), 1, "the sweep is no stop, and runs");
@@ -1322,7 +1354,7 @@ fn leaving_an_absent_id_does_not_wait_for_a_held_pin_and_removes_the_records_onc
     assert_eq!(pins_in(&records_dir), 1);
 
     drop(run_pin);
-    scm.uninstall_left_records_with(&id(), &runs, RunInFlight::Leave, || Ok(()), sweep)
+    scm.uninstall_left_records_with(&id(), &runs, RunInFlight::Leave, RunInFlight::Leave, || Ok(()), sweep)
         .unwrap();
 
     assert_eq!(swept.get(), 2);
@@ -1399,19 +1431,31 @@ fn leaving_takes_the_lock_once_and_leaves_what_a_pass_could_not_remove() {
 }
 
 /// A plain uninstall of an absent id that waits does not carry its decision across the release of the lock: every
-/// pass first checks that the removal's marker still stands. An `install` of the id that takes the lock during a pause
-/// clears the marker and makes the id its own, and the next pass then removes nothing of it, places no marker, and
-/// fails saying so.
+/// pass first looks for a task and checks that the removal's marker still stands. An `install` of the id that takes the
+/// lock during a pause clears the marker and makes the id its own, and the next pass then removes nothing of it, places
+/// no marker, and fails saying so. A marker that stands need not be this removal's: an `uninstall` of the new task that
+/// failed leaves the task with one of its own.
 #[skuld::test]
 fn a_waiting_uninstall_whose_id_is_taken_over_removes_nothing_of_the_new_install() {
-    let (dir, records_dir, runs) = records();
-    let run_pin = std::cell::RefCell::new(Some(runs.hold().unwrap()));
-    let takings = Cell::new(0);
+    let without_a_task = no_task();
+    let with_a_task = Fake::new();
+    with_a_task
+        .on_get(Ok(None))
+        .on_get(Ok(None))
+        .on_get(Ok(Some(registered_task(&task_spec(Some("30 3 * * *")), true))));
+    let rows = [
+        ("an install that registered nothing", without_a_task, false),
+        ("an install, and an uninstall that failed", with_a_task, true),
+    ];
+    for (meanwhile, fake, marker_again) in rows {
+        let (_dir, records_dir, runs) = records();
+        let run_pin = std::cell::RefCell::new(Some(runs.hold().unwrap()));
+        let takings = Cell::new(0);
 
-    let failed = scm(&no_task())
-        .uninstall_left_records_with(
+        let result = scm(&fake).uninstall_left_records_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             RunInFlight::Stop,
             || -> Result<()> {
                 takings.set(takings.get() + 1);
@@ -1421,82 +1465,119 @@ fn a_waiting_uninstall_whose_id_is_taken_over_removes_nothing_of_the_new_install
                     drop(run_pin.borrow_mut().take());
                     runs.reopen().unwrap();
                     std::fs::write(records_dir.join("new-install"), "kept").unwrap();
+                    if marker_again {
+                        runs.close().unwrap();
+                    }
                 }
                 Ok(())
             },
             || Ok(()),
-        )
-        .unwrap_err();
+        );
 
-    assert!(
-        matches!(failed, Error::RunRecordsTakenOver { .. }),
-        "the install's own records are not records left for the id: {failed:?}"
-    );
-    assert_eq!(
-        takings.get(),
-        3,
-        "the marker, a pass that waited, the pass that found the id taken"
-    );
-    assert!(
-        records_dir.join("new-install").exists(),
-        "nothing of the new install was removed"
-    );
-    assert!(!runs.is_closed().unwrap(), "and no marker was placed on it");
-    drop(dir);
+        assert!(
+            matches!(result, Err(Error::RunRecordsTakenOver { .. })),
+            "{meanwhile}: the new records are not records left for the id: {result:?}"
+        );
+        assert_eq!(
+            takings.get(),
+            3,
+            "{meanwhile}: the marker, a pass that waited, the pass that found the id taken"
+        );
+        assert!(
+            records_dir.join("new-install").exists(),
+            "{meanwhile}: nothing of the new install was removed"
+        );
+        assert_eq!(
+            runs.is_closed().unwrap(),
+            marker_again,
+            "{meanwhile}: the marker is as the other commands left it"
+        );
+        fake.finish();
+    }
 }
 
-/// Only a failed FIRST taking of the lock is "nothing changed". One that fails after the marker was placed leaves the
-/// marker (so `run`, `enable` and `disable` of the id refuse) and perhaps some records: it is the removal's own
-/// failure, with the retry that finishes it. The sweep, which takes the same lock, is not tried, so the lock's failure
-/// is told once. Only a manager with a shim provider has a sweep to speak of.
+/// A lock that cannot be taken once the marker is placed, or a look for a task that fails then, leaves the marker (so
+/// `run`, `enable` and `disable` of the id refuse) and perhaps some records: it is the removal's own failure, with the
+/// retry that finishes it. The sweep, which takes the same lock and reads the same tasks, is not tried, so the failure is
+/// told once. Only a manager with a shim provider has a sweep to speak of.
 #[skuld::test]
-fn a_lock_that_fails_after_the_marker_was_placed_is_wrapped_with_the_retry() {
-    let (_dir, records_dir, runs) = records();
-    let fails_the_second_time = |takings: &Cell<u32>| {
-        takings.set(takings.get() + 1);
-        if takings.get() == 2 {
-            return Err(Error::ElevationRequired {
-                what: "take the install lock".into(),
-            });
-        }
-        Ok(())
+fn a_lock_or_a_look_that_fails_after_the_marker_was_placed_is_wrapped_with_the_retry() {
+    let fails_to_look = || {
+        let fake = Fake::new();
+        fake.on_get(Ok(None))
+            .on_get(Err(Error::os("read the task", io::Error::other("stopped"))));
+        fake
     };
-    let (provider, _) = crate::testing::FakeProvider::new(
-        crate::testing::command(r"C:\app\app.exe"),
-        crate::testing::command(r"C:\app\app.exe"),
-    );
-    let with_shim = Scm::with_shim(provider, crate::backend::scm::shim::acl::CheckPermissions::Disable)
-        .with_tasks(Box::new(no_task()));
+    let with_shim = |fake: Fake| {
+        let (provider, _) = crate::testing::FakeProvider::new(
+            crate::testing::command(r"C:\app\app.exe"),
+            crate::testing::command(r"C:\app\app.exe"),
+        );
+        Scm::with_shim(provider, crate::backend::scm::shim::acl::CheckPermissions::Disable).with_tasks(Box::new(fake))
+    };
 
-    for (scm, sweeps) in [(scm(&no_task()), false), (with_shim, true)] {
+    let rows = [
+        ("a look", scm(&fails_to_look()), false, false),
+        ("a look, with a sweep", with_shim(fails_to_look()), false, true),
+        ("a lock", scm(&no_task()), true, false),
+        ("a lock, with a sweep", with_shim(no_task()), true, true),
+    ];
+    for (what, scm, lock_fails, sweeps) in rows {
+        let (_dir, records_dir, runs) = records();
         let (takings, swept) = (Cell::new(0), Cell::new(false));
-        let failed = scm
-            .uninstall_left_records_with(
-                &id(),
-                &runs,
-                RunInFlight::Stop,
-                || fails_the_second_time(&takings),
-                || {
-                    swept.set(true);
-                    Ok(())
-                },
-            )
-            .unwrap_err();
 
-        let not_swept = if sweeps {
-            ". The sweep of shim files nothing uses was not tried"
+        let result = scm.uninstall_left_records_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            RunInFlight::Stop,
+            || {
+                takings.set(takings.get() + 1);
+                if lock_fails && takings.get() == 2 {
+                    return Err(Error::ElevationRequired {
+                        what: "take the install lock".into(),
+                    });
+                }
+                Ok(())
+            },
+            || {
+                swept.set(true);
+                Ok(())
+            },
+        );
+
+        let Err(failed) = result else {
+            panic!("{what}: the uninstall went on");
+        };
+        let unswept = if sweeps {
+            ". Shim files that nothing uses may be left"
         } else {
             ""
         };
-        assert_eq!(failed.to_string(), format!("{LEFT_RECORDS}{not_swept}"));
+        assert_eq!(failed.to_string(), format!("{LEFT_RECORDS}{unswept}"), "{what}");
         assert_eq!(
             failed.hints(),
-            [Hint::new("Run `goetia daemon uninstall nightly` again")]
+            [Hint::new("Run `goetia daemon uninstall nightly` again")],
+            "{what}"
         );
-        assert!(matches!(failed, Error::Step { .. }), "one failure, not two: {failed:?}");
-        assert!(matches!(failed.cause(), Error::ElevationRequired { .. }), "{failed:?}");
-        assert!(!swept.get(), "the sweep needs the same lock");
-        assert!(records_dir.exists() && runs.is_closed().unwrap(), "the marker stands");
+        assert!(
+            matches!(failed, Error::Step { .. }),
+            "{what}: one failure, not two: {failed:?}"
+        );
+        let cause = failed.cause();
+        assert!(
+            match lock_fails {
+                true => matches!(cause, Error::ElevationRequired { .. }),
+                false => matches!(cause, Error::Undetermined { .. }),
+            },
+            "{what}: {failed:?}"
+        );
+        assert_eq!(failed.is_indeterminate(), !lock_fails, "{what}");
+        assert!(!swept.get(), "{what}: the sweep needs the same lock and the same tasks");
+        assert!(
+            records_dir.exists() && runs.is_closed().unwrap(),
+            "{what}: the marker stands"
+        );
     }
 }
 
@@ -1572,6 +1653,7 @@ fn a_plain_uninstall_of_an_absent_id_waits_for_a_held_pin_without_holding_the_in
             &id(),
             &runs,
             RunInFlight::Stop,
+            RunInFlight::Stop,
             || {
                 assert!(!held.get(), "the lock was held across a pause");
                 takings.set(takings.get() + 1);
@@ -1597,8 +1679,8 @@ fn a_plain_uninstall_of_an_absent_id_waits_for_a_held_pin_without_holding_the_in
     );
 }
 
-/// An install lock that cannot be taken is the call's own error, once: the sweep takes the same lock, so it is
-/// not tried, and the error is not wrapped as a failure to remove records.
+/// An install lock that cannot be taken is reported once: the sweep takes the same lock, so it is not tried. The records
+/// are left, and the error says so, with the retry.
 #[skuld::test]
 fn an_absent_id_uninstall_whose_install_lock_cannot_be_taken_reports_that_once() {
     let (_dir, records_dir, runs) = records();
@@ -1608,6 +1690,7 @@ fn an_absent_id_uninstall_whose_install_lock_cannot_be_taken_reports_that_once()
         .uninstall_left_records_with(
             &id(),
             &runs,
+            RunInFlight::Stop,
             RunInFlight::Stop,
             || -> Result<()> {
                 Err(Error::ElevationRequired {
@@ -1621,7 +1704,12 @@ fn an_absent_id_uninstall_whose_install_lock_cannot_be_taken_reports_that_once()
         )
         .unwrap_err();
 
-    assert!(matches!(failed, Error::ElevationRequired { .. }), "{failed:?}");
+    assert_eq!(failed.to_string(), LEFT_RECORDS);
+    assert_eq!(
+        failed.hints(),
+        [Hint::new("Run `goetia daemon uninstall nightly` again")]
+    );
+    assert!(matches!(failed.cause(), Error::ElevationRequired { .. }), "{failed:?}");
     assert!(!swept.get(), "the sweep needs the same lock");
     assert!(records_dir.exists(), "nothing was removed");
 }
@@ -1636,6 +1724,7 @@ fn leaving_an_absent_id_with_no_pin_held_removes_the_records_under_the_install_l
         .uninstall_left_records_with(
             &id(),
             &runs,
+            RunInFlight::Leave,
             RunInFlight::Leave,
             || {
                 locked.set(true);
@@ -1700,10 +1789,42 @@ fn a_failed_leaving_uninstall_asks_for_its_retry_with_no_stop() {
     let (_dir, records_dir, runs) = records();
     let _held = crate::backend::scm::test_support::directory_held_open(&records_dir.join("stuck"));
     let failed = scm(&no_task())
-        .uninstall_left_records_with(&id(), &runs, RunInFlight::Leave, || -> Result<()> { Ok(()) }, || Ok(()))
+        .uninstall_left_records_with(
+            &id(),
+            &runs,
+            RunInFlight::Leave,
+            RunInFlight::Leave,
+            || -> Result<()> { Ok(()) },
+            || Ok(()),
+        )
         .unwrap_err();
     assert_eq!(failed.to_string(), LEFT_RECORDS);
     assert_eq!(failed.hints(), retry);
+}
+
+/// A plain `uninstall` that waits for nothing, as one whose dead service's part failed does not, still names itself as
+/// the retry.
+#[skuld::test]
+fn a_plain_uninstall_that_leaves_held_records_asks_for_its_retry_without_no_stop() {
+    let (_dir, records_dir, runs) = records();
+    let _held = crate::backend::scm::test_support::directory_held_open(&records_dir.join("stuck"));
+
+    let failed = scm(&no_task())
+        .uninstall_left_records_with(
+            &id(),
+            &runs,
+            RunInFlight::Stop,
+            RunInFlight::Leave,
+            || -> Result<()> { Ok(()) },
+            || Ok(()),
+        )
+        .unwrap_err();
+
+    assert_eq!(failed.to_string(), LEFT_RECORDS);
+    assert_eq!(
+        failed.hints(),
+        [Hint::new("Run `goetia daemon uninstall nightly` again")]
+    );
 }
 
 // Retype ==============================================================================================================

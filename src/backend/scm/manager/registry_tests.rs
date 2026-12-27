@@ -478,8 +478,8 @@ fn a_registered_image_is_read_below_the_root_it_is_given(#[fixture(scm_group)] _
 }
 
 /// Writes keys under `HKLM\SOFTWARE`, a scratch key standing for `Services`. The mark is SCM's `DeleteFlag`: a
-/// service without one, or whose flag is 0 or no number, is not marked. A key that is a registry link is read through, as
-/// SCM reads it.
+/// service without one, or whose flag is 0 or not a `REG_DWORD`, is not marked. A key that is a registry link is read
+/// through, as SCM reads it.
 #[skuld::test]
 fn a_service_is_marked_by_its_delete_flag(#[fixture(scm_group)] _group: &Group) {
     // The target first, so that it is removed last.

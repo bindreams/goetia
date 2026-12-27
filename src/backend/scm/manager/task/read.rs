@@ -342,8 +342,9 @@ pub(super) fn live_runs(
 const FOLDER: &str = "Task Scheduler's `\\Goetia` folder";
 
 /// The SCM's `services` and Task Scheduler's `tasks`, by name, as one scan. An id that SCM has marked for deletion or that
-/// a task has is what `read` says of it, once and whatever the registry says there, so that `list` and `status` agree. An
-/// id whose `read` fails is reported by its name.
+/// a task has is what `read` says of it, once and whatever the registry says there, so that `list` and `status` agree. It
+/// is spelled as SCM spells it, or as the task is named where SCM has no such id. An id whose `read` fails is reported by
+/// its name.
 pub(in crate::backend::scm) fn combined(
     services: ServiceListing,
     tasks: Result<Vec<String>>,
@@ -362,7 +363,12 @@ pub(in crate::backend::scm) fn combined(
     let is_asked = |asked: &[Id], name: &str| asked.iter().any(|id| id.as_str().eq_ignore_ascii_case(name));
     for id in tasks.iter().filter_map(|name| TaskPath::id(name)) {
         if !is_asked(&asked, id.as_str()) {
-            asked.push(id);
+            let service = (entries.iter().map(|(name, _)| name))
+                .chain(unreadable.iter().map(|service| &service.name))
+                .find(|name| name.eq_ignore_ascii_case(id.as_str()));
+            asked.push(service.map_or(id, |name| {
+                Id::try_from(name.as_str()).expect("a name that differs from an id in case alone is an id")
+            }));
         }
     }
     entries.retain(|(name, _)| !is_asked(&asked, name));
