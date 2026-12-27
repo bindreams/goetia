@@ -1482,16 +1482,16 @@ with `-` for a value that is `null`; a `list` row ends with the daemon's type.
 
 `errors[].kind` is one of eight values:
 
-| `kind`          | Exit code | Meaning                                                                                                                                                                                                                                                                                                                                                                                       |
-| --------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not-installed` | 1         | Nothing is installed at that id. Only from `status <id>`.                                                                                                                                                                                                                                                                                                                                     |
-| `foreign`       | 1         | A read that _completed_ established that what is there is not goetia's: an artifact carrying no marker, or a masked unit's symlink. Never inferred from a read that failed. Only from `status <id>`.                                                                                                                                                                                          |
-| `unusable`      | 4         | Goetia read enough to know the id is its own, but cannot report on it. `message` says why.                                                                                                                                                                                                                                                                                                    |
-| `undetermined`  | 4         | Goetia could not determine **whether** anything is installed at that id: a read it needed failed. Claims no ownership — that is the whole difference from `unusable`. `message` names what would not read — a path, or on Windows a registry key or service object — and what would make it readable. Only from `status <id>`; out of `list()` the same fact is the `undetermined` key below. |
-| `invalid-id`    | 1         | A command-line argument was not a valid daemon id. Fix the argument.                                                                                                                                                                                                                                                                                                                          |
-| `unavailable`   | 1         | Obtaining the manager, or listing, failed, so **no** answer was obtained for any daemon — `id` is `null`. Or, under a daemon's `id`, goetia would not ask systemd about that daemon: offline, from a chroot, or where systemd did not boot.                                                                                                                                                   |
-| `unsupported`   | 2         | `--json` was given to a subcommand that does not implement it.                                                                                                                                                                                                                                                                                                                                |
-| `other`         | 1         | Unreachable today; reserved so an unclassified failure has a home rather than being silently dropped.                                                                                                                                                                                                                                                                                         |
+| `kind`          | Exit code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not-installed` | 1         | Nothing is installed at that id. Only from `status <id>`.                                                                                                                                                                                                                                                                                                                                               |
+| `foreign`       | 1         | A read that _completed_ established that what is there is not goetia's: an artifact carrying no marker, or a masked unit's symlink. Never inferred from a read that failed. Only from `status <id>`.                                                                                                                                                                                                    |
+| `unusable`      | 4         | Goetia read enough to know the id is its own, but cannot report on it. `message` says why.                                                                                                                                                                                                                                                                                                              |
+| `undetermined`  | 4         | Goetia could not determine **whether** anything is installed at that id: a read it needed failed. Claims no ownership — that is the whole difference from `unusable`. `message` names what would not read — a path, or on Windows a registry key, a service object or a task — and what would make it readable. Only from `status <id>`; out of `list()` the same fact is the `undetermined` key below. |
+| `invalid-id`    | 1         | A command-line argument was not a valid daemon id. Fix the argument.                                                                                                                                                                                                                                                                                                                                    |
+| `unavailable`   | 1         | Obtaining the manager, or listing, failed, so **no** answer was obtained for any daemon — `id` is `null`. Or, under a daemon's `id`, goetia would not ask systemd about that daemon: offline, from a chroot, or where systemd did not boot.                                                                                                                                                             |
+| `unsupported`   | 2         | `--json` was given to a subcommand that does not implement it.                                                                                                                                                                                                                                                                                                                                          |
+| `other`         | 1         | Unreachable today; reserved so an unclassified failure has a home rather than being silently dropped.                                                                                                                                                                                                                                                                                                   |
 
 ### `undetermined`
 
@@ -1798,13 +1798,14 @@ check does not judge it, and it is held only to how `install` makes it.
 
 ### Refusal of goetia's own folders on Windows
 
-`install` refuses `%ProgramData%\Goetia`, `Goetia\logs` or `Goetia\runs` when it is there with
-another owner or other permissions than `install` gives it, and leaves that folder as it
-is (it may already have made a missing `Goetia\logs`). A
-`Goetia` made by goetia 0.4.0 or earlier is refused this way, because it inherits the
-permissions of `%ProgramData%`, which let every user add to it. The error names the
-folder, lists what differs (or says that goetia may not read the permissions), and ends
-with a command to paste into an elevated Command Prompt or PowerShell:
+`install` refuses `%ProgramData%\Goetia`, `Goetia\logs` or `Goetia\runs` when it is there
+with another owner or other permissions than `install` gives it, and leaves that folder as
+it is (it may already have made a missing `Goetia\logs`). An `install` of a `protocol:
+native` service uses none of these folders and goes on. A `Goetia` made by goetia 0.4.0 or
+earlier is refused this way, because it inherits the permissions of `%ProgramData%`, which
+let every user add to it. The error names the folder, lists what differs (or says that
+goetia may not read the permissions), and ends with a command to paste into an elevated
+Command Prompt or PowerShell:
 
 ```
 [ERROR] Failed to install `frpc`: refusing C:\ProgramData\Goetia: its owner or permissions are not those goetia gives the folder. What differs:
@@ -2138,12 +2139,12 @@ run `install` again.
 If a daemon's service was deleted while running and has not stopped, `install` is
 refused at once: run `goetia daemon stop <id>` first.
 
-After upgrading goetia, run `goetia daemon install` again for every daemon
-installed by an older version. `protocol: plain` services registered before this
-shim existed have no recovery actions until then, so the new shim runs them but
-SCM does not restart them. On every start, the shim logs one warning when it
-starts under a service that a different goetia version registered and
-`restart` is not `never`.
+After upgrading goetia, run `goetia daemon install` again for every task and
+`protocol: plain` service installed by an older version. Services registered
+before this shim existed have no recovery actions until then, so the new shim
+runs them but SCM does not restart them. On every start, the shim logs one
+warning when it starts under a service that a different goetia version
+registered and `restart` is not `never`.
 
 A `protocol: plain` daemon installed by goetia 0.2.x runs the `goetia-shim.exe`
 that sat beside `goetia.exe`, not the shim under `%ProgramFiles%\Goetia`
