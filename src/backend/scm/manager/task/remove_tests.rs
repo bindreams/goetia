@@ -1204,12 +1204,7 @@ fn uninstall_of_an_id_that_is_absent_sweeps_even_when_the_records_cannot_be_remo
         .unwrap_err();
 
     assert!(swept.get(), "the sweep ran after the records failed");
-    assert!(
-        failed
-            .to_string()
-            .contains("run records left for it could not be removed"),
-        "{failed}"
-    );
+    assert_eq!(failed.to_string(), LEFT_RECORDS);
 
     swept.set(false);
     let both = scm(&no_task())
