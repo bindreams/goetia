@@ -1061,24 +1061,34 @@ impl Backend for Scm {
         match snapshot {
             WindowsSnapshot::Service(snapshot) => {
                 let (id, dead) = (snapshot.id().clone(), snapshot.dead);
-                self.service_uninstall(snapshot, in_flight)?;
-                if dead {
-                    // Only now, as `service_uninstall` may hold the install lock, and this can wait for a run.
-                    self.task_uninstall_absent(&id, in_flight)?;
+                let service = self.service_uninstall(snapshot, in_flight);
+                if !dead {
+                    return service;
                 }
-                Ok(())
+                // A failure is told once the records' part returns, so that part must not wait: a wait has no limit.
+                let records_held = if service.is_ok() { in_flight } else { RunInFlight::Leave };
+                // Only now, as `service_uninstall` may hold the install lock, and this can wait for a run. And
+                // whether or not that failed: a failure can last for as long as another program has the service open.
+                let records = self.task_uninstall_absent(&id, in_flight, records_held, || match service {
+                    // A second sweep of a `protocol: plain` service's folder. A `protocol: native` one sweeps nothing
+                    // itself, and the task may have left its shim file.
+                    Ok(()) => self.service_uninstall_absent(),
+                    // A sweep that failed would fail again and be told twice. One not reached is the next `uninstall`'s.
+                    Err(_) => Ok(()),
+                });
+                Error::both_all(service.err().into_iter().chain(records.err())).map_or(Ok(()), Err)
             }
             WindowsSnapshot::Task(snapshot) => self.task_uninstall(snapshot, in_flight),
         }
     }
 
-    /// The id is in neither store, or [`Self::uninstall`] has just deleted a dead service ([`Record::Dead`]) there.
-    /// What is left of it is a task's run records, which a task's
+    /// The id is in neither store. ([`Self::uninstall`] does the same for one at which it finds only a dead service,
+    /// [`Record::Dead`], which was deleted before.) What is left of it is a task's run records, which a task's
     /// uninstall that could not remove them leaves (and a `--no-stop` one leaves while its run lives), and
     /// what a service's uninstall leaves to sweep. Under `Leave` the records a run still holds are left and
     /// nothing is waited for; everything else is as it is under `Stop`.
     fn uninstall_absent(&self, id: &Id, in_flight: RunInFlight) -> Result<()> {
-        self.task_uninstall_absent(id, in_flight)
+        self.task_uninstall_absent(id, in_flight, in_flight, || self.service_uninstall_absent())
     }
 
     fn enable(&self, snapshot: WindowsSnapshot, _reservation: &mut ()) -> Result<EnableOutcome> {

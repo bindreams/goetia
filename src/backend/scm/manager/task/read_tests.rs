@@ -774,7 +774,8 @@ fn reports(scan: &Scan<WindowsSnapshot>) -> (Vec<(&str, String)>, usize) {
 const DENIED: &str =
     "failed to read the task: denied, so whether it is one of goetia's is unknown. Run the command as Administrator";
 
-/// `list` and `status` agree on such an id because both take the answer of the one read, whatever the registry says.
+/// `list` and `status` agree on these ids because both take the answer of the one read, whatever the registry says. An id
+/// that SCM has is asked about as SCM spells it, since a standing service wins.
 #[skuld::test]
 fn an_id_that_is_marked_for_deletion_or_that_a_task_has_is_listed_once_as_a_read_finds_it() {
     let marked = || vec![id()];
@@ -803,7 +804,7 @@ fn an_id_that_is_marked_for_deletion_or_that_a_task_has_is_listed_once_as_a_read
             },
             vec![],
             task(),
-            "Nightly",
+            "nightly",
         ),
         (
             "a task beside a stranger's service",
@@ -813,7 +814,7 @@ fn an_id_that_is_marked_for_deletion_or_that_a_task_has_is_listed_once_as_a_read
             },
             vec![],
             task(),
-            "Nightly",
+            "nightly",
         ),
         (
             "a task beside an unreadable service",
@@ -823,7 +824,7 @@ fn an_id_that_is_marked_for_deletion_or_that_a_task_has_is_listed_once_as_a_read
             },
             vec![],
             task(),
-            "Nightly",
+            "nightly",
         ),
         ("a task alone", ServiceListing::default, vec![], task(), "Nightly"),
     ];
