@@ -4,7 +4,6 @@
 
 use std::io::Read as _;
 use std::net::TcpStream;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use goetia::backend::scm::manager::Scm;
@@ -20,9 +19,9 @@ use crate::managed::{UNIT_DIR_EXCLUSIVE, assert_kept_by_the_service, install_nat
 use crate::support::registry::service_key;
 use crate::support::scm_wait::wait_for_record_gone;
 use crate::support::sentinel::UNINSTALL_SELF_THEN_RELEASE;
-use crate::support::windows_tasks::{ProcessHandle, task_spec};
+use crate::support::windows_tasks::{ProcessHandle, marker_of, task_exists, task_spec};
 use crate::support::{self, ConnectBack, Group, ServiceGuard, scm_group, wait};
-use crate::tasks::{TaskGuard, records_of, service_as, task_exists};
+use crate::tasks::{TaskGuard, records_of, service_as};
 
 /// This binary told to uninstall `id` with `--no-stop` and then go on until released, writing `after`.
 fn uninstalling_itself(id: &Id, listener: &ConnectBack, after: &std::path::Path) -> Vec<String> {
@@ -74,11 +73,6 @@ impl LeftRun {
         drop(self.stream);
         self.process.wait_for_exit();
     }
-}
-
-/// Where the removal's marker of `id` stands, beside the run records.
-pub(crate) fn marker_of(id: &Id) -> PathBuf {
-    records_of(id).with_file_name(format!("{id}~removing"))
 }
 
 /// A run that uninstalls its own task with `--no-stop` keeps its records while it lives (an `install` is refused);

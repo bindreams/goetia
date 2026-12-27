@@ -1,6 +1,7 @@
 //! A test Task Scheduler: a table of stated replies and the list of calls made, and nothing else. It
 //! models no scheduler (it does not know that a task it was told to register is there to read); a
-//! test states what each call it expects answers, in the order each method is called.
+//! test states what each call it expects answers, in the order each method is called. [`Fake::on_every_get`] states
+//! one answer for every other `get`, for a test that cannot know how many there are.
 //!
 //! A call with no stated reply is recorded and panics. [`Fake::finish`] then fails the test for that
 //! call and for every reply never used, so a panic swallowed on a thread the code under test made
@@ -44,6 +45,8 @@ struct Script {
     calls: Vec<Call>,
     unstated: Vec<Call>,
     get: VecDeque<Reply<Option<Registered>>>,
+    /// What each `get` answers once the replies in `get` are used up, and whether one did.
+    every_get: Option<(Option<Registered>, bool)>,
     names: VecDeque<Reply<Vec<String>>>,
     register: VecDeque<Reply<Registration>>,
     set_enabled: VecDeque<Reply<()>>,
@@ -96,6 +99,7 @@ impl Fake {
         );
         let unused = [
             ("get", script.get.len()),
+            ("every get", script.every_get.iter().filter(|(_, used)| !used).count()),
             ("names", script.names.len()),
             ("register", script.register.len()),
             ("set_enabled", script.set_enabled.len()),
@@ -112,6 +116,12 @@ impl Fake {
 
     pub(crate) fn on_get(&self, reply: Result<Option<Registered>>) -> &Self {
         self.state(|s| &mut s.get, reply)
+    }
+
+    /// Answers every `get` that no [`Self::on_get`] is left for.
+    pub(crate) fn on_every_get(&self, reply: Option<Registered>) -> &Self {
+        lock(&self.0).every_get = Some((reply, false));
+        self
     }
 
     pub(crate) fn on_names(&self, reply: Result<Vec<String>>) -> &Self {
@@ -207,7 +217,16 @@ impl Fake {
 
 impl TaskApi for Fake {
     fn get(&self, path: &TaskPath) -> Result<Option<Registered>> {
-        self.answer(Call::Get(path.as_str().to_owned()), |s| &mut s.get)
+        let call = Call::Get(path.as_str().to_owned());
+        let mut guard = lock(&self.0);
+        let script = &mut *guard;
+        if let (true, Some((reply, used))) = (script.get.is_empty(), &mut script.every_get) {
+            *used = true;
+            script.calls.push(call);
+            return Ok(reply.clone());
+        }
+        drop(guard);
+        self.answer(call, |s| &mut s.get)
     }
 
     fn names(&self) -> Result<Vec<String>> {

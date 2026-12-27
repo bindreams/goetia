@@ -4,7 +4,6 @@
 //! lock, so it needs elevation like the rest of this binary (`scm_group`), and shares the labels the
 //! lock's own tests poll by. A task's program is this binary, in one of the sentinel modes.
 
-use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use goetia::backend::scm::manager::Scm;
@@ -17,12 +16,13 @@ use goetia::testing::{FakeProvider, command, remove_task, service_fields};
 use winreg::enums::KEY_READ;
 
 use crate::common::conformance_mk;
-use crate::leave::marker_of;
 use crate::managed::{EventSourceChanged, UNIT_DIR_EXCLUSIVE, seed_foreign};
 use crate::support::read_goetia::ReadGoetia;
 use crate::support::registry::service_key;
 use crate::support::sentinel::{PRINT_AND_EXIT, RUN_UNTIL_KILLED};
-use crate::support::windows_tasks::{EndsTheRunOnPanic, ProcessHandle, task_spec, task_status};
+use crate::support::windows_tasks::{
+    EndsTheRunOnPanic, ProcessHandle, marker_of, task_exists, task_spec, task_status, uninstall_leaving_records,
+};
 use crate::support::{self, ConnectBack, Group, LocalUserGuard, NeverAsked, ServiceGuard, scm_group};
 
 pub(crate) const SCHEDULE: &str = "30 3 * * *";
@@ -412,7 +412,7 @@ impl Replacement {
         &self.guard.id
     }
 
-    /// Without the record a test of what hides behind it shows nothing.
+    /// Once SCM drops the service's record, a test passes without showing anything.
     #[track_caller]
     fn assert_service_kept(&self) {
         let deleted = service_key(self.id().as_str(), KEY_READ).get_value::<u32, _>("DeleteFlag");
@@ -512,29 +512,10 @@ fn uninstall_removes_the_task_that_replaced_a_service_a_handle_keeps(#[fixture(s
     }
 }
 
-/// Uninstalls the task `id` with `--no-stop` while a file in its run records is held, which leaves the records and the
-/// removal's marker. The file is returned, still held.
-fn uninstall_leaving_records(mgr: &Scm, id: &Id) -> std::fs::File {
-    let held = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .open(records_of(id).join("held"))
-        .expect("hold a file in the records");
-    mgr.uninstall(id, RunInFlight::Leave)
-        .unwrap_or_else(|e| panic!("uninstall --no-stop: {}", e.report()));
-    assert!(!task_exists(id), "precondition: the task is gone");
-    assert!(
-        records_of(id).is_dir() && marker_of(id).exists(),
-        "precondition: the held records and the marker are left"
-    );
-    held
-}
-
 /// What `uninstall --no-stop` of the task left is removed by the next `uninstall`, which finds only the old service.
 /// One with `--no-stop` waits for nothing: it leaves the records while they are held, and says so.
 ///
-/// That one is a child process: one that waited instead would say so too, and then end once the file is released.
+/// It is a child process, so that one that waited instead is caught by its first line and does not hang the test.
 #[skuld::test(labels = [UNIT_DIR_EXCLUSIVE], serial = UNIT_DIR_EXCLUSIVE)]
 fn uninstall_removes_the_records_a_task_left_at_a_service_a_handle_keeps(#[fixture(scm_group)] _group: &Group) {
     let replacement = Replacement::new(vec![support::current_exe_str()]);
@@ -895,11 +876,6 @@ fn goetia_folder_tasks() -> Vec<String> {
 /// Whether Task Scheduler has the folder `\Goetia`.
 pub(crate) fn goetia_folder_exists() -> bool {
     support::cmd::run("schtasks.exe", &["/query", "/tn", r"\Goetia\"]).ok()
-}
-
-/// Whether Task Scheduler has the task `\Goetia\<id>`.
-pub(crate) fn task_exists(id: &Id) -> bool {
-    support::cmd::run("schtasks.exe", &["/query", "/tn", &format!(r"\Goetia\{id}")]).ok()
 }
 
 /// Removes every task `\Goetia` holds, which an abrupt stop of an earlier run can have left, so that a test

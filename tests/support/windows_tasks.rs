@@ -1,18 +1,19 @@
-//! What the Windows task suites share: the task specs they install, and the guard that ends a run for
-//! a test that fails while a `run` thread waits for it.
+//! What the Windows task suites share: the task specs they install, what an uninstall leaves of a
+//! task, and the guard that ends a run for a test that fails while a `run` thread waits for it.
 
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
 use goetia::backend::scm::manager::Scm;
-use goetia::manager::{ServiceManager as _, State, Status, TaskStatus};
+use goetia::manager::{RunInFlight, ServiceManager as _, State, Status, TaskStatus};
 use goetia::spec::{DaemonSpec, Id, TaskSpec, User};
 use goetia::testing::{remove_task, task};
 
-use super::{WorldReadableExe, shim_manager_at, wait};
+use super::{WorldReadableExe, cmd, shim_manager_at, task_records, wait};
 
 /// What a task of an account that cannot run the build tree needs (`LocalService`, a local user): a copy
 /// of this binary and a copy of the shim, each executable by every account. Declare it before the guard
@@ -85,6 +86,35 @@ pub fn task_status(mgr: &Scm, id: &Id) -> TaskStatus {
         Status::Task(status) => status,
         Status::Service(status) => panic!("`{id}` reads as a service: {status:?}"),
     }
+}
+
+/// Whether Task Scheduler has the task `\Goetia\<id>`.
+pub fn task_exists(id: &Id) -> bool {
+    cmd::run("schtasks.exe", &["/query", "/tn", &format!(r"\Goetia\{id}")]).ok()
+}
+
+/// Where the removal's marker of `id` stands, beside the run records.
+pub fn marker_of(id: &Id) -> PathBuf {
+    task_records(id.as_str()).with_file_name(format!("{id}~removing"))
+}
+
+/// Uninstalls the task `id` with `--no-stop` while a file in its run records is held, which leaves the records and the
+/// removal's marker. The file is returned, still held.
+pub fn uninstall_leaving_records(mgr: &Scm, id: &Id) -> std::fs::File {
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(task_records(id.as_str()).join("held"))
+        .expect("hold a file in the records");
+    mgr.uninstall(id, RunInFlight::Leave)
+        .unwrap_or_else(|e| panic!("uninstall --no-stop: {}", e.report()));
+    assert!(!task_exists(id), "precondition: the task is gone");
+    assert!(
+        task_records(id.as_str()).is_dir() && marker_of(id).exists(),
+        "precondition: the held records and the marker are left"
+    );
+    held
 }
 
 /// The status of `id` once its run has ended and Task Scheduler has recorded how: idle, with a last

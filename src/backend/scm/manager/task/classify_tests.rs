@@ -197,7 +197,7 @@ fn a_dead_service_that_gives_way_is_not_classified() {
     );
 }
 
-/// `uninstall` removes what a task left at the id by this.
+/// This is what tells `uninstall` to remove a task's leftover records.
 #[skuld::test]
 fn only_a_dead_service_with_no_task_is_read_as_dead() {
     let ours = [
