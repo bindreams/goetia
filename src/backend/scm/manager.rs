@@ -1065,9 +1065,11 @@ impl Backend for Scm {
                 if !dead {
                     return service;
                 }
+                // A failure is told once the records' part returns, so that part must not wait: a wait has no limit.
+                let records_held = if service.is_ok() { in_flight } else { RunInFlight::Leave };
                 // Only now, as `service_uninstall` may hold the install lock, and this can wait for a run. And
                 // whether or not that failed: a failure can last for as long as another program has the service open.
-                let records = self.task_uninstall_absent(&id, in_flight, || match service {
+                let records = self.task_uninstall_absent(&id, in_flight, records_held, || match service {
                     // A second sweep of a `protocol: plain` service's folder. A `protocol: native` one sweeps nothing
                     // itself, and the task may have left its shim file.
                     Ok(()) => self.service_uninstall_absent(),
@@ -1086,7 +1088,7 @@ impl Backend for Scm {
     /// what a service's uninstall leaves to sweep. Under `Leave` the records a run still holds are left and
     /// nothing is waited for; everything else is as it is under `Stop`.
     fn uninstall_absent(&self, id: &Id, in_flight: RunInFlight) -> Result<()> {
-        self.task_uninstall_absent(id, in_flight, || self.service_uninstall_absent())
+        self.task_uninstall_absent(id, in_flight, in_flight, || self.service_uninstall_absent())
     }
 
     fn enable(&self, snapshot: WindowsSnapshot, _reservation: &mut ()) -> Result<EnableOutcome> {

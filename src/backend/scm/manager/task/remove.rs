@@ -99,7 +99,7 @@ fn wait_note(waits_for: &Path, kind: PauseKind) -> Message {
     Message::said(Label::Info, text)
 }
 
-/// What a `--no-stop` uninstall says on stderr when it leaves run records, for the same kinds of hold as
+/// What an uninstall that does not wait says on stderr when it leaves run records, for the same kinds of hold as
 /// [`waiting_for_records`]: what was left, what holds it, and what removes it.
 fn left_records(id: &Id, left: &Path, kind: PauseKind) {
     notice(&left_notice(id, left, kind));
@@ -186,7 +186,8 @@ impl Scm {
     }
 
     /// What `uninstall` of an id that is absent, or at which only a dead service is, does for a task: the run records an
-    /// `uninstall` that deleted the task could not remove, and then `sweep`.
+    /// `uninstall` that deleted the task could not remove, and then `sweep`. `asked` is the user's choice, which the retry
+    /// in an error names; `in_flight` is what is done about records that are held.
     ///
     /// Whose `Goetia` and `runs` are is read first, from each folder itself ([`Runs::ownership`]): records under one
     /// that is missing or not goetia's (a link a standard user made, say) are no task's of goetia's, and nothing is
@@ -195,11 +196,12 @@ impl Scm {
     pub(in crate::backend::scm) fn task_uninstall_absent(
         &self,
         id: &Id,
+        asked: RunInFlight,
         in_flight: RunInFlight,
         sweep: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let runs = Runs::of(&program_data()?, id);
-        self.uninstall_absent_with(id, &runs, in_flight, InstallLock::acquire, sweep)
+        self.uninstall_absent_with(id, &runs, asked, in_flight, InstallLock::acquire, sweep)
     }
 
     /// [`Self::task_uninstall_absent`] over the record directory `runs` of `id`: whose its folders are is read
@@ -209,12 +211,13 @@ impl Scm {
         &self,
         id: &Id,
         runs: &Runs,
+        asked: RunInFlight,
         in_flight: RunInFlight,
         lock: impl FnMut() -> Result<L>,
         sweep: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         match runs.ownership() {
-            Ok(FolderOwnership::Goetias) => self.uninstall_left_records_with(id, runs, in_flight, lock, sweep),
+            Ok(FolderOwnership::Goetias) => self.uninstall_left_records_with(id, runs, asked, in_flight, lock, sweep),
             Ok(FolderOwnership::Missing | FolderOwnership::Foreign) => sweep(),
             Err(read) => Error::both_all(std::iter::once(read).chain(sweep().err())).map_or(Ok(()), Err),
         }
@@ -242,6 +245,7 @@ impl Scm {
         &self,
         id: &Id,
         runs: &Runs,
+        asked: RunInFlight,
         in_flight: RunInFlight,
         mut lock: impl FnMut() -> Result<L>,
         sweep: impl FnOnce() -> Result<()>,
@@ -263,9 +267,9 @@ impl Scm {
                 Error::RunRecordsTakenOver { .. } => e,
                 // Without a provider there is no sweep to have skipped.
                 _ if failed_taking.get() && self.shim.is_some() => {
-                    uninstall_failed(id, Left::LeftoverRecordsUnswept, in_flight, e)
+                    uninstall_failed(id, Left::LeftoverRecordsUnswept, asked, e)
                 }
-                _ => uninstall_failed(id, Left::LeftoverRecords, in_flight, e),
+                _ => uninstall_failed(id, Left::LeftoverRecords, asked, e),
             })
         } else {
             Ok(())

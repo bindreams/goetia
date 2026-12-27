@@ -2709,7 +2709,9 @@ own exit and shows in no listing.
   shim file it is using until an `uninstall` or an `install` of that id after the run has ended.
 - `uninstall` of the id without the flag waits, with no time limit, for the records to be released and says on stderr
   what it waits for; it then removes the records and the marker. If Task Scheduler cannot be read during the wait,
-  the uninstall ends with an error, and running it again finishes. The wait holds no lock, so no other install or
+  the uninstall ends with an error, and running it again finishes. If the id also has a deleted service that Windows
+  still keeps, and the uninstall of that service fails, the uninstall does not wait: it leaves the records that are
+  held, says so and ends with the service's error. The wait holds no lock, so no other install or
   uninstall waits for it. An install of a task at the id is refused while a run's pin holds the records (see the
   bullet on `install` below). One that comes once no pin holds them takes over the run records (whether or not its
   install finishes), and the uninstall ends with an error ("an install of `<id>` took over its run records while
