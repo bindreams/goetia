@@ -1,10 +1,11 @@
-//! An `install` over a service that is marked for deletion. SCM keeps the record of a deleted service until the service
-//! stops and its last handle closes, and for some milliseconds after that (measured: up to 22), and meanwhile answers
-//! every read as for an installed one. Such a service that has stopped is about to go, so an install takes the id for
-//! free, and waits for the record to go ([`gate`]). It looks when it begins, before it asks for anything, takes the
-//! install lock or makes anything, and again right before it writes a service, since one can be deleted while it waits
-//! for the lock or a password. A service that another program deletes after the last look is not waited for: the create
-//! then fails with Windows' 1072.
+//! A service that is marked for deletion: what a read finds of one ([`look`]), and how an `install` waits for it
+//! ([`gate`]). SCM keeps the record of a deleted service until the service stops and its last handle closes, and for some
+//! milliseconds after that (measured: up to 22), and meanwhile answers every read as for an installed one. Such a service
+//! that has stopped is about to go. So a task of its id is read in its place ([`which`](super::task::which)), and an
+//! install takes the id for free, and waits for the record to go. The install looks when it begins, before it asks for
+//! anything, takes the install lock or makes anything, and again right before it writes a service, since one can be
+//! deleted while it waits for the lock or a password. A service that another program deletes after the last look is not
+//! waited for: the create then fails with Windows' 1072.
 
 use std::thread;
 use std::time::Duration;
@@ -18,13 +19,14 @@ use crate::manager::budget::Deadline;
 use crate::message::{Label, Message, notice};
 use crate::spec::Id;
 
-/// What SCM has at an id, to an install.
+/// What SCM has at an id.
 #[derive(Debug)]
-pub(super) enum Record<S> {
+pub(in crate::backend::scm) enum Record<S> {
     /// No service.
     Absent,
-    /// A stopped service that is marked for deletion, whoever's it was. It is closed: a handle would keep the record.
-    Dead,
+    /// A stopped service that is marked for deletion, whoever's it was, open. Whoever waits for the record to go closes it
+    /// first: a handle keeps the record.
+    Dead(S),
     /// Any other service, open; `marked` if it is marked for deletion and has not stopped.
     Standing { service: S, marked: bool },
 }
@@ -33,7 +35,7 @@ impl<S> Record<S> {
     /// The record of `service`, which SCM has open.
     fn of(service: S, marked: bool, state: impl FnOnce(&S) -> Result<ServiceState>) -> Result<Self> {
         if marked && state(&service)? == ServiceState::Stopped {
-            return Ok(Record::Dead);
+            return Ok(Record::Dead(service));
         }
         Ok(Record::Standing { service, marked })
     }
@@ -49,12 +51,12 @@ pub(super) fn look(id: &str) -> Result<Record<Service>> {
 }
 
 /// Whether the service `name`, whose registry key shows it marked for deletion, is a [`Record::Dead`] one or gone. The
-/// mark is not read again: a dead service's key can go while SCM still opens the service.
+/// mark is not read again: it stands for as long as SCM still opens the service (measured).
 pub(in crate::backend::scm) fn is_dead(name: &str) -> Result<bool> {
     let Some(service) = open_to_classify(name)? else {
         return Ok(true);
     };
-    Record::of(service, true, |service| state_of(name, service)).map(|record| matches!(record, Record::Dead))
+    Record::of(service, true, |service| state_of(name, service)).map(|record| matches!(record, Record::Dead(_)))
 }
 
 fn state_of(id: &str, service: &Service) -> Result<ServiceState> {
@@ -112,17 +114,17 @@ fn gate_over<S, W: FnOnce() -> Result<bool>>(
     // A `let`, so that the service is closed before `writes` is asked: an open one would keep the record.
     let marked = match look()? {
         Record::Absent => false,
-        Record::Dead => true,
+        Record::Dead(_) => true,
         Record::Standing { marked, .. } => marked,
     };
     if !marked {
         return Ok(Writes::Unasked(writes));
     }
     let answer = writes()?;
-    if answer && matches!(look()?, Record::Dead) {
+    if answer && matches!(look()?, Record::Dead(_)) {
         waiting();
         while again() {
-            if !matches!(look()?, Record::Dead) {
+            if !matches!(look()?, Record::Dead(_)) {
                 return Ok(Writes::Asked(answer));
             }
         }

@@ -2435,8 +2435,8 @@ fn error_messages_and_exit_class() {
         ),
         (
             Error::RunRecordsTakenOver { id: id() },
-            "an install of `nightly` took over its run records while this uninstall waited for them. The uninstall \
-             ended there and left what the install made",
+            "an install of `nightly` took over its run records while this uninstall ran. The uninstall ended there and \
+             left what the install made",
             false,
         ),
         (

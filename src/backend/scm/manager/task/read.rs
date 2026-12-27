@@ -8,20 +8,25 @@ use std::cell::Cell;
 use std::io;
 use std::sync::Arc;
 
-use super::api::{Instance, Registered};
+use windows::Win32::Foundation::E_ACCESSDENIED;
+
+use super::api::{Instance, Registered, com_code};
 use super::live::{Liveness, live_instances, probe};
 use super::status::{run_state, task_status};
 use super::{TaskApi, TaskPath};
 use crate::backend::scm::generate::{self, WindowsDefinition};
 use crate::backend::scm::instance::TaskAccount;
 use crate::backend::scm::manager::identity::{AccountMatch, Written, compared, known_account, unmapped};
-use crate::backend::scm::manager::{Scm, ScmSnapshot, WindowsSnapshot, identity, open_refused, written_user};
+use crate::backend::scm::manager::{
+    Scm, ServiceListing, WindowsSnapshot, identity, open_refused, undetermined, unreadable_aggregate, unreadable_parts,
+    written_user,
+};
 use crate::backend::scm::sid::{Sid, sid_display};
 use crate::backend::scm::task_xml::{TaskXml, Token, account_of, extract_from_data};
 use crate::backend::{Decoded, Identity, InstalledDefinition, InstalledService, ReadOutcome, Scan, ScanEntry, Unnamed};
 use crate::blob::Blob;
 use crate::decide::ExternalConfig;
-use crate::error::{Error, Pieces, Reason, Result};
+use crate::error::{Error, Pieces, Result};
 use crate::manager::{Installed, State, Status};
 use crate::message::{Label, Message};
 use crate::spec::{DaemonSpec, Id};
@@ -189,17 +194,17 @@ pub(super) fn sid_of_account(name: &str, written: Option<Written<'_>>) -> Result
     }
 }
 
-fn snapshot_of(id: Id, blob: Decoded, registered: Registered) -> WindowsSnapshot {
-    WindowsSnapshot::Task(TaskSnapshot::new(id, blob, registered))
-}
-
 // One task ------------------------------------------------------------------------------------------------------------
 
 impl Scm {
-    /// What Task Scheduler holds at `\Goetia\<id>`. `Err` where it could not be asked: neither absence
-    /// nor ownership is established.
+    /// What Task Scheduler holds at `\Goetia\<id>`. [`Error::Undetermined`] where it could not be asked: neither
+    /// absence nor ownership is established.
     pub(in crate::backend::scm) fn task_read(&self, id: &Id) -> Result<ReadOutcome<TaskSnapshot>> {
-        Ok(match self.tasks.get(&TaskPath::of(id))? {
+        let task = self.tasks.get(&TaskPath::of(id)).map_err(|e| {
+            let access_denied = com_code(&e) == Some(E_ACCESSDENIED);
+            undetermined(id.as_str(), e, access_denied)
+        })?;
+        Ok(match task {
             None => ReadOutcome::Absent,
             Some(registered) => classify(registered).named(id, TaskSnapshot::new),
         })
@@ -336,62 +341,56 @@ pub(super) fn live_runs(
 /// Where a scan of the tasks says it stopped.
 const FOLDER: &str = "Task Scheduler's `\\Goetia` folder";
 
-/// What the scan of Task Scheduler's tasks found: each task in `\Goetia` whose name is an id and
-/// that `held` does not say the SCM holds, as `read` would have classified it, and what it could not
-/// read. A task that could not be read leaves its own id undetermined, and an enumeration that
-/// could not be finished is reported without a name: nothing it did not reach is known.
-pub(super) fn scan_tasks(tasks: &dyn TaskApi, held: impl Fn(&str) -> bool) -> Scan<WindowsSnapshot> {
+/// The SCM's `services` and Task Scheduler's `tasks`, by name, as one scan. An id that SCM has marked for deletion or that
+/// a task has is what `read` says of it, once and whatever the registry says there, so that `list` and `status` agree. An
+/// id whose `read` fails is reported by its name.
+pub(in crate::backend::scm) fn combined(
+    services: ServiceListing,
+    tasks: Result<Vec<String>>,
+    read: impl Fn(&Id) -> Result<ReadOutcome<WindowsSnapshot>>,
+) -> Scan<WindowsSnapshot> {
+    let ServiceListing {
+        mut entries,
+        marked: mut asked,
+        mut unreadable,
+        incomplete,
+    } = services;
+    let (tasks, unlisted) = match tasks {
+        Ok(names) => (names, None),
+        Err(e) => (Vec::new(), Some(Installed::scan_incomplete(FOLDER, e))),
+    };
+    let is_asked = |asked: &[Id], name: &str| asked.iter().any(|id| id.as_str().eq_ignore_ascii_case(name));
+    for id in tasks.iter().filter_map(|name| TaskPath::id(name)) {
+        if !is_asked(&asked, id.as_str()) {
+            asked.push(id);
+        }
+    }
+    entries.retain(|(name, _)| !is_asked(&asked, name));
+    unreadable.retain(|service| !is_asked(&asked, &service.name));
+
     let mut scan = Scan {
-        entries: Vec::new(),
-        reported: Vec::new(),
+        entries: entries
+            .into_iter()
+            .map(|(name, entry)| (name, entry.map(WindowsSnapshot::Service)))
+            .collect(),
+        // Kept apart: the first stands for services the pass reached and could not read, the others for what was
+        // never reached.
+        reported: unreadable_aggregate(unreadable)
+            .into_iter()
+            .chain(incomplete)
+            .chain(unlisted)
+            .collect(),
     };
-    let names = match tasks.names() {
-        Ok(names) => names,
-        Err(e) => {
-            scan.reported.push(Installed::scan_incomplete(FOLDER, e));
-            return scan;
-        }
-    };
-    for name in names {
-        let Some(id) = TaskPath::id(&name) else {
-            continue;
-        };
-        if held(&name) {
-            continue;
-        }
-        match tasks.get(&TaskPath::of(&id)) {
-            // Gone since it was listed: not there to list.
-            Ok(None) => {}
-            Ok(Some(registered)) => {
-                let entry = ScanEntry::of(&name, classify(registered), snapshot_of);
-                scan.entries.push((name, entry));
-            }
-            Err(e) => scan.reported.push(Installed::Undetermined {
-                name: Some(name),
-                reason: Reason::around("", e, ", so whether this task is one of goetia's is unknown"),
-            }),
+    for id in asked {
+        match read(&id) {
+            Ok(found) => scan.entries.push((id.to_string(), ScanEntry::Read(found))),
+            // An aggregate of one names it.
+            Err(e) => scan
+                .reported
+                .extend(unreadable_aggregate(vec![unreadable_parts(id.to_string(), e)])),
         }
     }
     scan
-}
-
-/// The SCM's `services` and Task Scheduler's tasks as one scan. An id both stores hold is listed
-/// once, as the SCM's entry, whatever that is: the task is not even read, as [`which`] reads the id.
-///
-/// [`which`]: super::which
-pub(in crate::backend::scm) fn combined(services: Scan<ScmSnapshot>, tasks: &dyn TaskApi) -> Scan<WindowsSnapshot> {
-    let mut entries: Vec<_> = services
-        .entries
-        .into_iter()
-        .map(|(name, entry)| (name, entry.map(WindowsSnapshot::Service)))
-        .collect();
-    let in_scm = |name: &str| entries.iter().any(|(held, _)| held.eq_ignore_ascii_case(name));
-    let found = scan_tasks(tasks, in_scm);
-    entries.extend(found.entries);
-    Scan {
-        entries,
-        reported: services.reported.into_iter().chain(found.reported).collect(),
-    }
 }
 
 #[cfg(test)]
