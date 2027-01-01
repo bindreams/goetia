@@ -176,7 +176,7 @@ winreg = "0.56"
 # Object a supervised daemon's whole descendant tree is killed through) is
 # `cosca`'s own dependency, not a windows-sys feature this crate needs to
 # request itself. `Win32_System_Pipes` is for `testing::terminal` alone.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Security",
@@ -202,7 +202,7 @@ windows-sys = { version = "0.61", features = [
 # Task Scheduler (`backend::scm::manager::task`): COM through the typed `windows` crate, already in the lock through
 # `cosca` and `skuld`, with only COM features added. `Win32_System_Ole` is what makes `ITaskService::Connect` and
 # `RegisterTask` exist at all; `Win32_System_Time` converts the local civil times of its dates.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_TaskScheduler",
@@ -230,7 +230,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
 # The window of the daemon that a `send-signal: wm-close` stop asks to close.
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [[test]]
 name = "binary_hardening"
